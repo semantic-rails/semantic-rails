@@ -72,6 +72,8 @@ def _config_for_error_enrichment(args: argparse.Namespace) -> Any | None:
     no package reference or the config itself fails to load — error
     enrichment must never mask the original error.
     """
+    if getattr(args, "cmd", "") == "check" and getattr(args, "strict", False):
+        return None
     with contextlib.suppress(Exception):
         ref = _ref_from_args(args)
         if ref.source_path:
@@ -350,6 +352,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--artifact",
         default="",
         help="Path to write a manifest-backed deployable artifact (.tar.gz). Optional.",
+    )
+    p_check.add_argument(
+        "--strict",
+        action="store_true",
+        help="Also check for YAML aliases that a hosted upload may refuse.",
     )
     p_check.add_argument(
         "--full",

@@ -72,6 +72,7 @@ from .runtime import Runtime, runtime_request_scope
 from .segments import build_segment_query, normalize_segment
 from .semantic_collisions import semantic_collision_warnings
 from .untimed_measures import untimed_warnings
+from .yaml_loader import YamlAliasError
 from .yaml_loader import safe_load as yaml_safe_load
 
 ProgressFn = Callable[[str], None]
@@ -124,7 +125,7 @@ def read_text(path: Path) -> str:
 
 
 def load_yaml(path: Path) -> Any:
-    return yaml_safe_load(read_text(path))
+    return yaml_safe_load(read_text(path), path=path)
 
 
 def expect_mapping(value: Any, path: str, errors: list[str]) -> dict[str, Any] | None:
@@ -221,6 +222,8 @@ def _validate_runtime_package_file(source_path: Path) -> list[str]:
 
 def _load_failure(errors: list[str], path: Path, exc: Exception) -> list[str]:
     """The authoring errors loading refused the package for, one per line, or the failure."""
+    if isinstance(exc, YamlAliasError):
+        raise exc
     if isinstance(exc, SemanticLayerError) and exc.details.get("errors"):
         errors.extend(exc.details["errors"])
     else:
@@ -1194,6 +1197,8 @@ def parse_snapshot_report(
                     "Package sources changed during validation; retry after writes complete."
                 )
                 snapshot = None
+    except YamlAliasError:
+        raise
     except SemanticLayerError as exc:
         messages = [str(exc)]
     warnings: list[dict[str, Any]] = []

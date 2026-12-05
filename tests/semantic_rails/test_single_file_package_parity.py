@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from semantic_rails import cli as cli_module
+from semantic_rails import package_tools
 from semantic_rails.config import load_package_config
 from semantic_rails.config_validation import resolve_package_reference
 from semantic_rails.errors import SemanticLayerError
@@ -30,7 +31,7 @@ from semantic_rails.package_tools import (
     ARTIFACT_MANIFEST_NAME,
     build_package_artifact_report,
 )
-from tests.semantic_rails.conftest import write_single_file_package
+from tests.semantic_rails.conftest import copy_package_config, write_single_file_package
 
 
 def _scaffold_single_file_package(tmp_path: Path, package_id: str = "starter_demo") -> Path:
@@ -161,3 +162,158 @@ def test_validate_config_manifest_for_single_file_package(
     loaded = load_manifest(str(package_yml))
     assert loaded is not None, "written manifest must load back (fingerprint must match)"
     assert loaded["catalogs"], "manifest must carry precomputed catalog variants"
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "line", "directory_layout", "full"),
+    [
+        ("examples/dist/core.yaml", "base: &base {}\ncopy: *base\nalso: *base\n", 2, False, False),
+        (
+            "tests/hosted-merge.YML",
+            "first: document\n---\nbase: &base {}\nmerged:\n  <<: *base\n",
+            5,
+            True,
+            True,
+        ),
+    ],
+    ids=["alias", "merge-key-alias"],
+)
+def test_strict_check_reports_upload_alias_before_parsing(
+    tmp_path, monkeypatch, capsys, filename, content, line, directory_layout, full
+):
+    source = (
+        copy_package_config(tmp_path, "jaffle_shop", preseed_db=True)
+        if directory_layout
+        else _scaffold_single_file_package(tmp_path)
+    )
+    root = source if directory_layout else source.parent
+    path = root / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    artifact = tmp_path / "artifact.tar.gz"
+    argv = ["semantic-rails", "check", "--path", str(source)]
+
+    monkeypatch.setattr(sys, "argv", argv)
+    cli_module.main()
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+    def unexpected_parse(*args, **kwargs):
+        pytest.fail("strict check parsed the package before refusing an alias")
+
+    monkeypatch.setattr("semantic_rails.package_tools.parse_snapshot_report", unexpected_parse)
+    argv = [*argv, "--strict", "--artifact", str(artifact)]
+    monkeypatch.setattr(sys, "argv", [*argv, *(["--full"] if full else [])])
+    with pytest.raises(SystemExit) as error:
+        cli_module.main()
+
+    assert error.value.code == 1
+    payload = json.loads(capsys.readouterr().out)
+    diagnostic = {
+        "code": "INVALID_CONFIG",
+        "message": f"{filename} uses YAML aliases. Write the repeated values out.",
+        "details": {"path": filename, "line": line},
+    }
+    assert payload["ok"] is False
+    assert payload["package"]["id"] == (source.name if directory_layout else source.stem)
+    assert payload["blockers"] == [{"check": "upload", **diagnostic}]
+    if full:
+        assert payload["checks"]["upload"]["errors"] == [diagnostic]
+    else:
+        assert payload["errors"] == payload["blockers"]
+    assert not artifact.exists()
+
+
+def test_strict_check_accepts_unused_anchor_literal_and_direct_merge(tmp_path, monkeypatch, capsys):
+    package_yml = _scaffold_single_file_package(tmp_path)
+    examples = package_yml.parent / "examples"
+    examples.mkdir()
+    (examples / "core.yml").write_text(
+        "base: &unused {}\nmerged:\n  <<: {value: '*literal'}\n# *comment\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["semantic-rails", "check", "--strict", "--path", str(package_yml)]
+    )
+
+    cli_module.main()
+
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_strict_check_leaves_malformed_yaml_to_package_parsing(tmp_path):
+    package_yml = _scaffold_single_file_package(tmp_path)
+    package_yml.write_text("package: [\n", encoding="utf-8")
+    ref = resolve_package_reference(path=str(package_yml))
+
+    report = package_tools.check_package_report(ref, strict=True)
+
+    assert report == package_tools.check_package_report(ref)
+    assert report["blockers"][0]["code"] == "INVALID_CONFIG"
+    assert "invalid YAML" in report["blockers"][0]["message"]
+
+
+def test_strict_check_refuses_an_alias_added_before_parse(tmp_path, monkeypatch):
+    package_yml = _scaffold_single_file_package(tmp_path)
+    original_text = package_yml.read_text(encoding="utf-8")
+    parse = package_tools.parse_snapshot_report
+
+    def edit_then_parse(ref):
+        package_yml.write_text(original_text + "base: &base {}\ncopy: *base\n", encoding="utf-8")
+        return parse(ref)
+
+    monkeypatch.setattr(package_tools, "parse_snapshot_report", edit_then_parse)
+    ref = resolve_package_reference(path=str(package_yml))
+    report = package_tools.check_package_report(ref, strict=True)
+
+    assert report["ok"] is False
+    assert report["blockers"] == [
+        {
+            "check": "upload",
+            "code": "INVALID_CONFIG",
+            "message": "package.yml uses YAML aliases. Write the repeated values out.",
+            "details": {"path": "package.yml", "line": len(original_text.splitlines()) + 2},
+        }
+    ]
+
+
+@pytest.mark.parametrize("late_edit", [True, False], ids=["late-edit", "seed-companion"])
+def test_strict_check_refuses_alias_in_artifact_bytes(tmp_path, monkeypatch, late_edit):
+    package_yml = _scaffold_single_file_package(tmp_path)
+    ref = resolve_package_reference(path=str(package_yml))
+    content = "base: &base {}\ncopy: *base\n"
+    if late_edit:
+        path = package_yml.parent / "examples" / "generated.YAML"
+        path.parent.mkdir()
+        path.write_text("base: {}\ncopy: {}\n", encoding="utf-8")
+        capture = package_tools._capture_artifact_files
+
+        def edit_then_capture(ref, config):
+            path.write_text(content, encoding="utf-8")
+            return capture(ref, config)
+
+        monkeypatch.setattr(package_tools, "_capture_artifact_files", edit_then_capture)
+    else:
+        raw = yaml.safe_load(package_yml.read_text(encoding="utf-8"))
+        raw["package"]["seed"] = {
+            "kind": "csv_dir_duckdb",
+            "source": "data",
+            "post_sql": "data/seed_example.sql",
+        }
+        package_yml.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        path = package_yml.parent / "data" / "fixture.yml"
+        path.write_text(content, encoding="utf-8")
+
+    artifact = tmp_path / "artifact.tar.gz"
+    report = package_tools.check_package_report(ref, strict=True, artifact_path=str(artifact))
+
+    name = path.relative_to(package_yml.parent).as_posix()
+    assert report["ok"] is False
+    assert report["blockers"] == [
+        {
+            "check": "upload",
+            "code": "INVALID_CONFIG",
+            "message": f"{name} uses YAML aliases. Write the repeated values out.",
+            "details": {"path": name, "line": 2},
+        }
+    ]
+    assert not artifact.exists()

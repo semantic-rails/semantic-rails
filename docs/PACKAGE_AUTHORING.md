@@ -3656,6 +3656,14 @@ uv run pytest -q tests/semantic_rails -n auto
 
 Use `semantic-rails check` as the default GitHub PR gate.
 
+Before uploading a package to a hosted service that refuses YAML aliases, run
+`semantic-rails check --strict --path ./my_pkg`. The check reports the file and
+the line of its first alias reference (`*name`), including references in YAML
+merge keys. Write the repeated values out before uploading. An unused anchor
+(`&name`) is allowed. For a single-file package, `--strict` checks that file and
+its sibling `examples/` and `tests/` YAML files. When you pass `--artifact`,
+the check also scans any YAML included in the artifact.
+
 The discovery and query surface takes `--path` too, so a custom package gets
 the same agent loop as a registered one: `catalog`, `discover`, `inspect`,
 `valid-values`, `plan`, `build-options`, `validate`, `compile`, `query`, and
