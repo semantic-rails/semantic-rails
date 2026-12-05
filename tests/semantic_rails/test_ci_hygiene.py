@@ -619,35 +619,25 @@ NUMBER_AFFECTING = {
 }
 
 
-def test_dependabot_auto_merges_only_grouped_patch_and_minor_updates():
+def test_dependabot_groups_every_update_and_keeps_number_affecting_ones_apart():
     config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
-    workflow = yaml.safe_load((ROOT / ".github/workflows/dependabot-auto-merge.yml").read_text())
-    job = workflow["jobs"]["enable"]
-    assert job["if"] == (
-        "github.event.pull_request.user.login == 'dependabot[bot]' "
-        "&& github.actor == 'dependabot[bot]'"
-    )
-    step = next(step for step in job["steps"] if step.get("run", "").startswith("gh pr merge"))
-    # --auto: the pull request enters the merge queue only after the required checks pass.
-    assert step["run"] == 'gh pr merge --auto --squash "$PR_URL"'
-    groups, update_types = re.findall(r"fromJSON\('(\[.*?\])'\)", step["if"])
-    assert json.loads(update_types) == [
-        "version-update:semver-patch",
-        "version-update:semver-minor",
-    ]
-    merged = set(json.loads(groups))
-    assert merged == {"python-deps", "actions"}
+    # No workflow here merges: the Actions token can't add a pull request to a merge queue. The
+    # organization's dependency job adds a green minor or patch update to the queue, which runs
+    # CI again on current main before it lands.
+    assert not (ROOT / ".github/workflows/dependabot-auto-merge.yml").exists()
     for update in config["updates"]:
         assert update["cooldown"] == {"default-days": 7}
-        for name, group in update["groups"].items():
-            if name in merged:
-                assert set(group["update-types"]) <= {"patch", "minor"}
+        assert update["schedule"]["interval"] == "weekly"
+        groups = list(update["groups"].values())
+        # Majors first (a dependency joins the first group it matches), then minor-and-patch
+        # groups that between them take every other update, so none is left on its own.
+        assert groups[0] == {"patterns": ["*"], "update-types": ["major"]}
+        assert all(group["update-types"] == ["minor", "patch"] for group in groups[1:])
+        assert any(group["patterns"] == ["*"] for group in groups[1:])
     python = config["updates"][0]["groups"]
-    # Updates that can change a number never join the self-merging group.
-    assert set(python["python-deps"]["exclude-patterns"]) >= NUMBER_AFFECTING
-    assert (
-        python["python-deps-major"]["exclude-patterns"] == python["python-deps"]["exclude-patterns"]
-    )
+    # Updates that can change a number move together in their own group, never with the rest.
+    assert set(python["python-number-deps"]["patterns"]) == NUMBER_AFFECTING
+    assert set(python["python-deps"]["exclude-patterns"]) == NUMBER_AFFECTING
 
 
 @pytest.mark.parametrize(
@@ -736,7 +726,7 @@ def test_dependabot_updates_uv_lock_weekly_and_keeps_actions():
     assert [entry["package-ecosystem"] for entry in config["updates"]] == ["uv", "github-actions"]
     python = config["updates"][0]
     assert python["schedule"]["interval"] == "weekly"
-    assert set(python["groups"]) == {"python-deps", "python-deps-major"}
+    assert set(python["groups"]) == {"python-deps", "python-deps-major", "python-number-deps"}
     # Every dependency pyproject caps has an ignore, so no update proposes crossing the cap.
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     requirements = [
