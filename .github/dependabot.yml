@@ -1,4 +1,9 @@
 version: 2
+# Every ecosystem gets at most one weekly pull request per group: its majors, and its minor
+# and patch updates. A minor or patch update lands by itself once its required checks pass:
+# the organization's dependency job adds it to the merge queue, which runs CI again on
+# current main. A major update, or one whose checks fail, waits for a maintainer. Security
+# updates aren't grouped and aren't held by the cooldown; a non-major one lands the same way.
 updates:
   - package-ecosystem: uv
     directory: "/"
@@ -7,8 +12,7 @@ updates:
       day: monday
       time: "07:00"
       timezone: "America/New_York"
-    # Room for the per-dependency PRs below next to the two group PRs.
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 3
     # Propose a release only once it is a week old, so one dependency isn't bumped twice in a
     # week and a release yanked in its first days never lands. Security updates are exempt.
     cooldown:
@@ -20,35 +24,29 @@ updates:
       # pyproject caps the Snowflake connector below 5; lifting the cap is a reviewed change.
       - dependency-name: "snowflake-connector-python"
         versions: [">=5"]
-    # Number-affecting dependencies get their own PR, never a weekly group: DuckDB, Arrow and
-    # pandas (Databricks results go through pandas), time-zone and date parsing, and every
-    # warehouse driver. Keep both lists in sync. The python-deps group's PR merges itself
-    # once green (dependabot-auto-merge.yml); the excluded and major PRs need a review.
+      # 1.13 returns Postgres UUID columns as an Arrow extension type the engine doesn't read
+      # yet. Drop this entry in the change that reads it.
+      - dependency-name: "adbc-driver-postgresql"
+        versions: [">=1.13"]
+    # Dependencies that can change a number (DuckDB, Arrow, pandas and numpy, since Databricks
+    # results go through pandas; time-zone and date parsing; every warehouse driver) move
+    # together in their own weekly group. A driver change that breaks CI then holds back only
+    # that group, not the rest. Keep the three lists in sync.
     groups:
-      python-deps:
-        patterns: ["*"]
-        exclude-patterns:
-          - "duckdb"
-          - "pyarrow"
-          - "pandas"
-          - "numpy"
-          - "tzdata"
-          - "pytz"
-          - "python-dateutil"
-          - "adbc-*"
-          - "snowflake-*"
-          - "google-cloud-bigquery*"
-          - "databricks-*"
-          - "clickhouse-*"
-          - "pyathena"
-          - "boto3"
-        update-types: ["minor", "patch"]
       python-deps-major:
+        patterns: ["*"]
+        update-types: ["major"]
+      python-number-deps:
+        patterns: ["duckdb", "pyarrow", "pandas", "numpy", "tzdata", "pytz", "python-dateutil",
+                   "adbc-*", "snowflake-*", "google-cloud-bigquery*", "databricks-*",
+                   "clickhouse-*", "pyathena", "boto3"]
+        update-types: ["minor", "patch"]
+      python-deps:
         patterns: ["*"]
         exclude-patterns: ["duckdb", "pyarrow", "pandas", "numpy", "tzdata", "pytz",
                            "python-dateutil", "adbc-*", "snowflake-*", "google-cloud-bigquery*",
                            "databricks-*", "clickhouse-*", "pyathena", "boto3"]
-        update-types: ["major"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: github-actions
     directory: "/"
@@ -57,14 +55,13 @@ updates:
       day: monday
       time: "07:00"
       timezone: "America/New_York"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     cooldown:
       default-days: 7
-    # The actions group's PR merges itself once green (dependabot-auto-merge.yml).
     groups:
-      actions:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
       actions-major:
         patterns: ["*"]
         update-types: ["major"]
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
