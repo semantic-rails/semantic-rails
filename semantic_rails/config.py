@@ -293,7 +293,7 @@ def _merge_package_dir(path: str, *, captured: CapturedSource | None = None) -> 
 
     def load(filename: str) -> dict[str, Any]:
         return (
-            dict(safe_load(contents[filename]) or {})
+            dict(safe_load(contents[filename], path=filename) or {})
             if contents is not None
             else _load_yaml_file(filename)
         )
@@ -430,7 +430,7 @@ def _load_package_source(path: str, *, captured: CapturedSource | None = None) -
     if captured.is_directory if captured is not None else os.path.isdir(path):
         return _merge_package_dir(path, captured=captured)
     if captured is not None:
-        return dict(safe_load(captured.contents[path]) or {})
+        return dict(safe_load(captured.contents[path], path=path) or {})
     return _load_yaml_file(path)
 
 

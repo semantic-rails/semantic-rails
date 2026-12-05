@@ -31,6 +31,7 @@ from .config import load_package_config, package_root_for_source, resolve_repo_p
 from .config_parts.one_per_key import one_per_key_source
 from .config_validation import (
     PackageReference,
+    _package_payload,
     parse_config_report,
     parse_snapshot_report,
     review_metadata_advisories,
@@ -38,7 +39,7 @@ from .config_validation import (
 )
 from .errors import SemanticLayerError
 from .expressions import CaseWhenExpr, ColumnRefExpr, LiteralExpr, SemanticExpr, expr_to_dict
-from .package_snapshot import LoadedPackageSnapshot, load_package_snapshot
+from .package_snapshot import PACKAGE_SOURCE_DIRS, LoadedPackageSnapshot, load_package_snapshot
 from .policies import package_release_labels
 from .renderer import _quote_ident
 from .result_values import result_rows
@@ -47,7 +48,12 @@ from .runtime import Runtime, _time_zone
 from .runtime_parts.joined_call import joined_output_columns
 from .runtime_parts.responses import output_columns
 from .untimed_measures import MEASURE_WITHOUT_TIME_ROLE
-from .yaml_loader import load_named_entries
+from .yaml_loader import (
+    YamlAliasError,
+    first_yaml_alias_line,
+    load_named_entries,
+    reject_yaml_aliases,
+)
 
 ARTIFACT_MANIFEST_NAME = "semantic-rails-manifest.json"
 ARTIFACT_SCHEMA_VERSION = 1
@@ -255,10 +261,7 @@ def _require_companion_assets(ref: PackageReference, config: Any) -> None:
     )
 
 
-def _write_package_artifact(
-    ref: PackageReference, *, output_path: str, manifest: dict[str, Any], config: Any | None = None
-) -> dict[str, Any]:
-    config = config or load_package_config(ref.source_path)
+def _capture_artifact_files(ref: PackageReference, config: Any) -> list[tuple[Path, str, bytes]]:
     _require_companion_assets(ref, config)
     file_rows = _artifact_file_rows(ref.source_path, config=config)
     for _, arcname in file_rows:
@@ -269,9 +272,19 @@ def _write_package_artifact(
                 f"Refusing to write artifact member outside the package root: {arcname!r}",
                 details={"arcname": arcname},
             )
-    captured = [
-        (source_file, arcname, source_file.read_bytes()) for source_file, arcname in file_rows
-    ]
+    return [(source_file, arcname, source_file.read_bytes()) for source_file, arcname in file_rows]
+
+
+def _write_package_artifact(
+    ref: PackageReference,
+    *,
+    output_path: str,
+    manifest: dict[str, Any],
+    config: Any | None = None,
+    captured: list[tuple[Path, str, bytes]] | None = None,
+) -> dict[str, Any]:
+    if captured is None:
+        captured = _capture_artifact_files(ref, config or load_package_config(ref.source_path))
     if package_fingerprint(ref.source_path) != manifest["package_hash"]:
         raise SemanticLayerError(
             "INVALID_CONFIG", "Package sources changed after validation; retry the package check."
@@ -696,6 +709,53 @@ def check_warehouse_column_reachability_report(
             runtime.close()
 
 
+def _upload_yaml_files(source_path: str) -> Iterator[tuple[str, bytes]]:
+    source = Path(source_path)
+    if source.is_dir():
+        root = source
+        files = {file for file, _ in _walk_artifact_dir(source, "")}
+        source_dirs = PACKAGE_SOURCE_DIRS
+    else:
+        root = source.parent
+        files = {source}
+        source_dirs = frozenset({"examples", "tests"})
+    # The package loader can read YAML in source folders that an artifact omits.
+    for name in source_dirs:
+        files.update(file for file in (root / name).rglob("*") if file.is_file())
+    for file in sorted(files):
+        if file.suffix.lower() in {".yml", ".yaml"}:
+            yield file.relative_to(root).as_posix(), file.read_bytes()
+
+
+def _upload_yaml_errors(files: Iterable[tuple[str, bytes]]) -> list[YamlAliasError]:
+    return [
+        YamlAliasError(path, line)
+        for path, content in files
+        if path.lower().endswith((".yml", ".yaml")) and (line := first_yaml_alias_line(content))
+    ]
+
+
+def _upload_failure_report(ref: PackageReference, errors: list[YamlAliasError]) -> dict[str, Any]:
+    report = {
+        "ok": False,
+        "package": _package_payload(ref),
+        "package_hash": package_fingerprint(ref.source_path),
+        "checks": {
+            "upload": {
+                "ok": False,
+                "errors": [
+                    {"code": error.code, "message": str(error), "details": error.details}
+                    for error in errors
+                ],
+            }
+        },
+        "summary": {"upload": {"ok": False, "errors": len(errors)}},
+        "manifest": {},
+        "artifact": {},
+    }
+    return {**report, "blockers": _check_errors(report)}
+
+
 def check_package_report(
     ref: PackageReference,
     *,
@@ -703,8 +763,17 @@ def check_package_report(
     base_ref: str = "",
     artifact_path: str = "",
     now: Any = None,
+    strict: bool = False,
 ) -> dict[str, Any]:
-    parse_report, snapshot = parse_snapshot_report(ref)
+    if strict and (errors := _upload_yaml_errors(_upload_yaml_files(ref.source_path))):
+        return _upload_failure_report(ref, errors)
+
+    strict_root = ref.package_root if strict else None
+    try:
+        with reject_yaml_aliases(strict_root):
+            parse_report, snapshot = parse_snapshot_report(ref)
+    except YamlAliasError as exc:
+        return _upload_failure_report(ref, [exc])
     config = snapshot.config if snapshot else None
     if config is None:
         blockers = [{"check": "parse", **dict(error)} for error in list(parse_report["errors"])]
@@ -728,16 +797,21 @@ def check_package_report(
     assert snapshot is not None
     runtime = Runtime.from_snapshot(snapshot, package_id=ref.package_id)
     try:
-        validate_report = validate_config_report(ref, parse_report=parse_report, runtime=runtime)
-        reachability_report = check_warehouse_column_reachability_report(
-            ref, parse_report=parse_report, config=config, runtime=runtime
-        )
-        example_report = run_examples_report(
-            ref, parse_report=parse_report, config=config, runtime=runtime, now=now
-        )
-        test_report = run_package_tests_report(
-            ref, parse_report=parse_report, config=config, runtime=runtime, now=now
-        )
+        with reject_yaml_aliases(strict_root):
+            validate_report = validate_config_report(
+                ref, parse_report=parse_report, runtime=runtime
+            )
+            reachability_report = check_warehouse_column_reachability_report(
+                ref, parse_report=parse_report, config=config, runtime=runtime
+            )
+            example_report = run_examples_report(
+                ref, parse_report=parse_report, config=config, runtime=runtime, now=now
+            )
+            test_report = run_package_tests_report(
+                ref, parse_report=parse_report, config=config, runtime=runtime, now=now
+            )
+    except YamlAliasError as exc:
+        return _upload_failure_report(ref, [exc])
     finally:
         runtime.close()
     impact = (
@@ -793,8 +867,15 @@ def check_package_report(
     manifest = package_manifest(ref, snapshot=snapshot, checks=checks)
     artifact: dict[str, Any] = {}
     if artifact_path and ok:
+        captured = _capture_artifact_files(ref, config) if strict else None
+        if captured and (
+            errors := _upload_yaml_errors((path, content) for _, path, content in captured)
+        ):
+            return _upload_failure_report(
+                PackageReference(ref.source_path, config.package.package_id), errors
+            )
         artifact = _write_package_artifact(
-            ref, output_path=artifact_path, manifest=manifest, config=config
+            ref, output_path=artifact_path, manifest=manifest, config=config, captured=captured
         )
     blockers = _check_errors({"checks": reports})
     return {

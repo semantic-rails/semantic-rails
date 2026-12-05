@@ -210,6 +210,7 @@ def cmd_check(args: argparse.Namespace) -> None:
         base_ref=args.base_ref,
         artifact_path=args.artifact,
         now=args.now or None,
+        strict=args.strict,
     )
     _print(_check_cli_payload(report, full=args.full))
     if not report["ok"]:
