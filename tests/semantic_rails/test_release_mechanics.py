@@ -698,7 +698,7 @@ def test_contract_and_release_boundaries_have_codeowners():
         "/scripts/verify_release_readiness.py",
         "/docs/RELEASE_CHECKLIST.md",
     ):
-        assert f"{path} @wtremml18" in text
+        assert f"{path} @semantic-rails/maintainers" in text
 
 
 def test_single_file_example_ships_as_a_data_file():
