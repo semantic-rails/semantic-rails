@@ -80,28 +80,6 @@ def parameters_denied(reason: str, **details: str) -> SemanticLayerError:
     )
 
 
-def checked_parameter_values(
-    prepared: PreparedQuery, values: Sequence[Any]
-) -> tuple[ParameterValue, ...]:
-    """The values to bind from each slot's attribute value (``checked_slot_value``). A list
-    binds only through indexed slots covering every item, so no item is dropped."""
-    if len(values) != len(prepared.parameters):
-        raise parameters_denied("parameter_count_mismatch")
-    bound = tuple(map(checked_slot_value, prepared.parameters, values))
-    # Each index is inside its list (checked above), so distinct indexes cover the list
-    # exactly when there are as many as items.
-    indexes: dict[str, set[int]] = {}
-    lengths: dict[str, int] = {}
-    for slot, value in zip(prepared.parameters, values, strict=True):
-        if slot.index is not None:
-            indexes.setdefault(slot.attribute, set()).add(slot.index)
-            lengths[slot.attribute] = len(value)
-    for attribute, seen in indexes.items():
-        if len(seen) != lengths[attribute]:
-            raise parameters_denied("parameter_count_mismatch", attribute=attribute)
-    return bound
-
-
 def checked_bound_values(
     prepared: PreparedQuery, values: Sequence[Any]
 ) -> tuple[ParameterValue, ...]:

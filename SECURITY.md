@@ -20,28 +20,21 @@ fix or disclosure path when the issue affects supported code.
 
 ## Supported Surface
 
-Security reports should focus on the active runtime, package loading, API server, MCP adapters,
-documentation, and demo surfaces shipped in this repository. Experimental notes and archived
-planning documents are not supported runtime guarantees.
+Security reports should focus on the active runtime, package loading, the command line, the MCP
+servers, documentation, and demo surfaces shipped in this repository. Experimental notes and
+archived planning documents are not supported runtime guarantees.
 
 ## Trust Boundaries In The OSS Default
 
-The bundled `HeaderPolicyContextResolver` reads `roles`, `audience`, `environment`, and `tenant`
-from request headers and the request body's `policy_context`. This is safe for local
-single-tenant use where the caller is the operator. It is **not** safe in multi-tenant hosted
-deployments — a caller can self-assert any role.
+Semantic Rails 0.4.0 has no HTTP server. The HTTP API server of 0.3, with its request-header
+policy resolver and its debug-SQL switch, is not part of 0.4.0.
 
-Two consequences for the OSS default:
-
-- **Raw SQL is never returned in error envelopes unless three conditions all hold:**
-  the request sets `debug: true`, the operator sets the env var
-  `SEMANTIC_RAILS_ALLOW_DEBUG_SQL=1`, and the resolved request context carries the `debug`
-  role. The env var exists so that role-based exposure is impossible by default — operators
-  flip it only after replacing the resolver with one bound to authenticated identity.
-- **Hosted deployments MUST replace the resolver** via
-  `semantic_rails.request_context.set_policy_context_resolver(...)` with a resolver that
-  derives those fields from authenticated identity (JWT, mTLS, signed session). The
-  swap is the integration seam; the policy engine and Query IR stay untouched.
+The Query and Architect MCP servers serve over stdio only. An MCP client starts them as a local
+process, and they run with the rights of the operating-system user who starts them and with the
+warehouse connection that user's package or configuration names. Neither server authenticates
+its caller or tells one caller from another: anyone who can talk to the process can use every
+tool it serves. A deployment that serves several users must put its own authenticated boundary in
+front and give each user only the connection they may use.
 
 ## Probe SQL Surface
 

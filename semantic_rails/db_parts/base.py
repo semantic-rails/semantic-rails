@@ -80,8 +80,7 @@ class WarehouseAdapter(ABC):
           bounded cursor reads, return N, and mark truncation
 
         Per-adapter enforcement is best-effort; backends that don't
-        support a given knob ignore it. The default semantics are
-        documented in `docs/QUERY_API.md` (request "limits" block).
+        support a given knob ignore it.
         """
         raise NotImplementedError
 

@@ -1,22 +1,15 @@
 """Error type and the registered error-code catalog.
 
-Defines :class:`SemanticLayerError` — the exception type the runtime
-raises (``compiler.NonAdditiveRefusal`` is a subclass carrying in-process-only
-data). ``ERROR_CODES`` are the refusals of the code table in
-:mod:`semantic_rails.issues`; the contract test in
-``tests/semantic_rails/test_error_codes_contract.py`` fails on a code missing from it.
+Defines :class:`SemanticLayerError`, the exception type the engine raises inside itself.
+``ERROR_CODES`` are the refusals of the code table in :mod:`semantic_rails.issues`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
 from .issues import ERROR_CODES as ERROR_CODES
-
-# What a caller reads about an unexpected exception; its text goes to the server log only.
-UNEXPECTED_ERROR_MESSAGE = "An unexpected engine error occurred; the detail is in the server log."
 
 
 class SemanticLayerError(Exception):
@@ -52,15 +45,6 @@ class SemanticLayerError(Exception):
     @details.setter
     def details(self, value: dict[str, Any]) -> None:
         self.__dict__["_details"] = value
-
-
-def refusal_text(message: str, details: Mapping[str, Any]) -> tuple[str, str]:
-    """A refusal for a person to read: its message, led by its path when the message does not
-    name it, and its first hint ("" when it has none)."""
-    path = str(details.get("path") or "")
-    text = message if not path or message.startswith(path) else f"{path}: {message}"
-    hints = [hint for hint in details.get("recovery_hints") or [] if isinstance(hint, Mapping)]
-    return text, str(hints[0].get("message") or "") if hints else ""
 
 
 def query_execution_error(details: dict[str, Any]) -> SemanticLayerError:

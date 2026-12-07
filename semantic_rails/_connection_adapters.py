@@ -1,0 +1,671 @@
+"""semantic_rails._connection_adapters: 0.3.8's warehouse adapters, opened the way 0.4.0 opens them.
+
+Implements how the connection module opens a warehouse, on 0.3.8's adapters in `db.py` and
+`db_parts/`, which it calls and extends by subclassing and never edits:
+
+- read-only where the adapter can: a DuckDB database file with `read_only=True` (an in-memory
+  database cannot be, and opens as it is); PostgreSQL with every transaction of the session
+  read-only, and the call's statements inside one read-only transaction; ClickHouse with the
+  session setting `readonly = 2`, which refuses every write and still lets a statement carry
+  its own settings (`max_execution_time`, `join_use_nulls`); every other adapter as 0.3.8
+  opens it;
+- the map, and nothing else (there is no other local profile in 0.4.0):
+  PostgreSQL's driver, libpq, would fill a host, user, database or password the map does not
+  name from its own `PG*` variables and password file, so the map must name the host and the
+  user, and the rest is pinned to the map's own values;
+- a secret written as a value in the `connection=` argument (`password`, `token`, ...), handed
+  to the driver in memory, never through the environment, a file or the SQL, on every adapter
+  that takes a secret;
+- the call's `query_tag` as the warehouse's own tag where it has one: ClickHouse's `log_comment`
+  and Snowflake's `QUERY_TAG`. Elsewhere the connection module writes it as a leading comment
+  when it sends a statement;
+- one connection per call: an adapter that would dial a second time, after its first
+  connection was dropped, refuses instead;
+- a DuckDB `path` names a regular file that exists, or nothing is handed to DuckDB (a folder, a
+  missing file, `:memory:` and a text DuckDB would read as another kind of database, `md:`,
+  `sqlite:` or `postgres:`, are a connection that could not be opened); the file is attached
+  under the catalog a dotted `schema:` names.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from semantic_rails.errors import SemanticLayerError
+
+if TYPE_CHECKING:
+    from semantic_rails.db_parts.base import WarehouseAdapter
+
+# Keys only Snowflake's ADBC path takes (0.3.8's SNOWFLAKE_ADBC_CONNECTION_OPTIONS).
+_SNOWFLAKE_ADBC_ONLY = frozenset(
+    {"account", "user", "password_file", "private_key_passphrase_file", "use_high_precision"}
+)
+
+
+def connection_kind(warehouse: str, options: Mapping[str, object]) -> str:
+    """0.3.8's connection kind: the warehouse's one kind, or for Snowflake the ADBC path when
+    the map uses a key only that path takes, and the native connector otherwise. A literal
+    `token`, which only the native connector takes, picks the native connector."""
+    if warehouse == "snowflake":
+        keys = set(options)
+        if "token" not in keys and _SNOWFLAKE_ADBC_ONLY & keys:
+            return "snowflake_adbc"
+        return "snowflake_native"
+    if warehouse == "duckdb":
+        return "duckdb"
+    from semantic_rails.dialects import warehouse_connector
+
+    connector = warehouse_connector(warehouse)
+    return connector.connection_kinds[0] if connector and connector.connection_kinds else ""
+
+
+def binds_parameters(warehouse: str, options: Mapping[str, object] | None = None) -> bool:
+    """Whether the warehouse's adapter sends values apart from the SQL text: DuckDB, and every
+    adapter on the ADBC path, PostgreSQL's and Snowflake's.
+    ClickHouse and the others bind nothing, so a statement with placeholders is never sent to
+    them."""
+    kind = connection_kind(warehouse, options or {})
+    return kind in ("duckdb", "postgres_native", "snowflake_adbc")
+
+
+def open_adapter(
+    warehouse: str,
+    options: Mapping[str, str],
+    secrets: Mapping[str, str],
+    *,
+    base: Path | None,
+    query_tag: str | None,
+    catalog: str | None = None,
+) -> WarehouseAdapter:
+    """The adapter for one call, connected. `options` are the map's options as text, without
+    the literal secrets, which are in `secrets`. `catalog` is the one a dotted `schema:` names,
+    which a DuckDB file is attached under. Raises what the adapter or its driver raises."""
+    if warehouse == "duckdb":
+        return _duckdb(options, base, catalog)
+    kind = connection_kind(warehouse, {**options, **secrets})
+    if warehouse == "postgres":
+        adapter: WarehouseAdapter = _postgres(dict(options), secrets.get("password"))
+    elif warehouse == "clickhouse":
+        adapter = _clickhouse(dict(options), secrets.get("password"), query_tag)
+    elif warehouse == "snowflake":
+        adapter = _snowflake(dict(options), secrets, kind, query_tag)
+    elif warehouse == "databricks" and secrets:
+        adapter = _databricks(dict(options), secrets)
+    elif warehouse == "motherduck" and secrets:
+        adapter = _motherduck(dict(options), secrets)
+    else:
+        if secrets:  # the argument check lets through no literal secret another adapter has
+            raise _no_literal_secret(warehouse, secrets)
+        adapter = _from_registry(warehouse, kind, options)
+    try:
+        _connect_now(adapter)
+    except BaseException:
+        with suppress(Exception):
+            adapter.close()
+        raise
+    return adapter
+
+
+# ---------------------------------------------------------------- DuckDB
+
+
+def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) -> WarehouseAdapter:
+    """A DuckDB database file, read-only. A relative path in `package.yml` is relative to the
+    package folder; one in the argument, to the working folder. Only a regular file that
+    exists is handed to DuckDB; the message names no path."""
+    path = options.get("path", "")
+    if not path:
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            "The DuckDB connection names no database file: give connection.path.",
+        )
+    if "\0" in path:  # the file system would read the name only up to it
+        raise SemanticLayerError(
+            "INVALID_CONFIG", "The DuckDB connection.path holds a NUL character."
+        )
+    file = Path(path).expanduser()
+    if base is not None and not file.is_absolute():
+        file = base / file
+    try:
+        regular = file.is_file()
+    except OSError:  # a name too long, or a folder that cannot be read
+        regular = False
+    if not regular:
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            "The DuckDB connection.path names no database file that exists: give the path of "
+            "the .duckdb file.",
+        )
+    return _attached_duckdb(str(file.absolute()), catalog)  # never read as `md:` or `sqlite:`
+
+
+# The catalog name a DuckDB file is attached under when its own name cannot be used. Attached
+# with no name, as opened directly, a file's catalog takes the file's stem, which a dotted
+# `schema:` may name (it may be dotted, as catalog.schema: `shop.main` for
+# shop.duckdb). When the stem is also the name of a schema the file holds (pigeon.duckdb,
+# schema pigeon), DuckDB refuses every schema-qualified table name (`pigeon.email_sends`) as
+# ambiguous, and a statement names a table qualified by its schema: only
+# then, or when the stem is taken (`memory`), is the file attached under this name of the
+# engine's own. Every cursor of the call uses the catalog the file is attached under.
+_DUCKDB_CATALOG = "semantic_rails_warehouse"
+
+
+class _UsingCatalog:
+    """A DuckDB connection whose every cursor reads the attached file's catalog first: a
+    cursor of DuckDB is a connection of its own and does not carry `USE` over."""
+
+    def __init__(self, connection: Any, catalog: str) -> None:
+        self._connection = connection
+        self._catalog = catalog
+
+    def cursor(self) -> Any:
+        cursor = self._connection.cursor()
+        cursor.execute(f"USE {_quoted(self._catalog)}")
+        return cursor
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        # The connection itself already uses the catalog (set once when it was attached), so
+        # a statement run on it opens no cursor.
+        return self._connection.execute(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+
+def _attached_duckdb(path: str, named: str | None) -> WarehouseAdapter:
+    """0.3.8's DuckDB adapter on a database file attached read-only under the catalog a dotted
+    `schema:` names, else under its own catalog name, or under the engine's when its own cannot
+    be used (above)."""
+    from semantic_rails.db import Database, DuckDBAdapter
+    from semantic_rails.db_parts.duckdb_setup import configure_duckdb_connection, connect_duckdb
+
+    class AttachedDuckDB(DuckDBAdapter):
+        def __init__(self, db_path: str) -> None:
+            connection = connect_duckdb(":memory:")
+            try:
+                catalog = _attach_file(connection, db_path, named)
+                # The settings again, now that the file is attached: a macro of the file named
+                # like a built-in function is refused, as 0.3.8's adapter refuses it.
+                configure_duckdb_connection(connection)
+                connection.execute(f"USE {_quoted(catalog)}")
+            except BaseException:
+                with suppress(Exception):
+                    connection.close()
+                raise
+            self._db = Database(conn=_UsingCatalog(connection, catalog), engine="duckdb")
+
+    return AttachedDuckDB(path)
+
+
+def _attach_file(connection: Any, path: str, named: str | None) -> str:
+    """Attach the file read-only and return its catalog name: the one a dotted `schema:` names,
+    since the statements name the catalog; else the file's own, unless
+    that name is taken or names a schema of the file too, and then the engine's."""
+    quoted = path.replace("'", "''")
+    if named:
+        connection.execute(f"ATTACH '{quoted}' AS {_quoted(named)} (TYPE DUCKDB, READ_ONLY)")
+        return named
+    try:
+        connection.execute(f"ATTACH '{quoted}' (TYPE DUCKDB, READ_ONLY)")
+    except Exception:
+        # The file's own name is taken (`memory`); a file that cannot be opened raises below.
+        connection.execute(f"ATTACH '{quoted}' AS \"{_DUCKDB_CATALOG}\" (TYPE DUCKDB, READ_ONLY)")
+        return _DUCKDB_CATALOG
+    (catalog,) = connection.execute(
+        "SELECT database_name FROM duckdb_databases() "
+        "WHERE NOT internal AND database_name <> current_database()"
+    ).fetchone()
+    clash = connection.execute(
+        "SELECT count(*) FROM information_schema.schemata "
+        "WHERE catalog_name = ? AND lower(schema_name) = lower(?)",
+        [catalog, catalog],
+    ).fetchone()
+    if clash is None or clash[0] == 0:
+        return str(catalog)
+    connection.execute(f"DETACH {_quoted(catalog)}")
+    connection.execute(f"ATTACH '{quoted}' AS \"{_DUCKDB_CATALOG}\" (TYPE DUCKDB, READ_ONLY)")
+    return _DUCKDB_CATALOG
+
+
+def _quoted(name: str) -> str:
+    """A DuckDB name in double quotes, a double quote in it doubled."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+# ---------------------------------------------------------------- PostgreSQL
+
+
+def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter:
+    """PostgreSQL through 0.3.8's ADBC adapter. The call's statements run in one read-only
+    transaction of a session whose every transaction is read-only, at
+    repeatable read so every statement of the call reads the same snapshot, and with
+    `standard_conforming_strings` on, set before anything else is sent. The search path
+    0.3.8 set from `schema` is set inside that transaction, so no statement of the call runs
+    before it.
+
+    The connection is the map's alone: the map names its host and its user, and every other
+    value libpq would take from its own `PG*` variables or password file (host address,
+    database, password) is pinned before the map's own values, which libpq reads last and so
+    keeps. A map that names no password connects with none."""
+    from semantic_rails.db_parts.adbc import POSTGRES_PROFILE, AdbcAdapter
+
+    if _socket_folder(options) and not (options.get("user") or options.get("user_env")):
+        # Peer authentication over a Unix socket: the server takes the account the process
+        # runs as, and libpq is told that name itself, so it reads no PGUSER. The name
+        # comes from the system's account table, never from the environment.
+        options["user"] = _account_name()
+    unnamed = [
+        words
+        for words, keys in (
+            ("connection.host (or host_env, or hostaddr)", ("host", "host_env", "hostaddr")),
+            ("connection.user (or user_env)", ("user", "user_env")),
+        )
+        if not any(options.get(key) for key in keys)
+    ]
+    if unnamed:
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            "The PostgreSQL connection names no "
+            + " and no ".join(unnamed)
+            + "; 0.4.0 takes nothing from the PG* environment variables.",
+        )
+    schema = options.pop("schema", "")
+
+    class ReadOnlyPostgres(AdbcAdapter):
+        _dialed = False
+
+        def _connect_uri(self) -> str:
+            # libpq keyword values, escaped as 0.3.8 escapes every value; libpq keeps a
+            # keyword's last value, so the pins come first and the map's values after them.
+            uri = _LIBPQ_PINS + " " + super()._connect_uri()
+            if password is None:
+                return uri
+            return uri + " password='" + password.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+        def _connection(self) -> Any:
+            if self._conn is not None:
+                return self._conn
+            if self._dialed:
+                raise _second_connection("postgres")
+            self._dialed = True
+            conn = super()._connection()
+            try:
+                with conn.cursor() as cursor:
+                    # A call's text values are written into the statement with the quote
+                    # doubled, which is safe only while backslashes in a literal are plain
+                    # characters; the server, a role or PGOPTIONS may have turned that off.
+                    # Set in the session, outside any transaction, it holds for the session.
+                    cursor.execute("SET standard_conforming_strings = on")
+                    cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                    cursor.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    if schema:
+                        quoted = '"' + schema.replace('"', '""') + '"'
+                        cursor.execute("SELECT set_config('search_path', $1, false)", (quoted,))
+            except BaseException:
+                self.close()
+                raise
+            return conn
+
+    return ReadOnlyPostgres(options, profile=POSTGRES_PROFILE)
+
+
+def _socket_folder(options: Mapping[str, str]) -> bool:
+    """Whether the map's host is a Unix socket folder (it starts with `/`) and no network
+    address is named beside it."""
+    from semantic_rails.db_parts.common import option_or_env
+
+    host = option_or_env(dict(options), "host", [])
+    return bool(host) and host.startswith("/") and not options.get("hostaddr")
+
+
+def _account_name() -> str:
+    """The operating-system account the process runs as, from the account table (`pwd`), which
+    reads no environment variable, as `getpass.getuser` would (`LOGNAME`, `USER`)."""
+    import os
+    import pwd
+
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:  # a process whose user id has no entry in the account table
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            "The PostgreSQL connection names no connection.user, and the process's user id has "
+            "no account name to connect as: give connection.user (or user_env).",
+        ) from None
+
+
+# Empty, each of these is "not given" to libpq and keeps it from reading PGHOSTADDR,
+# PGDATABASE (the database then defaults to the user's name) and PGPASSWORD; the password file
+# is a path that cannot exist, so neither PGPASSFILE nor ~/.pgpass is read.
+# The largest statement a ClickHouse session parses (its max_query_size; 256 KiB by default).
+_CLICKHOUSE_MOST_QUERY_BYTES = 64 * 1024 * 1024
+_LIBPQ_PINS = "hostaddr='' dbname='' password='' passfile='/dev/null/semantic-rails-no-passfile'"
+
+
+# ---------------------------------------------------------------- ClickHouse
+
+
+def _clickhouse(
+    options: dict[str, str], password: str | None, query_tag: str | None
+) -> WarehouseAdapter:
+    """ClickHouse through 0.3.8's adapter: one client, so one session, for the call, with
+    `readonly = 2` and the call's tag as `log_comment` on every statement of it. A map that
+    names no host is refused, as PostgreSQL's is: it never dials localhost by default."""
+    from semantic_rails.db_parts.clickhouse import ClickHouseAdapter
+
+    if not (options.get("host") or options.get("host_env")):
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            "The ClickHouse connection names no connection.host (or host_env); 0.4.0 does not "
+            "dial localhost by default.",
+        )
+
+    class ReadOnlyClickHouse(ClickHouseAdapter):
+        _dialed = False
+
+        def _connect_kwargs(self) -> dict[str, Any]:
+            kwargs = super()._connect_kwargs()
+            if password is not None:
+                kwargs["password"] = password
+            settings = dict(kwargs.get("settings") or {})
+            settings["readonly"] = 2
+            # A statement the client stops waiting for stops on the server too, so it cannot
+            # hold the call's session (ClickHouse runs one statement per session at a time).
+            settings["cancel_http_readonly_queries_on_client_close"] = 1
+            # A statement is parsed whole up to this size (256 KiB by default): a call's long
+            # list of values, or a long text, is sent as DuckDB and PostgreSQL take it.
+            settings["max_query_size"] = _CLICKHOUSE_MOST_QUERY_BYTES
+            if query_tag:
+                settings["log_comment"] = query_tag
+            kwargs["settings"] = settings
+            return kwargs
+
+        def _client_handle(self) -> Any:
+            if self._client is None and self._dialed:
+                raise _second_connection("clickhouse")
+            self._dialed = True
+            return super()._client_handle()
+
+    return ReadOnlyClickHouse(options)
+
+
+# ---------------------------------------------------------------- Snowflake
+
+
+def _snowflake(
+    options: dict[str, str], secrets: Mapping[str, str], kind: str, query_tag: str | None
+) -> WarehouseAdapter:
+    """Snowflake keeps 0.3.8's behaviour; the call's tag takes the map's `query_tag` place.
+    A literal secret reaches the native connector through 0.3.8's in-memory credential
+    provider, with the map's literal `account` and `user`, and the ADBC path through its own
+    connect options."""
+    if query_tag:
+        options["query_tag"] = query_tag
+    if not secrets:
+        return _from_registry("snowflake", kind, options)
+    if kind == "snowflake_adbc":
+        return _snowflake_adbc(options, secrets)
+    from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
+
+    credentials = {**secrets}
+    for key in ("account", "user"):  # literal names, which only the credentials carry
+        if options.get(key):
+            credentials[key] = options.pop(key)
+
+    class LiteralSecrets:
+        """0.3.8's `ConnectionCredentialProvider`, over the argument's own values."""
+
+        def credentials_for(
+            self, *, warehouse: str, connection_kind: str, connection_name: str
+        ) -> Mapping[str, Any]:
+            return dict(credentials)
+
+    return SnowflakeNativeAdapter("", options=options, credential_provider=LiteralSecrets())
+
+
+def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
+    """Snowflake's ADBC path with the argument's literal password, key or passphrase in the
+    driver's connect options, in place of the variable or file 0.3.8 reads them from."""
+    from semantic_rails.db_parts.adbc import SNOWFLAKE_PROFILE, AdbcAdapter
+    from semantic_rails.db_parts.common import option_or_env, require_missing_env, secret_value
+    from semantic_rails.dialects import snowflake_adbc_connect_errors
+
+    unused = sorted(set(secrets) - set(_SNOWFLAKE_ADBC_SECRETS))
+    if unused:
+        raise _no_literal_secret("snowflake", dict.fromkeys(unused, ""), path="its ADBC path")
+
+    class LiteralSnowflakeAdbc(AdbcAdapter):
+        def _snowflake_connect_options(self) -> dict[str, str]:
+            """0.3.8's `AdbcAdapter._snowflake_connect_options`, a literal secret standing
+            where its variable or file would; every check of 0.3.8's kept, on the map with
+            each literal counted as the `_env` key it stands beside."""
+            shape = {**self.options, **{f"{name}_env": "x" for name in secrets}}
+            errors = snowflake_adbc_connect_errors(shape)
+            if errors:
+                raise SemanticLayerError("INVALID_CONFIG", "; ".join(errors))
+            missing: list[str] = []
+            connect = {
+                "adbc.snowflake.sql.account": option_or_env(self.options, "account", missing),
+                "username": option_or_env(self.options, "user", missing),
+            }
+            for name, key in _SNOWFLAKE_ADBC_SECRETS.items():
+                value = secrets.get(name) or secret_value(
+                    name,
+                    self.options.get(f"{name}_env", ""),
+                    self.options.get(f"{name}_file", ""),
+                    missing,
+                    engine=self.engine,
+                    connection_kind=self.connection_kind,
+                    strip_file_whitespace=name != "private_key_passphrase",
+                )
+                if value:
+                    connect[key] = value
+            require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+            key_option = _SNOWFLAKE_ADBC_SECRETS["private_key"]
+            has_key = key_option in connect
+            if (
+                not connect["adbc.snowflake.sql.account"]
+                or not connect["username"]
+                or has_key == (_SNOWFLAKE_ADBC_SECRETS["password"] in connect)
+                or (
+                    (
+                        self.options.get("private_key_passphrase_env")
+                        or "private_key_passphrase" in secrets
+                    )
+                    and not has_key
+                )
+            ):
+                raise SemanticLayerError(
+                    "INVALID_CONFIG",
+                    "Snowflake ADBC requires account, user and exactly one password or PKCS #8 key",
+                )
+            connect["adbc.snowflake.sql.auth_type"] = "auth_jwt" if has_key else "auth_snowflake"
+            for name, key in (
+                ("database", "db"),
+                ("schema", "schema"),
+                ("warehouse", "warehouse"),
+                ("role", "role"),
+            ):
+                if self.options.get(name):
+                    connect[f"adbc.snowflake.sql.{key}"] = self.options[name]
+            precision = self.options.get("use_high_precision", "true").lower()
+            if precision not in ("true", "false"):
+                raise SemanticLayerError(
+                    "INVALID_CONFIG", "use_high_precision must be true or false"
+                )
+            connect["adbc.snowflake.sql.client_option.use_high_precision"] = precision
+            connect["adbc.snowflake.sql.client_option.max_timestamp_precision"] = (
+                "nanoseconds_error_on_overflow"
+            )
+            return connect
+
+    return LiteralSnowflakeAdbc(options, profile=SNOWFLAKE_PROFILE)
+
+
+# The secrets Snowflake's ADBC path takes, and the driver's option for each (0.3.8's).
+_SNOWFLAKE_ADBC_SECRETS = {
+    "password": "password",
+    "private_key": "adbc.snowflake.sql.client_option.jwt_private_key_pkcs8_value",
+    "private_key_passphrase": "adbc.snowflake.sql.client_option.jwt_private_key_pkcs8_password",
+}
+
+
+# ---------------------------------------------------------------- Databricks and MotherDuck
+
+
+def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
+    """Databricks through 0.3.8's adapter, the argument's literal `token` handed to the driver
+    as its access token, in place of the variable or file 0.3.8 reads it from."""
+    from semantic_rails.db_parts.common import option_or_env, require_missing_env
+    from semantic_rails.db_parts.databricks import DatabricksNativeAdapter, _server_hostname
+
+    token = secrets.get("token", "")
+
+    class LiteralTokenDatabricks(DatabricksNativeAdapter):
+        def _connect_kwargs(self) -> dict[str, Any]:
+            """0.3.8's `_connect_kwargs`, the literal token in place of `token_env`."""
+            missing: list[str] = []
+            host = option_or_env(self.options, "host", missing)
+            http_path = option_or_env(self.options, "http_path", missing)
+            require_missing_env(
+                missing,
+                engine=self.engine,
+                connection_kind=self.connection_kind,
+                label="Databricks",
+            )
+            unnamed = [
+                name
+                for name, value in (
+                    ("host (or host_env)", host),
+                    ("http_path (or http_path_env)", http_path),
+                )
+                if not value
+            ]
+            if unnamed:
+                raise SemanticLayerError(
+                    "INVALID_CONFIG",
+                    "Databricks connection is missing required options: " + ", ".join(unnamed),
+                )
+            kwargs: dict[str, Any] = {
+                "server_hostname": _server_hostname(host),
+                "http_path": http_path,
+                "access_token": token,
+            }
+            for key in ("catalog", "schema"):
+                if self.options.get(key):
+                    kwargs[key] = self.options[key]
+            return kwargs
+
+    return LiteralTokenDatabricks(options)
+
+
+def _motherduck(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
+    """MotherDuck through 0.3.8's adapter, the argument's literal `token` handed to DuckDB's
+    `md:` connection as its config, in place of the variable or file 0.3.8 reads it from."""
+    from semantic_rails.db_parts.motherduck import MotherDuckAdapter
+
+    token = secrets.get("token", "")
+
+    class LiteralTokenMotherDuck(MotherDuckAdapter):
+        def __init__(self, map_options: dict[str, Any]) -> None:
+            # 0.3.8's constructor asks for token_env or token_file; the literal stands for it
+            # there, and is read below, never from the environment.
+            super().__init__({**map_options, "token_env": "SEMANTIC_RAILS_LITERAL_TOKEN"})
+            self.options.pop("token_env")
+
+        def _create_connection(self) -> Any:
+            if not token:
+                raise SemanticLayerError(
+                    "INVALID_CONFIG", "MotherDuck connection token is empty: give connection.token."
+                )
+            return _motherduck_connection(self.options, token)
+
+    return LiteralTokenMotherDuck(options)
+
+
+def _motherduck_connection(options: Mapping[str, str], token: str) -> Any:
+    """0.3.8's `MotherDuckAdapter._create_connection` after the token is found: the `md:`
+    workspace, then the map's database (and schema) made and used."""
+    from semantic_rails.db_parts.duckdb_setup import connect_duckdb
+    from semantic_rails.db_parts.motherduck import _require_identifier
+
+    database = _require_identifier("database", options.get("database", ""))
+    schema = options.get("schema", "")
+    if schema:
+        _require_identifier("schema", schema)
+    conn = connect_duckdb("md:", config={"motherduck_token": token})
+    try:
+        conn.execute(f'CREATE DATABASE IF NOT EXISTS "{database}"')
+        conn.execute(f'USE "{database}"')
+        if schema:
+            conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+            conn.execute(f'USE "{database}"."{schema}"')
+    except Exception:
+        with suppress(Exception):
+            conn.close()
+        raise
+    return conn
+
+
+# ---------------------------------------------------------------- the rest
+
+
+@dataclass(frozen=True)
+class ConnectionSpec:
+    """The connection an adapter factory of `db_parts` reads: its kind, its name and its
+    options."""
+
+    kind: str = ""
+    name: str = ""
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AdapterTarget:
+    """What `db.create_warehouse_adapter` and the adapter factories read: the warehouse and
+    its connection."""
+
+    warehouse: str
+    connection: ConnectionSpec
+
+
+def _from_registry(warehouse: str, kind: str, options: Mapping[str, str]) -> WarehouseAdapter:
+    from semantic_rails.db import create_warehouse_adapter
+
+    target = AdapterTarget(warehouse, ConnectionSpec(kind=kind, options=dict(options)))
+    return create_warehouse_adapter(target)
+
+
+def _connect_now(adapter: WarehouseAdapter) -> None:
+    """0.3.8's adapters dial on their first statement; the call dials when it opens, so a
+    connection that cannot be opened fails as that (`connection_failed`).
+    BigQuery's client is made here, with its credentials; its driver dials on a statement."""
+    for name in ("_connection", "_client_handle", "client"):
+        dial = getattr(adapter, name, None)
+        if callable(dial):
+            dial()
+            return
+
+
+def _second_connection(warehouse: str) -> SemanticLayerError:
+    return SemanticLayerError(
+        "QUERY_EXECUTION_ERROR",
+        f"The call's {warehouse} connection was closed after an error; a call opens one "
+        "connection and never a second.",
+    )
+
+
+def _no_literal_secret(
+    warehouse: str, secrets: Mapping[str, str], *, path: str = "its adapter"
+) -> SemanticLayerError:
+    keys = ", ".join(sorted(secrets))
+    names = ", ".join(f"{key}_env" for key in sorted(secrets))
+    return SemanticLayerError(
+        "INVALID_CONFIG",
+        f"{warehouse} takes no secret written as a value through {path} in 0.4.0 "
+        f"(connection.{keys}): name an environment variable in {names} instead.",
+    )

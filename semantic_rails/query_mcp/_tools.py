@@ -1,0 +1,407 @@
+"""The Query MCP's three tools: `catalog`, `values` and `query`, each a thin wrapper on one function.
+
+What each tool takes, and how it replies:
+
+- `catalog` takes `search`, `kind` and `name`; `tag` is band 2 and is not offered. `values` takes
+  `name` (required), `search`, `limit` and `offset`. `query` takes the call's ten keys, key for key,
+  `dry_run` among them, and an optional `include` list that only the text reply reads, and
+  nothing else: `timeout_s` and `query_tag` are the operator's start
+  flags, and `connection` and `caller_view` are never an agent's.
+- Every parameter is typed in the listing, loosely enough that a fault reaches the engine: no
+  `minimum` and no closed list on a key the engine checks. `catalog` and
+  `values` refuse a key they do not take (a key is never accepted and
+  ignored); a parameter sent as null is left out. The `query` tool's schema is the listing only:
+  the server hands the call to `query()` as sent, which reads it and names each fault, an unknown
+  key or a wrong type included, as `invalid_request` with its fix, `isError` false.
+  A kind the catalog does not list is its refusal `unknown_kind`. `catalog` and
+  `values` take their arguments as sent and check their types as the Python functions do (a
+  wrong type is Python's `TypeError` there): an argument of the wrong type, or
+  `values` without its `name`, is the refusal `argument_invalid` with its fix, `isError` false,
+  which echoes no value sent. A whole number sent as 50.0 is a wrong type,
+  as `values()` reads it: refused, never coerced.
+- A reply is `render_text` of the typed result, compact by default; with `--typed` it is one line and the typed result
+  as `structuredContent`, never both.
+- The server passes `caller_view=None`, no `connection` (the package's own map is the
+  fallback), and the operator's `timeout_s` and `query_tag` to every `query()`.
+- A package that does not load is a tool error that gives the count of its errors; the check
+  report, which names model files, goes to the operator's log (README, "Table names").
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from semantic_rails import (
+    Catalog,
+    CheckReport,
+    Package,
+    PackageInvalid,
+    QueryResult,
+    Values,
+    catalog,
+    load_package,
+    query,
+    values,
+)
+
+from ._serve import Refused, Repeats, Reply, Tool, text_of
+
+INSTRUCTIONS = (
+    "Answers questions from one semantic package: governed measures and metrics, split by "
+    "entities, attributes and time. Find names with catalog, an attribute's values with values, "
+    "then ask with query. Write names as catalog lists them, never a table or SQL. A refusal is "
+    "an answer: it says why and what to send instead."
+)
+
+# Not an enum: a kind the catalog does not list is its refusal `unknown_kind`, with the fix,
+# not a tool error.
+KIND_DESCRIPTION = "measure, metric, dimension, attribute, entity, role or clock"
+
+
+def _texts(description: str) -> dict[str, Any]:
+    return {"type": "array", "items": {"type": "string"}, "description": description}
+
+
+# The ten keys, and the six of `time`, as the listing shows them. The server
+# holds a call to none of it: the engine reads the call and names each fault with its fix,
+# so a limit of 0 or a bare string in `by` is `invalid_request`, not a tool error.
+CALL_PROPERTIES: dict[str, Any] = {
+    "metrics": {
+        "type": "array",
+        "items": {
+            "anyOf": [
+                {"type": "string"},
+                {"type": "object", "additionalProperties": {"type": "string"}},
+            ]
+        },
+        "description": 'Measures or metrics by name; {"new_name": "formula"} composes one',
+    },
+    "by": _texts("Split by: entity, dimension, entity.attribute, role.attribute"),
+    "where": _texts("Row conditions, joined by and: \"status = 'delivered'\""),
+    "for": _texts('Entity filters: "account with sms_sent > 1"'),
+    "having": _texts('Conditions on result columns: "emails_sent > 100"'),
+    "time": {
+        "type": "object",
+        "properties": {
+            "from": {
+                "type": "string",
+                "description": "First period: 2026, 2026-Q1, 2026-01, 2026-01-05",
+            },
+            "to": {"type": "string", "description": "Last period, included"},
+            "grain": {"type": "string", "description": "day, week, month, quarter or year"},
+            "clock": {"type": "string", "description": "Which clock dates the measures"},
+            "fill": {"type": "string", "description": "Empty periods: none or zero"},
+            "now": {
+                "type": "string",
+                "description": "The moment taken as now: 2026-07-01T00:00:00Z",
+            },
+        },
+        "description": "Window (both ends included), grain, clock, fill, now",
+    },
+    "order": _texts('"emails_sent desc"; default: the grouping columns'),
+    "limit": {"type": "integer", "description": "Rows in this page, at least 1; default 50"},
+    "offset": {"type": "integer", "description": "Rows skipped; the next page"},
+    "dry_run": {"type": "boolean", "description": "true: compile and explain, run nothing"},
+}
+
+INCLUDE: dict[str, Any] = {  # read by the text reply only
+    "type": "array",
+    "items": {"enum": ["definitions", "lineage", "sql"]},
+    "description": "Sections the text adds: the definitions used, the tables read, the SQL",
+}
+
+QUERY_DESCRIPTION = (
+    'Answer one question. {"metrics": ["<measure>"], "by": ["<entity>.<attribute>"], "time": '
+    '{"from": "2026-01", "to": "2026-03", "grain": "month"}}. Names come from catalog. The reply '
+    "states the way, window and clock used. A refusal is not an error: it names the line to send."
+)
+CATALOG_DESCRIPTION = (
+    "List the names a question may use: measures with what they allow, metrics, dimensions, "
+    "entity.attribute, roles, entities, clocks. Filter by a word, a kind, or one name in full."
+)
+VALUES_DESCRIPTION = (
+    "List the values of one attribute (entity.attribute), with how many members hold each, "
+    "a page at a time."
+)
+
+
+@dataclass(frozen=True)
+class Operator:
+    """What the operator set at start: never an agent's."""
+
+    typed: bool
+    timeout_s: float | None
+    query_tag: str | None
+
+
+class Loaded:
+    """The package, loaded once and again when one of its files changes (a server may keep
+    the input between calls, never an answer). A load that fails is written to
+    the operator's log once, when it is first seen."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._lock = threading.Lock()
+        self._seen: tuple[tuple[str, int, int], ...] | None = None
+        self._outcome: Package | CheckReport | None = None
+
+    def package(self) -> Package:
+        with self._lock:
+            if not self.root.is_dir():
+                self._seen, self._outcome = None, None
+                raise Refused(
+                    "The package folder this server serves is not there; the operator starts "
+                    "the server again with --path.",
+                    "package_missing",
+                )
+            seen = _fingerprint(self.root)
+            if seen != self._seen or self._outcome is None:
+                try:
+                    self._outcome = load_package(self.root)
+                except PackageInvalid as invalid:
+                    self._outcome = invalid.report
+                    print(f"The package does not load:\n{text_of(invalid.report)}", file=sys.stderr)
+                self._seen = seen
+            outcome = self._outcome
+        if isinstance(outcome, CheckReport):
+            raise PackageInvalid(outcome)  # a new exception each call, its own traceback
+        return outcome
+
+
+def _fingerprint(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """Every file of the package folder with its size and time, hidden folders left out."""
+    found: list[tuple[str, int, int]] = []
+    for folder, folders, files in os.walk(root):
+        folders[:] = sorted(name for name in folders if not name.startswith("."))
+        for name in sorted(files):
+            path = Path(folder, name)
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            found.append((str(path.relative_to(root)), stat.st_mtime_ns, stat.st_size))
+    return tuple(found)
+
+
+def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
+    """The three tools: `catalog`, `values` and `query`."""
+
+    def typed_or_text(
+        result: QueryResult | Catalog | Values, line: str, include: Sequence[str] = ()
+    ) -> Reply:
+        if operator.typed:
+            return Reply(line, structured=result.model_dump(mode="json"))
+        return Reply(text_of(result, include))
+
+    def run_catalog(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
+        refused = repeat_refused(repeats, typed=operator.typed) or argument_refused(
+            "catalog", arguments, CATALOG_ARGUMENTS, typed=operator.typed
+        )
+        if refused is not None:
+            return refused
+        found = catalog(
+            loaded.package(),
+            search=arguments.get("search"),
+            kind=arguments.get("kind"),
+            name=arguments.get("name"),
+        )
+        line = (
+            f"catalog: {found.refusal.code}"
+            if found.refusal is not None
+            else f"catalog: {found.total} entries"
+        )
+        return typed_or_text(found, line)
+
+    def run_values(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
+        refused = repeat_refused(repeats, typed=operator.typed) or argument_refused(
+            "values", arguments, VALUES_ARGUMENTS, typed=operator.typed
+        )
+        if refused is not None:
+            return refused
+        page = values(
+            loaded.package(),
+            arguments["name"],
+            search=arguments.get("search"),
+            limit=arguments.get("limit", 50),
+            offset=arguments.get("offset", 0),
+        )
+        if page.refusal is not None:
+            line = f"values: {page.refusal.code}"
+        elif page.warehouse_error is not None:
+            line = f"values: {page.warehouse_error.kind}"
+        else:
+            line = f"values: {page.total} values"
+        return typed_or_text(page, line)
+
+    def run_query(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
+        # `include` is the text reply's, never the call's; sent twice, it is
+        # refused as the other tools refuse a repeat, since no verdict carries it
+        if repeats is not None and "include" in repeats.places:
+            return sent_twice(("include",), typed=operator.typed)
+        include = arguments.get("include", [])
+        call: Any = (
+            {key: value for key, value in arguments.items() if key != "include"}
+            if repeats is None
+            else repeats.text(leave_out=("include",))
+        )
+        result = query(
+            loaded.package(),
+            call,
+            timeout_s=operator.timeout_s,
+            query_tag=operator.query_tag,
+        )
+        return typed_or_text(result, verdict_line(result), include)
+
+    text = {"type": "string"}
+    return [
+        Tool(
+            "catalog",
+            CATALOG_DESCRIPTION,
+            {
+                "type": "object",
+                "properties": {
+                    "search": {**text, "description": "Keep names whose name or text holds it"},
+                    "kind": {**text, "description": KIND_DESCRIPTION},
+                    "name": {**text, "description": "One name, returned in full"},
+                },
+                "additionalProperties": False,
+            },
+            run_catalog,
+            holds=_untyped(("search", "kind", "name")),
+        ),
+        Tool(
+            "values",
+            VALUES_DESCRIPTION,
+            {
+                "type": "object",
+                "properties": {
+                    "name": {**text, "description": "As a call writes it: account.plan"},
+                    "search": {**text, "description": "Keep values that hold this text"},
+                    "limit": {"type": "integer", "description": "At least 1; default 50"},
+                    "offset": {"type": "integer", "description": "Default 0"},
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+            run_values,
+            holds=_untyped(("name", "search", "limit", "offset")),
+        ),
+        Tool(
+            "query",
+            QUERY_DESCRIPTION,
+            {"type": "object", "properties": {**CALL_PROPERTIES, "include": INCLUDE}},
+            run_query,
+            holds={"type": "object", "properties": {"include": INCLUDE}},
+        ),
+    ]
+
+
+def verdict_line(result: QueryResult) -> str:
+    """The one line under `--typed`: the verdict and the
+    row count, or the reason when there are no rows, or that a dry run ran nothing."""
+    verdict = result.verdict
+    if result.rows_total is not None:
+        count = result.rows_total
+        return f"{verdict}: {count} {'row' if count == 1 else 'rows'}"
+    if result.reason is not None:
+        return f"{verdict}: {result.reason}"
+    if result.errors:
+        count = len(result.errors)
+        return f"{verdict}: {count} {'error' if count == 1 else 'errors'} in the call"
+    if result.warehouse_error is not None:
+        return f"{verdict}: {result.warehouse_error.kind}"
+    if result.dry_run:
+        return f"{verdict}: dry run, nothing was run"
+    return str(verdict)
+
+
+def _untyped(names: Sequence[str]) -> dict[str, Any]:
+    """What the server holds a `catalog` or `values` call to: its parameters' names only. A type
+    or a missing `name` is the tool's refusal with a fix, not a tool error."""
+    return {
+        "type": "object",
+        "properties": {name: {} for name in names},
+        "additionalProperties": False,
+    }
+
+
+@dataclass(frozen=True)
+class Argument:
+    """One argument of `catalog` or `values`, as the Python function types it: what it is, and
+    the fix when it is sent of another type or, if required, left out."""
+
+    name: str
+    kind: type
+    problem: str
+    fix: str
+    required: bool = False
+
+    def fits(self, value: Any) -> bool:
+        return isinstance(value, self.kind) and not isinstance(value, bool)
+
+
+CATALOG_ARGUMENTS = (
+    Argument("search", str, "search is text.", 'send search as a string: "email".'),
+    Argument("kind", str, "kind is text.", f"send kind as one word: {KIND_DESCRIPTION}."),
+    Argument("name", str, "name is text.", 'send name as a string: "emails_sent".'),
+)
+VALUES_ARGUMENTS = (
+    Argument(
+        "name",
+        str,
+        "name is an attribute's or dimension's name, as text, and is required.",
+        'send name as catalog lists it: "account.plan".',
+        required=True,
+    ),
+    Argument("search", str, "search is text.", 'send search as a string: "pro".'),
+    Argument("limit", int, "limit is a whole number.", "send limit as a whole number, 1 or more."),
+    Argument(
+        "offset", int, "offset is a whole number.", "send offset as a whole number, 0 or more."
+    ),
+)
+
+
+def argument_refused(
+    function: str, arguments: dict[str, Any], expected: Sequence[Argument], *, typed: bool
+) -> Reply | None:
+    """The refusal `argument_invalid` for arguments of the wrong type or a required one left
+    out, each with its fix, `isError` false: the tool read the call and
+    says what to send instead. No value sent is echoed. None when every argument fits."""
+    wrong = [
+        argument
+        for argument in expected
+        if (argument.name in arguments and not argument.fits(arguments[argument.name]))
+        or (argument.required and argument.name not in arguments)
+    ]
+    if not wrong:
+        return None
+    if typed:
+        errors = [{"at": a.name, "problem": a.problem, "fix": a.fix} for a in wrong]
+        return Reply(
+            f"{function}: argument_invalid",
+            structured={"refusal": "argument_invalid", "errors": errors},
+        )
+    lines = [f"{function} refused the arguments: nothing was run."]
+    lines.extend(f"{a.problem} Fix: {a.fix}" for a in wrong)
+    return Reply("\n".join(lines))
+
+
+def repeat_refused(repeats: Repeats | None, *, typed: bool) -> Reply | None:
+    """A key sent twice to a tool that has no verdict to carry it: a tool error naming the key
+    (send it once)."""
+    if repeats is None:
+        return None
+    return sent_twice(repeats.places, typed=typed)
+
+
+def sent_twice(places: Sequence[str], *, typed: bool) -> Reply:
+    """The tool error for keys sent twice, each named at its place."""
+    text = f"{', '.join(places)} is sent twice; send it once."
+    structured = {"failure": "key_sent_twice", "at": list(places)} if typed else None
+    return Reply(text, structured=structured, is_error=True)

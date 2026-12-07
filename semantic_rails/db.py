@@ -28,12 +28,11 @@ import os
 import re
 import sqlite3
 import subprocess  # noqa: F401 — re-exported for tests that monkeypatch semantic_rails.db.subprocess
-import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .db_parts.base import (
     ConnectionCredentialProvider,
@@ -57,7 +56,6 @@ from .dialects import (
     warehouse_connector,
 )
 from .errors import SemanticLayerError, query_execution_error
-from .schema import PackageMeta
 from .seed_provenance import record_seed_provenance
 from .sql_preparation import (
     _PARAMETER_TOKEN,
@@ -65,6 +63,9 @@ from .sql_preparation import (
     PreparedQuery,
     checked_bound_values,
 )
+
+if TYPE_CHECKING:
+    from ._connection_adapters import AdapterTarget
 
 __all__ = [
     "Database",
@@ -82,26 +83,6 @@ __all__ = [
     "seed_db",
     "seed_digest",
 ]
-
-
-def temporal_cast_error_value(exc: BaseException) -> str | None:
-    """Read a DuckDB temporal conversion's input for in-process path matching only.
-
-    Never forward driver text: it can also contain SQL and source row values.
-    Other driver errors retain their ordinary redacted execution error.
-    """
-    while isinstance(exc, SemanticLayerError) and exc.__cause__ is not None:
-        exc = exc.__cause__
-    # Only a loaded DuckDB raises its own errors; compiling never imports it.
-    duckdb = sys.modules.get("duckdb")
-    if duckdb is None or not isinstance(exc, duckdb.ConversionException):
-        return None
-    match = re.match(
-        r"Conversion Error: (?:invalid (?:timestamp|date) field format|"
-        r'(?:timestamp|date) field value out of range): "([^"\n]*)"',
-        str(exc),
-    )
-    return match[1] if match else None
 
 
 def _row_to_dict(description: Any, row: Any) -> dict[str, Any]:
@@ -356,7 +337,7 @@ class DuckDBAdapter(WarehouseAdapter):
 
 
 def create_duckdb_adapter(
-    package: PackageMeta, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
+    package: AdapterTarget, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
 ) -> WarehouseAdapter:
     """Registry entry point for the duckdb warehouse (see dialects.py)."""
     if not db_path:
@@ -365,7 +346,7 @@ def create_duckdb_adapter(
 
 
 def create_warehouse_adapter(
-    package: PackageMeta, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
+    package: AdapterTarget, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
 ) -> WarehouseAdapter:
     """Build the execution adapter for a package's warehouse.
 
@@ -373,7 +354,7 @@ def create_warehouse_adapter(
     names its adapter factory as a ``"module:callable"`` entry point,
     resolved lazily here so optional drivers are only imported for the
     warehouse actually in use. Adding a new warehouse requires no edit
-    to this function — see docs/ADDING_A_DIALECT.md.
+    to this function.
 
     ``confine_to`` reaches only a factory that takes it (DuckDB and DuckLake);
     for any other warehouse it refuses rather than build an unconfined adapter.

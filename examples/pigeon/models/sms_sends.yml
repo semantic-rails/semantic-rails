@@ -1,0 +1,8 @@
+table: sms_sends
+keys:
+  account_id: foreign account
+clocks: [sent_at]
+dimensions: [segments]
+measures:
+  sms_sent: count()
+  sms_cost: sum(cost_usd) as usd

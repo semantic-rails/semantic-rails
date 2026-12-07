@@ -1,0 +1,452 @@
+"""One table read with the lookups its ways need.
+
+A way's first hop is the counted row's own key; each later hop looks up the model that carries the
+next key, on that model's own key for the entity before it. An attribute is read from its supplier,
+looked up on the supplier's key; nothing is looked up when the row already is the entity's own row,
+so a key-only read joins nothing. Every lookup is a LEFT join on every warehouse. A dated table is
+read at a moment: a version covers it when its start is blank or at or before it, and its end blank
+or after it. An ``any()`` step reads the different members' values once each, so one counted row
+stands once in each group it reaches. What a way reads past an ``any()`` step is read inside the
+members' own table, with the lookups that need, and a dated table looked up there is read at the
+member's own clock (``member_time``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from semantic_rails.grammar import Reference
+from semantic_rails.routing import EntityWay, Hop, Reading
+from semantic_rails.sql_ast import (
+    SqlBinary,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCte,
+    SqlExpr,
+    SqlField,
+    SqlIdentifier,
+    SqlInQuery,
+    SqlIsNull,
+    SqlJoin,
+    SqlLiteral,
+    SqlParameter,
+    SqlSelect,
+    SqlTableRef,
+    boolean_chain,
+)
+
+from ._context import Ctx, Unsupported, all_of, paired, written
+from ._lower import condition, row_value
+
+if TYPE_CHECKING:
+    from semantic_rails.seam import TableCondition
+
+
+@dataclass
+class _Any:
+    """The different members' values of one ``any()`` step, read once each: each value is read
+    by ``inner``, the members' own table with its lookups."""
+
+    alias: str
+    model: str
+    link: tuple[str, ...]  # the member model's columns that carry the entity before the step
+    carried: tuple[SqlExpr, ...]  # that entity's key, as the counted row carries it
+    moment: SqlExpr | None  # the moment a dated member table is read at
+    inner: Source
+    clock: SqlExpr | None  # the member's own clock, the moment of a dated lookup past the step
+    values: list[SqlExpr] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Carried:
+    """Where a way has got to: the alias whose row carries the key, its model and columns."""
+
+    alias: str
+    model: str
+    columns: tuple[str, ...]
+    member: _Any | None = None  # set when the way passed an any() step
+    inner: Carried | None = None  # with member: where the way got to inside the members' table
+
+
+class Source:
+    """One model's rows, the lookups read from them, and the conditions on them."""
+
+    def __init__(self, ctx: Ctx, model: str) -> None:
+        self.ctx = ctx
+        self.model = model
+        self.alias = ctx.alias(model)
+        self._steps: list[SqlJoin | _Any] = []
+        self._looked: dict[tuple[object, ...], str] = {}
+        self._members: dict[tuple[object, ...], _Any] = {}
+        self.where: list[SqlExpr] = []
+        self.ctes: list[SqlCte] = []
+        self.joins_after: list[SqlJoin] = []  # joins the builder adds beside the lookups
+        # why a dated table read here has no moment (the members of any() with several clocks)
+        self.no_moment: str | None = None
+
+    # ------------------------------------------------------------ columns
+    def column(self, name: str, alias: str | None = None, model: str | None = None) -> SqlExpr:
+        """A column of a model read under ``alias``; a derived column is its expression."""
+        alias = alias or self.alias
+        model = model or self.model
+        derived = self.ctx.model(model).derived.get(name)
+        if derived is None:
+            return SqlIdentifier([alias, name])
+        return row_value(self.ctx, derived.value, lambda real: SqlIdentifier([alias, real]))
+
+    # ------------------------------------------------------------ lookups
+    def look_up(
+        self, model: str, on: Sequence[str], carried: Sequence[SqlExpr], moment: SqlExpr | None
+    ) -> str:
+        """The alias of ``model`` looked up on its columns ``on`` equal to the ``carried`` key."""
+        dated = self.ctx.model(model).valid
+        key = (model, tuple(on), tuple(repr(c) for c in carried), repr(moment) if dated else None)
+        if key in self._looked:
+            return self._looked[key]
+        alias = self.ctx.alias(model)
+        tests: list[SqlExpr] = [
+            SqlBinary(self.column(column, alias, model), "=", value)
+            for column, value in zip(on, carried, strict=True)
+        ]
+        if dated is not None:
+            if moment is None:
+                raise Unsupported(
+                    None, self.no_moment or "a dated step is read at a moment; this read has none"
+                )
+            tests.extend(self.covers(alias, model, moment))
+        tests.extend(visible(self.ctx, alias, model, on))
+        on_test = boolean_chain("AND", tests)
+        self._steps.append(SqlJoin("LEFT", SqlTableRef(self.ctx.table(model), alias), on_test))
+        self._looked[key] = alias
+        return alias
+
+    def covers(self, alias: str, model: str, moment: SqlExpr) -> list[SqlExpr]:
+        """A version covers the moment: from blank or at or before it, to blank or after it. The
+        version's dates are read as a clock is, as wall times in the package's zone, like the
+        moment."""
+        valid = self.ctx.model(model).valid
+        assert valid is not None
+        start = self.ctx.local(SqlIdentifier([alias, valid[0]]))
+        end = self.ctx.local(SqlIdentifier([alias, valid[1]]))
+        return [
+            SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", moment)),
+            SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", moment)),
+        ]
+
+    def key_on(self, at: Carried, on: Sequence[str]) -> tuple[SqlExpr, ...]:
+        """The key ``at`` carries, its parts paired with ``on`` (by name where they match)."""
+        return paired(on, at.columns, self.carried_key(at))
+
+    def carried_key(self, carried: Carried) -> tuple[SqlExpr, ...]:
+        if carried.member is not None:
+            assert carried.inner is not None
+            member = carried.member
+            return tuple(
+                self._member_value(member, v) for v in member.inner.carried_key(carried.inner)
+            )
+        return tuple(self.column(c, carried.alias, carried.model) for c in carried.columns)
+
+    def walk(self, way: EntityWay, moment: SqlExpr | None, upto: int | None = None) -> Carried:
+        """Follow a way's hops (all of them, or the first ``upto``) from the counted row."""
+        hops = way.hops if upto is None else way.hops[:upto]
+        first = hops[0]
+        if first.model != self.model or first.kind not in {"own_key", "role"}:
+            raise Unsupported(way.entity, "a way starts at the counted row's own key")
+        return self._follow(Carried(self.alias, self.model, first.columns), hops, moment)
+
+    def _follow(self, at: Carried, hops: Sequence[Hop], moment: SqlExpr | None) -> Carried:
+        """Follow ``hops[1:]`` from ``at``, the row ``hops[0]`` reached. Past an ``any()`` step
+        the rest is followed inside the members' own table, at the member's own clock."""
+        for index in range(1, len(hops)):
+            before, hop = hops[index - 1], hops[index]
+            if hop.kind == "any":
+                member = self._any_step(before, hop, at, moment)
+                start = Carried(member.inner.alias, hop.model, hop.columns)
+                inner = member.inner._follow(start, hops[index:], member.clock)
+                return Carried(member.alias, hop.model, hop.columns, member, inner)
+            on = self.ctx.entity_key(hop.model, before.entity)
+            if on is None:
+                raise Unsupported(hop.name, f"{hop.name} is reached on no key of {before.entity}")
+            if hop.model == at.model and set(on) == set(at.columns):
+                # The row at hand already is that row: nothing is looked up (the key alone,
+                # joining nothing).
+                at = Carried(at.alias, hop.model, hop.columns)
+                continue
+            if moment is None and self.ctx.model(hop.model).valid is not None:
+                raise Unsupported(
+                    hop.name,
+                    self.no_moment or f"{hop.name} is dated and read at a moment; none is set",
+                )
+            alias = self.look_up(hop.model, on, self.key_on(at, on), moment)
+            at = Carried(alias, hop.model, hop.columns)
+        return at
+
+    def _any_step(self, before: Hop, hop: Hop, at: Carried, moment: SqlExpr | None) -> _Any:
+        link = self.ctx.foreign_key(hop.model, before.entity)
+        if link is None:
+            raise Unsupported(hop.name, f"no member of {hop.name} names its {before.entity}")
+        carried = self.key_on(at, link)
+        dated = self.ctx.model(hop.model).valid is not None
+        if dated and moment is None:
+            raise Unsupported(hop.name, f"{hop.name} is dated and read at a moment; none is set")
+        key = (hop.model, link, tuple(repr(c) for c in carried), repr(moment) if dated else None)
+        member = self._members.get(key)
+        if member is None:
+            inner = Source(self.ctx, hop.model)
+            inner.apply_view(None)
+            own = [c.name for c in self.ctx.model(hop.model).clocks if c.borrowed is None]
+            # the members' own clock dates what is read past them; with none, as of now; with
+            # several, nothing in a call says which, so no moment is set, and only a dated table
+            # read past them is refused
+            clock: SqlExpr | None = None
+            if len(own) > 1:
+                inner.no_moment = f"{hop.name} has the clocks {', '.join(own)}; none is chosen"
+            else:
+                clock = self.ctx.local(inner.column(own[0])) if own else self.ctx.now_literal()
+            alias = self.ctx.name(f"any_{hop.model}")
+            member = _Any(alias, hop.model, link, carried, moment if dated else None, inner, clock)
+            self._members[key] = member
+            self._steps.append(member)
+        return member
+
+    def _member_value(self, member: _Any, value: SqlExpr) -> SqlExpr:
+        """A value the members' table reads, as the counted row sees it: one column of the
+        members' CTE, each value once."""
+        texts = [repr(v) for v in member.values]
+        if repr(value) not in texts:
+            member.values.append(value)
+            texts.append(repr(value))
+        return SqlIdentifier([member.alias, f"v{texts.index(repr(value))}"])
+
+    def reading(self, reading: Reading, moment: SqlExpr | None) -> SqlExpr:
+        """The value one reading reads, for each counted row."""
+        if reading.reads == "dimension" or reading.way is None:
+            if len(reading.columns) != 1:
+                raise Unsupported(reading.reference, "a value is read from one column")
+            if reading.supplier != self.model:
+                raise Unsupported(reading.reference, "a dimension is the counted table's own")
+            return self.column(reading.columns[0])
+        at = self.walk(reading.way, moment)
+        if reading.reads == "key":
+            keys = self.carried_key(at)
+            if len(keys) != 1:
+                raise Unsupported(reading.reference, "a key of several columns is not grouped")
+            return keys[0]
+        return self.attribute(
+            at,
+            reading.entity or reading.way.entity,
+            reading.supplier,
+            reading.columns,
+            moment,
+            reading.reference,
+        )
+
+    def found(self, reading: Reading, moment: SqlExpr | None) -> SqlExpr | None:
+        """For an attribute read along a way, the test that its chain did not break: the row
+        that supplies it was found. A filter cannot test a row whose chain broke; None for any other
+        reading."""
+        if reading.way is None or reading.reads not in {"attribute", "key"}:
+            return None
+        at = self.walk(reading.way, moment)
+        if at.member is not None:
+            return None
+        if reading.reads == "key":
+            # A key carried by a looked-up row (user.account from an email) is tested only when
+            # that row was found; the row's own key is always there to test.
+            hops = reading.way.hops
+            if at.alias == self.alias or len(hops) < 2:
+                return None
+            on = self.ctx.entity_key(at.model, hops[-2].entity)
+            if on is None:
+                return None
+            return SqlBinary(self.column(on[0], at.alias, at.model), "IS NOT", SqlLiteral(None))
+        entity = reading.entity or reading.way.entity
+        own = self.ctx.entity_key(reading.supplier, entity)
+        keys = self.carried_key(at)
+        if own is None or (reading.supplier == at.model and own == at.columns):
+            return all_of([SqlBinary(key, "IS NOT", SqlLiteral(None)) for key in keys])
+        alias = self.look_up(reading.supplier, own, self.key_on(at, own), moment)
+        column = self.column(own[0], alias, reading.supplier)
+        return SqlBinary(column, "IS NOT", SqlLiteral(None))
+
+    def attribute(
+        self,
+        at: Carried,
+        entity: str,
+        supplier: str,
+        columns: Sequence[str],
+        moment: SqlExpr | None,
+        subject: str,
+    ) -> SqlExpr:
+        """An attribute of the entity a way reached, read from the model that supplies it."""
+        if len(columns) != 1:
+            raise Unsupported(subject, "a value is read from one column")
+        if at.member is not None:
+            assert at.inner is not None
+            member = at.member
+            value = member.inner.attribute(
+                at.inner, entity, supplier, columns, member.clock, subject
+            )
+            return self._member_value(member, value)
+        own = self.ctx.entity_key(supplier, entity)
+        if supplier == at.model and own == at.columns:
+            value = self.column(columns[0], at.alias, supplier)
+            if at.alias != self.alias:
+                return value  # a row looked up on its key: the key is there
+            # The counted row is the entity's own row: with a blank key it is no member and its
+            # chain breaks at this step, so it reads blank and lands in the blank group, as a
+            # filter leaves it untested.
+            known = all_of([SqlBinary(k, "IS NOT", SqlLiteral(None)) for k in self.carried_key(at)])
+            assert known is not None
+            return SqlCase([SqlCaseWhen(known, value)])
+        if own is None:
+            raise Unsupported(subject, f"{subject} is read on no key of {entity}")
+        if moment is None and self.ctx.model(supplier).valid is not None:
+            raise Unsupported(
+                subject, self.no_moment or f"{subject} is dated and read at a moment; none is set"
+            )
+        alias = self.look_up(supplier, own, self.key_on(at, own), moment)
+        return self.column(columns[0], alias, supplier)
+
+    # ------------------------------------------------------------ the caller's view
+    def apply_view(self, moment: SqlExpr | None) -> None:
+        """Keep only the rows the caller may see: each condition on an entity this table reaches,
+        along the package's way."""
+        for bound in conditions_on(self.ctx, self.model):
+            self.where.append(self.view_test(bound, moment))
+
+    def view_test(self, bound: TableCondition, moment: SqlExpr | None) -> SqlExpr:
+        """A counted row is visible when its way to the entity reaches a member whose row passes
+        the condition. A row whose way breaks (a blank key, a key with no row in the entity's
+        own table) is not visible, whatever the condition says of blanks. The condition's values
+        are placeholders from the bound slots, never text. A condition the builder cannot apply
+        refuses the call, naming no part of it."""
+        try:
+            return self._view_test(bound, moment)
+        except Unsupported as fault:
+            raise Unsupported(None, "the caller's view cannot be applied to this call") from fault
+
+    def _view_test(self, bound: TableCondition, moment: SqlExpr | None) -> SqlExpr:
+        entity = bound.entity
+        at = self.walk(bound.way, moment)
+        keys = self.carried_key(at)
+        if len(keys) != 1:
+            raise Unsupported(entity, "a condition is read over a key of one column")
+        found: list[SqlExpr] = [SqlBinary(keys[0], "IS NOT", SqlLiteral(None))]
+        own = _own_table(self.ctx, entity)
+        if own is not None and not (own == at.model and at.member is None):
+            columns = self.ctx.entity_key(own, entity)
+            assert columns is not None
+            alias = self.look_up(own, columns, keys, moment)
+            found.append(SqlBinary(self.column(columns[0], alias, own), "IS NOT", SqlLiteral(None)))
+
+        own_key = () if own is None else (self.ctx.entity_key(own, entity) or ())
+
+        def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
+            name = written(reference)
+            # the entity's key, by its own name or by the column that holds it in its own table
+            if name == entity or (len(own_key) == 1 and name == own_key[0]):
+                return keys[0], False
+            supplier = self.ctx.package.graph.entities[entity].attributes.get(name)
+            if supplier is None:
+                raise Unsupported(name, f"{name} is not an attribute of {entity}")
+            return self.attribute(at, entity, supplier, (name,), moment, name), False
+
+        def param(name: str) -> tuple[tuple[SqlExpr, ...], bool]:
+            given = bound.slots.get(name, ())
+            if not given:  # never a guess
+                raise Unsupported(f":{name}", f"the parameter {name} has no slot to bind")
+            return tuple(SqlParameter(slot) for slot in given), given[0].index is not None
+
+        test = condition(self.ctx, bound.where, resolve, param)
+        return boolean_chain("AND", [test, *found])
+
+    # ------------------------------------------------------------ the statement
+    def joins(self) -> list[SqlJoin]:
+        """The lookups in the order they were planned, then the builder's own joins."""
+        joins: list[SqlJoin] = []
+        for step in self._steps:
+            if isinstance(step, SqlJoin):
+                joins.append(step)
+                continue
+            on = [
+                SqlBinary(SqlIdentifier([step.alias, f"k{i}"]), "=", value)
+                for i, value in enumerate(step.carried)
+            ]
+            if step.moment is not None:  # a dated member table: the versions that hold the moment
+                start, end = SqlIdentifier([step.alias, "s"]), SqlIdentifier([step.alias, "e"])
+                on += [
+                    SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", step.moment)),
+                    SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", step.moment)),
+                ]
+            joins.append(SqlJoin("LEFT", SqlTableRef(step.alias, step.alias), all_of(on)))
+        return joins + self.joins_after
+
+    def member_ctes(self) -> list[SqlCte]:
+        """One CTE per ``any()`` step: the different (entity key, member values) pairs, with the
+        dates of each version when the member table is dated."""
+        ctes = []
+        for member in self._members.values():
+            inner = member.inner
+            fields = [SqlField(inner.column(c), f"k{i}") for i, c in enumerate(member.link)] + [
+                SqlField(value, f"v{i}") for i, value in enumerate(member.values)
+            ]
+            valid = self.ctx.model(member.model).valid
+            if member.moment is not None and valid is not None:
+                fields += [
+                    SqlField(self.ctx.local(inner.column(valid[0])), "s"),
+                    SqlField(self.ctx.local(inner.column(valid[1])), "e"),
+                ]
+            ctes.append(SqlCte(member.alias, inner.select(fields, distinct=True)))
+        return ctes
+
+    def select(
+        self,
+        fields: list[SqlField],
+        *,
+        where: Sequence[SqlExpr] = (),
+        group_by: Sequence[SqlExpr] = (),
+        having: Sequence[SqlExpr] = (),
+        distinct: bool = False,
+    ) -> SqlSelect:
+        """A SELECT over this table and its lookups; the ``any()`` CTEs are its own."""
+        return SqlSelect(
+            select=fields,
+            from_table=SqlTableRef(self.ctx.table(self.model), self.alias),
+            joins=self.joins(),
+            where=[*self.where, *where],
+            group_by=list(group_by),
+            having=list(having),
+            ctes=self.ctes + self.member_ctes(),
+            distinct=distinct,
+        )
+
+
+def conditions_on(ctx: Ctx, model: str) -> list[TableCondition]:
+    """The caller's conditions a model is read through."""
+    return [] if ctx.view is None else [c for c in ctx.view.conditions if c.model == model]
+
+
+def _own_table(ctx: Ctx, entity: str) -> str | None:
+    """The table that lists an entity's members: its primary table, else a unique side table."""
+    found = ctx.package.graph.entities.get(entity)
+    if found is None:
+        return None
+    return found.primary_model or next(iter(found.unique_models), None)
+
+
+def visible(ctx: Ctx, alias: str, model: str, on: Sequence[str]) -> list[SqlExpr]:
+    """The tests that keep a looked-up row of ``model`` only when the caller may see it: its key
+    is among the keys of the rows its own conditions keep. A looked-up table is read through the
+    condition as a counted one is."""
+    if not conditions_on(ctx, model):
+        return []
+    if len(on) != 1:
+        raise Unsupported(None, "a condition is read over a key of one column")
+    inner = Source(ctx, model)
+    inner.apply_view(None)
+    key = inner.column(on[0])
+    query = inner.select([SqlField(key, "k")], where=[SqlBinary(key, "IS NOT", SqlLiteral(None))])
+    return [SqlInQuery(inner.column(on[0], alias, model), query)]

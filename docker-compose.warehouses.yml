@@ -1,6 +1,4 @@
-# Local warehouse infrastructure for the cross-dialect conformance suite
-# (tests/integration). Separate from docker-compose.yml on purpose — the
-# app compose stays untouched.
+# Local warehouse infrastructure: a Postgres and a ClickHouse to run packages against.
 #
 #   make warehouses-up      # start Postgres + ClickHouse
 #   make warehouses-down    # stop and remove volumes

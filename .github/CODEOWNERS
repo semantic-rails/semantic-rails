@@ -1,18 +1,10 @@
 # Public contract ownership
 /semantic_rails/contracts/ @semantic-rails/maintainers
 /schemas/ @semantic-rails/maintainers
-/scripts/generate_contract_artifacts.py @semantic-rails/maintainers
-/scripts/check_contract_compatibility.py @semantic-rails/maintainers
-/tests/semantic_rails/test_public_contracts.py @semantic-rails/maintainers
 /docs/CONTRACTS.md @semantic-rails/maintainers
 /docs/QUERY_CALL.md @semantic-rails/maintainers
 
 # Public embedding and MCP boundaries
-/semantic_rails/embedding.py @semantic-rails/maintainers
-/semantic_rails/mcp*.py @semantic-rails/maintainers
-/semantic_rails/architect_*.py @semantic-rails/maintainers
-/docs/EMBEDDING.md @semantic-rails/maintainers
-/docs/MCP_INTERFACE.md @semantic-rails/maintainers
 /docs/ARCHITECT_MCP.md @semantic-rails/maintainers
 
 # Package identity and release controls
@@ -23,7 +15,3 @@
 /.github/workflows/publish.yml @semantic-rails/maintainers
 /.github/workflows/release-readiness.yml @semantic-rails/maintainers
 /scripts/changelog_fragments.py @semantic-rails/maintainers
-/scripts/verify_package_distribution.py @semantic-rails/maintainers
-/scripts/verify_published_release.py @semantic-rails/maintainers
-/scripts/verify_release_readiness.py @semantic-rails/maintainers
-/docs/RELEASE_CHECKLIST.md @semantic-rails/maintainers

@@ -1,16 +1,22 @@
-"""Static drift against the producer's semantic validation-contract shape."""
+"""Static drift against the producer's semantic validation-contract shape.
+
+The current side is the contract repos' door, ``export_semantic_contract``, which reads a 0.4.0
+package.
+"""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from semantic_rails.errors import SemanticLayerError
-from semantic_rails.package_snapshot import LoadedPackageSnapshot
 
 from .producer import CONTRACT_FORMAT_VERSION, export_semantic_contract
+
+if TYPE_CHECKING:
+    from semantic_rails.package_model import Package
 
 
 def _invalid(reason: str) -> NoReturn:
@@ -114,7 +120,7 @@ def _family(data_type: str) -> str | None:
 
 
 def diff_semantic_contract(
-    package: str | Path | LoadedPackageSnapshot, committed: Mapping[str, Any]
+    package: str | Path | Package, committed: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Compare a package with parsed composed v1 data, without warehouse access.
 

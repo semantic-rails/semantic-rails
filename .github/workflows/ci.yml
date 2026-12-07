@@ -27,7 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
-      docs: ${{ steps.filter.outputs.docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -44,7 +43,6 @@ jobs:
               - "Makefile"
               - "SECURITY.md"
               - "SUPPORT.md"
-              - "configs/**"
               - "data/**"
               - "comparisons/semantic_layers/cube/**"
               - "comparisons/semantic_layers/malloy/**"
@@ -56,12 +54,9 @@ jobs:
               - "semantic_rails/**"
               - "tests/**"
               - "uv.lock"
-            docs:
-              - "README.md"
-              - "docs/**"
 
   backend:
-    name: Backend (py${{ matrix.python-version }}, shard ${{ matrix.shard }})
+    name: Backend (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
@@ -69,23 +64,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PRs run Python 3.12 (the version with the warehouse extras) on five shards,
-        # with one sixth of the visible-view sweep chosen by the head commit
-        # (scripts/test_sharding.py). The merge queue runs the oldest supported Python,
-        # 3.12 and the newest on five shards each, with the whole sweep: with its four
-        # other gates, 19 jobs, inside the GitHub plan's 20 concurrent jobs. Manual runs
-        # add 3.13, and the nightly release gate runs it.
+        # PRs run Python 3.12 (the version with the warehouse extras). The merge queue runs the
+        # oldest supported Python, 3.12 and the newest; manual runs add 3.13.
         python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || github.event_name == 'merge_group' && '["3.11", "3.12", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
-        shard: [0, 1, 2, 3, 4]
-    env:
-      SR_SHARD_COUNT: '5'
-      SR_SHARD_INDEX: ${{ matrix.shard }}
-      SR_SWEEP_SEED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # The guard diffs the merge-group base against its synthetic head.
-          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -102,97 +85,6 @@ jobs:
           uv sync --group dev --extra snowflake --extra snowflake-adbc --extra postgres --locked
           uv run --no-sync python -c "import pyarrow, adbc_driver_manager.dbapi, adbc_driver_postgresql.dbapi, snowflake.connector"
       - run: uv run python scripts/changelog_fragments.py check
-      - env:
-          # The merge queue (and a manual run) measures line coverage on the 3.14 shards;
-          # all-checks combines their data and holds the floor. The options
-          # go on the command line, not PYTEST_ADDOPTS, which the tests' own pytest runs inherit.
-          COVERAGE_OPTIONS: ${{ github.event_name != 'pull_request' && matrix.python-version == '3.14' && '--cov --cov-report=' || '' }}
-          COVERAGE_FILE: .coverage.shard-${{ matrix.shard }}
-        run: uv run pytest -q tests/semantic_rails -n auto --dist worksteal --validate-quarantine --junitxml=backend-results.xml $COVERAGE_OPTIONS
-      - name: Verify DuckDB confinement tests ran without skips
-        run: |
-          uv run --no-sync python - <<'PY'
-          import xml.etree.ElementTree as ET
-          from scripts.test_sharding import in_shard
-
-          cases = ET.parse("backend-results.xml").findall(".//testcase")
-          if not in_shard("tests/semantic_rails/test_duckdb_confinement.py"):
-              raise SystemExit(0)
-          selected = [case for case in cases if case.get("classname") == "tests.semantic_rails.test_duckdb_confinement"]
-          skipped = [case.attrib["name"] for case in selected if case.find("skipped") is not None]
-          if not selected or skipped:
-              raise SystemExit(f"DuckDB confinement tests must run without skips: {skipped}")
-          print(f"All {len(selected)} DuckDB confinement tests ran without skips.")
-          PY
-      - name: Verify ADBC tests ran without skips
-        if: matrix.python-version == '3.12'
-        run: |
-          uv run --no-sync python - <<'PY'
-          import xml.etree.ElementTree as ET
-          from scripts.test_sharding import in_shard
-
-          cases = ET.parse("backend-results.xml").findall(".//testcase")
-          for module in ("test_adbc_adapter", "test_adbc_snowflake", "test_postgres_pinned_address"):
-              if not in_shard(f"tests/semantic_rails/{module}.py"):
-                  continue
-              selected = [case for case in cases if case.get("classname") == f"tests.semantic_rails.{module}"]
-              skipped = [case.attrib["name"] for case in selected if case.find("skipped") is not None]
-              if not selected or skipped:
-                  raise SystemExit(f"{module} must run without skips: {skipped}")
-              print(f"All {len(selected)} {module} tests ran without skips.")
-          PY
-      - name: Catch intermittent failures
-        if: github.event_name == 'merge_group' && matrix.python-version == '3.12'
-        timeout-minutes: 5
-        env:
-          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
-        run: uv run python scripts/flake_guard.py --base "$MERGE_BASE" --durations-from backend-results.xml
-      - name: ClickHouse driver guards (no skips)
-        if: matrix.python-version == '3.12' && matrix.shard == 0
-        env:
-          SR_SHARD_COUNT: '1'
-          SR_SHARD_INDEX: '0'
-        run: |
-          uv sync --group dev --extra clickhouse --locked
-          uv run --no-sync pytest -v -rs tests/semantic_rails/test_dialect_clickhouse.py --junitxml=clickhouse-results.xml
-          uv run --no-sync python - <<'PY'
-          import xml.etree.ElementTree as ET
-          from scripts.test_sharding import in_shard
-
-          cases = ET.parse("clickhouse-results.xml").findall(".//testcase")
-          skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
-          if not cases or skipped:
-              raise SystemExit(f"ClickHouse tests must run without skips: {skipped}")
-          print(f"All {len(cases)} ClickHouse tests ran without skips.")
-          PY
-      - name: Upload backend test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: backend-results-py${{ matrix.python-version }}-${{ matrix.shard }}
-          path: backend-results.xml
-      - name: Upload coverage data
-        if: github.event_name != 'pull_request' && matrix.python-version == '3.14'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: coverage-${{ matrix.shard }}
-          path: .coverage.shard-${{ matrix.shard }}
-          include-hidden-files: true
-          if-no-files-found: error
-      - if: matrix.shard == 0
-        run: uv run semantic-rails parse-config --package jaffle_shop
-      - if: matrix.shard == 0
-        run: uv run semantic-rails validate-config --package jaffle_shop --quiet
-      - if: matrix.shard == 0
-        run: uv run semantic-rails test-package --package jaffle_shop
-      - if: matrix.python-version == '3.12' && matrix.shard == 0
-        run: uv run python scripts/generate_contract_artifacts.py --check
-      - if: matrix.python-version == '3.12' && matrix.shard == 0
-        run: uv run python scripts/architect_tool_table.py --check
-      # Release-readiness check only needs to run once (covers hygiene,
-      # prelaunch gaps, and v1 completion).
-      - if: matrix.python-version == '3.12' && matrix.shard == 0
-        run: uv run python scripts/verify_release_readiness.py
 
   lint:
     name: Lint & type-check
@@ -217,28 +109,6 @@ jobs:
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy semantic_rails
-      - name: The embedding core compiles with policies without duckdb, mcp or pydantic
-        # A step, not a job: the merge queue already runs 19 jobs of the plan's 20 concurrent.
-        run: |
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/core" uv sync --locked --no-dev \
-            --no-install-package duckdb --no-install-package mcp --no-install-package pydantic
-          "$RUNNER_TEMP/core/bin/python" -I scripts/verify_embedding_core.py --absent
-      - run: uv run python scripts/benchmark_plan.py --gate
-      - name: Compile corpus is byte-identical across hash seeds and worker counts
-        # Every committed query (485) on every dialect (9), about 20 seconds a record: off the
-        # backend shards' critical path, and it fails on any compile crash too.
-        run: |
-          corpus=scripts/dev/compile_corpus.py
-          PYTHONHASHSEED=0 uv run python "$corpus" record "$RUNNER_TEMP/corpus-a.json" --jobs 4
-          PYTHONHASHSEED=12345 uv run python "$corpus" record "$RUNNER_TEMP/corpus-b.json" --jobs 2
-          uv run python "$corpus" compare "$RUNNER_TEMP/corpus-a.json" "$RUNNER_TEMP/corpus-b.json" --brief
-          uv run python - "$RUNNER_TEMP/corpus-a.json" <<'PY'
-          import json, sys
-
-          crashed = json.load(open(sys.argv[1]))["summary"]["crashed"]
-          if crashed:
-              raise SystemExit(f"{crashed} corpus results crashed the compiler")
-          PY
 
   security:
     name: Security audit
@@ -284,38 +154,15 @@ jobs:
       - name: Verify captured Cube evidence (offline, no npm install)
         run: python3 comparisons/semantic_layers/cube/scripts/verify_evidence.py
 
-  docs:
-    name: Docs
-    runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.docs == 'true') }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-          prune-cache: true
-          cache-dependency-glob: uv.lock
-      - run: uv sync --group dev --locked
-      - run: uv run python scripts/verify_release_readiness.py
-
-  postgres:
-    uses: ./.github/workflows/postgres-correctness.yml
-
   all-checks:
     name: All checks pass
     if: ${{ always() }}
-    needs: [changes, backend, lint, security, docs, postgres]
+    needs: [changes, backend, lint, security]
     runs-on: ubuntu-latest
     steps:
       - name: Verify no required job failed or was cancelled
-        # Skipped jobs from path filters count as success, except Postgres:
-        # its live correctness suite must run on every CI event.
-        # Every path-filtered job (backend, lint, security, docs) must
+        # Skipped jobs from path filters count as success.
+        # Every path-filtered job (backend, lint, security) must
         # succeed or be skipped for the gate to pass. The `lint` job runs ruff +
         # mypy and IS required — they were continue-on-error during
         # the round-six cleanup but are now load-bearing.
@@ -329,11 +176,8 @@ jobs:
           needs = json.loads(os.environ["RESULTS"])
           bad = {n: r["result"] for n, r in needs.items()
                  if r["result"] in ("failure", "cancelled")}
-          postgres = needs.get("postgres", {}).get("result", "missing")
-          if postgres != "success":
-              bad["postgres"] = postgres
           if os.environ["EVENT"] == "merge_group":
-              for name in ("backend", "lint", "security", "docs"):
+              for name in ("backend", "lint", "security"):
                   result = needs.get(name, {}).get("result", "missing")
                   if result != "success":
                       bad[name] = result
@@ -345,25 +189,3 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-      # The coverage floor: the merge queue's (or a manual run's) 3.14 shards record line coverage
-      # of semantic_rails/, combined here. It sits a little under the measured 93.55% so that
-      # unrelated drift doesn't eject a merge; raise it as coverage grows.
-      - if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-          prune-cache: true
-          cache-dependency-glob: uv.lock
-      - if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: coverage-*
-          merge-multiple: true
-      - name: Coverage floor
-        if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-        run: |
-          uv sync --only-group dev --locked --python 3.12
-          uv run --no-sync coverage combine .coverage.shard-*
-          uv run --no-sync coverage report --precision=2 --skip-covered --sort=cover --fail-under=93

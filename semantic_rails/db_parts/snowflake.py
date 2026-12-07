@@ -13,7 +13,7 @@ import json
 import subprocess
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from ..dialects import (
     SNOWFLAKE_CLI_CONNECTION_OPTIONS,
@@ -522,7 +522,7 @@ def _profile_sets_revocation_mode(connection_name: str) -> bool:
     try:
         from snowflake.connector.config_manager import CONFIG_MANAGER
 
-        profile = CONFIG_MANAGER["connections"].get(connection_name) or {}
+        profile = cast(Any, CONFIG_MANAGER["connections"]).get(connection_name) or {}
         return "cert_revocation_check_mode" in profile
     except Exception:
         # Unreadable or missing profiles fail later in connect(); default on until then.

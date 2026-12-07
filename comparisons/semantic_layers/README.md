@@ -2,8 +2,14 @@
 
 This pack asks one question of six semantic layers: can each layer express and run the same 24
 questions over one shared Jaffle dataset? It is a capability comparison. It doesn't measure or
-compare latency, token use or cost. It runs without touching the active
-`configs/semantic_rails/jaffle_shop` package.
+compare latency, token use or cost.
+
+**The Semantic Rails layer of this pack does not run in 0.4.0.** Its package, its queries, its
+runner and its release check, and the script that applied the rubric, were written for the 0.3
+engine and its package format, and 0.4.0 removes them with that engine. Everything below about
+Semantic Rails is the record of the 0.3 captures: the results under `shared/results/`, and the
+labels and claims built from them, are kept as they were captured. The other layers' runners,
+the answer key and the output check are unchanged.
 
 ## Read This First
 
@@ -48,9 +54,9 @@ compare latency, token use or cost. It runs without touching the active
   event-pair and same-store conversion, and contextual entity-graph inheritance. They are a
   capability showcase, not a ranking. The 7 shared questions (q01-q07, `scope_level: required`)
   are scored separately below.
-- **Every support label comes from one executable rubric.** `shared/scripts/apply_rubric.py`
-  applies the same rules to every layer, Semantic Rails included, and publishes the evidence for
-  each label; [`shared/rubric.md`](shared/rubric.md) states the rules. Snowflake Semantic
+- **Every support label comes from one executable rubric.** The rubric script (a 0.3 script,
+  not in 0.4.0) applied the same rules to every layer, Semantic Rails included, and published the
+  evidence for each label; [`shared/rubric.md`](shared/rubric.md) states the rules. Snowflake Semantic
   Views and KtX answer q11 and q12 from the precomputed customer columns
   (`lifetime_order_count`, `lifetime_spend_cents`), so they are labeled `precomputed` there;
   Semantic Rails, MetricFlow, Cube and Malloy compute those rollups from orders and are labeled
@@ -73,7 +79,7 @@ compare latency, token use or cost. It runs without touching the active
 
 | Layer | Version | Captured (UTC) | Re-runnable from this repo |
 | --- | --- | --- | --- |
-| Semantic Rails | 0.3.2, not a release (engine tree 8a13b98) | 2026-10-27 | yes |
+| Semantic Rails | 0.3.2, not a release (engine tree 8a13b98) | 2026-10-27 | no: the 0.3 layer is not in 0.4.0 |
 | MetricFlow | `dbt-metricflow 0.15.0` (`metricflow 0.213.0`), `dbt-core 1.12.5`, `dbt-duckdb 1.11.0` (`metricflow/requirements.lock`) | 2026-09-26 | yes; installs the locked packages |
 | Cube | Cube Core `1.7.45` (`@cubejs-backend/server`, `@cubejs-backend/duckdb-driver`; `cube/package-lock.json`) | 2026-09-26 | yes, on darwin-arm64 (the only platform whose native binary is pinned); installs the locked packages and starts Cube locally |
 | Malloy | `@malloydata/cli 0.0.57` (`malloy/package-lock.json`) | 2026-09-26 | yes; installs the locked CLI |
@@ -85,7 +91,7 @@ run timestamp and dataset fingerprint in its `summary.json` under `shared/result
 fingerprint hashes the seed files and the `comparison_*` view definitions, so the output check
 can tell a capture made on other data from a real mismatch.
 
-The Semantic Rails runner also records the source trees of its engine, its package, its queries
+The Semantic Rails runner also recorded the source trees of its engine, its package, its queries
 and runner, and the question suite, and whether the engine is exactly a tagged release. The
 committed Semantic Rails evidence ran on main after the 0.3.2 release: its engine tree is
 `8a13b98`, and it isn't exactly a tagged release (v0.3.2's engine tree is `e54249f`), so it is
@@ -94,8 +100,8 @@ also records the commit it ran at, which a squash merge may not keep; the pack c
 tree, which it does.
 
 The latest release checked on 2026-11-10 was PyPI `semantic-rails==0.3.4`.
-[`semantic_rails/scripts/check_release.py`](semantic_rails/scripts/check_release.py), run in an
-isolated environment that holds only the release (step 2 of *Reproduce*), answered the
+The pack's release check (a 0.3 script, not in 0.4.0), run in an
+isolated environment that held only the release, answered the
 frozen-model questions on the shared database the same bootstrap built. It answered against a
 temporary copy of the unchanged package and queries, checked against the package digest pinned in
 `shared/frozen_model.yml`, with the runner's package settings and the output check's comparison.
@@ -232,14 +238,13 @@ instead of being guessed from its name.
   score, for example MetricFlow's metric-time-only planning, distinct-values planning, and
   duplicate-alias rejection.
 - Warehouse coverage, maturity, BI integrations and agent-workflow fit. For the Semantic Rails
-  runtime surface itself, see [`../../docs/CAPABILITIES.md`](../../docs/CAPABILITIES.md).
+  runtime surface itself, see [`../../docs/README.md`](../../docs/README.md).
 - KtX's broader context product. This pack executes the Python `ktx-sl` semantic layer, not KtX
   ingestion, wiki/search, daemon, or MCP context flows.
 
 ## Snowflake MCP Execution
 
-- Snowflake MCP smoke runs should validate planned Query IR and compiled SQL, not pre-authored contextual metric IDs.
-- For qualified metric questions, first call `/plan` and assert `best.interpreted_intent.pattern == "qualified_metric_rollup"`; then compile the returned `best.query_ir`.
+- Snowflake MCP smoke runs should validate the Query IR and compiled SQL, not pre-authored contextual metric IDs.
 - Record `question_id`, `layer`, `status`, `elapsed_seconds`, `row_count`, `sql_path`, and any errors for each compiled query.
 - Mark result parity only when both the semantic layer and the comparison layer execute successfully against the same Snowflake comparison tables.
 
@@ -247,8 +252,6 @@ instead of being guessed from its name.
 
 - `shared/`
   Canonical question suite, methodology, generated JSON contracts, bootstrap scripts, and captured results.
-- `semantic_rails/`
-  Comparison-only package for this repo's semantic runtime.
 - `metricflow/`
   Minimal dbt + MetricFlow project on the shared DuckDB dataset.
 - `cube/`
@@ -278,14 +281,8 @@ instead of being guessed from its name.
    uv run python comparisons/semantic_layers/shared/scripts/bootstrap_shared_duckdb.py
    ```
 
-2. Execute the local runtime, then check the latest release on the frozen-model questions in
-   an isolated environment that holds only that release:
-
-   ```bash
-   uv run python comparisons/semantic_layers/semantic_rails/scripts/run_questions.py
-   uv run --isolated --no-project --with semantic-rails==0.3.4 --with pyyaml \
-     python -I comparisons/semantic_layers/semantic_rails/scripts/check_release.py
-   ```
+2. The Semantic Rails layer is not run: its runner and release check are not in 0.4.0. Its
+   captured results under `shared/results/semantic_rails/` stay as the record.
 
 3. Execute the external runnable layers. Cube needs its locked npm install first, plus the
    prebuilt native binary that one `postinstall` downloads and `cube/index.js` pins by sha256
@@ -327,11 +324,8 @@ instead of being guessed from its name.
    uv run python comparisons/semantic_layers/shared/scripts/validate_output_consistency.py
    ```
 
-7. Label every answer with the rubric:
-
-   ```bash
-   uv run python comparisons/semantic_layers/shared/scripts/apply_rubric.py
-   ```
+7. The rubric script is not in 0.4.0, so the labels are not recomputed: the labels under
+   `shared/results/rubric/` stay as the record.
 
 8. Regenerate the shared contracts. They read the validation report and the rubric labels, so
    run this last:

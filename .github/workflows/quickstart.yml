@@ -1,28 +1,10 @@
 name: README quickstart
 
-# Runs the README's published-package commands in clean environments. It tests the
-# latest release on PyPI, not this checkout, so it catches README drift and install traps.
-# Nightly, it also runs this checkout's DuckDB correctness suite on the newest release of
-# every dependency, ignoring uv.lock, so a new upstream major fails here before a user
-# finds it.
+# Nightly, it resolves this checkout's dependencies to the newest release of each, ignoring
+# uv.lock, so a release that no longer resolves fails here before a user finds it. The README
+# quickstart check and the correctness suite it ran on those releases do not exist in 0.4.0.
 on:
-  pull_request:
-    paths:
-      - "README.md"
-      - "docs/AGENT_QUICKSTART.md"
-      - "scripts/verify_readme_quickstart.py"
-      - ".github/workflows/quickstart.yml"
-  push:
-    branches: [main]
-    paths:
-      - "README.md"
-      - "docs/AGENT_QUICKSTART.md"
-      - "scripts/verify_readme_quickstart.py"
-      - ".github/workflows/quickstart.yml"
-  # Weekly, because a new PyPI release can break the README without any change here.
-  # Nightly (second cron) for the newest-dependency job only.
   schedule:
-    - cron: "17 6 * * 1"
     - cron: "41 5 * * *"
   workflow_dispatch:
 
@@ -34,37 +16,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: Clean containers (Ubuntu 22.04, 24.04, python:3.12-slim)
-    if: github.event.schedule != '41 5 * * *'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Run the README quickstart in each image
-        run: >-
-          python3 scripts/verify_readme_quickstart.py
-          --image ubuntu:22.04 --image ubuntu:24.04 --image python:3.12-slim
-
-  macos:
-    name: Stock macOS PATH (system Python only)
-    if: github.event.schedule != '41 5 * * *'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.12.17"
-          # The check uses its own empty uv cache, so a restored one would go unused.
-          enable-cache: false
-      - name: Run the README quickstart with PATH limited to /usr/bin:/bin and uv
-        run: python3 scripts/verify_readme_quickstart.py --local
-
   latest-dependencies:
     name: Newest dependency releases (no lockfile)
     if: github.event.schedule == '41 5 * * *' || github.event_name == 'workflow_dispatch'
@@ -81,29 +32,19 @@ jobs:
         with:
           version: "0.12.17"
           enable-cache: false
-      - name: Run the README quickstart (latest release, newest dependencies)
-        run: python3 scripts/verify_readme_quickstart.py --image python:3.12-slim
       - name: Resolve this checkout's dependencies to their newest releases
         run: |
           uv sync --group dev --upgrade --resolution highest
           git diff --unified=0 uv.lock | grep -E '^[-+](name|version) = ' || echo "uv.lock is already at the newest releases"
-      - name: DuckDB correctness and conformance on the newest releases
-        run: >-
-          uv run --no-sync pytest -q -rfE -n auto
-          tests/integration/correctness tests/integration/test_conformance.py
-          tests/semantic_rails/test_duckdb_materialized_fetch.py
-          tests/semantic_rails/test_duckdb_builtin_resolution.py
-          -k "not postgres"
 
   track:
-    # A failed scheduled run opens or updates one issue per schedule; the next green run of
-    # that schedule closes it.
-    needs: [linux, macos, latest-dependencies]
+    # A failed scheduled run opens or updates one issue; the next green run closes it.
+    needs: [latest-dependencies]
     if: ${{ always() && github.event_name == 'schedule' }}
     permissions:
       actions: read
       issues: write
     uses: ./.github/workflows/scheduled-run-issue.yml
     with:
-      title: ${{ github.event.schedule == '41 5 * * *' && 'Nightly check on the newest dependency releases failed' || 'Weekly README quickstart check failed' }}
+      title: Nightly check on the newest dependency releases failed
       failed: ${{ contains(needs.*.result, 'failure') }}

@@ -1714,18 +1714,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pexpect"
-version = "4.9.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "ptyprocess" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/42/92/cc564bf6381ff43ce1f4d06852fc19a2f11d180f23dc32d9588bee2f149d/pexpect-4.9.0.tar.gz", hash = "sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f", size = 166450, upload-time = "2023-11-25T09:07:26.339Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/c3/059298687310d527a58bb01f3b1965787ee3b40dce76752eda8b44e9a2c5/pexpect-4.9.0-py2.py3-none-any.whl", hash = "sha256:7236d1e080e4936be2dc3e326cec0af72acf9212a7e1d060210e70a47e253523", size = 63772, upload-time = "2023-11-25T06:56:14.81Z" },
-]
-
-[[package]]
 name = "pip"
 version = "26.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1799,18 +1787,6 @@ wheels = [
 ]
 
 [[package]]
-name = "prompt-toolkit"
-version = "3.0.53"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "wcwidth" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/7d/ea/39b988c938f75cb75d7045b5c69f8bfed47ee2152c8837fb403de29d6fb8/prompt_toolkit-3.0.53.tar.gz", hash = "sha256:9ec8a0ad96d5c56148b3f914aa79c1564c3fde5d2e6b876e7bc327e353cf8fa6", size = 435492, upload-time = "2026-07-26T20:56:14.758Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/54/6f/84908cad2d6aa5144abcf7b42709fe4fdb459bc640ec7ac5786e7693dabc/prompt_toolkit-3.0.53-py3-none-any.whl", hash = "sha256:01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2", size = 392288, upload-time = "2026-07-26T20:56:12.512Z" },
-]
-
-[[package]]
 name = "proto-plus"
 version = "1.28.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1835,15 +1811,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d8/bc/6d6c7ba8709c85f8f2c390b2b118d6fb08a783676a572271851bf45a7d22/protobuf-7.35.1-cp310-abi3-win32.whl", hash = "sha256:353652e4efd0bca5b5fc2656abf8307ef351f0cf938c9eba09f0e09c20a25c30", size = 428945, upload-time = "2026-06-11T21:55:37.034Z" },
     { url = "https://files.pythonhosted.org/packages/0a/19/8d0cb6f20a1ef7b18f1c8986ad5783f22f84cce39c6ce9a6e645ea55192e/protobuf-7.35.1-cp310-abi3-win_amd64.whl", hash = "sha256:230a75ddfc2de4806e56696ce9640c1cdfdb6543b7cfce98d42a4c0a0e7bdb87", size = 439996, upload-time = "2026-06-11T21:55:38.123Z" },
     { url = "https://files.pythonhosted.org/packages/19/c7/5f7c636ec43e0c545e28d1f1db71990108306f7bdcb89f069ba97e428e7f/protobuf-7.35.1-py3-none-any.whl", hash = "sha256:4bc97768d8fe4ad6743c8a19403e314511ed9f6d13205b687e52421c023ac1b9", size = 171659, upload-time = "2026-06-11T21:55:39.155Z" },
-]
-
-[[package]]
-name = "ptyprocess"
-version = "0.7.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/20/e5/16ff212c1e452235a90aeb09066144d0c5a6a8c0834397e03f5224495c4e/ptyprocess-0.7.0.tar.gz", hash = "sha256:5c5d0a3b48ceee0b48485e0c26037c0acd7d29765ca3fbb5cb3831d347423220", size = 70762, upload-time = "2020-12-28T15:15:30.155Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/22/a6/858897256d0deac81a172289110f31629fc4cee19b6f01283303e18c8db3/ptyprocess-0.7.0-py2.py3-none-any.whl", hash = "sha256:4b41f3967fce3af57cc7e94b888626c18bf37a083e3651ca8feeb66d492fef35", size = 13993, upload-time = "2020-12-28T15:15:28.35Z" },
 ]
 
 [[package]]
@@ -2370,18 +2337,6 @@ wheels = [
 ]
 
 [[package]]
-name = "questionary"
-version = "2.1.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "prompt-toolkit" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/f6/45/eafb0bba0f9988f6a2520f9ca2df2c82ddfa8d67c95d6625452e97b204a5/questionary-2.1.1.tar.gz", hash = "sha256:3d7e980292bb0107abaa79c68dd3eee3c561b83a0f89ae482860b181c8bd412d", size = 25845, upload-time = "2025-08-28T19:00:20.851Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/26/1062c7ec1b053db9e499b4d2d5bc231743201b74051c973dadeac80a8f43/questionary-2.1.1-py3-none-any.whl", hash = "sha256:a51af13f345f1cdea62347589fbb6df3b290306ab8930713bfae4d475a7d4a59", size = 36753, upload-time = "2025-08-28T19:00:19.56Z" },
-]
-
-[[package]]
 name = "referencing"
 version = "0.37.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2599,12 +2554,15 @@ wheels = [
 
 [[package]]
 name = "semantic-rails"
-version = "0.3.8"
+version = "0.4.0.dev0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "duckdb" },
+    { name = "jsonschema" },
     { name = "mcp" },
     { name = "pydantic" },
+    { name = "pyparsing" },
     { name = "pytz" },
     { name = "pyyaml" },
     { name = "tzdata" },
@@ -2619,10 +2577,7 @@ all = [
     { name = "google-cloud-bigquery" },
     { name = "pyarrow" },
     { name = "pyathena" },
-    { name = "questionary" },
-    { name = "rich" },
     { name = "snowflake-connector-python" },
-    { name = "uvicorn" },
 ]
 athena = [
     { name = "pyathena" },
@@ -2641,13 +2596,6 @@ postgres = [
     { name = "adbc-driver-postgresql" },
     { name = "pyarrow" },
 ]
-repl = [
-    { name = "questionary" },
-    { name = "rich" },
-]
-server = [
-    { name = "uvicorn" },
-]
 snowflake = [
     { name = "snowflake-connector-python" },
 ]
@@ -2660,16 +2608,12 @@ snowflake-adbc = [
 dev = [
     { name = "jsonschema" },
     { name = "mypy" },
-    { name = "pexpect" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
-    { name = "questionary" },
-    { name = "rich" },
     { name = "ruff" },
-    { name = "uvicorn" },
 ]
 
 [package.metadata]
@@ -2679,6 +2623,7 @@ requires-dist = [
     { name = "adbc-driver-manager", marker = "extra == 'snowflake-adbc'", specifier = "==1.13.0" },
     { name = "adbc-driver-postgresql", marker = "extra == 'all'", specifier = "==1.12.0" },
     { name = "adbc-driver-postgresql", marker = "extra == 'postgres'", specifier = "==1.12.0" },
+    { name = "anyio", specifier = ">=4.14.2" },
     { name = "clickhouse-connect", marker = "extra == 'all'", specifier = ">=1.3.0" },
     { name = "clickhouse-connect", marker = "extra == 'clickhouse'", specifier = ">=1.3.0" },
     { name = "databricks-sql-connector", marker = "extra == 'all'", specifier = ">=4.3.0" },
@@ -2686,6 +2631,7 @@ requires-dist = [
     { name = "duckdb", specifier = ">=1.5.6" },
     { name = "google-cloud-bigquery", marker = "extra == 'all'", specifier = ">=3.41.0" },
     { name = "google-cloud-bigquery", marker = "extra == 'bigquery'", specifier = ">=3.41.0" },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
     { name = "pyarrow", marker = "extra == 'all'", specifier = ">=25.0.1" },
     { name = "pyarrow", marker = "extra == 'postgres'", specifier = ">=25.0.1" },
@@ -2693,34 +2639,25 @@ requires-dist = [
     { name = "pyathena", marker = "extra == 'all'", specifier = ">=3.32.0" },
     { name = "pyathena", marker = "extra == 'athena'", specifier = ">=3.32.0" },
     { name = "pydantic", specifier = ">=2.13.0" },
+    { name = "pyparsing", specifier = ">=3.3.2" },
     { name = "pytz", specifier = ">=2026.1.post1" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "questionary", marker = "extra == 'all'", specifier = ">=2.1.0" },
-    { name = "questionary", marker = "extra == 'repl'", specifier = ">=2.1.0" },
-    { name = "rich", marker = "extra == 'all'", specifier = ">=14.0.0" },
-    { name = "rich", marker = "extra == 'repl'", specifier = ">=14.0.0" },
     { name = "snowflake-connector-python", marker = "extra == 'all'", specifier = ">=4.6.0,<5" },
     { name = "snowflake-connector-python", marker = "extra == 'snowflake'", specifier = ">=4.6.0,<5" },
     { name = "tzdata", specifier = ">=2026.2" },
-    { name = "uvicorn", marker = "extra == 'all'", specifier = ">=0.49.0" },
-    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.49.0" },
 ]
-provides-extras = ["server", "snowflake", "snowflake-adbc", "postgres", "bigquery", "databricks", "athena", "clickhouse", "repl", "all"]
+provides-extras = ["snowflake", "snowflake-adbc", "postgres", "bigquery", "databricks", "athena", "clickhouse", "all"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mypy", specifier = ">=2.1.0" },
-    { name = "pexpect", specifier = ">=4.9.0" },
     { name = "pip-audit", specifier = ">=2.10.1" },
     { name = "pytest", specifier = ">=9.1.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
-    { name = "questionary", specifier = ">=2.1.0" },
-    { name = "rich", specifier = ">=14.0.0" },
     { name = "ruff", specifier = ">=0.15.17" },
-    { name = "uvicorn", specifier = ">=0.49.0" },
 ]
 
 [[package]]
@@ -2986,13 +2923,4 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/da/34/30e9280707135d2cfc589dfff3cb796bd07a3aeb1a3e415ba09dd89d7bb4/uvicorn-0.54.0.tar.gz", hash = "sha256:a2e33cbfaa0306f8e6b0c13e0cb89d7d7a2da3e62b90c66e18c33d9807b28620", size = 112283, upload-time = "2026-09-25T06:52:37.601Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl", hash = "sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf", size = 87427, upload-time = "2026-09-25T06:52:35.829Z" },
-]
-
-[[package]]
-name = "wcwidth"
-version = "0.8.4"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3d/7a/f98d4ada7c499565ab0c0fcef28a4e54fafa72b8228a6309803c80493c92/wcwidth-0.8.4.tar.gz", hash = "sha256:2dae09efa25253ae2874188e86d6861af3b1652aef4118cdf3f0bda288a957fb", size = 414609, upload-time = "2026-09-17T23:31:45.287Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/cc/9c0adc5861020de426ec71716b6c1bef8d90694b7d6d0a16202cdb1647f5/wcwidth-0.8.4-py3-none-any.whl", hash = "sha256:2097bb1d28a0ba8fe177c2eb607317f9b1627b03f33ebebfd3da670b337a65ba", size = 299474, upload-time = "2026-09-17T23:31:43.816Z" },
 ]

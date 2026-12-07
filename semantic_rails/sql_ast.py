@@ -12,13 +12,11 @@ dialect-portable and inspectable.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import Any
+from typing import Any, Literal
 
-from . import operators
 from .errors import SemanticLayerError
-from .expressions import CHAIN_WIDTH
 from .sql_preparation import ParameterSlot
 
 SQL_BINARY_OPERATORS = frozenset(
@@ -58,6 +56,7 @@ SQL_CAST_TYPE_NAMES = frozenset(
         "DECIMAL",
         "DOUBLE",
         "FLOAT",
+        "FLOAT4",
         "FLOAT8",
         "FLOAT64",
         "INT64",
@@ -104,10 +103,11 @@ SQL_FUNCTION_NAMES = frozenset(
         # Snowflake / BigQuery native conditional-aggregate forms.
         # Emitted by ``dialects.SnowflakeDialect.conditional_aggregate``
         # (and a future BigQuery override) when the pattern
-        # ``<AGG>(CASE WHEN cond THEN body END)`` is detected — see
-        # ``compiler_parts/bind.py:_maybe_conditional_aggregate``.
+        # ``<AGG>(CASE WHEN cond THEN body END)`` is detected (0.3.8's compiler).
         "COUNT_IF",
         "COUNTIF",
+        # Numbers the keys of several columns met by an unmatched count.
+        "DENSE_RANK",
         "DATE_ADD",
         "DATEADD",
         "DATEDIFF",
@@ -188,7 +188,41 @@ SQL_FUNCTION_NAMES = frozenset(
         "AT_TIMEZONE",
         "TIMEZONE",
         "TO_DATE_TIME",
+        # ClickHouse: a clock read as its wall time in the package's zone
+        # (dialects.ClickHouseDialect.wall_time).
+        "TO_DATE_TIME64",
+        "TO_STRING",
+        # ClickHouse: round()'s decimal scale made DuckDB's (dialects.ClickHouseDialect.round).
+        "CAST",
+        "REPLACE_REGEXP_ONE",
+        # ClickHouse: a period's first day as a Date32, so a day from 1900 to 2299 keeps its
+        # period (dialects.ClickHouseDialect.period_start).
+        "TO_DATE32",
+        "MAKE_DATE32",
+        "TO_YEAR",
+        "TO_MONTH",
+        "TO_QUARTER",
+        "TO_DAY_OF_WEEK",
+        # ClickHouse: a moment or a period start ClickHouse cannot hold is refused, never
+        # wrapped (ClickHouseDialect.wall_time, period_start).
+        "TO_DAY_OF_YEAR",
+        "ADD_DAYS",
+        # ClickHouse: round and cast with DuckDB's value (ClickHouseDialect.round,
+        # cast_call), a value read as a number or blank (number_or_blank) and an Enum or a
+        # FixedString read as its text (as_text).
+        "TO_DECIMAL256",
+        "ROUND_BANKERS",
+        "TO_FLOAT64_OR_NULL",
+        "TO_STRING_CUT_TO_ZERO",
+        "POSITION",
+        "THROW_IF",
+        # PostgreSQL: round(x, n) keeps a decimal's lesser scale, as DuckDB does.
+        "SCALE",
+        "LEAST",
         "TO_TIME_ZONE",
+        # ClickHouse's name of a value's type, for a column's type in a reply. Engine-only: the
+        # dialects' call_names keep it out of `call` expressions.
+        "TO_TYPE_NAME",
         "TRIM",
         "UNNEST",
         "UPPER",
@@ -215,7 +249,24 @@ _FUNCTION_CANONICAL_NAMES = {
     "QUANTILE_EXACT": "quantileExact",
     "QUANTILE_EXACT_INCLUSIVE": "quantileExactInclusive",
     "TO_DATE_TIME": "toDateTime",
+    "TO_DATE_TIME64": "toDateTime64",
+    "TO_STRING": "toString",
+    "REPLACE_REGEXP_ONE": "replaceRegexpOne",
+    "TO_DATE32": "toDate32",
+    "MAKE_DATE32": "makeDate32",
+    "TO_YEAR": "toYear",
+    "TO_MONTH": "toMonth",
+    "TO_QUARTER": "toQuarter",
+    "TO_DAY_OF_WEEK": "toDayOfWeek",
+    "TO_DAY_OF_YEAR": "toDayOfYear",
+    "ADD_DAYS": "addDays",
+    "TO_DECIMAL256": "toDecimal256",
+    "ROUND_BANKERS": "roundBankers",
+    "TO_FLOAT64_OR_NULL": "toFloat64OrNull",
+    "TO_STRING_CUT_TO_ZERO": "toStringCutToZero",
+    "THROW_IF": "throwIf",
     "TO_TIME_ZONE": "toTimeZone",
+    "TO_TYPE_NAME": "toTypeName",
 }
 _FUNCTION_CANONICAL_VALUES = frozenset(_FUNCTION_CANONICAL_NAMES.values())
 _CAST_TYPE_RE = re.compile(r"^(?P<base>[A-Z_][A-Z0-9_]*)(?:\((?P<args>\d+(?:,\d+)?)\))?$")
@@ -236,6 +287,8 @@ def _invalid_sql_token(kind: str, value: object, allowed: frozenset[str] | None 
 
 
 def _normalize_keyword_token(kind: str, value: str, allowed: frozenset[str]) -> str:
+    if value in allowed:  # already as the tree writes it
+        return value
     normalized = _compact_token(value).upper()
     if normalized not in allowed:
         _invalid_sql_token(kind, value, allowed)
@@ -275,7 +328,8 @@ def normalize_sql_date_part(part: str) -> str:
 def normalize_sql_cast_type_name(type_name: str) -> str:
     # Nullable targets preserve NULL on ClickHouse regardless of session settings.
     nullable = re.fullmatch(
-        r"Nullable\((Float64|Int64|String|DateTime|DateTime64\(6\)|DECIMAL\(\d+,\d+\))\)", type_name
+        r"Nullable\((Float64|Int64|String|Date32|DateTime|DateTime64\(6\)|DECIMAL\(\d+,\d+\))\)",
+        type_name,
     )
     if nullable:
         return type_name
@@ -301,11 +355,6 @@ def normalize_sql_window_frame(frame: str) -> str:
 @dataclass(frozen=True)
 class SqlIdentifier:
     parts: list[str]
-
-
-@dataclass(frozen=True)
-class SqlSourceColumn(SqlIdentifier):
-    """A column qualified by a package relation."""
 
 
 @dataclass(frozen=True)
@@ -356,14 +405,19 @@ class SqlBinary:
         ):
             raise SemanticLayerError(
                 "INVALID_EXPRESSION_AST",
-                "Comparisons with a null literal must use build_comparison_condition",
+                "A null literal is tested with IS NULL or IS NOT NULL, never compared",
             )
+
+
+# The most arguments a boolean's SQL joins one after another; a longer one joins its two halves,
+# so the SQL nests with the logarithm of a boolean's width rather than the width.
+CHAIN_WIDTH = 16
 
 
 def boolean_chain(op: str, args: Sequence[SqlExpr]) -> SqlExpr:
     """``args`` (one or more) joined by ``op`` (``AND`` or ``OR``): one after another, as SQL reads
     ``a AND b AND c``, up to ``CHAIN_WIDTH`` of them, else its two halves joined, nested as deep
-    as :func:`semantic_rails.expressions.boolean_chain_depth` says."""
+    as the base-2 logarithm of their count."""
     if len(args) > CHAIN_WIDTH:
         middle = (len(args) + 1) // 2
         return SqlBinary(boolean_chain(op, args[:middle]), op, boolean_chain(op, args[middle:]))
@@ -383,6 +437,18 @@ class SqlLike:
     pattern: str
     negated: bool = False
     as_text: bool = False
+
+
+@dataclass(frozen=True)
+class SqlLikeOf:
+    """0.4.0: ``fold(expr) [NOT] LIKE fold(pattern) ESCAPE '\\'``, the pattern an expression: a text
+    word of a caller's row condition against a bound value. The pattern escapes ``%``, ``_`` and
+    ``\\`` in the value itself, as ``like_pattern`` does for a text in quotes, so the value is
+    matched literally."""
+
+    expr: SqlExpr
+    pattern: SqlExpr
+    negated: bool = False
 
 
 @dataclass(frozen=True)
@@ -450,9 +516,19 @@ class SqlCase:
 class SqlCast:
     expr: SqlExpr
     type_name: str
+    # TRY_CAST (DuckDB): blank where the value has no such reading, the type pair included.
+    try_cast: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "type_name", normalize_sql_cast_type_name(self.type_name))
+
+
+@dataclass(frozen=True)
+class SqlCollate:
+    """``expr COLLATE "<collation>"`` (PostgreSQL): a text compared by code point."""
+
+    expr: SqlExpr
+    collation: str
 
 
 @dataclass(frozen=True)
@@ -554,6 +630,7 @@ SqlExpr = (
     | SqlCall
     | SqlBinary
     | SqlLike
+    | SqlLikeOf
     | SqlIn
     | SqlDatePart
     | SqlInterval
@@ -562,6 +639,7 @@ SqlExpr = (
     | SqlIsNull
     | SqlCase
     | SqlCast
+    | SqlCollate
     | SqlWindow
     | SqlWithinGroup
     | SqlCallWithOrder
@@ -576,15 +654,6 @@ SqlExpr = (
 class SqlTableRef:
     name: str
     alias: str = ""
-
-
-@dataclass(frozen=True)
-class SqlSourceRef(SqlTableRef):
-    """A package relation, independent of the compiler's CTE names."""
-
-
-# The verifier rebuilds bound row predicates with this local alias.
-ROW_FILTER_OWNER = "rf_owner"
 
 
 @dataclass(frozen=True)
@@ -624,6 +693,16 @@ class SqlOrder:
     expression: SqlExpr
     direction: str
     nulls_last: bool = False
+    # The collation the key sorts by: "C" for a text key on PostgreSQL, so text sorts by code
+    # point there as elsewhere; None keeps the warehouse's own.
+    collation: str | None = None
+    # With a collation: False when the key may not be text (a plain column; the package holds no
+    # types). PostgreSQL then sorts by the key cast to text when it is text, then by the key
+    # itself, so no column type fails.
+    text_known: bool = True
+    # ClickHouse: a key that may be an Enum sorts by its text first, as every other text does,
+    # then by the key itself, so no column type fails.
+    enum_as_text: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "direction", normalize_sql_sort_direction(self.direction))
@@ -640,7 +719,7 @@ class SqlSelect:
     qualify: list[SqlExpr] = field(default_factory=list)
     order_by: list[SqlOrder] = field(default_factory=list)
     limit: int | None = None
-    # Rows the statement skips before its first (engine-only: a valid-values page).
+    # Rows the statement skips before its first (engine-only: a page of `values`).
     offset: int | None = None
     ctes: list[SqlCte] = field(default_factory=list)
     distinct: bool = False
@@ -651,16 +730,6 @@ class SqlSelect:
 class SqlCte:
     name: str
     query: SqlQuery
-
-
-@dataclass(frozen=True)
-class SqlPipelineCte(SqlCte):
-    """A relation pipeline's stage, subject to pipeline read restrictions."""
-
-
-@dataclass(frozen=True)
-class SqlSourceCte(SqlPipelineCte):
-    """A pipeline output whose name is declared by the package."""
 
 
 @dataclass(frozen=True)
@@ -675,55 +744,190 @@ class SqlSetQuery:
 SqlQuery = SqlSelect | SqlSetQuery
 
 
-# What build_comparison_condition does with a null literal on either side: equality becomes
-# IS NULL, inequality IS NOT NULL, and ordering or LIKE, always UNKNOWN, refuses. Every other
-# op keeps SQL's meaning, including the null-safe IS [NOT] DISTINCT FROM and <=>.
-_NULL_TEST_EQUALITY_OPS = frozenset({"=", "IS"})
-_NULL_TEST_INEQUALITY_OPS = frozenset({"!=", "<>", "IS NOT"})
-_NULL_REFUSED_OPS = frozenset({"<", "<=", ">", ">=", "LIKE", "NOT LIKE"})
-# SqlBinary refuses a null literal under these; only the null tests IS / IS NOT may hold one.
-_NULL_LITERAL_GUARDED_OPS = (
-    _NULL_TEST_EQUALITY_OPS | _NULL_TEST_INEQUALITY_OPS | _NULL_REFUSED_OPS
-) - {"IS", "IS NOT"}
+# The comparisons under which SqlBinary refuses a null literal: only IS / IS NOT may hold one.
+_NULL_LITERAL_GUARDED_OPS = frozenset({"=", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "NOT LIKE"})
+
+# The filter words the 0.4.0 lowering writes (`_statements/_lower.py`, `_values.py`), each with
+# the shape of value it takes: one value or a list (is, not), one value (the ranges), text (the
+# text words) or true and false (missing). "Unknown" is SQL NULL: `not` and the `not_` text words
+# keep the rows whose value is unknown; every other word drops them.
+_VALUE_SHAPES = {
+    "is": "scalar_or_list",
+    "not": "scalar_or_list",
+    "gt": "scalar",
+    "gte": "scalar",
+    "lt": "scalar",
+    "lte": "scalar",
+    "contains": "text",
+    "starts_with": "text",
+    "ends_with": "text",
+    "not_contains": "text",
+    "not_starts_with": "text",
+    "not_ends_with": "text",
+    "missing": "boolean",
+}
+COMPARISON_SQL = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+NEGATED_WORDS = frozenset({"not", "not_contains", "not_starts_with", "not_ends_with"})
+LIKE_ESCAPE = "\\"
 
 
-def filter_rejects_null(op: Any, value: Any) -> bool:
-    """Whether a filter drops the rows whose value is unknown."""
-    try:
-        word, value = operators.normalize_condition(op, value, path="where", internal=True)
-    except SemanticLayerError:
-        return False
-    return operators.rejects_unknown(word, value)
+def like_pattern(word: str, text: str) -> str:
+    """The LIKE pattern for a text word (its ``not_`` form negates the match): literal text,
+    ``%``/``_``/``\\`` escaped, with ``%`` on the side or sides the word leaves open. The SQL folds
+    its case, as the column's, so both fold alike."""
+    escaped = (
+        text.replace(LIKE_ESCAPE, LIKE_ESCAPE * 2)
+        .replace("%", LIKE_ESCAPE + "%")
+        .replace("_", LIKE_ESCAPE + "_")
+    )
+    shape = word.removeprefix("not_")
+    return f"{'' if shape == 'starts_with' else '%'}{escaped}{'' if shape == 'ends_with' else '%'}"
+
+
+def _invalid_value(path: str, message: str, hint: str) -> SemanticLayerError:
+    return SemanticLayerError(
+        "INVALID_QUERY",
+        f"{path}: {message}",
+        details={
+            "path": path,
+            "recovery_hints": [{"code": "USE_FILTER_VALUE_SHAPE", "message": hint}],
+        },
+    )
+
+
+def _check_strings(value: Any, path: str) -> None:
+    """Refuse, at its path, a string anywhere in ``value`` that holds NUL or a lone surrogate:
+    no warehouse reads either as text, and a lone surrogate is not UTF-8. The first such string
+    in the order ``value`` is written is the one refused."""
+    stack: list[tuple[Any, str]] = [(value, path)]
+    while stack:
+        item, at = stack.pop()
+        if isinstance(item, str):
+            bad = next((ch for ch in item if ch == "\x00" or "\ud800" <= ch <= "\udfff"), None)
+            if bad is not None:
+                raise SemanticLayerError(
+                    "INVALID_QUERY",
+                    f"{at}: holds U+{ord(bad):04X}, which no warehouse reads as text",
+                    details={
+                        "path": at,
+                        "code_point": f"U+{ord(bad):04X}",
+                        "recovery_hints": [{"code": "FIX_QUERY_CALL", "message": "Remove it."}],
+                    },
+                )
+        elif isinstance(item, Mapping):
+            pairs: list[tuple[Any, str]] = []
+            for key, part in item.items():
+                inner = f"{at}.{key}" if at else str(key)
+                pairs.extend(((key, inner), (part, inner)))
+            stack.extend(reversed(pairs))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(
+                (part, f"{at}[{index}]") for index, part in reversed(list(enumerate(item)))
+            )
+
+
+def _is_scalar(value: Any) -> bool:
+    return isinstance(value, (str, int, float, bool))
+
+
+def _filter_value(word: str, value: Any) -> Any:
+    """The value ``word`` compares with: null, a list where one value is due, an item of a list
+    that is not a string, a number or a boolean, and text another word's shape refuses are
+    refused. A one-item list is the same value as its item for ``is`` and ``not``."""
+    path = "where.value"
+    _check_strings(value, path)
+    shape = _VALUE_SHAPES[word]
+    if shape == "boolean":
+        if not isinstance(value, bool):
+            raise _invalid_value(
+                path,
+                "'missing' takes true or false",
+                "missing: true keeps rows with no value; missing: false keeps rows with one.",
+            )
+        return value
+    if value is None:
+        raise _invalid_value(
+            path,
+            f"'{word}' cannot compare against null",
+            'To keep rows with no value write {"op": "missing", "value": true}.',
+        )
+    if isinstance(value, (list, tuple)):
+        if shape != "scalar_or_list":
+            raise _invalid_value(
+                path,
+                f"'{word}' compares against one value, got a list",
+                "Pass one value, or use 'is' / 'not' with a list.",
+            )
+        items = list(value)
+        for index, item in enumerate(items):
+            if item is None:
+                raise _invalid_value(
+                    f"{path}[{index}]",
+                    "a list holds no null",
+                    'For rows with no value add {"op": "missing", "value": true}.',
+                )
+            if not _is_scalar(item):
+                raise _invalid_value(
+                    f"{path}[{index}]", "list items are strings, numbers or booleans", ""
+                )
+        return items[0] if len(items) == 1 else items
+    if not _is_scalar(value):
+        raise _invalid_value(
+            path,
+            "a filter value is a string, number or boolean",
+            "Compute a threshold in its own query and pass the number here.",
+        )
+    if shape == "text" and not isinstance(value, str):
+        raise _invalid_value(path, f"'{word}' takes text", "Pass the text to look for.")
+    if shape == "text":
+        from .grammar import _UNSTABLE_CASE_LETTERS
+
+        found = sorted({letter for letter in value if letter in _UNSTABLE_CASE_LETTERS})
+        if found:
+            raise _invalid_value(
+                path,
+                f"{' '.join(found)} folds to lower case differently on different warehouses (by "
+                "the next letter, or into a letter of another length), so no text word reads it",
+                'Match the exact values with {"op": "is", "value": [...]}, which values lists.',
+            )
+    return value
 
 
 def build_filter_condition(
     expr: SqlExpr,
-    op: Any,
+    word: str,
     value: Any,
     *,
-    path: str = "where",
     temporal: bool = False,
     as_text: bool = False,
 ) -> SqlExpr:
-    """The SQL condition for a ``{field, op, value}`` filter, read from the operator table.
+    """The SQL condition for a filter word of the 0.4.0 lowering and its value.
 
-    The single home for the op/value → condition mapping used by every filter lowering
-    site. ``not`` keeps rows whose value is unknown: ``(x <> v OR x IS NULL)``, the
-    portable form on every dialect. The text words are case-insensitive literal matches, and
-    their ``not_`` forms keep unknown rows the same way.
+    ``is`` / ``not`` with null test for a blank (``missing``); with an empty list they hold for
+    no row (``is``) or every row (``not``). ``not`` keeps rows whose value is unknown:
+    ``(x <> v OR x IS NULL)``, the portable form on every dialect. The text words are
+    case-insensitive literal matches, and their ``not_`` forms keep unknown rows the same way.
     ``temporal`` says the field is a date or timestamp, so its text values are temporal
-    literals. ``as_text`` says the field is an id (``operators.casts_to_text``), which a text
-    word reads through a cast to its text; every other word compares it as stored.
+    literals. ``as_text`` says the field is an id, which a text word reads through a cast to its
+    text; every other word compares it as stored.
     """
 
     def literal(item: Any) -> SqlLiteral:
         return SqlLiteral(item, temporal=temporal and isinstance(item, str))
 
-    word, value = operators.normalize_condition(op, value, path=path, internal=True)
+    if word not in _VALUE_SHAPES:
+        raise ValueError(f"{word!r} is not a filter word")
+    if value is None and word in {"is", "not"}:
+        word, value = "missing", word == "is"
+    elif not (word == "is" and isinstance(value, bool)):
+        if word in {"is", "not"} and isinstance(value, (list, tuple)) and not value:
+            value = []
+        else:
+            value = _filter_value(word, value)
     if word == "missing":
         return SqlIsNull(expr=expr) if value else SqlBinary(expr, "IS NOT", SqlLiteral(None))
     if word in {"is", "not"}:
-        values = operators.values_of(word, value)
+        values = list(value) if isinstance(value, (list, tuple)) else [value]
         if not values:
             # Membership in no values: vacuously false (is) or true (not).
             return SqlLiteral(word == "not")
@@ -738,62 +942,15 @@ def build_filter_condition(
             else SqlIn(expr, literals, negated=True)
         )
         return SqlBinary(differs, "OR", SqlIsNull(expr=expr))
-    if word in operators.RANGE_WORDS:
-        return SqlBinary(expr, operators.COMPARISON_SQL[word], literal(value))
-    negated = word in operators.NEGATED_WORDS
-    like = SqlLike(expr, operators.like_pattern(word, str(value)), negated, as_text=as_text)
+    if word in COMPARISON_SQL:
+        return SqlBinary(expr, COMPARISON_SQL[word], literal(value))
+    negated = word in NEGATED_WORDS
+    like = SqlLike(expr, like_pattern(word, str(value)), negated, as_text=as_text)
     return SqlBinary(like, "OR", SqlIsNull(expr=expr)) if negated else like
 
 
 def is_null_literal(expr: object) -> bool:
     return isinstance(expr, SqlLiteral) and expr.value is None
-
-
-def build_comparison_condition(
-    left: SqlExpr, op: str, right: SqlExpr, *, path: str = "expression"
-) -> SqlExpr:
-    """``left <op> right``, where a null literal on either side follows the op's class. A text
-    word reads a dimension's column (``bind``), never an aggregate or a raw expression."""
-    word = operators.word_of(op)
-    if word in operators.TEXT_WORDS:
-        raise SemanticLayerError(
-            "INVALID_EXPRESSION_AST",
-            f"{path}: '{word}' compares a dimension's column with a text literal",
-            details={"path": path, "op": word},
-        )
-    op_normalized = normalize_sql_binary_operator(op)
-    if not (is_null_literal(left) or is_null_literal(right)):
-        return SqlBinary(left, op_normalized, right)
-    expr = right if is_null_literal(left) else left
-    if op_normalized in _NULL_TEST_EQUALITY_OPS:
-        return SqlIsNull(expr=expr)
-    if op_normalized in _NULL_TEST_INEQUALITY_OPS:
-        return SqlBinary(expr, "IS NOT", SqlLiteral(None))
-    if op_normalized in _NULL_REFUSED_OPS:
-        raise SemanticLayerError(
-            "INVALID_QUERY",
-            f"{path}: op '{op_normalized}' cannot compare against null",
-            details={
-                "path": path,
-                "op": op_normalized,
-                "received_value": None,
-                "why_invalid": (
-                    f"'<expr> {op_normalized} NULL' is always UNKNOWN in SQL "
-                    "three-valued logic and would silently match zero rows."
-                ),
-                "recovery_hints": [
-                    {
-                        "code": "USE_NULL_TEST_OR_SCALAR",
-                        "message": (
-                            "To test for no value, compare with = or != against null (a where "
-                            "filter says op 'missing'); otherwise pass a non-null scalar value "
-                            f"for '{op_normalized}'."
-                        ),
-                    }
-                ],
-            },
-        )
-    return SqlBinary(left, op_normalized, right)
 
 
 def build_negation(arg: SqlExpr) -> SqlExpr:
@@ -808,6 +965,18 @@ def build_negation(arg: SqlExpr) -> SqlExpr:
     return SqlBinary(SqlLiteral(False), "=", arg)
 
 
+_FIELD_NAMES: dict[type, tuple[str, ...] | None] = {}
+
+
+def field_names(node: Any) -> tuple[str, ...] | None:
+    """The names of a dataclass instance's fields, in order, read once for its class; None for
+    anything else, a class included. The tree walks ask it for every node they visit."""
+    cls = type(node)
+    if cls not in _FIELD_NAMES:
+        _FIELD_NAMES[cls] = tuple(f.name for f in fields(cls)) if is_dataclass(cls) else None
+    return _FIELD_NAMES[cls]
+
+
 def sql_nodes(node: Any, *, descend_into_queries: bool = True) -> Iterator[Any]:
     """Every node of a SQL AST, parents first, found generically so no node type can hide a
     read. An explicit stack keeps each node's cost constant however deep it sits. When walking
@@ -817,7 +986,46 @@ def sql_nodes(node: Any, *, descend_into_queries: bool = True) -> Iterator[Any]:
         node = stack.pop()
         if isinstance(node, list | tuple):
             stack.extend(reversed(node))
-        elif is_dataclass(node) and not isinstance(node, type):
+        elif (names := field_names(node)) is not None:
             yield node
             if descend_into_queries or not isinstance(node, SqlSelect):
-                stack.extend(getattr(node, item.name) for item in reversed(fields(node)))
+                stack.extend(getattr(node, name) for name in reversed(names))
+
+
+# ---------------------------------------------------------------- the statements of one call
+# What build_statements returns and render_statement gives back.
+Purpose = Literal[
+    "answer", "page", "rows_total", "column_summaries", "total", "data_through", "unmatched"
+]
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One statement of a call."""
+
+    purposes: frozenset[Purpose]  # what it is run for; one statement may serve several
+    tree: Any  # an SqlQuery
+    # total: the value columns it totals, and the per columns whose members it counts;
+    # data_through: the measures whose data_through it reads; else empty.
+    about: tuple[str, ...] = ()
+    # Lineage only: a statement that serves several parts, each feeding its own result columns
+    # (the counts of the for entries), gives each part's own query and the
+    # columns it feeds; its reads then feed those columns and not ``about``.
+    parts: tuple[tuple[Any, tuple[str, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class StatementSet:
+    """Every statement one call would run."""
+
+    answer: Any  # an SqlSelect: the reply's sql, with ORDER BY, no LIMIT, no OFFSET
+    column_names: tuple[str, ...]  # the result columns' names, in the order of answer.select
+    statements: tuple[Statement, ...]  # every statement that runs, in the order it runs
+
+
+@dataclass(frozen=True)
+class RenderedStatement:
+    """One statement's text for one warehouse, and its placeholders in text order."""
+
+    sql: str
+    parameters: tuple[Any, ...]  # one ParameterSlot per placeholder

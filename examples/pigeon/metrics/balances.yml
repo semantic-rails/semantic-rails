@@ -1,0 +1,4 @@
+avg_account_balance: avg(credit_balance per account)
+avg_daily_balance:
+  is: avg(credit_balance per day)
+  description: The average day's total credit balance across all accounts.

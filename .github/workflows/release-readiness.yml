@@ -1,63 +1,20 @@
 name: Release Readiness
 
+# The 0.4.0 release checks are written before the merge to main. Until then this
+# workflow builds the distribution and then fails at the step that checked it.
 on:
   workflow_dispatch:
-  # Nightly on main: the full suite on Python 3.13, which the merge queue doesn't run.
-  schedule:
-    - cron: "41 5 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  # The nightly never cancels a dispatched release gate on the same ref, or the reverse.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
-  suite:
-    name: Test suite (py${{ matrix.python-version }}, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: true
-      matrix:
-        # A release runs the suite on 3.12 and on 3.13, the version the merge queue
-        # leaves out (it runs 3.11, 3.12 and 3.14 on every merge); the nightly on 3.13.
-        python-version: ${{ fromJSON(github.event_name == 'schedule' && '["3.13"]' || '["3.12", "3.13"]') }}
-        shard: [0, 1, 2, 3]
-    env:
-      # The full suite outgrew one job's time limit; shard it the way ci.yml does.
-      SR_SHARD_COUNT: "4"
-      SR_SHARD_INDEX: ${{ matrix.shard }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-          prune-cache: true
-          cache-dependency-glob: uv.lock
-      - run: uv sync --group dev --locked
-      - run: uv run pytest -q tests/semantic_rails -n auto --dist worksteal
-
-  track:
-    # A failed nightly opens or updates one issue; the next green nightly closes it.
-    needs: suite
-    if: ${{ always() && github.event_name == 'schedule' }}
-    permissions:
-      actions: read
-      issues: write
-    uses: ./.github/workflows/scheduled-run-issue.yml
-    with:
-      title: Nightly release-readiness suite failed
-      failed: ${{ needs.suite.result == 'failure' }}
-
   release-readiness:
     name: Release readiness
-    needs: suite
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -72,20 +29,15 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --locked
-      - run: uv run python scripts/generate_contract_artifacts.py --check
-      - run: uv run python scripts/benchmark_plan.py --gate --output dist/agentic-governance-scorecard.json --markdown-output dist/agentic-governance-scorecard.md
-      - run: uv run semantic-rails check --package jaffle_shop --artifact dist/jaffle_shop.semantic-rails.tar.gz
       - run: SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) uv build --out-dir dist
-      - run: uv run python scripts/verify_package_distribution.py --dist-dir dist --no-build
-      - name: Verify release surface and tag/version agreement
+      - name: The 0.4.0 release checks
         run: |
-          uv run python scripts/verify_release_readiness.py
+          echo "::error title=No release checks::The 0.4.0 release checks are written before the merge to main; until then this step fails and nothing is published."
+          exit 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifacts
           path: |
-            dist/jaffle_shop.semantic-rails.tar.gz
             dist/semantic_rails-*.tar.gz
             dist/*.whl
-            dist/agentic-governance-scorecard.*
             semantic_rails/contracts/*.json
