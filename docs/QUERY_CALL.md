@@ -128,8 +128,13 @@ Without it the first answers `failed`; the second cannot open the file and raise
 from semantic_rails import load_package, query
 
 package = load_package("examples/pigeon")
-call = {"metrics": ["delivery_rate"], "time": {"from": "2026-01", "to": "2026-03", "grain": "month"}}
-result = query(package, call, connection={"path": "pigeon.duckdb"}, timeout_s=30, query_tag="weekly-report")
+call = {
+    "metrics": ["delivery_rate"],
+    "time": {"from": "2026-01", "to": "2026-03", "grain": "month"},
+}
+result = query(
+    package, call, connection={"path": "pigeon.duckdb"}, timeout_s=30, query_tag="weekly-report"
+)
 print(result.verdict, result.rows_total)
 ```
 
