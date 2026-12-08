@@ -37,12 +37,12 @@ classifiers = [
   "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-  "anyio>=4.14.2",
+  "anyio>=4.16.0",
   "duckdb>=1.5.6",
   "jsonschema>=4.26.0",
   "mcp>=1.30.0,<2",
   "pydantic>=2.13.0",
-  "pyparsing>=3.3.2",
+  "pyparsing>=3.3.3",
   "pytz>=2026.1.post1",
   "PyYAML>=6.0.3",
   "tzdata>=2026.2",
