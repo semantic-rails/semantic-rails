@@ -100,7 +100,7 @@ semantic-rails-architect-mcp = "semantic_rails.architect_mcp:main"
 semantic-rails-query-mcp = "semantic_rails.query_mcp:main"
 
 [build-system]
-requires = ["setuptools>=82.0.1", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
