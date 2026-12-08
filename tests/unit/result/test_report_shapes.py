@@ -46,15 +46,7 @@ def ordered(value) -> str:
 
 # The keys it adds to an entry, by kind
 ADDED_KEYS = {"measure": ("dimensions",), "metric": ("dimensions", "clocks")}
-COMMON = [
-    "name",
-    "kind",
-    "description",
-    "tags",
-    "cannot_reach",
-    "business_owner",
-    "technical_owner",
-]
+COMMON = ["name", "kind", "description", "tags", "cannot_reach"]  # Less `caveat`
 METRIC_ENTRY = {
     "name": "delivery_rate",
     "kind": "metric",
@@ -76,9 +68,6 @@ METRIC_ENTRY = {
     ],
     "clocks": ["sent_at"],
     "cannot_reach": [],
-    "business_owner": None,
-    "technical_owner": None,
-    "label": None,
 }
 
 
@@ -149,9 +138,6 @@ def test_a_measure_entry_is_a_measure_entry_with_class_by_its_alias_and_its_draw
         "clocks",
         "entities",
         "cannot_reach",
-        "business_owner",
-        "technical_owner",
-        "label",
     ]
     assert keys.count("dimensions") == 1
 
@@ -167,7 +153,8 @@ def test_a_measures_entry_carries_its_dimensions_as_a_list_of_names(ex):
 
 
 @pytest.mark.parametrize("kind", ["dimension", "attribute", "entity", "role", "clock"])
-def test_an_entry_of_any_of_the_other_five_kinds_dumps_only_the_common_fields(ex, kind):
+def test_an_entry_of_any_of_the_other_five_kinds_dumps_the_five_common_fields_only(ex, kind):
+    # "The entries of the other six kinds carry the six common fields only".
     j = ex.catalog_1_3()
     j["entries"] = [
         {"name": "account.plan", "kind": kind, "description": None, "tags": [], "cannot_reach": []}
@@ -183,7 +170,7 @@ def test_a_metrics_entry_carries_dimensions_and_clocks_beside_the_common_fields(
     j["entries"] = [dict(METRIC_ENTRY)]
     entry = Catalog.model_validate(j).model_dump(mode="json")["entries"][0]
     assert entry == METRIC_ENTRY
-    assert [k for k in entry if k not in ADDED_KEYS["metric"]] == [*COMMON, "label"]
+    assert [k for k in entry if k not in ADDED_KEYS["metric"]] == COMMON
 
 
 @pytest.mark.parametrize("key", ["dimensions", "clocks"])

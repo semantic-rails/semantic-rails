@@ -58,8 +58,8 @@ REPLY_6_1 = r"""
               "by_name": [], "to_set_one": null}],
  "composed_columns": [], "options": [], "closest": [], "instead": [], "errors": [],
  "not_permitted": null, "warehouse_error": null,
- "definitions_used": [{"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": false, "business_owner": null, "technical_owner": null},
-                      {"name": "user -> account", "kind": "link", "expr": null, "internal": false, "business_owner": null, "technical_owner": null}],
+ "definitions_used": [{"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": false},
+                      {"name": "user -> account", "kind": "link", "expr": null, "internal": false}],
  "tables_read": {"pigeon.accounts": ["account_id", "plan"],
                  "pigeon.email_sends": ["sender_user_id", "sent_at"],
                  "pigeon.users": ["account_id", "user_id"]},
@@ -249,30 +249,14 @@ def reply_6_2() -> dict:
                 }
             ],
             "definitions_used": [
-                {
-                    "name": "emails_sent",
-                    "kind": "measure",
-                    "expr": "count()",
-                    "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
-                },
+                {"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": False},
                 {
                     "name": "sending_accounts",
                     "kind": "measure",
                     "expr": "count_distinct(account)",
                     "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
                 },
-                {
-                    "name": "user -> account",
-                    "kind": "link",
-                    "expr": None,
-                    "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
-                },
+                {"name": "user -> account", "kind": "link", "expr": None, "internal": False},
             ],
         }
     )
@@ -345,14 +329,7 @@ def reply_6_3() -> dict:
                 }
             ],
             "definitions_used": [
-                {
-                    "name": "emails_sent",
-                    "kind": "measure",
-                    "expr": "count()",
-                    "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
-                }
+                {"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": False}
             ],
         }
     )
@@ -388,14 +365,7 @@ def reply_6_4() -> dict:
                 }
             ],
             "definitions_used": [
-                {
-                    "name": "accounts",
-                    "kind": "measure",
-                    "expr": "count()",
-                    "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
-                }
+                {"name": "accounts", "kind": "measure", "expr": "count()", "internal": False}
             ],
         }
     )
@@ -535,14 +505,7 @@ def reply_6_7() -> dict:
             "unmatched": None,
             "routing": [],
             "definitions_used": [
-                {
-                    "name": "emails_sent",
-                    "kind": "measure",
-                    "expr": "count()",
-                    "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
-                }
+                {"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": False}
             ],
             "tables_read": {"pigeon.email_sends": ["sent_at"]},
             "physical_lineage": {
@@ -633,14 +596,7 @@ def reply_paging() -> dict:
             "unmatched": [],
             "routing": [],  # stand-ins: 6.8 does not draw them
             "definitions_used": [
-                {
-                    "name": "emails_sent",
-                    "kind": "measure",
-                    "expr": "count()",
-                    "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
-                }
+                {"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": False}
             ],
         }
     )
@@ -728,8 +684,6 @@ def reply_snapshot(dry_run: bool = False) -> dict:
                     "kind": "measure",
                     "expr": "last(balance_usd) as usd",
                     "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
                 }
             ],
             "tables_read": {"pigeon.credit_balances_daily": ["balance_date", "balance_usd"]},
@@ -1083,8 +1037,6 @@ def reply_not_permitted() -> dict:
                     "kind": "measure",
                     "expr": "sum(cost_usd) as usd",
                     "internal": False,
-                    "business_owner": None,
-                    "technical_owner": None,
                 }
             ],
             "not_permitted": {
@@ -1142,7 +1094,7 @@ CATALOG_1_3 = r"""
     "dimensions": ["account.account_name", "account.plan", "account.region", "billing.country", "billing.role",
                    "campaign.campaign_name", "campaign.channel", "owner.country", "owner.role", "status",
                    "user.country", "user.role"],
-    "cannot_reach": [], "business_owner": null, "technical_owner": null, "label": null}],
+    "cannot_reach": []}],
  "total": 1,
  "refusal": null}
 """
@@ -1167,8 +1119,7 @@ CHECK_ITEM_5_3 = r"""
  "fix": null,
  "sql": ["…", "…"],
  "tables_read": {"pigeon.users": ["account_id"], "pigeon.accounts": ["account_id"]},
- "warehouse_error": null,
- "technical_owner": null}
+ "warehouse_error": null}
 """
 
 FINDING_1_2 = {
@@ -1179,7 +1130,6 @@ FINDING_1_2 = {
     "problem": "credit_balance is sum(balance_usd), but this table is a snapshot (line 5): one row "
     "per account per balance_date. A sum would add each balance once per day.",
     "fix": "credit_balance: last(balance_usd) as usd",
-    "technical_owner": None,
 }
 
 
@@ -1231,7 +1181,6 @@ def _item(
         "sql": ["…"],
         "tables_read": tables or {},
         "warehouse_error": None,
-        "technical_owner": None,
     }
 
 

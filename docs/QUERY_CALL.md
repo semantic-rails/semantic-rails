@@ -335,8 +335,10 @@ print(result.verdict, result.rows_total)
   The ClickHouse adapter binds typed parameters for both `query` and `values`. DuckDB,
   PostgreSQL and the Snowflake ADBC connector also support native binding. An injected
   executor that declares `supports_parameters = True` receives the SQL and its values
-  separately. When the selected connection cannot bind, the engine refuses the condition
-  before sending SQL.
+  separately: the SQL marks each value with `?` in the order the values are given (`$1`, `$2`
+  on PostgreSQL), on every warehouse. A ClickHouse client takes no `?`, so an executor for
+  ClickHouse writes each one as a parameter of its own client. When the selected connection
+  cannot bind, the engine refuses the condition before sending SQL.
 
 ```python
 from collections.abc import Mapping, Sequence
@@ -433,14 +435,16 @@ A name that parses but has no definition is not `invalid_request`; it is `not_av
 be grouped and dated by), metrics, dimensions, `entity.attribute`, roles, entities and clocks, each
 with its `description`. It reads the files only.
 
-Catalog entries carry the resolved `business_owner` and `technical_owner`. Measures
-and metrics also carry their display `label`. Use `catalog(package, name=...)` for
-a named definition. In Python, `catalog(package, caller_view=view).by_owner(technical_owner="data-team")`
-selects visible entries with that exact owner. Supplying both roles requires both to match.
+A catalog entry carries its resolved `business_owner` and `technical_owner`, and a measure's or
+a metric's entry its display `label`; the catalog's text shows a label on a `label:` line. Each
+of the three keys is written only when it has a value, so an entry of a package that declares
+none reads as it did in 0.4.0. Use `catalog(package, name=...)` for a named definition. To select
+by owner, filter the visible entries:
+`[e for e in catalog(package, caller_view=view).entries if e.technical_owner == "data-team"]`.
 
-In a query reply, the measure and metric records in `definitions_used` carry both
-resolved owners. In a package check, model-specific findings and check items carry
-the model's `technical_owner`.
+In a query reply, the measure and metric records in `definitions_used` carry each resolved
+owner that is set. In a package check, model-specific findings and check items carry the
+model's `technical_owner` when it has one.
 
 `values` lists the values of one attribute from the warehouse, each with a count, a page at a
 time; use it to write a `where` with a value that exists.

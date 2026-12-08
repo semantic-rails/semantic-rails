@@ -103,7 +103,8 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
 
 ## Ownership and display names
 
-Each owner is an opaque string, such as `finance-ops` or `analyst@example.org`.
+Each owner is an opaque string, such as `finance-ops` or `analyst@example.org`: printable text
+on one line, at most 200 characters, as a `label` is.
 Write either role in `package.yml` to set a default. A model can override either role
 for its measures and dimensions. A measure or metric can override either role in
 its long form alongside `is`. Omission or null inherits the role.
@@ -113,8 +114,8 @@ For each role, a metric inherits from the models underlying its formula and
 owner applies. Otherwise the package default applies, or null if it is absent.
 A measure-specific owner applies to that measure alone.
 
-A measure or metric can also have a `label`, a display name. Calls and formulas use
-the definition's original name.
+A measure or metric can also have a `label`, a display name, which the catalog shows beside
+the name. Calls and formulas use the definition's original name.
 
 ## Model files
 

@@ -28,7 +28,7 @@ from semantic_rails.refusal import (
     Option,
     RoutingEntry,
 )
-from semantic_rails.shapes import Cell, Gaps, Grain, Reason, Shape, Verdict
+from semantic_rails.shapes import Cell, DeclaredMetadata, Gaps, Grain, Reason, Shape, Verdict
 
 
 class MayBeAddedUp(Shape):  # the one form everywhere, the catalog included
@@ -186,7 +186,7 @@ class ComposedColumn(Shape):
     same_as_metric: str | None
 
 
-class DefinitionUsed(Shape):
+class DefinitionUsed(DeclaredMetadata):
     name: str
     kind: Literal["measure", "metric", "link"]
     expr: str | None

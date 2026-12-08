@@ -1,4 +1,5 @@
-"""A long list of filters and its compound condition produce the same orders."""
+"""A long list of filters and its compound condition produce the same orders, and a list of
+ordinary length is the plain AND it always was."""
 
 import json
 import subprocess
@@ -36,3 +37,12 @@ for call in calls:
         timeout=90,
     )
     assert process.returncode == 0, process.stderr
+
+
+def test_a_filter_list_of_ordinary_length_stays_a_plain_and(shop):
+    terms = [f"status != 'retired_{index}'" for index in range(199)] + ["status != 'void'"]
+    answer = query(
+        shop.package, {"metrics": ["orders"], "where": terms}, connection=shop.connection
+    )
+    assert answer.verdict == "defined" and answer.rows == [[4]]
+    assert "CASE" not in answer.sql and answer.sql.count("\n  AND ") == len(terms) - 1

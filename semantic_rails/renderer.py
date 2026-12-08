@@ -282,11 +282,17 @@ def _render_conjunct(expr: SqlExpr) -> str:
     return render_expr(expr, parent_precedence=_binary_precedence("AND"))
 
 
+# The most conditions a DuckDB WHERE joins with AND. A wider one is written as CASE arms, which
+# DuckDB's planner does not flatten; an ordinary call's WHERE stays the AND it always was.
+WHERE_AND_WIDTH = 256
+
+
 def _render_where(predicates: list[SqlExpr]) -> str:
     dialect = _ACTIVE_DIALECT.get()
     if dialect is not None and dialect.name == "duckdb":
-        # DuckDB flattens an AND across parentheses in its planner. A WHERE keeps
-        # only TRUE, so reject each non-TRUE group in a CASE arm of bounded width.
+        # DuckDB flattens an AND across parentheses in its planner, and a very wide one ends
+        # the process. A WHERE keeps only TRUE, so past WHERE_AND_WIDTH conditions each group
+        # that is not TRUE is rejected in a CASE arm of bounded width.
         pending = list(reversed(predicates))
         terms: list[SqlExpr] = []
         while pending:
@@ -295,7 +301,7 @@ def _render_where(predicates: list[SqlExpr]) -> str:
                 pending.extend((term.right, term.left))
             else:
                 terms.append(term)
-        if len(terms) > CHAIN_WIDTH:
+        if len(terms) > WHERE_AND_WIDTH:
             arms = []
             for start in range(0, len(terms), CHAIN_WIDTH):
                 group = boolean_chain("AND", terms[start : start + CHAIN_WIDTH])

@@ -17,10 +17,10 @@ from typing import Any, Literal
 import yaml
 from pydantic import ValidationError
 
-from semantic_rails.shapes import Shape
+from semantic_rails.shapes import DeclaredMetadata
 
 
-class Finding(Shape):
+class Finding(DeclaredMetadata):
     code: str  # a finding code, or one of
     # check_package's own findings: the warning column_never_read,
     # and derived_shadows_column

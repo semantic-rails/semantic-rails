@@ -7,8 +7,9 @@ Rules held, on Pigeon, in memory:
   `may_be_added_up`, `clocks` and `entities`, written before `cannot_reach`; on Pigeon `emails_sent`
   is an event count that allows every operation but `conversion`. A measure's `entities` are the
   entities its table holds a plain key of, then its roles by name.
-- Every entry carries its name, kind, description, tags, unreachable entities and two owners.
-  Measures and metrics also carry a label. Pigeon has empty tags and declarations without owners.
+- No entry has a `caveat`, so the common fields are five: `name`, `kind`, `description`, `tags`,
+  `cannot_reach`. The five kinds that are neither a measure nor a metric carry them only; `tags` is
+  empty on Pigeon.
 - "A name is in a measure's list exactly when `by: [<name>]` beside that measure alone is answered
   with no ask-back and no refusal", for names of the two-part form (`<entity>.<attribute>`,
   `<role>.<attribute>`) and the table's own bare dimensions; "a longer chain is not listed". So a
@@ -87,19 +88,8 @@ MEASURE_ENTRY_KEYS = [
     "clocks",
     "entities",
     "cannot_reach",
-    "business_owner",
-    "technical_owner",
-    "label",
 ]
-COMMON_KEYS = [
-    "name",
-    "kind",
-    "description",
-    "tags",
-    "cannot_reach",
-    "business_owner",
-    "technical_owner",
-]
+COMMON_KEYS = ["name", "kind", "description", "tags", "cannot_reach"]
 # The keys it adds, by kind
 ADDED_KEYS = {"measure": ("dimensions",), "metric": ("dimensions", "clocks")}
 ON_USER = CallerView(
@@ -197,14 +187,12 @@ def test_tags_are_empty_on_every_pigeon_entry(pkg):
 
 # ---------------------------------------------------------------- a measure's entry
 def test_each_entry_writes_the_keys_of_its_kind_in_the_references_order(pkg):
-    drawn_by_kind = {"measure": MEASURE_ENTRY_KEYS, "metric": [*COMMON_KEYS, "label"]}
+    # A measure's five extra fields come before cannot_reach, and every other kind carries the
+    # common fields only.
     for e in _entries(catalog(pkg)):
         added = ADDED_KEYS.get(e["kind"], ())
         drawn = [k for k in e if k not in added]
-        assert drawn == drawn_by_kind.get(e["kind"], COMMON_KEYS), e["name"]
-        assert e["business_owner"] is None and e["technical_owner"] is None
-        if e["kind"] in ("measure", "metric"):
-            assert e["label"] is None
+        assert drawn == (MEASURE_ENTRY_KEYS if e["kind"] == "measure" else COMMON_KEYS), e["name"]
         assert sorted(k for k in e if k in added) == sorted(added), e["name"]
 
 

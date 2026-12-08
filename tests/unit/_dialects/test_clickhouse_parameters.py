@@ -89,6 +89,9 @@ def test_native_slots_bind_in_order_and_restore_timeout_and_transport(adapter):
         ("SELECT ?", (ParameterSlot("name", "uuid"),), ("wrong",)),
         ("SELECT ?", (ParameterSlot("name", "integer"),), (1 << 256,)),
         ("SELECT ?, {other:String}", (ParameterSlot("name", "string"),), ("west",)),
+        # `//` is no comment ClickHouse documents: refused, not read as one or as code
+        ("SELECT 4 // 2, ?", (ParameterSlot("name", "string"),), ("west",)),
+        ("SELECT ? // a note", (ParameterSlot("name", "string"),), ("west",)),
     ],
 )
 def test_invalid_prepared_statements_never_reach_the_driver(adapter, sql, slots, values):
@@ -107,4 +110,13 @@ def test_parameterized_driver_failures_keep_values_out_of_the_error(adapter):
             parameters=("bound region",),
         )
     assert caught.value.__cause__ is None and "bound region" not in str(caught.value)
+    assert caught.value.__context__ is None  # the driver's error is not kept behind this one
+
+
+def test_a_driver_failure_with_no_bound_value_keeps_the_drivers_error_as_its_cause(adapter):
+    adapter, client = adapter
+    client.failure = ValueError("no such table")
+    with pytest.raises(SemanticLayerError) as caught:
+        adapter.query_prepared(PreparedQuery("SELECT 1"))
+    assert caught.value.__cause__ is client.failure
     assert client.timeout == Timeout(4, 3) and client.form_encode_query_params is False

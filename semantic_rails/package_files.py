@@ -190,8 +190,13 @@ class Connection(RootModel[dict[str, str | int | bool]]):
     model_config = ConfigDict(frozen=True, strict=True)
 
 
+# The most characters an owner or a label holds: it is copied into every catalog entry and
+# every definition a reply lists.
+METADATA_TEXT_LENGTH = 200
+
+
 def valid_metadata_text(value: str) -> bool:
-    return bool(value.strip()) and value.isprintable()
+    return bool(value.strip()) and value.isprintable() and len(value) <= METADATA_TEXT_LENGTH
 
 
 def _metadata_text(value: str, info: ValidationInfo) -> str:
@@ -200,8 +205,11 @@ def _metadata_text(value: str, info: ValidationInfo) -> str:
             "bad_value",
             "{problem}",
             {
-                "problem": f"{info.field_name} must contain nonblank, printable text.",
-                "fix": "write a string on one line, or omit the field",
+                "problem": (
+                    f"{info.field_name} must contain nonblank, printable text of at most "
+                    f"{METADATA_TEXT_LENGTH} characters."
+                ),
+                "fix": "write a short string on one line, or omit the field",
             },
         )
     return value

@@ -19,7 +19,7 @@ from semantic_rails._report_text import check_text
 from semantic_rails.findings import Finding
 from semantic_rails.refusal import NotPermitted
 from semantic_rails.result import MayBeAddedUp, WarehouseError
-from semantic_rails.shapes import Cell, MeasureClass, Reason, Shape, Verdict
+from semantic_rails.shapes import Cell, DeclaredMetadata, MeasureClass, Reason, Shape, Verdict
 
 
 class ListRefusal(Shape):
@@ -38,7 +38,7 @@ class ListRefusal(Shape):
     not_permitted: NotPermitted | None = None  # filled with code not_permitted only
 
 
-class CatalogEntry(Shape):  # every kind but a measure and a metric
+class CatalogEntry(DeclaredMetadata):  # every kind but a measure and a metric
     name: str
     kind: Literal["dimension", "attribute", "entity", "role", "clock"]
     # with measure and metric, the seven kinds (a metric's entry is
@@ -53,7 +53,7 @@ class CatalogEntry(Shape):  # every kind but a measure and a metric
     technical_owner: str | None = None
 
 
-class MeasureEntry(Shape):
+class MeasureEntry(DeclaredMetadata):
     name: str
     kind: Literal["measure"]
     description: str | None
@@ -72,7 +72,7 @@ class MeasureEntry(Shape):
     label: str | None = None
 
 
-class MetricEntry(Shape):
+class MetricEntry(DeclaredMetadata):
     name: str
     kind: Literal["metric"]
     description: str | None
@@ -92,18 +92,6 @@ class Catalog(Shape):
     entries: list[Annotated[MeasureEntry | MetricEntry | CatalogEntry, Field(discriminator="kind")]]
     total: int
     refusal: ListRefusal | None
-
-    def by_owner(
-        self, *, business_owner: str | None = None, technical_owner: str | None = None
-    ) -> Catalog:
-        """Keep visible entries matching every specified owner identifier exactly."""
-        entries = [
-            entry
-            for entry in self.entries
-            if (business_owner is None or entry.business_owner == business_owner)
-            and (technical_owner is None or entry.technical_owner == technical_owner)
-        ]
-        return self.model_copy(update={"entries": entries, "total": len(entries)})
 
 
 class ValueCount(Shape):
@@ -175,7 +163,7 @@ CheckName = Literal[
 ]
 
 
-class CheckItem(Shape):
+class CheckItem(DeclaredMetadata):
     check: CheckName
     subject: CheckSubject
     status: Literal["ok", "warn", "fail", "not_measured", "stopped", "failed"]

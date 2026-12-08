@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from semantic_rails import CallerView, catalog, check_package, load_package, query
+from semantic_rails import (
+    CallerView,
+    PackageInvalid,
+    catalog,
+    check_package,
+    load_package,
+    query,
+    render_text,
+)
 
 
 @pytest.fixture
@@ -86,12 +94,14 @@ def test_metric_consensus_is_per_role_and_uses_underlying_models(warehouse):
     shared = entries["dimension", "channel"]
     assert (shared.business_owner, shared.technical_owner) == ("logistics", "data-platform")
 
-    selection = catalog(package, kind="measure").by_owner(
-        business_owner="logistics", technical_owner="analyst@example.org"
-    )
-    assert selection.total == 1 and selection.entries == [measure]
+    owned = [
+        entry
+        for entry in catalog(package, kind="measure").entries
+        if (entry.business_owner, entry.technical_owner) == ("logistics", "analyst@example.org")
+    ]
+    assert owned == [measure]
     hidden = catalog(package, caller_view=CallerView(hidden_names={"shipped"}))
-    assert hidden.by_owner(technical_owner="analyst@example.org").entries == []
+    assert [e for e in hidden.entries if e.technical_owner == "analyst@example.org"] == []
 
     result = query(package, {"metrics": ["net_shipments"]}, connection=warehouse.connection)
     assert result.verdict == "defined" and result.rows == [[1]]
@@ -135,3 +145,31 @@ def test_schema_drift_and_overlaps_identify_the_dated_model(warehouse):
         ("columns_exist", "models/shipment_rates.yml", "pricing-data"),
         ("valid_overlaps", "models/shipment_rates.yml", "pricing-data"),
     }
+
+
+def test_a_label_is_a_line_of_the_catalogs_text_and_an_unset_key_is_not_written(warehouse):
+    package = warehouse.package
+    labelled = catalog(package, name="net_shipments")
+    assert "net_shipments (metric)\n  label: Net shipments\n" in render_text(labelled)
+    assert labelled.model_dump(mode="json")["entries"][0]["label"] == "Net shipments"
+    # no technical owner reaches this metric and its formula's measure has no label: no such key
+    assert "technical_owner" not in labelled.model_dump(mode="json")["entries"][0]
+    plain = catalog(package, name="refunded")
+    assert "label" not in render_text(plain)
+    assert "label" not in plain.model_dump(mode="json")["entries"][0]
+    used = query(package, {"metrics": ["net_shipments"]}, dry_run=True).model_dump(mode="json")
+    assert all("technical_owner" not in d for d in used["definitions_used"] if d["kind"] == "link")
+
+
+@pytest.mark.parametrize("key", ["business_owner", "technical_owner"])
+def test_an_owner_longer_than_two_hundred_characters_does_not_load(warehouse, key):
+    manifest = warehouse.folder / "package.yml"
+    original = manifest.read_text(encoding="utf-8")
+    manifest.write_text(original + f"{key}: {'x' * 200}\n", encoding="utf-8")
+    assert getattr(catalog(load_package(warehouse.folder), name="refunded").entries[0], key)
+    manifest.write_text(original + f"{key}: {'x' * 201}\n", encoding="utf-8")
+    with pytest.raises(PackageInvalid) as refused:
+        load_package(warehouse.folder)
+    (finding,) = [f for f in refused.value.report.static.findings if f.severity == "error"]
+    assert (finding.code, finding.file) == ("bad_value", "package.yml")
+    assert "at most 200 characters" in finding.problem

@@ -47,10 +47,12 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 # Rendered SQL uses ANSI quoted identifiers and single-quoted values. Skip them and
 # comments when locating slots. Reject pre-existing server parameters and syntax the
 # renderer never emits instead of passing a partially translated policy to the driver.
+# `//` is such syntax: ClickHouse documents no comment of that form, so it is refused
+# rather than read either way.
 _BIND_TOKENS = re.compile(
     r"""'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`\\]|\\.|``)*`|"""
-    r"--[^\n]*|//[^\n]*|\#[ !][^\n]*|/\*(?:(?!/\*|\*/).)*\*/|"
-    r"""[?{}$'"`‘’“”]|/\*""",
+    r"--[^\n]*|\#[ !][^\n]*|/\*(?:(?!/\*|\*/).)*\*/|"
+    r"""[?{}$'"`‘’“”]|/\*|//""",
     re.DOTALL,
 )
 _BIND_TYPES = {"string": "String", "uuid": "UUID", "boolean": "Bool", "integer": "Int64"}
@@ -65,7 +67,7 @@ def _server_parameters(
 
     def replace(token: re.Match[str]) -> str:
         text = token[0]
-        if len(text) > 1 and text != "/*":
+        if len(text) > 1 and text not in ("/*", "//"):
             return text
         index = len(bound)
         if text != "?" or index >= len(values):
@@ -230,10 +232,11 @@ class ClickHouseAdapter(WarehouseAdapter):
             error = query_execution_error(
                 redacted_error_details(self.engine, self.connection_kind, self.options)
             )
-            if bound:
-                # Driver errors may quote a bound value in its escaped wire representation.
-                raise error from None
-            raise error from exc
+            if not bound:
+                raise error from exc
+        # Raised after the handler has ended: a driver's error may quote a bound value in its
+        # escaped wire form, so it is neither the cause nor the context of this one.
+        raise error
 
     def close(self) -> None:
         if self._client is None and self._pool is None:
