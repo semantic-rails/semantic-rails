@@ -83,8 +83,8 @@ def _latest(ctx: Ctx, measure: RoutedMeasure, grain: str | None) -> SqlSelect:
     source = Source(ctx, measure.model)
     clock = clock_of(ctx, source, measure)
     assert clock is not None
-    source.apply_view(clock)
     local = ctx.local(clock)
+    source.apply_view(local)
     latest: SqlExpr = SqlCall("MAX", [local])
     held = ctx.dialect.held_wall_time(local) if isinstance(ctx.dialect, ClickHouseDialect) else None
     if held is not None:
@@ -452,11 +452,10 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
     measure = item.measure
     reader = Reader(ctx, Shape((), plan.window, ctx.grain, (), filters=False), measure)
     source = reader.source
-    clock = reader.clock
     definition = ctx.package.measures.get(measure.name)
     if definition is not None and definition.tree.where is not None:
         source.where.append(reader.own_condition(definition.tree.where))
-    source.apply_view(clock)
+    source.apply_view(reader.local)
     rank = SqlWindow(SqlCall("ROW_NUMBER", []))
     snapshot = ctx.model(measure.model).snapshot
     # The clock is read only where a count needs it: a blank clock, a dated lookup read at the
@@ -1054,7 +1053,7 @@ def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
             names = {written(r) for r in _references(part)}
             if names and names <= {measure.clock}:
                 source.where.append(condition(ctx, part, lambda _: (local, True), None))
-    source.apply_view(clock)
+    source.apply_view(local)
     member = ctx.foreign_key(measure.model, model.snapshot.of) or ctx.entity_key(
         measure.model, model.snapshot.of
     )

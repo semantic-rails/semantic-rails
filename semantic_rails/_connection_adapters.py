@@ -1,14 +1,14 @@
-"""semantic_rails._connection_adapters: 0.3.8's warehouse adapters, opened the way 0.4.0 opens them.
+"""semantic_rails._connection_adapters: the warehouse adapters, opened as a call opens them.
 
-Implements how the connection module opens a warehouse, on 0.3.8's adapters in `db.py` and
+Implements how the connection module opens a warehouse, on the adapters in `db.py` and
 `db_parts/`, which it calls and extends by subclassing and never edits:
 
 - read-only where the adapter can: a DuckDB database file with `read_only=True` (an in-memory
   database cannot be, and opens as it is); PostgreSQL with every transaction of the session
   read-only, and the call's statements inside one read-only transaction; ClickHouse with the
   session setting `readonly = 2`, which refuses every write and still lets a statement carry
-  its own settings (`max_execution_time`, `join_use_nulls`); every other adapter as 0.3.8
-  opens it;
+  its own settings (`max_execution_time`, `join_use_nulls`); every other adapter as its
+  module in `db_parts/` opens it;
 - the map, and nothing else (there is no other local profile in 0.4.0):
   PostgreSQL's driver, libpq, would fill a host, user, database or password the map does not
   name from its own `PG*` variables and password file, so the map must name the host and the
@@ -40,15 +40,15 @@ from semantic_rails.errors import SemanticLayerError
 if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
 
-# Keys only Snowflake's ADBC path takes (0.3.8's SNOWFLAKE_ADBC_CONNECTION_OPTIONS).
+# Keys only Snowflake's ADBC path takes (from `dialects.SNOWFLAKE_ADBC_CONNECTION_OPTIONS`).
 _SNOWFLAKE_ADBC_ONLY = frozenset(
     {"account", "user", "password_file", "private_key_passphrase_file", "use_high_precision"}
 )
 
 
 def connection_kind(warehouse: str, options: Mapping[str, object]) -> str:
-    """0.3.8's connection kind: the warehouse's one kind, or for Snowflake the ADBC path when
-    the map uses a key only that path takes, and the native connector otherwise. A literal
+    """The adapter's connection kind: the warehouse's one kind, or for Snowflake the ADBC path
+    when the map uses a key only that path takes, and the native connector otherwise. A literal
     `token`, which only the native connector takes, picks the native connector."""
     if warehouse == "snowflake":
         keys = set(options)
@@ -177,9 +177,9 @@ class _UsingCatalog:
 
 
 def _attached_duckdb(path: str, named: str | None) -> WarehouseAdapter:
-    """0.3.8's DuckDB adapter on a database file attached read-only under the catalog a dotted
-    `schema:` names, else under its own catalog name, or under the engine's when its own cannot
-    be used (above)."""
+    """The DuckDB adapter of `db.py` on a database file attached read-only under the catalog a
+    dotted `schema:` names, else under its own catalog name, or under the engine's when its own
+    cannot be used (above)."""
     from semantic_rails.db import Database, DuckDBAdapter
     from semantic_rails.db_parts.duckdb_setup import configure_duckdb_connection, connect_duckdb
 
@@ -189,7 +189,7 @@ def _attached_duckdb(path: str, named: str | None) -> WarehouseAdapter:
             try:
                 catalog = _attach_file(connection, db_path, named)
                 # The settings again, now that the file is attached: a macro of the file named
-                # like a built-in function is refused, as 0.3.8's adapter refuses it.
+                # like a built-in function is refused, as `DuckDBAdapter` refuses it.
                 configure_duckdb_connection(connection)
                 connection.execute(f"USE {_quoted(catalog)}")
             except BaseException:
@@ -240,11 +240,11 @@ def _quoted(name: str) -> str:
 
 
 def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter:
-    """PostgreSQL through 0.3.8's ADBC adapter. The call's statements run in one read-only
-    transaction of a session whose every transaction is read-only, at
+    """PostgreSQL through the ADBC adapter (`db_parts/adbc.py`). The call's statements run in
+    one read-only transaction of a session whose every transaction is read-only, at
     repeatable read so every statement of the call reads the same snapshot, and with
     `standard_conforming_strings` on, set before anything else is sent. The search path
-    0.3.8 set from `schema` is set inside that transaction, so no statement of the call runs
+    `schema` names is set inside that transaction, so no statement of the call runs
     before it.
 
     The connection is the map's alone: the map names its host and its user, and every other
@@ -279,7 +279,7 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
         _dialed = False
 
         def _connect_uri(self) -> str:
-            # libpq keyword values, escaped as 0.3.8 escapes every value; libpq keeps a
+            # libpq keyword values, escaped as `AdbcAdapter` escapes every value; libpq keeps a
             # keyword's last value, so the pins come first and the map's values after them.
             uri = _LIBPQ_PINS + " " + super()._connect_uri()
             if password is None:
@@ -352,7 +352,7 @@ _LIBPQ_PINS = "hostaddr='' dbname='' password='' passfile='/dev/null/semantic-ra
 def _clickhouse(
     options: dict[str, str], password: str | None, query_tag: str | None
 ) -> WarehouseAdapter:
-    """ClickHouse through 0.3.8's adapter: one client, so one session, for the call, with
+    """ClickHouse through `ClickHouseAdapter`: one client, so one session, for the call, with
     `readonly = 2` and the call's tag as `log_comment` on every statement of it. A map that
     names no host is refused, as PostgreSQL's is: it never dials localhost by default."""
     from semantic_rails.db_parts.clickhouse import ClickHouseAdapter
@@ -399,8 +399,8 @@ def _clickhouse(
 def _snowflake(
     options: dict[str, str], secrets: Mapping[str, str], kind: str, query_tag: str | None
 ) -> WarehouseAdapter:
-    """Snowflake keeps 0.3.8's behaviour; the call's tag takes the map's `query_tag` place.
-    A literal secret reaches the native connector through 0.3.8's in-memory credential
+    """Snowflake opens as its adapters open it; the call's tag takes the map's `query_tag` place.
+    A literal secret reaches the native connector through the adapter's in-memory credential
     provider, with the map's literal `account` and `user`, and the ADBC path through its own
     connect options."""
     if query_tag:
@@ -417,7 +417,7 @@ def _snowflake(
             credentials[key] = options.pop(key)
 
     class LiteralSecrets:
-        """0.3.8's `ConnectionCredentialProvider`, over the argument's own values."""
+        """A `ConnectionCredentialProvider` (`db_parts/base.py`) over the argument's own values."""
 
         def credentials_for(
             self, *, warehouse: str, connection_kind: str, connection_name: str
@@ -429,7 +429,7 @@ def _snowflake(
 
 def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
     """Snowflake's ADBC path with the argument's literal password, key or passphrase in the
-    driver's connect options, in place of the variable or file 0.3.8 reads them from."""
+    driver's connect options, in place of the variable or file the adapter reads them from."""
     from semantic_rails.db_parts.adbc import SNOWFLAKE_PROFILE, AdbcAdapter
     from semantic_rails.db_parts.common import option_or_env, require_missing_env, secret_value
     from semantic_rails.dialects import snowflake_adbc_connect_errors
@@ -440,8 +440,8 @@ def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> Ware
 
     class LiteralSnowflakeAdbc(AdbcAdapter):
         def _snowflake_connect_options(self) -> dict[str, str]:
-            """0.3.8's `AdbcAdapter._snowflake_connect_options`, a literal secret standing
-            where its variable or file would; every check of 0.3.8's kept, on the map with
+            """`AdbcAdapter._snowflake_connect_options` again, a literal secret standing
+            where its variable or file would; every check of the adapter's kept, on the map with
             each literal counted as the `_env` key it stands beside."""
             shape = {**self.options, **{f"{name}_env": "x" for name in secrets}}
             errors = snowflake_adbc_connect_errors(shape)
@@ -506,7 +506,7 @@ def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> Ware
     return LiteralSnowflakeAdbc(options, profile=SNOWFLAKE_PROFILE)
 
 
-# The secrets Snowflake's ADBC path takes, and the driver's option for each (0.3.8's).
+# The secrets Snowflake's ADBC path takes, and the driver's option for each.
 _SNOWFLAKE_ADBC_SECRETS = {
     "password": "password",
     "private_key": "adbc.snowflake.sql.client_option.jwt_private_key_pkcs8_value",
@@ -518,8 +518,8 @@ _SNOWFLAKE_ADBC_SECRETS = {
 
 
 def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
-    """Databricks through 0.3.8's adapter, the argument's literal `token` handed to the driver
-    as its access token, in place of the variable or file 0.3.8 reads it from."""
+    """Databricks through its adapter, the argument's literal `token` handed to the driver
+    as its access token, in place of the variable or file the adapter reads it from."""
     from semantic_rails.db_parts.common import option_or_env, require_missing_env
     from semantic_rails.db_parts.databricks import DatabricksNativeAdapter, _server_hostname
 
@@ -527,7 +527,7 @@ def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
 
     class LiteralTokenDatabricks(DatabricksNativeAdapter):
         def _connect_kwargs(self) -> dict[str, Any]:
-            """0.3.8's `_connect_kwargs`, the literal token in place of `token_env`."""
+            """The adapter's `_connect_kwargs`, the literal token in place of `token_env`."""
             missing: list[str] = []
             host = option_or_env(self.options, "host", missing)
             http_path = option_or_env(self.options, "http_path", missing)
@@ -564,15 +564,15 @@ def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
 
 
 def _motherduck(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
-    """MotherDuck through 0.3.8's adapter, the argument's literal `token` handed to DuckDB's
-    `md:` connection as its config, in place of the variable or file 0.3.8 reads it from."""
+    """MotherDuck through its adapter, the argument's literal `token` handed to DuckDB's `md:`
+    connection as its config, in place of the variable or file the adapter reads it from."""
     from semantic_rails.db_parts.motherduck import MotherDuckAdapter
 
     token = secrets.get("token", "")
 
     class LiteralTokenMotherDuck(MotherDuckAdapter):
         def __init__(self, map_options: dict[str, Any]) -> None:
-            # 0.3.8's constructor asks for token_env or token_file; the literal stands for it
+            # The adapter's constructor asks for token_env or token_file; the literal stands for it
             # there, and is read below, never from the environment.
             super().__init__({**map_options, "token_env": "SEMANTIC_RAILS_LITERAL_TOKEN"})
             self.options.pop("token_env")
@@ -588,7 +588,7 @@ def _motherduck(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
 
 
 def _motherduck_connection(options: Mapping[str, str], token: str) -> Any:
-    """0.3.8's `MotherDuckAdapter._create_connection` after the token is found: the `md:`
+    """What `MotherDuckAdapter._create_connection` does after the token is found: the `md:`
     workspace, then the map's database (and schema) made and used."""
     from semantic_rails.db_parts.duckdb_setup import connect_duckdb
     from semantic_rails.db_parts.motherduck import _require_identifier
@@ -641,7 +641,7 @@ def _from_registry(warehouse: str, kind: str, options: Mapping[str, str]) -> War
 
 
 def _connect_now(adapter: WarehouseAdapter) -> None:
-    """0.3.8's adapters dial on their first statement; the call dials when it opens, so a
+    """The adapters dial on their first statement; the call dials when it opens, so a
     connection that cannot be opened fails as that (`connection_failed`).
     BigQuery's client is made here, with its credentials; its driver dials on a statement."""
     for name in ("_connection", "_client_handle", "client"):

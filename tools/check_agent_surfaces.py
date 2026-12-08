@@ -30,12 +30,15 @@ Implements the build check of the two servers' surfaces, with their budgets, as 
   against the live server's schema and run where it needs no warehouse; Python is run beside
   `pigeon.duckdb`, a DuckDB file of Pigeon's tables that the check builds, and each `QueryResult`
   or `Values` it leaves is compared with what the text around it says; a command line is parsed by
-  the program it names and run where it needs no warehouse). An example that
+  the program it names and run where it needs no warehouse or reads Pigeon's own DuckDB file,
+  which the check builds with `examples/pigeon_data.py`). An example that
   needs a function not built at this commit is named as waiting, never skipped. Every example
-  package under `examples/` and `configs/` loads with no finding. The public files hold no
+  package under `examples/` loads with no finding. The public files hold no
   held-out word, no word that points outside the repository (a decision cited by number, a part or
   section of a design document cited by number, a reviewer, a trial, a path on someone's machine),
   no command the command line no longer has, and no link to a file that is not there.
+- No file of the tree, code, tests and workflows included, names a path on someone's machine or
+  cites a decision by its number.
 
 Run it from the repository root with the project's Python: `uv run python tools/check_agent_surfaces.py`.
 `--docs` runs only the public documents' part. It prints one line per measure and exits 1 when any
@@ -45,6 +48,7 @@ fails. `main()` returns the same code, for a test to call.
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -598,9 +602,33 @@ def check_tree(results: Results) -> None:
         results.note(hit)
 
 
+# What no file of the tree holds, code, tests and workflows included: a path on someone's
+# machine, or a decision cited by its number.
+_OUTSIDE = re.compile(r"/Users/[A-Za-z]|/home/[a-z]+/|\brulings?\b|\bdecision \d+\b", re.I)
+
+
+def check_tree_points_nowhere_outside(results: Results) -> None:
+    hits = []
+    for path in tree_files():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if _OUTSIDE.search(line):
+                hits.append(f"{path.relative_to(ROOT).as_posix()}:{number}")
+    results.measure(
+        "no file of the tree names a path on someone's machine or cites a decision by number",
+        not hits,
+        f"{len(hits)} lines" if hits else "",
+    )
+    for hit in hits[:20]:
+        results.note(hit)
+
+
 # ---------------------------------------------------------------- the public documents
 
-PUBLIC = ("README.md", "AGENTS.md", "CONTRIBUTING.md", "docs", "examples", "configs")
+PUBLIC = ("README.md", "AGENTS.md", "CONTRIBUTING.md", "docs", "examples")
 # Words that point outside the repository: no public file may cite a decision by its number or a
 # part or section of a design document by its number, or name a reviewer, a trial or a path on
 # someone's machine.
@@ -665,6 +693,7 @@ _SERVER_FLAGS = {  # flag -> takes a value
 # what it needs, named as waiting until the piece that builds it is merged. None at this commit.
 _WAITS: tuple[tuple[re.Pattern[str], str], ...] = ()
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
+_REPOSITORY = "https://github.com/semantic-rails/semantic-rails/"
 FENCE_ANY = re.compile(r"^```([\w-]*)[^\n]*\n(.*?)^```", re.S | re.M)
 
 
@@ -701,52 +730,15 @@ def _refuse_twice(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-_PIGEON_TABLES = {
-    "accounts": (
-        "account_id INTEGER, owner_user_id INTEGER, billing_user_id INTEGER, "
-        "created_at TIMESTAMP, account_name VARCHAR, plan VARCHAR, region VARCHAR",
-        "(1, 1, 1, '2025-11-02', 'Acme', 'pro', 'eu'), (2, 3, 3, '2025-12-10', 'Birch', 'free', "
-        "'us'), (3, 4, 4, '2026-01-05', 'Cedar', 'pro', 'us'), "
-        "(4, 5, 5, '2026-01-20', 'Dune', 'starter', 'eu')",
-    ),
-    "users": (
-        "user_id INTEGER, account_id INTEGER, created_at TIMESTAMP, country VARCHAR, role VARCHAR",
-        "(1, 1, '2025-11-02', 'DE', 'owner'), (2, 1, '2025-11-05', 'FR', 'member'), "
-        "(3, 2, '2025-12-10', 'US', 'owner'), (4, 3, '2026-01-05', 'US', 'owner'), "
-        "(5, 4, '2026-01-20', 'ES', 'owner')",
-    ),
-    "campaigns": (
-        "campaign_id INTEGER, account_id INTEGER, campaign_name VARCHAR, channel VARCHAR",
-        "(1, 1, 'Winter', 'newsletter'), (2, 3, 'Launch', 'promo')",
-    ),
-    "email_sends": (
-        "sender_user_id INTEGER, campaign_id INTEGER, sent_at TIMESTAMP, status VARCHAR",
-        "(1, 1, '2026-01-10 09:00', 'delivered'), (2, 1, '2026-01-11 09:00', 'bounced'), "
-        "(4, 2, '2026-02-03 10:00', 'delivered'), (4, 2, '2026-03-04 10:00', 'delivered')",
-    ),
-    "sms_sends": (
-        "account_id INTEGER, sent_at TIMESTAMP, segments INTEGER, cost_usd DECIMAL(10, 2)",
-        "(1, '2026-01-12 08:00', 1, 0.05), (3, '2026-02-14 08:00', 2, 0.10)",
-    ),
-    "credit_balances_daily": (
-        "account_id INTEGER, balance_date DATE, balance_usd DECIMAL(10, 2)",
-        "(1, '2026-01-01', 10.00), (1, '2026-01-02', 9.50), (3, '2026-01-01', 20.00), "
-        "(3, '2026-01-02', 19.00)",
-    ),
-}
-
-
 def pigeon_warehouse(path: Path) -> None:
-    """A DuckDB file of `examples/pigeon`'s tables, in schema `pigeon`: the columns its models
-    name, and a few rows whose keys all match. The file's stem is the schema's name, so a table is
-    written with its catalog first."""
-    import duckdb
-
-    with duckdb.connect(str(path)) as con:
-        con.execute(f"CREATE SCHEMA {path.stem}.pigeon")
-        for table, (columns, rows) in _PIGEON_TABLES.items():
-            con.execute(f"CREATE TABLE {path.stem}.pigeon.{table} ({columns})")
-            con.execute(f"INSERT INTO {path.stem}.pigeon.{table} VALUES {rows}")
+    """A DuckDB file of `examples/pigeon`'s tables, in schema `pigeon`, written by the script a
+    reader is given for it (`examples/pigeon_data.py`), so the check runs the examples on the rows
+    a reader has."""
+    spec = importlib.util.spec_from_file_location("pigeon_data", ROOT / "examples/pigeon_data.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.build(path)
 
 
 @dataclass
@@ -780,12 +772,16 @@ class DocRun:
             client.start()
             for tool in client.tools():
                 self.schemas[(name, tool["name"])] = tool["inputSchema"]
-        # Commands run in a folder of their own that sees the repository's examples, so a command
-        # that writes a file writes it there.
+        # Commands run in a folder of their own that holds a copy of the repository's examples,
+        # so a command that writes a file writes it there.
         self.shell = self.work / "docs-shell"
         self.shell.mkdir()
-        (self.shell / "examples").symlink_to(ROOT / "examples")
-        # The DuckDB file of Pigeon's tables that a Python example names as `pigeon.duckdb`.
+        shutil.copytree(
+            ROOT / "examples", self.shell / "examples", ignore=shutil.ignore_patterns("*.duckdb")
+        )
+        # Pigeon's tables, as the script a reader is given writes them: beside the package, where
+        # its own `connection:` reads them, and as the `pigeon.duckdb` a Python example names.
+        pigeon_warehouse(self.shell / "examples" / "pigeon" / "pigeon.duckdb")
         pigeon_warehouse(self.shell / "pigeon.duckdb")
 
     def close(self) -> None:
@@ -1068,20 +1064,44 @@ def run_shell(text: str, run: DocRun) -> tuple[bool, str]:
             if done[-1].startswith("FAIL"):
                 return False, done[-1]
         elif re.match(r"(uv )?(pip|uv pip|tool) install|uv add", line):
-            if not re.search(r"\.whl|\s\.(/|\s|$)|<the wheel file>", line):
-                return False, f"an install line that fetches from an index: {line}"
-            done.append("install from a wheel file")
+            if re.search(r"\.whl|\s\.(/|\s|$)|<the wheel file>", line):
+                done.append("install from a wheel file")
+                continue
+            fault = index_install_fault(words)
+            if fault:
+                return False, f"{fault}: {line}"
+            done.append("install of semantic-rails")
     return True, "; ".join(done) or "no command"
 
 
+def index_install_fault(words: list[str]) -> str | None:
+    """An install line that fetches from an index installs this project and nothing else, with
+    only extras `pyproject.toml` declares."""
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = set(project.get("optional-dependencies", {}))
+    packages = [w for w in words[1:] if w not in ("pip", "install", "tool", "add") and w[0] != "-"]
+    for package in packages:
+        match = re.fullmatch(r"semantic-rails(?:\[([a-z-]+(?:,[a-z-]+)*)\])?", package)
+        if match is None:
+            return "an install line that fetches another project from an index"
+        unknown = set((match.group(1) or "").split(",")) - extras - {""}
+        if unknown:
+            return f"an install line with an extra the project does not declare ({sorted(unknown)})"
+    return None if packages else "an install line that names nothing"
+
+
 def run_command(args: Any, words: list[str], run: DocRun) -> str:
-    """Run a command that needs no warehouse; name any other as parsed."""
+    """Run a command that needs no warehouse, or that reads Pigeon's own DuckDB file; name any
+    other (one that serves, one on a package of the reader's) as parsed."""
     needs_none = (
         args.command in ("catalog", "export-contract")
         or (args.command == "check" and args.static)
         or (args.command == "query" and args.dry_run)
     )
-    if not needs_none:
+    on_pigeon = args.command in ("check", "query", "values") and args.path == "examples/pigeon"
+    if not (needs_none or on_pigeon):
         return f"{args.command} parsed (it needs a warehouse or serves)"
     done = subprocess.run(
         [sys.executable, "-m", "semantic_rails.cli", *words[1:]],
@@ -1155,9 +1175,7 @@ def around(text: str, fences: list[re.Match[str]], index: int) -> str:
 def check_example_packages(results: Results) -> None:
     from semantic_rails import PackageInvalid, load_package
 
-    folders = sorted(
-        {p.parent for top in ("examples", "configs") for p in (ROOT / top).rglob("package.yml")}
-    )
+    folders = sorted({p.parent for p in (ROOT / "examples").rglob("package.yml")})
     for folder in folders:
         rel = folder.relative_to(ROOT).as_posix()
         try:
@@ -1177,10 +1195,19 @@ def check_links(results: Results, files: list[Path]) -> None:
         rel = path.relative_to(ROOT).as_posix()
         for target in _LINK.findall(path.read_text(encoding="utf-8")):
             local = target.split("#", 1)[0]
+            # a link to this repository's main branch (README.md is also the page on PyPI, where
+            # a relative link leads nowhere) is held to the tree like a local one
+            if local.startswith(_REPOSITORY):
+                kind, _, inside = local.removeprefix(_REPOSITORY).partition("/main/")
+                if kind in ("blob", "tree") and not (ROOT / inside).exists():
+                    broken.append(f"{rel} -> {target}")
+                continue
             if not local or re.match(r"[a-z]+:", local) or (path.parent / local).exists():
                 continue
             broken.append(f"{rel} -> {target}")
-    results.measure("every local link of the public documents leads to a file", not broken)
+    results.measure(
+        "every link of the public documents into the repository leads to a file", not broken
+    )
     for link in broken:
         results.note(link)
 
@@ -1274,6 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
             results.note(
                 f"no file of held-out words given ({_HELD_FILE}): those measures are left out"
             )
+        check_tree_points_nowhere_outside(results)
         check_docs(results, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

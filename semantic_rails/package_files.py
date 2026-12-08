@@ -349,10 +349,10 @@ class MeasureLong(StrictShape):  # a measure's long form
     internal: bool = False
     allow: list[Operation] | None = None  # narrows only
     gaps: Gaps | None = None  # only on a measure of a snapshot table
-    tags: list[Name] = []  # band 2
+    tags: list[Name] = []  # shown with the measure's catalog entry
 
 
-class Rollup(StrictShape):  # one entry of a model's rollups:; band 2
+class Rollup(StrictShape):  # one entry of a model's rollups:; used by no call in 0.4.0
     grain: Grain
     clock: str
     date: str
@@ -373,7 +373,7 @@ class ModelFile(StrictShape):  # models/<name>.yml
     snapshot: Snapshot | None = None
     valid: Annotated[list[ColumnName], Field(min_length=2, max_length=2)] | None = None
     shared: bool = False
-    rollups: dict[str, Rollup] = {}  # key: the rollup table's own name; band 2
+    rollups: dict[str, Rollup] = {}  # key: the rollup table's own name; used by no call yet
     description: Text | None = None
 
     @model_validator(mode="after")
@@ -766,7 +766,7 @@ class ModelRules:
             "count_distinct(<entity>)",
         )
 
-    # rollups: (band 2)
+    # rollups: (read and checked; no call uses one in 0.4.0)
     def rollups(self, governance: dict[str, str]) -> None:
         key_columns = [column for key in self.keys for column in key.columns]
         for rollup, entry in self.m.rollups.items():
@@ -832,7 +832,7 @@ class MetricLong(StrictShape):  # a metric's long form
     description: Text | None = None
     internal: bool = False
     for_: list[str] = Field(default=[], alias="for")
-    tags: list[Name] = []  # band 2
+    tags: list[Name] = []  # shown with the metric's catalog entry
 
 
 class MetricsFile(RootModel[dict[Name, str | MetricLong]]):
@@ -902,22 +902,23 @@ class MetricsFile(RootModel[dict[Name, str | MetricLong]]):
         return self
 
 
-# ---------------------------------------------------------------- a tests file (band 2)
-class TestExpect(StrictShape):  # band 2
+# ---------------------------------------------------------------- a tests file
+# The shapes only: 0.4.0 reads no tests file and runs no package test.
+class TestExpect(StrictShape):
     __test__ = False
     verdict: Verdict
     reason: Reason | None = None  # with not_available only
     rows: list[dict[str, Cell]] | None = None  # with defined or composed only
 
 
-class TestCase(StrictShape):  # band 2
+class TestCase(StrictShape):
     __test__ = False
     call: Call
     expect: TestExpect
 
 
 class TestsFile(RootModel[dict[Name, TestCase]]):
-    """tests/*.yml: a map from test name to a test. Band 2."""
+    """tests/*.yml: a map from test name to a test. 0.4.0 reads no such file."""
 
     __test__ = False
     model_config = ConfigDict(frozen=True, strict=True)

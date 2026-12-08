@@ -1,15 +1,16 @@
 # Data Provenance
 
-The CSVs under `data/jaffle_csv/` (and the derived `jaffle_shop.duckdb` /
-`seed_jaffle.sql` fixtures) are synthetic demo data generated independently
-for this repository. All customer, order, session, inventory, and store rows
-are fabricated — they contain no real-world records.
+The CSVs under `data/jaffle_csv/` (and the derived `seed_jaffle.sql`) are
+synthetic demo data generated independently for this repository; the
+comparison pack under `comparisons/` reads them. All customer, order,
+session, inventory, and store rows are fabricated — they contain no
+real-world records.
 
 The dataset concept and schema follow the **Jaffle Shop** example created by
 [dbt Labs](https://github.com/dbt-labs/jaffle-shop), whose jaffle-shop
 repositories are Apache-2.0 licensed. We use the same fictional-cafe framing
 and a compatible table layout (`raw_customers`, `raw_orders`, `raw_items`,
-`raw_products`, `raw_stores`, `raw_supplies`) so the proof package reads
+`raw_products`, `raw_stores`, `raw_supplies`) so the data reads
 familiarly to anyone who knows the dbt tutorial, plus additional tables this
 repo adds for its own primitives (`raw_customer_history`,
 `raw_order_lifecycle_events`, `raw_storefront_sessions`,

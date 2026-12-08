@@ -314,7 +314,9 @@ class Source:
     # ------------------------------------------------------------ the caller's view
     def apply_view(self, moment: SqlExpr | None) -> None:
         """Keep only the rows the caller may see: each condition on an entity this table reaches,
-        along the package's way."""
+        along the package's way. ``moment`` is what a dated table on that way is read at: the
+        row's clock as a wall time in the package's zone (``Ctx.local``), as a version's dates
+        are read, or now; never the clock as stored."""
         for bound in conditions_on(self.ctx, self.model):
             self.where.append(self.view_test(bound, moment))
 

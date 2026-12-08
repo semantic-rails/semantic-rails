@@ -1,9 +1,9 @@
 """semantic_rails._warehouse_errors: a warehouse's failure as the typed `WarehouseError`, private.
 
 Implements `warehouse_error` (`kind` `warehouse_error` or `timeout`, the warehouse's own text,
-its own code where it gives one) for the connection module. 0.3.8's adapters wrap every driver
+its own code where it gives one) for the connection module. The adapters wrap every driver
 failure in a redacted `QUERY_EXECUTION_ERROR` and keep the driver's exception as its cause; the
-warehouse's own text is that cause, read here. Every other refusal of 0.3.8's speaks with its
+warehouse's own text is that cause, read here. Every other refusal of an adapter speaks with its
 own sentence.
 
 The text is the warehouse's, with two things taken out before it leaves the engine (a secret
@@ -32,11 +32,11 @@ _HIDDEN = "<value>"
 
 
 def driver_fault(fault: BaseException) -> BaseException:
-    """The exception whose text is the warehouse's: the driver's own under 0.3.8's redacted
+    """The exception whose text is the warehouse's: the driver's own under an adapter's redacted
     `QUERY_EXECUTION_ERROR` wrapper, and `fault` itself otherwise.
 
     Only that wrapper is opened. Every other `SemanticLayerError` an adapter raises
-    (`INVALID_CONFIG`, `MISSING_DEPENDENCY`, ...) chains a raw Python error that 0.3.8 keeps out
+    (`INVALID_CONFIG`, `MISSING_DEPENDENCY`, ...) chains a raw Python error that the adapter keeps out
     of its own sentence on purpose, since it can quote a value of the connection (`int()` of a
     secret put under `port`, the path of a secret file); its own sentence is the text.
     """
@@ -54,7 +54,7 @@ def warehouse_text(fault: BaseException) -> str:
     """The warehouse's or the adapter's own text for `fault`, unchanged.
 
     A `SemanticLayerError` the adapter raised itself (a refused option, a missing variable, a
-    driver that is not installed) carries no driver text; its own sentence, which 0.3.8 writes
+    driver that is not installed) carries no driver text; its own sentence, which the adapter writes
     without values, is the text.
     """
     root = driver_fault(fault)
@@ -99,7 +99,7 @@ _CLICKHOUSE_CODE = re.compile(r"Received ClickHouse exception, code: (\d+),")
 
 def warehouse_code(fault: BaseException, warehouse: str) -> str | None:
     """The warehouse's own error code, where its driver gives one: PostgreSQL's SQLSTATE through
-    ADBC, ClickHouse's numbered code from its driver. DuckDB and 0.3.8's own refusals give none;
+    ADBC, ClickHouse's numbered code from its driver. DuckDB and an adapter's own refusals give none;
     no code is ever read out of the text of a message, which can quote a caller's value."""
     root = driver_fault(fault)
     if isinstance(root, SemanticLayerError):

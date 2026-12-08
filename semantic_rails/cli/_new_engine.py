@@ -1,16 +1,16 @@
-"""The 0.4.0 commands of `semantic-rails`, written on the public boundary only.
+"""The commands of `semantic-rails`, written on the public boundary only.
 
-Implements the commands of band 1: `query`, `catalog`, `values`, `check`, `export-contract` and
+Implements `query`, `catalog`, `values`, `check`, `export-contract` and
 `mcp stdio`, with `--verbose` and `--sql` on `query`, which change the text only, and a dry run
 that prints its SQL, which `render_text` decides. Every engine name comes from `semantic_rails`
 itself; `mcp stdio` starts the Query MCP of `semantic_rails/query_mcp`.
 
 What every command shares:
 
-- The package is `--path`, else the package folder the command is run in, else the local default
-  package (`_locate`). The command line passes no `connection` argument and no caller view.
+- The package is `--path`, else the package folder the command is run in (`_locate`). The command
+  line passes no `connection` argument and no caller view.
 - Output is `render_text(result)`; `--json` prints the typed result, its `model_dump(mode="json")`.
-  `export-contract` always prints its JSON, with the bytes 0.3.8 printed.
+  `export-contract` always prints its JSON.
 - Exit codes: 0 for a `defined` or `composed` query and for a check report
   with no `fail`; 2 when the warehouse is needed and cannot be reached: no connection was found
   (a `failed` query or `values` whose package writes no `connection:` map), or it could not be
@@ -19,8 +19,8 @@ What every command shares:
   command written wrongly included.
 - A failure is never a traceback. A package that does not load prints its check report (the value
   `PackageInvalid` carries); an argument the engine refuses prints `ArgumentInvalid`'s findings,
-  which name the argument and never a value; a function not built yet in this engine, or an error
-  of the engine's own, is one line on stderr naming no table and no value.
+  which name the argument and never a value; an error of the engine's own is one line on stderr
+  naming no table and no value.
 - `semantic-rails --version` prints the program's name and the engine's version.
 """
 
@@ -81,9 +81,6 @@ def run(argv: Sequence[str]) -> int:
         return 1
     except ArgumentInvalid as refused:
         _refused_argument(refused, args)
-        return 1
-    except NotImplementedError as missing:  # NotBuiltYet is one
-        _stderr(f"{_not_built(missing)} [{type(missing).__name__}]")
         return 1
     except Exception as fault:  # the engine's own error: never a traceback, never its text
         _stderr(
@@ -155,7 +152,7 @@ def _check(args: argparse.Namespace) -> int:
 def _export_contract(args: argparse.Namespace) -> int:
     folder = _folder(args)
     contract = export_contract(folder, format="metrics" if args.format == "metrics" else "contract")
-    # The bytes 0.3.8's `export-contract` printed: the v1 JSON, keys sorted, two spaces.
+    # What `export-contract` prints: the document's JSON, keys sorted, indented two spaces.
     text = json.dumps(contract.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
     if args.output:
         try:
@@ -252,14 +249,6 @@ def _refused_argument(refused: ArgumentInvalid, args: argparse.Namespace) -> Non
         return
     for finding in refused.findings:
         sys.stdout.write(f"{finding.code}: {finding.problem}\n  Fix: {finding.fix}\n")
-
-
-def _not_built(missing: NotImplementedError) -> str:
-    function = getattr(missing, "function", None)
-    stage = getattr(missing, "stage", None)
-    if isinstance(function, str) and isinstance(stage, str):
-        return f"{function} is not built yet in this engine (piece {stage})"
-    return "this command is not built yet in this engine"
 
 
 def _stderr(message: str) -> None:

@@ -9,8 +9,9 @@ This repository holds the Semantic Rails engine, its command line and its two MC
 
 - `semantic_rails/`: the engine and its three surfaces
 - `docs/` and `README.md`: the maintained documentation ([docs/README.md](docs/README.md) indexes it)
-- `examples/`: example packages; every one loads with no finding
-- `tools/check_agent_surfaces.py`: the build check of what an agent reads
+- `examples/`: example packages, each loading with no finding, and the script that writes
+  Pigeon's data
+- `tools/check_agent_surfaces.py`: the check of what an agent reads and of every example in the docs
 - `scripts/`: maintenance scripts (changelog fragments, the dependency audit)
 
 Keep Cloud identity, credential storage, billing and tenant orchestration outside this public
@@ -47,24 +48,29 @@ repository.
 
 ## Tests
 
-The engine's unit, smoke and end-to-end tests are kept outside this repository until 0.4.0 is
-released. `tests/RETIRED.md` records each test of the 0.3.8 engine that was retired with it, and
-what holds its cases now. `tests/query/` holds public tests of the query call: run them with
-`uv run pytest tests/query`; those on PostgreSQL and ClickHouse run when `SR_POSTGRES_HOST` or
-`SR_CLICKHOUSE_HOST` is set (`.env.example` names the variables) and are skipped otherwise.
+`tests/query/` holds the public tests of the query call, each on a small package and tables of its
+own. Run them with `uv run pytest tests/query`: they run on DuckDB, and also on PostgreSQL and
+ClickHouse when `SR_POSTGRES_HOST` or `SR_CLICKHOUSE_HOST` is set (`.env.example` names the
+variables; `make warehouses-up` starts both in Docker), and skip a warehouse whose host is unset.
+A change to what a call answers or refuses comes with a test there. Further unit and end-to-end
+suites of the engine are kept outside this repository for now.
 
 ## Validation
 
-Run these before opening a pull request:
+Run these before opening a pull request; CI runs the same:
 
 ```bash
-uv sync --group dev --locked
-uv run ruff check semantic_rails
-uv run ruff format --check semantic_rails
-uv run mypy
+uv sync --group dev --all-extras --locked
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy semantic_rails
+uv run pytest tests/query
 uv run python tools/check_agent_surfaces.py
 uv run python scripts/changelog_fragments.py check
 ```
+
+`tools/check_agent_surfaces.py` loads, runs or parses every example of `README.md`, `docs/` and
+`examples/`, so a document and the behaviour it describes change together.
 
 To build the wheel:
 

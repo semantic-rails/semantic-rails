@@ -10,7 +10,7 @@ A slot's attribute is ``rc<i>_<j>``: ``i`` is the entity's place among the view'
 ``params`` keys in sorted order. Its type is the value's own Python type: ``bool`` is ``boolean``
 (tested before ``int``), ``int`` is ``integer``, ``uuid.UUID`` is ``uuid`` and ``str`` is
 ``string``. A list has one slot per item, ``index`` 0, 1, ...; a single value one slot with no
-index. A value band 1 cannot bind (a float, a ``Decimal``, a date or time, a list of ``bool``, a
+index. A value 0.4.0 cannot bind (a float, a ``Decimal``, a date or time, a list of ``bool``, a
 list of mixed types, an empty list) has no slots: ``check_view`` reports it as a fault of the view,
 and the builder refuses a parameter it finds no slots for. Neither function puts a value in a
 message, a log or an error.
@@ -34,7 +34,7 @@ SlotType = Literal["string", "integer", "boolean", "uuid"]
 
 
 def _slot_type(value: object) -> SlotType | None:
-    """The slot type of one value, by its own Python type; None for a type band 1 cannot bind."""
+    """The slot type of one value, by its own Python type; None for a type 0.4.0 cannot bind."""
     if type(value) is bool:
         return "boolean"
     if type(value) is int:
@@ -51,7 +51,7 @@ def _attribute(entity_place: int, parameter_place: int) -> str:
 
 
 def _slots(attribute: str, value: Value) -> tuple[ParameterSlot, ...]:
-    """The slots of one parameter value; empty when band 1 cannot bind it."""
+    """The slots of one parameter value; empty when 0.4.0 cannot bind it."""
     if isinstance(value, list):
         types = {_slot_type(item) for item in value}
         if len(types) != 1 or None in types or "boolean" in types:
@@ -65,7 +65,7 @@ def _slots(attribute: str, value: Value) -> tuple[ParameterSlot, ...]:
 
 def slots_for(view: CallerView) -> dict[str, dict[str, tuple[ParameterSlot, ...]]]:
     """Every entity's parameters and their slots: entity -> parameter name -> slots, in
-    placeholder order. A parameter band 1 cannot bind maps to an empty tuple."""
+    placeholder order. A parameter 0.4.0 cannot bind maps to an empty tuple."""
     out: dict[str, dict[str, tuple[ParameterSlot, ...]]] = {}
     for i, entity in enumerate(sorted(view.row_conditions)):
         params = view.row_conditions[entity].params

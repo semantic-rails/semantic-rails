@@ -48,6 +48,15 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 | `duckdb` | `path`, relative to the package folder |
 | `postgres` | `host`, `host_env`, `hostaddr`, `port`, `database`, `user`, `user_env`, `password_env`, `password_file`, `sslmode`, `connect_timeout_seconds`, `read_timeout_seconds` |
 | `clickhouse` | `host`, `host_env`, `port`, `database`, `user`, `user_env`, `password_env`, `password_file`, `secure`, `connect_timeout_seconds`, `read_timeout_seconds` |
+| `snowflake` | `account`, `account_env`, `user`, `user_env`, `password_env`, `password_file`, `private_key_file`, `private_key_env`, `private_key_passphrase_env`, `private_key_passphrase_file`, `token_env`, `token_file`, `authenticator`, `database`, `warehouse`, `role`, `query_tag`, `cert_revocation_check_mode`, `use_high_precision`, `connect_timeout_seconds`, `read_timeout_seconds` |
+| `bigquery` | `project`, `project_env`, `dataset`, `location`, `credentials_file`, `credentials_file_env`, `connect_timeout_seconds`, `read_timeout_seconds` |
+| `databricks` | `host`, `host_env`, `http_path`, `http_path_env`, `token_env`, `token_file`, `catalog`, `connect_timeout_seconds`, `read_timeout_seconds` |
+| `athena` | `region`, `region_env`, `database`, `workgroup`, `s3_staging_dir`, `s3_staging_dir_env`, `connect_timeout_seconds`, `read_timeout_seconds` |
+| `motherduck` | `database`, `token_env`, `token_file` |
+| `ducklake` | `catalog_path`, `catalog_path_env`, `data_path`, `data_path_env` |
+
+DuckDB, PostgreSQL and ClickHouse are the tested warehouses of 0.4.0. The other six are
+experimental: the adapter and its SQL dialect ship, and no test of 0.4.0 runs on a live one.
 
 `database` has no `_env` form: `database_env` is `unknown_key`, whose fix, as for any wrong key,
 lists the warehouse's own options. PostgreSQL needs `host` or `host_env`, and `user` or `user_env`
@@ -70,9 +79,7 @@ connection:
 Loading a package opens nothing and reads no variable. A function that talks to the warehouse uses
 the `connection=` it is given; with none, it uses this map, reading each `*_env` variable at that
 call. There is no other place a connection is kept. Without either, a query is answered `failed`
-with a message naming both. Gone from older versions, each refused with its replacement named:
-`schema_version`, `default_db` (write `connection: {path: ...}`), `defaults`, `environments`,
-`seed`, `meta`.
+with a message naming both.
 
 ## graph.yml
 
@@ -105,8 +112,8 @@ A model file describes one table; its name is the file's name.
 | `dimensions` | the columns a call may split or filter by; one not listed is a raw column to a caller and refused; a measure line may read any column of its own table |
 | `shared` | `true`: no row belongs to one member of a filtered entity, so a caller limited to some accounts still reads every row |
 
-No other key; older keys name their replacement (`times`: `clocks`; `entities`, `primary`,
-`foreign`: `keys`; `bridge`: a `<->` line in graph.yml).
+One more key, `rollups`, is read and checked and used by no call in 0.4.0. No other key: any
+other is `unknown_key`, whose fix lists these.
 
 **keys**: `<column>: <kind> <entity>[ as <role>]`, the kind `primary`, `unique` (a side table) or
 `foreign`. A table holds one plain key and any number of role keys of an entity. A role is never on
@@ -135,7 +142,8 @@ declared clocks exist.
 ### measures
 
 A measure line is `aggregate [where condition] [by clock] [as unit]` ([the grammar](#a-measure-line));
-the long form adds `description`, `internal: true` and `allow:`. A measure name is unique across the
+the long form adds `description`, `internal: true`, `allow:` and `tags:` (a list of names, which
+`catalog` shows with the entry; a metric's long form takes them too). A measure name is unique across the
 package, measures and metrics together. This file uses each suffix, the long form, a quoted column
 and a borrowed clock:
 
@@ -171,7 +179,7 @@ measures:
 | `count_distinct` of a column not listed | `count_distinct_undeclared_column` | an entity, a role, a chain that pins a way (`campaign.account`) or a listed dimension |
 | a dotted name in a measure's `where`, which reads only this table's columns | `measure_where_reads_other_table` | filter in a call's `for` or a metric's `for:` |
 | `emails_sent year to date` | `time_word` | `ytd(emails_sent)` in a metric or a call |
-| `additive:` (or `caveat:`, `unknown_key`) | `additive_false_gone` | `allow:` without `sum`; meaning goes in `description` |
+| `additive:` or `caveat:` | `unknown_key` | `allow:` without `sum`; meaning goes in `description` |
 
 `by <clock>` names a clock this table lists, as it is listed. `as <unit>` is `percent`, `ratio`,
 `count`, `number`, or a lower-case currency code (`usd`, `eur`): a label that never changes the
@@ -356,7 +364,7 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
 
 - **Reading**: `repeated_key`, `yaml_unreadable`, `file_not_read`, `tests_not_read`.
 - **Shape**: `unknown_key`, `missing_key`, `bad_value`, `bad_name`, `text_too_long`,
-  `additive_false_gone`, `allow_unknown`.
+  `allow_unknown`.
 - **Lines**: `bad_key_line`, `bad_arrow`, `unknown_function`, `bad_call`, `unknown_word`,
   `count_takes_nothing`, `like_refused`, `text_word_letter`, `time_word`, `unknown_unit`,
   `reserved_word`, `unknown_clock`, `measure_where_reads_other_table`, `count_distinct_key_column`,
@@ -377,8 +385,9 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
 
 The loop is the [Architect MCP](ARCHITECT_MCP.md)'s. At a terminal, `semantic-rails check
 --static --path examples/pigeon`; without `--static` the live checks run too when a connection is
-found. From Python (the live checks read `pigeon.duckdb`, a DuckDB file of your own with Pigeon's
-tables; without it the report says the warehouse could not be opened):
+found. From Python (the live checks read `pigeon.duckdb`, a DuckDB file of Pigeon's tables that
+`python examples/pigeon_data.py pigeon.duckdb` writes; without it the report says the warehouse
+could not be opened):
 
 ```python
 from semantic_rails import PackageInvalid, check_package, load_package, render_text

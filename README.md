@@ -8,13 +8,31 @@ which way and over which days. A question the definitions cannot answer correctl
 with the call that would work.
 
 - No SQL in a package or a call: every definition is one line of a small, closed grammar.
-- Runs on DuckDB with nothing else to install. Connectors cover PostgreSQL, ClickHouse,
-  Snowflake, BigQuery, Databricks, Athena, MotherDuck and DuckLake.
-- No telemetry and no update checks. The engine connects only to the warehouse a package names.
+- Runs on DuckDB with nothing else to install. Tested on DuckDB, PostgreSQL and ClickHouse;
+  adapters for Snowflake, BigQuery, Databricks, Athena, MotherDuck and DuckLake are experimental
+  (see [Warehouses](#warehouses)).
+- No telemetry and no update checks. The engine connects only to the warehouse a package names
+  (for DuckLake, DuckDB may download its `ducklake` extension).
 
 This is version 0.4.0.
 
 ## Install
+
+Python 3.11 or newer.
+
+```bash
+pip install semantic-rails
+```
+
+That is all DuckDB, MotherDuck and DuckLake need. Any other warehouse needs its extra:
+
+```bash
+pip install 'semantic-rails[postgres]'
+```
+
+The extras are `postgres`, `clickhouse`, `snowflake`, `snowflake-adbc`, `bigquery`, `databricks`,
+`athena` and `all`. `snowflake-adbc` also needs Snowflake's native ADBC driver, installed
+separately.
 
 From a source checkout, with [uv](https://docs.astral.sh/uv/):
 
@@ -22,18 +40,6 @@ From a source checkout, with [uv](https://docs.astral.sh/uv/):
 uv sync
 uv run semantic-rails --help
 ```
-
-From a wheel file you built or were given:
-
-```bash
-uv build --wheel
-uv pip install dist/semantic_rails-*.whl
-```
-
-A warehouse other than DuckDB needs its extra, named after the wheel file:
-`uv pip install '<the wheel file>[postgres]'`. The extras are
-`postgres`, `clickhouse`, `snowflake`, `snowflake-adbc`, `bigquery`, `databricks`, `athena` and
-`all`. Python 3.11 or newer.
 
 ## A package
 
@@ -60,8 +66,8 @@ measures:
   sending_accounts: count_distinct(account)
 ```
 
-[`examples/pigeon`](examples/pigeon) is a complete package. [Writing a
-package](docs/PACKAGE_AUTHORING.md) teaches every key and the whole grammar.
+[`examples/pigeon`](https://github.com/semantic-rails/semantic-rails/tree/main/examples/pigeon) is a complete package. [Writing a
+package](https://github.com/semantic-rails/semantic-rails/blob/main/docs/PACKAGE_AUTHORING.md) teaches every key and the whole grammar.
 
 ## A call
 
@@ -74,18 +80,35 @@ package](docs/PACKAGE_AUTHORING.md) teaches every key and the whole grammar.
 The reply says `defined` (every column is a governed definition), `composed` (built in this call
 from governed parts), `more_than_one_meaning`, `not_available` (with the reason and what to send
 instead), `invalid_request` (each fault and its fix) or `failed` (the warehouse's own error). See
-[the query call](docs/QUERY_CALL.md).
+[the query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md).
 
-## The command line
+## Try it
+
+The example package is in this repository, so start from a checkout. One script writes its six
+tables, a few rows each, into a small DuckDB file beside the package:
 
 ```bash
-semantic-rails check --path examples/pigeon --static
+git clone https://github.com/semantic-rails/semantic-rails
+cd semantic-rails
+python examples/pigeon_data.py
+```
+
+```bash
+semantic-rails check --path examples/pigeon
 semantic-rails catalog --path examples/pigeon --search email
-semantic-rails query --path examples/pigeon --dry-run --query-json '{"metrics": ["delivery_rate"], "time": {"from": "2026-01", "to": "2026-03", "grain": "month"}}'
 semantic-rails values --path examples/pigeon account.plan
+semantic-rails query --path examples/pigeon --query-json '{"metrics": ["emails_sent", "delivery_rate"], "time": {"from": "2026-01", "to": "2026-03", "grain": "month"}}'
+semantic-rails query --path examples/pigeon --dry-run --sql --query-json '{"metrics": ["delivery_rate"], "by": ["account.plan"]}'
 semantic-rails export-contract --path examples/pigeon --output contract.json
 semantic-rails mcp stdio --path examples/pigeon
 ```
+
+`check` reads the package and tests its claims on the rows, `catalog` and `values` list what a
+call may name, the first `query` answers with rows and the second (`--dry-run`) builds its SQL and
+runs nothing. `check --static`, `catalog`, `query --dry-run` and `export-contract` need no
+warehouse at all.
+
+## The command line
 
 | Command | Does |
 |---|---|
@@ -93,14 +116,16 @@ semantic-rails mcp stdio --path examples/pigeon
 | `catalog [NAME]` | lists the names a call may use; `--search`, `--kind`, `--json` |
 | `values NAME` | lists the values of one attribute from the warehouse; `--search`, `--limit`, `--offset`, `--json` |
 | `check` | every load finding, then the package's claims tested on the rows; `--static` skips the warehouse; `--only`, `--model`, `--full`, `--counts-only`, `--timeout`, `--max-rows`, `--json` |
-| `export-contract` | prints the dbt and SQLMesh contract (v1 JSON); `--format validation` (the default) or `metrics` (the version 2 metric document), `--output` |
+| `export-contract` | prints the dbt and SQLMesh contract (v1 JSON); `--format validation` (the default) or `metrics` (the version 2 metric document), `--output`, `--json` |
 | `mcp stdio` | serves the Query MCP over stdio; `--typed`, `--timeout-s`, `--query-tag` |
 
 Every command takes `--path <package folder>`, or runs in the package folder. Exit codes: 0 for an
 answer or a check with no failure; 1 for any other verdict, a failed check or a package error; 2
 when the warehouse is needed and cannot be reached.
 
-The connection is written in `package.yml`, with each secret read from an environment variable:
+The command line passes no connection of its own: it reads the `connection:` map of
+`package.yml` (Pigeon's names the DuckDB file above), with each secret read from an environment
+variable:
 
 ```yaml
 # package.yml
@@ -117,11 +142,11 @@ connection:
 ## The two MCP servers
 
 - **The Query server** (`semantic-rails-query-mcp --path <package>`, or `semantic-rails mcp stdio`)
-  has three tools: `catalog`, `values` and `query`. Its replies are text by default; `--typed`
-  adds the typed result.
+  has three tools: `catalog`, `values` and `query`. Its replies are text by default; with
+  `--typed` a reply is one line of text and the typed result.
 - **The Architect server** (`semantic-rails-architect-mcp --workspace-root <folder>`) builds and
   checks packages: `guide`, `create_project`, `project_status`, `write_files`, `list_tables`,
-  `profile_table`, `check` and `query`. See [the Architect MCP](docs/ARCHITECT_MCP.md).
+  `profile_table`, `check` and `query`. See [the Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md).
 
 An MCP client starts a server from its own configuration file. In the common `mcpServers` form:
 
@@ -140,31 +165,39 @@ An MCP client starts a server from its own configuration file. In the common `mc
 from semantic_rails import load_package, query, render_text
 
 package = load_package("examples/pigeon")
-result = query(package, {"metrics": ["emails_sent"], "by": ["account.plan"]}, dry_run=True)
+result = query(package, {"metrics": ["emails_sent"], "by": ["account.plan"]})
 print(render_text(result))
 ```
 
 The public names are `load_package`, `check_package`, `catalog`, `values`, `query`,
 `render_text`, `export_contract`, `profile`, and their types. A loaded package holds no connection
 and may serve many callers at once; each call that needs the warehouse takes `connection=`, a map
-of options or an object that runs SQL.
+of options or an object that runs SQL. `query`, `catalog` and `values` also take `caller_view=`,
+which limits what one caller may see: hidden names and row conditions
+([the query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md#the-arguments-of-query-beside-the-call) states what it
+holds and its limits in 0.4.0).
 
 ## Warehouses
 
-`duckdb`, `postgres`, `clickhouse`, `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck`
-and `ducklake`. A caller's row conditions are bound as statement parameters, never written into
-SQL. DuckDB, PostgreSQL and Snowflake through its ADBC driver bind them; on any other warehouse
-such a call is refused.
+| `warehouse:` | Status in 0.4.0 |
+|---|---|
+| `duckdb`, `postgres`, `clickhouse` | **Tested.** The engine's tests run on DuckDB, PostgreSQL 16 and ClickHouse 24.8. |
+| `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck`, `ducklake` | **Experimental.** The adapter and its SQL dialect ship, and no test of 0.4.0 runs on a live one. Run `semantic-rails check` on your package and compare a few answers by hand before you rely on one. |
+
+A caller's row conditions are bound as statement parameters, never written into SQL. DuckDB,
+PostgreSQL and Snowflake through its ADBC driver bind them. ClickHouse and the other warehouses
+bind none, so a call under a row condition is refused there before anything is sent.
 
 ## Docs
 
-- [Writing a package](docs/PACKAGE_AUTHORING.md): the files, every key, the grammar, load findings.
-- [The query call](docs/QUERY_CALL.md): the call's ten keys, the reply, refusals.
-- [The Architect MCP](docs/ARCHITECT_MCP.md): building a package with an agent.
-- [Public contracts](docs/CONTRACTS.md): the v1 contract JSON for dbt and SQLMesh.
+- [Writing a package](https://github.com/semantic-rails/semantic-rails/blob/main/docs/PACKAGE_AUTHORING.md): the files, every key, the grammar, load findings.
+- [The query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md): the call's ten keys, the reply, refusals.
+- [The Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md): building a package with an agent.
+- [Public contracts](https://github.com/semantic-rails/semantic-rails/blob/main/docs/CONTRACTS.md): the v1 contract JSON for dbt and SQLMesh.
+- [Changelog](https://github.com/semantic-rails/semantic-rails/blob/main/CHANGELOG.md): what each release changed.
 
 ## Support, security and license
 
-See [SUPPORT.md](SUPPORT.md), [CONTRIBUTING.md](CONTRIBUTING.md),
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md). Semantic Rails is
-licensed under Apache 2.0; see [LICENSE](LICENSE).
+See [SUPPORT.md](https://github.com/semantic-rails/semantic-rails/blob/main/SUPPORT.md), [CONTRIBUTING.md](https://github.com/semantic-rails/semantic-rails/blob/main/CONTRIBUTING.md),
+[CODE_OF_CONDUCT.md](https://github.com/semantic-rails/semantic-rails/blob/main/CODE_OF_CONDUCT.md) and [SECURITY.md](https://github.com/semantic-rails/semantic-rails/blob/main/SECURITY.md). Semantic Rails is
+licensed under Apache 2.0; see [LICENSE](https://github.com/semantic-rails/semantic-rails/blob/main/LICENSE).

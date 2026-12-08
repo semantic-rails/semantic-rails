@@ -1,8 +1,9 @@
-name: README quickstart
+name: Newest dependencies
 
 # Nightly, it resolves this checkout's dependencies to the newest release of each, ignoring
-# uv.lock, so a release that no longer resolves fails here before a user finds it. The README
-# quickstart check and the correctness suite it ran on those releases do not exist in 0.4.0.
+# uv.lock, and runs the query tests on DuckDB and the docs check (which runs the README's
+# quickstart) on them, so a release that no longer resolves, or that changes an answer, fails
+# here before a user finds it.
 on:
   schedule:
     - cron: "41 5 * * *"
@@ -36,6 +37,10 @@ jobs:
         run: |
           uv sync --group dev --upgrade --resolution highest
           git diff --unified=0 uv.lock | grep -E '^[-+](name|version) = ' || echo "uv.lock is already at the newest releases"
+      - name: The query tests on DuckDB, on the newest releases
+        run: uv run --no-sync pytest tests/query -q -rfE
+      - name: The docs' examples and the README quickstart, on the newest releases
+        run: uv run --no-sync python tools/check_agent_surfaces.py
 
   track:
     # A failed scheduled run opens or updates one issue; the next green run closes it.

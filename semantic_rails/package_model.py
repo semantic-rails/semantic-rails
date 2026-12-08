@@ -48,7 +48,7 @@ class SnapshotDef:  # a model's snapshot:
 
 
 @dataclass(frozen=True)
-class RollupDef:  # one entry of a model's rollups:; band 2
+class RollupDef:  # one entry of a model's rollups:; used by no call in 0.4.0
     table: str  # the rollup table's own name
     grain: Grain
     clock: str

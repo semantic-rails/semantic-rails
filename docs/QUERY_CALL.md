@@ -266,9 +266,10 @@ With no `time` window at all the default scope is every row.
 
 ## The arguments of query() beside the call
 
-The two examples need a DuckDB file of your own that holds Pigeon's tables, here
-`pigeon.duckdb` in the folder you run them from: the repository holds the package, not its data.
-Without it the first answers `failed`; the second cannot open the file and raises.
+The two examples read a DuckDB file that holds Pigeon's tables, here `pigeon.duckdb` in the
+folder you run them from: the repository holds the package, not its data, and
+`python examples/pigeon_data.py pigeon.duckdb` writes one. Without it the first answers `failed`;
+the second cannot open the file and raises.
 
 ```python
 from semantic_rails import load_package, query
@@ -298,10 +299,32 @@ print(result.verdict, result.rows_total)
 - **query_tag**: goes to the warehouse's own query tag, or a leading SQL comment; at most 200
   characters of ASCII letters, digits, space and `_ - . : = , /`.
 - **caller_view**: limits what one caller may see; a hidden name is `not_available`,
-  `not_permitted`. Under a row condition, each version of a dated table (`valid:`) the condition
-  applies to is tested on its own: what a call reads from a looked-up version is shown only when
-  that version passes the condition, not when another version of the same member does. A version
-  the condition hides reads blank, as if it were not in the warehouse.
+  `not_permitted`. Each entry of `hidden_names` is a name `catalog()` lists with no view: a
+  measure, a metric, an entity, a role, an attribute (`customer.tier`), a dimension or a clock. An
+  entry the package does not define is `invalid_request` at `caller_view.hidden_names` (`catalog`
+  and `values` raise `ArgumentInvalid`), so a misspelled name never hides nothing. Hiding an
+  entity hides its attributes, each of its roles, and every chain that writes it or a role of it
+  as a step, the last step too (`customer.store` reads the key of `store`); hiding a clock hides
+  it as another table borrows it (`order.ordered_at`). Under a row
+  condition, each version of a dated table (`valid:`) the condition applies to is tested on its
+  own: what a call reads from a looked-up version is shown only when that version passes the
+  condition, not when another version of the same member does. A version the condition hides
+  reads blank, as if it were not in the warehouse. A condition tested through a dated table is
+  tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
+  tests its rows' way to the entity as of now too.
+
+  A row condition has three limits in 0.4.0:
+
+  - It relies on the keys the package declares. Where several rows share a `primary` or `unique`
+    key that has no `valid:`, or a snapshot table declares `unique` for its own entity, a
+    looked-up row can be read through another row of the same key that passes the condition.
+    `semantic-rails check` fails `key_unique` on both: give a view only to a package whose check
+    passes on the warehouse it reads.
+  - On an entity whose only table is dated, two versions of one member that overlap in time
+    count a row once for each version. `check` reports the overlap as `valid_overlaps`.
+  - ClickHouse: its adapter binds no parameter, so a call under a row condition is
+    `not_available`, `unsupported`, before anything is sent. Hidden names work on ClickHouse as
+    everywhere.
 
 ```python
 from collections.abc import Mapping, Sequence
@@ -374,7 +397,7 @@ every one.
 
 | The call has | Fix named |
 |---|---|
-| an unknown key (`group_by`, `select`, `routes`, `connection`) | the nearest key; for `routes`, a prefix in `by` or `where` |
+| an unknown key (`metric`, `group_by`, `routes`, `connection`) | the nearest key, or the ten keys of a call; for `routes`, a prefix in `by` or `where` |
 | an unknown key in `time` (`through`, `start`, `end`) | `to` or `from`; both ends are included |
 | a period it cannot read, a relative period (`last 3 months`), `to` before `from`, or only one of them | the accepted forms (`2026`, `2026-Q1`, `2026-06`, `2026-06-30`); write both |
 | a `now` that is not an ISO date-time or date | `2026-07-01T00:00:00Z`, `2026-07-01` |

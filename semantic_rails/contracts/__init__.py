@@ -10,11 +10,10 @@ The semantic validation contract deliberately stops at the framework-neutral
 ``binding`` sections and compose their schemas with
 ``semantic_contract.v1.json``.
 
-The names the dbt and SQLMesh contract repos import stay here. ``export_semantic_contract`` is
-the door to ``semantic_rails.export_contract``: it reads a 0.4.0 package and returns the
-contract's JSON dump, a plain dict. ``export_metric_portability`` is the same door to
+The names the dbt and SQLMesh contract packages import stay here. ``export_semantic_contract``
+is the door to ``semantic_rails.export_contract``: it reads a package and returns the contract's
+JSON dump, a plain dict. ``export_metric_portability`` is the same door to
 ``export_contract(format="metrics")``: the metric document of version 2.
-``compare_metric_portability`` is not rebuilt.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from .drift import diff_semantic_contract
 from .metric_portability import export_metric_portability
 from .producer import CONTRACT_FORMAT_VERSION, export_semantic_contract
 
@@ -32,7 +30,6 @@ __all__ = [
     "CONTRACT_FORMAT_VERSION",
     "CONTRACT_NAMES",
     "contract_path",
-    "diff_semantic_contract",
     "export_metric_portability",
     "load_contract_fixture",
     "export_semantic_contract",

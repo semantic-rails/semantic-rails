@@ -1,5 +1,5 @@
-.PHONY: install lint format typecheck complexity changelog-check clean-transient \
-	warehouses-up warehouses-down
+.PHONY: install lint format typecheck test docs-check complexity changelog-check \
+	clean-transient warehouses-up warehouses-down
 
 # The locked dev environment CI installs; --locked fails on a stale uv.lock.
 install:
@@ -18,6 +18,15 @@ format:
 typecheck:
 	uv run mypy semantic_rails
 
+# The query tests: on DuckDB, and on PostgreSQL and ClickHouse when SR_POSTGRES_HOST or
+# SR_CLICKHOUSE_HOST is set (`make warehouses-up` and .env.example).
+test:
+	uv run pytest tests/query
+
+# Every example of README.md, docs/ and examples/, both MCP servers' listings, and the tree.
+docs-check:
+	uv run python tools/check_agent_surfaces.py
+
 # Report-only; never fails. Ruff's McCabe complexity, branch and statement
 # counts at their default thresholds, then every function over 150 lines.
 complexity:
@@ -32,7 +41,7 @@ clean-transient:
 	find . -type d -name "__pycache__" -prune -exec rm -rf {} +
 	find . -type d -name "*.egg-info" -prune -exec rm -rf {} +
 
-# Local Postgres and ClickHouse warehouses in Docker. Cloud warehouses need creds — see .env.example.
+# Local PostgreSQL and ClickHouse warehouses in Docker, for `make test`; see .env.example.
 warehouses-up:
 	docker compose -f docker-compose.warehouses.yml up -d --wait
 

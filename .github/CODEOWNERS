@@ -4,7 +4,7 @@
 /docs/CONTRACTS.md @semantic-rails/maintainers
 /docs/QUERY_CALL.md @semantic-rails/maintainers
 
-# Public embedding and MCP boundaries
+# MCP boundaries
 /docs/ARCHITECT_MCP.md @semantic-rails/maintainers
 
 # Package identity and release controls

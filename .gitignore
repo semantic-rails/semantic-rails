@@ -25,12 +25,6 @@ dist/
 .idea/
 .vscode/
 
-# Audit reports (working artifacts from launch-readiness reviews; not source)
-audit/
-
-# Architect transaction receipts and locks
-.semantic-rails/
-
 # Local environment files — never commit. .env.example is the right place for
 # templates with placeholder values.
 .env*
@@ -40,19 +34,14 @@ audit/
 
 # Local databases
 data/*.duckdb
+examples/**/*.duckdb
 data/*.sqlite
 *.log
-.tmp-baseline/
-.tmp-snapshot/
 
 # Local agent config / worktrees (managed by EnterWorktree)
 .claude/
 .screenshots/
 
-# Compiled package artifacts (manifest.json, etc.)
-**/.compiled/
-
-# Cross-warehouse conformance fixture cache (content-addressed parquet exports)
+# Local caches and a local DuckLake catalog under data/
 data/.fixture_cache/
-# DuckLake local catalog/data for integration runs
 data/.ducklake/

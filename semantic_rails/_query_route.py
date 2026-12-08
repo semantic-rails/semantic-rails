@@ -478,7 +478,12 @@ def without_hidden(package: LoadedPackage, refusal: Refusal, hidden: frozenset[s
         if (i.send is None or not _sends_hidden(package, i.send, hidden))
         and not _hidden.text_hidden(i.means, hidden)
     )
-    routing = tuple(hidden_routing(package, refusal.routing, hidden))
+    # an entry for a hidden entity itself is left out, as in an answer
+    routing = tuple(
+        entry
+        for entry in hidden_routing(package, refusal.routing, hidden)
+        if not _hidden.text_hidden(entry.entity, hidden)
+    )
     message = refusal.message
     subject = refusal.subject
     if refusal.not_permitted is None and _hidden.text_hidden(message, hidden):
@@ -696,7 +701,9 @@ def _with_closest(
         named += difflib.get_close_matches(subject, list(entries), n=5, cutoff=0.0)
     else:
         return refusal
-    out = list(refusal.closest)
+    # what the refusal itself put first (the entity of a disallowed name) is offered by the
+    # same rule as every other name: never one the view hides
+    out = [c for c in refusal.closest if not _hidden.text_hidden(c.name, hidden)]
     for name in dict.fromkeys(named):
         if len(out) < 5 and name in entries and name not in [c.name for c in out]:
             offered = _closest(package, name, entries[name].kind)

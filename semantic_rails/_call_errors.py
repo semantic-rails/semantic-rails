@@ -40,16 +40,6 @@ _ARGUMENTS = ("connection", "caller_view", "timeout_s", "query_tag")
 # of query(), so the fix names none; whoever runs the engine, an operator or an embedder, sets
 # them. One wording for all four.
 _ARGUMENT_FIX = "leave it out of the call: it is set by whoever runs the engine, not by the call"
-# 0.3.8's spellings of a key the call still has ("group_by -> by").
-_OLD_KEYS = {
-    "select": "metrics",
-    "measures": "metrics",
-    "group_by": "by",
-    "dimensions": "by",
-    "filters": "where",
-    "filter": "where",
-    "order_by": "order",
-}
 # The two shapes of one entry of metrics, as Pydantic labels the branches of the union.
 _METRIC_SHAPES = ("str", "dict[str,str]")
 _PERIOD_FORMS = "2026, 2026-Q1, 2026-06 or 2026-06-30; a week is written as its first day"
@@ -185,7 +175,7 @@ def _unknown_key_fix(place: Place) -> str:
         return "leave it out: each value column of the reply carries its own total"
     if key in _ARGUMENTS:
         return _ARGUMENT_FIX
-    near = _OLD_KEYS.get(key) or _nearest(key, CALL_KEYS)
+    near = _nearest(key, CALL_KEYS)
     return f'write "{near}"' if near else "the keys of a call: " + ", ".join(CALL_KEYS)
 
 

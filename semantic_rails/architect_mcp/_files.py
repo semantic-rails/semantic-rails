@@ -4,10 +4,9 @@
 is resolved inside it and refused outside it; `write_files` writes, replaces or deletes package
 files in one transaction (all or none); `project_status` lists the files and reads the
 `description:` of each model and link, which are for the author and are not in the catalog. The
-file kinds are the four a band 1 package holds; `tests/` files are band 2 and are not written.
+file kinds are the four a 0.4.0 package holds; `tests/` files are not written.
 `read` returns package files only.
-A dbt project named by `create_project(from_dbt=...)` is read inside the workspace too, as 0.3.8
-read it.
+A dbt project named by `create_project(from_dbt=...)` is read inside the workspace too.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import yaml
 from semantic_rails.cli._locate import package_yaml
 from semantic_rails.query_mcp._serve import safe_text
 
-# The four kinds of file a band 1 package holds.
+# The four kinds of file a 0.4.0 package holds.
 _PACKAGE_FILE = re.compile(r"package\.yml|graph\.yml|(models|metrics)/[A-Za-z0-9_\-]+\.yml")
 _BAND_2 = re.compile(r"tests/.*")
 _KINDS = "package.yml, graph.yml, models/<name>.yml or metrics/<name>.yml"

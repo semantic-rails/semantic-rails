@@ -22,8 +22,9 @@ updates:
         versions: [">=5"]
     # Number-affecting dependencies get their own PR, never a weekly group: DuckDB, Arrow and
     # pandas (Databricks results go through pandas), time-zone and date parsing, and every
-    # warehouse driver. Keep both lists in sync. The python-deps group's PR merges itself
-    # once green (dependabot-auto-merge.yml); the excluded and major PRs need a review.
+    # warehouse driver. Keep both lists in sync. Every PR waits for a review while
+    # dependabot-auto-merge.yml is turned off; when it is on, the python-deps group's PR
+    # merges itself once green, and the excluded and major PRs still need a review.
     groups:
       python-deps:
         patterns: ["*"]
@@ -60,7 +61,7 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
-    # The actions group's PR merges itself once green (dependabot-auto-merge.yml).
+    # While dependabot-auto-merge.yml is turned off the actions group's PR waits for a review too.
     groups:
       actions:
         patterns: ["*"]

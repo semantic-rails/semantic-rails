@@ -13,8 +13,8 @@ For the Query MCP and the Architect MCP alike:
   it rather than reading it as left out.
 - `isError` is true only when the server could not run the function at all: the arguments do not
   fit the part of the input schema the server holds them to (a parameter the tool does not have, a
-  required one missing), the package does not load, a function is not built yet (`NotBuiltYet`),
-  or the engine stopped on an error of its own. Such a reply names no table and holds no stack
+  required one missing), the package does not load, or the engine stopped on an error of its
+  own. Such a reply names no table and holds no stack
   trace; the operator's log (stderr) gets the frames, never the exception's text, which may hold a
   value.
 - The engine is called for one tool call at a time: clients send calls in parallel, and two
@@ -524,15 +524,6 @@ def failure(
             "answered; its author sees each with semantic-rails check."
         )
         return _failed(text, {"failure": "package_invalid", "errors": errors}, typed)
-    if isinstance(error, NotImplementedError) and hasattr(error, "stage"):
-        function = str(getattr(error, "function", tool_name))
-        stage = str(getattr(error, "stage", ""))
-        text = (
-            f"NotBuiltYet: {function} is not built yet in this engine (stage {stage}); "
-            "nothing was run."
-        )
-        details = {"failure": "not_built_yet", "function": function, "stage": stage}
-        return _failed(text, details, typed)
     if isinstance(error, ArgumentInvalid):
         problems = "; ".join(finding.problem for finding in error.findings)
         return _failed(f"argument_invalid: {problems}", {"failure": "argument_invalid"}, typed)

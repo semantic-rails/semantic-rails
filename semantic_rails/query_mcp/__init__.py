@@ -5,9 +5,7 @@ The server, its three tools, what a tool returns, the listing's size and how it 
 public boundary only: it imports names
 of `semantic_rails`'s public names and modules of this folder, nothing else of the engine.
 
-- `--path` names the package folder; without it, the folder the server is started in (the
-  0.3.8 local default package is read by engine code the boundary does not export, so it is
-  not consulted here).
+- `--path` names the package folder; without it, the folder the server is started in.
 - `--typed` sends, for each call, one line and the typed result as `structuredContent`.
   Without it a reply is `render_text` of the typed result and nothing else.
 - `--timeout-s` and `--query-tag` are passed to every `query()` as `timeout_s` and `query_tag`.

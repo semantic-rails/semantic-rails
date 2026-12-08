@@ -30,10 +30,11 @@ Any test module reaches the helpers through fixtures, with no import:
 - `table_sql(warehouse, schema, tables)`: the statements that create and fill `tables`, described
   as `{name: ([(column, kind), ...], [row, ...])}`. A kind is `int`, `text`, `date`, `timestamp`
   or `money`; a kind ending in `?` marks a column that holds blanks (Nullable on ClickHouse).
-- `package_writer(folder, warehouse, schema, graph=..., models=..., metrics=..., name=...)`: writes
-  a package and loads it.
-- `duckdb_built(root, graph=..., models=..., tables=..., metrics=..., name=...)`: the package and
-  its tables in a DuckDB file under `root`, as a `Built` (package, connection, folder).
+- `package_writer(folder, warehouse, schema, graph=..., models=..., metrics=..., name=...,
+  timezone=...)`: writes a package and loads it.
+- `duckdb_built(root, graph=..., models=..., tables=..., metrics=..., name=..., timezone=...)`:
+  the package and its tables in a DuckDB file under `root`, as a `Built` (package, connection,
+  folder).
 - `live_warehouse`: once per module and per live warehouse (PostgreSQL, ClickHouse), a
   `LiveWarehouse` with `name`, `run(sql)`, the `schema` (a database on ClickHouse) made for the
   module and dropped after it, the `connection` the engine is given, and `build(...)`, which
@@ -311,12 +312,15 @@ def write_files(
     models: Mapping[str, str],
     metrics: str | None = None,
     name: str = "shop",
+    timezone: str = "UTC",
 ) -> Package:
     """Writes a package named `name` for `warehouse` with its tables in `schema`, and loads it:
     `graph.yml`, one `models/<model>.yml` for each of `models` ({model: text}), and
-    `metrics/<name>.yml` when `metrics` is given."""
+    `metrics/<name>.yml` when `metrics` is given. `timezone` is the package's zone."""
     files = {
-        "package.yml": f"package: {name}\nwarehouse: {warehouse}\nschema: {schema}\ntimezone: UTC\n",
+        "package.yml": (
+            f"package: {name}\nwarehouse: {warehouse}\nschema: {schema}\ntimezone: {timezone}\n"
+        ),
         "graph.yml": graph,
         **({f"metrics/{name}.yml": metrics} if metrics is not None else {}),
         **{f"models/{model}.yml": text for model, text in models.items()},
@@ -365,9 +369,10 @@ def build_duckdb(
     tables: Mapping[str, Table],
     metrics: str | None = None,
     name: str = "shop",
+    timezone: str = "UTC",
 ) -> Built:
     """`tables` in a DuckDB file `root/data.duckdb`, in a schema named `name`, and the package in
-    `root/<name>`."""
+    `root/<name>`, in the zone `timezone`."""
     duckdb = pytest.importorskip("duckdb")
     root.mkdir(parents=True, exist_ok=True)
     # a file named like the schema would make the schema's name ambiguous in DuckDB
@@ -381,7 +386,14 @@ def build_duckdb(
         con.close()
     folder = root / name
     package = write_files(
-        folder, "duckdb", name, graph=graph, models=models, metrics=metrics, name=name
+        folder,
+        "duckdb",
+        name,
+        graph=graph,
+        models=models,
+        metrics=metrics,
+        name=name,
+        timezone=timezone,
     )
     return Built(package, {"path": str(database)}, folder)
 
@@ -538,14 +550,22 @@ class LiveWarehouse:
         tables: Mapping[str, Table],
         metrics: str | None = None,
         name: str = "shop",
+        timezone: str = "UTC",
     ) -> Package:
         """Creates and fills `tables` in the module's schema, and writes and loads the package
-        (named `name`) that reads them."""
+        (named `name`, in the zone `timezone`) that reads them."""
         for statement in table_statements(self.name, self.schema, tables):
             self.run(statement)
         folder = self.folders.mktemp(self.name) / name
         return write_files(
-            folder, self.name, self.schema, graph=graph, models=models, metrics=metrics, name=name
+            folder,
+            self.name,
+            self.schema,
+            graph=graph,
+            models=models,
+            metrics=metrics,
+            name=name,
+            timezone=timezone,
         )
 
 

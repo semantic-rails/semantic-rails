@@ -597,7 +597,7 @@ you deploy: an example or test that uses a newly refused shape fails there.
   <entity>"` for a distinct count, with `" where its condition holds"` for a conditional count;
   a stock, which reads one snapshot per series, has none.
   A count of distinct customers and a count of their orders no longer look alike. See
-  [Catalog And Metadata](docs/MCP_INTERFACE.md#catalog-and-metadata).
+  [Catalog And Metadata](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#catalog-and-metadata).
 - `discover` lists a canonical model's first row ahead of the rows of the look-alike models its
   `prefer_over:` lists, and otherwise keeps its match order, so a weak match from the canonical
   model never moves ahead of a better match from another model. It marks each look-alike's card
@@ -605,19 +605,19 @@ you deploy: an example or test that uses a newly refused shape fails there.
   columns of its own, else `prefer <entity>`. Slim cards mark a look-alike's measures, metrics,
   segments and entity; full cards mark every one. A package without `prefer_over:` gets the
   same response; a caller who can't see either model gets neither; `plan` and `execute` are
-  unchanged. See [MCP_INTERFACE.md](docs/MCP_INTERFACE.md).
+  unchanged. See [MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - `discover` says when a list was cut: when a bucket had more matches than `limit`, `has_more`
   names it with how many more it has (`"has_more": {"dimensions": 5}`), at every verbosity, over
   MCP and REST. It counts only objects the caller may see, so a hidden or ungranted object never
   counts. To keep the default MCP response within its budget, the minimal and compact responses
   now leave out empty buckets and the ranking `stage`. See
-  [Catalog And Metadata](docs/MCP_INTERFACE.md#catalog-and-metadata).
+  [Catalog And Metadata](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#catalog-and-metadata).
 - `discover` takes `terms` as a list (`["revenue", "region"]`) over MCP and REST: each term is
   ranked on its own, exactly as a call with that term alone, and the results come back keyed by
   term under `by_term`, with the call's own fields once beside them. The agent splits its
   question into terms; a list's terms are never ranked together, and a string is one search as
   before. When the terms' results don't fit the response budget, the leading terms that fit are
-  returned and a `DISCOVER_TERMS_TRUNCATED` warning names the rest to send in another call. See [Catalog And Metadata](docs/MCP_INTERFACE.md#catalog-and-metadata).
+  returned and a `DISCOVER_TERMS_TRUNCATED` warning names the rest to send in another call. See [Catalog And Metadata](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#catalog-and-metadata).
 - A query call can now be several calls answered side by side, each with its own `where`:
   `{"parts": [call, ...], "join": {"on": [[dimension of each part], ...], "keep": ...}}`, with
   one `time` block, `order_by` and `limit` for the whole. Each part is answered as the call it
@@ -670,7 +670,7 @@ you deploy: an example or test that uses a newly refused shape fails there.
   filter keeps only some rows), and `count_units` with the `numerator` and `denominator` of a
   ratio that are counts. "Average order value" says its denominator is distinct orders, not
   order rows. A stock names no unit. See
-  [Catalog And Metadata](docs/MCP_INTERFACE.md#catalog-and-metadata).
+  [Catalog And Metadata](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#catalog-and-metadata).
 - A call grouped by a child's columns can select a measure of the parent each child row names
   (each order with its customer's lifetime order count, each room with its building's area)
   instead of being refused with `PATH_NOT_FOUND` or asked `AMBIGUOUS_PATH` from the parent's
@@ -693,7 +693,7 @@ you deploy: an example or test that uses a newly refused shape fails there.
   payments are not alike. Each is checked by compiling the call with it, under
   the caller's own visibility and policies; a measure the caller can't see or read is never
   named, and none is chosen for the caller. See the `PATH_NOT_FOUND` row in
-  [docs/MCP_INTERFACE.md](docs/MCP_INTERFACE.md).
+  [docs/MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - A measure's `inspect` card names its look-alikes on other models, when it has any:
   `lookalike_measures`, each by id with the first sentence of its model's description and
   which of the seed call's dimensions it reaches, with the card's own `grouping_entities`,
@@ -710,11 +710,11 @@ you deploy: an example or test that uses a newly refused shape fails there.
   declare: many-to-one when no two far-side rows hold the same values, otherwise many-to-many,
   which a call can't group or filter through; with no shared key, it says where a
   relationship goes in a `graph.yml` package. See the `PATH_NOT_FOUND` row in
-  [docs/MCP_INTERFACE.md](docs/MCP_INTERFACE.md).
+  [docs/MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - **Postgres pinned address:** `postgres_native` connections accept `hostaddr`, one IP address
   of the server `host` names. The connection dials it on every connect without looking `host`
   up, while TLS still sends `host` as the server name and `sslmode: verify-full` checks the
-  certificate against it ([ADBC profiles](docs/ADDING_A_DIALECT.md#adbc-profiles)).
+  certificate against it ([ADBC profiles](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/ADDING_A_DIALECT.md#adbc-profiles)).
 - Architect's route census lists the routes of a group with too many to ask among
   (`decide_first.parts`): each from the entity the group passes through, read from there, with
   the pair's own row for that whole route to pass to `record_route_decision`. Recording it
@@ -1011,7 +1011,7 @@ ignored a key or answered wrongly, and a few answers move toward the stated sema
   total, subtotals, each group's total or each group's share, and its plan isn't `ok`, its
   `warnings` carry `PLAN_TOTALS_HINT` (severity `info`) with `details.add`: the `totals` or the
   `total`/`share` select item to add, named with `best.query`'s ids. The plan's status and
-  `best.query` don't change. See [Plan](docs/MCP_INTERFACE.md#plan).
+  `best.query` don't change. See [Plan](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#plan).
 - A question whose two entities connect by several routes answers when exactly one route is a
   lookup (one row at every hop: a to-one hop, or the version valid at the time of a relationship
   with a one side; a many-to-many history never counts as one), instead of
@@ -1058,17 +1058,17 @@ ignored a key or answered wrongly, and a few answers move toward the stated sema
   word is already in the card's id ("Store name" on `dimension.store_name`), so a ranked
   response is about 15% smaller on the bundled package. A label that adds a word ("Orders"
   on `measure.order_count`), blocked cards, dimension values and `verbosity="full"` keep it.
-  See [MCP interface](docs/MCP_INTERFACE.md).
+  See [MCP interface](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - The embedding facade no longer imports DuckDB until the first DuckDB connection: loading a
   package, compiling and enforcing policies run without it, so a host that passes its own
   warehouse adapter never loads DuckDB. A host can install without DuckDB, the MCP Python SDK
-  and pydantic (see [docs/EMBEDDING.md](docs/EMBEDDING.md)); there, opening a DuckDB database
+  and pydantic (see [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md)); there, opening a DuckDB database
   stops with `MISSING_DEPENDENCY` naming DuckDB. The default install is unchanged.
 - `semantic_rails.embedding` is named as the engine's one public Python surface: the package
   docstring, the README and the embedding, MCP, query API and contracts docs now all say so, and
   their examples import from it. From 0.4.0 the facade follows Semantic Versioning (minor
   releases carry breaking changes while the version starts with 0); see "Stability" in
-  [docs/EMBEDDING.md](docs/EMBEDDING.md). The promise isn't retroactive, and no compatibility
+  [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md). The promise isn't retroactive, and no compatibility
   shims are added for earlier changes.
 - A select can't name a home-made calculation after a governed metric or measure: its id,
   name, column or authored `synonyms:`, in any case. An order
@@ -1109,7 +1109,7 @@ ignored a key or answered wrongly, and a few answers move toward the stated sema
   the reachable dimensions that come closest to what was asked, each offered as a different
   dimension to confirm with the user, and each hint says whether it is for the caller or the
   package author. A misspelled entity gets its closest entity ids instead. See
-  [MCP interface](docs/MCP_INTERFACE.md).
+  [MCP interface](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - `validate`, `check` and Architect's `project_status` warn about a route only where the
   package's own metrics, examples or tests walk it. On a large warehouse with thousands of
   entity pairs that have two or more routes, `ROUTES_UNDECIDED` now counts only the pairs those
@@ -1344,7 +1344,7 @@ query call has a new shape, and packages accept one spelling of each key.
   requires the clock's date dimension in `group_by` now shapes the draft instead of denying it,
   and a balance compared across days, or asked by week or month where it is read per day,
   returns `needs_clarification`. See "How plan reads a balance" in
-  [docs/MCP_INTERFACE.md](docs/MCP_INTERFACE.md#plan).
+  [docs/MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#plan).
 - `plan` answers "which accounts closed last week" and "who upgraded last week" with the
   entity's rows, listed by name without zero rows. "Who" that could mean several entities
   asks which.
@@ -1392,7 +1392,7 @@ query call has a new shape, and packages accept one spelling of each key.
   verified (`TrustedAttributes(..., roles=...)`) exempt a request, never a role a request
   header claims. `validate` warns about a row filter scoped by `roles:`, which leaves
   every other role unfiltered. See [docs/PACKAGE_AUTHORING.md](docs/PACKAGE_AUTHORING.md)
-  and [docs/EMBEDDING.md](docs/EMBEDDING.md).
+  and [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md).
 - A model that no graph entity is homed on (its `entities:` block lists only its parents) is a
   row-grain model: it has no key, and every stored row counts. Its measures group by its own,
   its parents' and their parents' columns, a parent can be filtered or ranked by its rows, its
@@ -2167,7 +2167,7 @@ query call has a new shape, and packages accept one spelling of each key.
   predicates remain held at every grain, since the
   predicate can have its own time scope. For a directly selected balance, ask for one day
   ("MRR yesterday") or set `time.grain: day`; recovery examples use a date placeholder.
-  See [docs/MCP_INTERFACE.md](docs/MCP_INTERFACE.md#plan).
+  See [docs/MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#plan).
 - `plan` no longer marks a metric that wraps a balance (`COALESCE(<filtered balance>, 0)`,
   arithmetic over one, a scoped aggregate) ready to execute on a day that isn't complete. Such a
   metric isn't read on one day for you, so "Customer MRR today", "daily Customer MRR" with no
@@ -2346,7 +2346,7 @@ query call has a new shape, and packages accept one spelling of each key.
 - Hosts can confine DuckDB and DuckLake connections to one directory with
   `confine_to` on `Runtime`, `DuckDBAdapter`, `DuckLakeAdapter` and `create_warehouse_adapter`;
   file access outside it, extension installs and loads, and setting changes are refused
-  (see [docs/EMBEDDING.md](docs/EMBEDDING.md#confining-duckdb-file-access)). It is off
+  (see [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md#confining-duckdb-file-access)). It is off
   by default. Runtime retains confinement when reconnecting and requires an existing
   database; confined paths must name files inside the directory. Its catalog probes
   apply the same confinement before validating configured relations.
@@ -2486,7 +2486,7 @@ first): review the entries below, especially these changes to packages and embed
   `MIXED_TIME_ROLES` warning naming those roles. Each period is read on its own role's clock;
   measure-level filters can bound those periods. Undated measures are ignored. A governed
   metric counts as one clock, and measures that share a role never warn. The SQL and the rows
-  are unchanged. See [What an answer covers](docs/QUERY_IR_SCHEMA.md#what-an-answer-covers).
+  are unchanged. See [What an answer covers](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#what-an-answer-covers).
 - `additive: false` on an `aggregate` measure declares values that are already aggregated, such
   as a vendor's pre-counted unique visitors, which the engine must never add together. A query
   that would sum more than one of its rows (for a stock, more than one series) into an output row
@@ -2552,7 +2552,7 @@ first): review the entries below, especially these changes to packages and embed
   dimensions or columns), and `details` carries `row_count`, `total_row_count`, `result_chars` and
   `max_result_chars`. Set another limit with `SEMANTIC_RAILS_MCP_MAX_RESULT_CHARS`. The
   `max_rows` cap still clips long results and reports `truncated`. See
-  [MCP interface](docs/MCP_INTERFACE.md).
+  [MCP interface](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - Query MCP sessions point repeated requests with the same row cap to their first
   response and flag validation or SQL requests with the latest successful run's
   row count. Capped historical responses include their truncation flag and cap.
@@ -2598,7 +2598,7 @@ first): review the entries below, especially these changes to packages and embed
   `hop_profile` reports `route_basis: query`. `build-options` follows the rows (a patch that would
   leave a row unused is offered blocked with that refusal), and live `valid-values` reads values
   through them using only the query's measures, metrics included. Invalid rows and
-  anchor refusals propagate unchanged before SQL; unrelated measures never supply values. See [`route_decisions`](docs/QUERY_IR_SCHEMA.md#route_decisions).
+  anchor refusals propagate unchanged before SQL; unrelated measures never supply values. See [`route_decisions`](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#route_decisions).
 - A `graph.path_preferences` row takes an optional `label`, the route's meaning in business words.
   The loader and the package writer keep it, and a compile's `hop_profile` and discovery's path
   availability show it as `route_label` for the recorded route.
@@ -2645,7 +2645,7 @@ first): review the entries below, especially these changes to packages and embed
   changed the other way: a `sum` or `count` with nothing in scope reads `NULL`, not `0` (an
   ungrouped count of a filter that matches nothing). Arithmetic settles its operands first, so
   `revenue - refunds` is `NULL` if refunds were never recorded.
-  See [Query IR schema](docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0).
+  See [Query IR schema](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0).
 - Known limitation: a `time.fill` bucket in a window with no rows reads `NULL` even when the
   measure has data outside the window, where the rule says `0`. It stays until the engine
   checks for data outside the window (tracked in
@@ -2676,7 +2676,7 @@ first): review the entries below, especially these changes to packages and embed
   `measure` or `dimension` are refused with the canonical form in the message. The bare
   `{"dimension": "<id>", "as": "<alias>"}` item, which used to lose its alias, is refused too.
   An ungrained-time warning now reads the query after the rewrite, so a shorthand dimension
-  counts as grouped. See [Query IR schema](docs/QUERY_IR_SCHEMA.md).
+  counts as grouped. See [Query IR schema](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md).
 - The Architect's `suggest_model`, dbt import suggestions and their `upsert_model` drafts give a
   time column named like a snapshot's as-of time (`snapshot_date`, `as_of_date`) `class:
   as_of_time` instead of `event_time`. A `stock` measure on such a clock whose key doesn't contain
@@ -2788,7 +2788,7 @@ first): review the entries below, especially these changes to packages and embed
   the new default, a query with a `where` filter beside a metric predicate or a
   `distribution`, or over a measure whose condition reads a fan-out or has a `CASE` below its
   top level, is refused with `EMPTY_GROUPS_UNSETTLED` and asks for `observation_scope: "query"`.
-  See [Query IR schema](docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0).
+  See [Query IR schema](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0).
 - Filter-value warnings check each string literal with warehouse equality, including child
   conditions, and preserve request limits. A failed or unsupported existence read reports
   `FILTER_VALUE_UNVERIFIED`; suggestion failures omit only the suggestion. Under dataset
@@ -2922,7 +2922,7 @@ first): review the entries below, especially these changes to packages and embed
   divided by 100, keeps the earlier settlement individually and never reads a rollup:
   no-match groups read `0` where an amount is known elsewhere in scope; matched-unknown
   groups also read `0` there and stay `NULL` only when no amount is known in scope.
-  See [Query IR schema](docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0).
+  See [Query IR schema](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0).
 - Source rollups preserve aggregate amounts when a physical join column is named
   `__source_value`, including unknown amounts that must remain `NULL`.
 - Native warehouse connection operations default to 10 seconds and supported
@@ -2946,7 +2946,7 @@ first): review the entries below, especially these changes to packages and embed
   `time.grain` for one row per period. A `time` block with no window, a query that needs a time
   axis (a rolling or prior-period expression), and a query with a metric predicate still group by
   the raw timestamp and warn `UNGRAINED_TIME_PROJECTION`. See
-  [Query IR schema](docs/QUERY_IR_SCHEMA.md#timeblock).
+  [Query IR schema](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#timeblock).
 
 ### Removed
 
@@ -2957,7 +2957,7 @@ first): review the entries below, especially these changes to packages and embed
   capabilities payload, the Ossie export and import, the REPL metric wizard and the
   MetricFlow import. A package that still authors it fails to load with one message:
   delete the line. A ratio always divided by `NULLIF(denominator, 0)`; an empty group is now
-  settled by the engine (see [the empty-groups rule](docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0)),
+  settled by the engine (see [the empty-groups rule](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md#empty-groups-null-or-0)),
   so an operand with data reads `0` without a `coalesce_zero`, in a `metric_predicate` too. Ossie
   SQL written as `COALESCE(x, 0) + COALESCE(y, 0)` is no longer read back as a metric.
 - Remove measure `subject_entity` and `aggregation_entity` declarations and unused
@@ -3496,14 +3496,14 @@ changes; each has its entry below.
   `ArchitectMutation`, `project_revision`, `ABSENT_PROJECT_REVISION` and `impact_report`, and
   the stateless Streamable HTTP handler `handle_streamable_http_request` with its
   `MCPHTTPResponse`. See "Serving MCP over HTTP" and "Package authoring" in
-  [docs/EMBEDDING.md](docs/EMBEDDING.md).
+  [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md).
 - `handle_jsonrpc_message` and `handle_streamable_http_request` accept any adapter that
   satisfies the new `MCPAdapter` protocol, so a host's own adapter type-checks.
 - `SemanticLayerMCPAdapter.replace_tool_handler(name, handler)` swaps the body of one tool on
   one adapter and keeps its argument validation, trusted request context and audit event; an
   exception the handler raises becomes a tool error response, as for the built-in tools. Use it
   instead of the private `_tool_handlers` mapping, which keeps working through the 0.3 series.
-- [docs/EMBEDDING.md](docs/EMBEDDING.md) ends with a reference of every facade name and its
+- [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md) ends with a reference of every facade name and its
   call shape, checked against the facade by a test.
 
 ### Fixed
@@ -3603,26 +3603,26 @@ first, and check these changes; each has its entry below.
   fail with "time.fill requires a calendar entity in the package". An authored calendar still
   fills when the package has one; any other `calendar_id`, such as a fiscal calendar, still
   needs its calendar authored and is refused without it. Not available on ClickHouse. See
-  [docs/QUERY_IR_SCHEMA.md](docs/QUERY_IR_SCHEMA.md).
+  [docs/QUERY_IR_SCHEMA.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md).
 - `semantic-rails export --format ossie --output DIR` writes a package as an Apache Ossie 0.1.1
   document (`<package-id>.ossie.yaml`) that passes the spec's validator, plus a sidecar
   (`<package-id>.semantic_rails.json`) holding what Ossie 0.1.1 can't express. Each such construct
   gets a counted warning. Metrics, measures and relationships Ossie can't state faithfully are left
   out of the document instead of approximated, and semantic policies carry an extra warning that
-  Ossie consumers won't enforce them. See [docs/OSSIE.md](docs/OSSIE.md).
+  Ossie consumers won't enforce them. See [docs/OSSIE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/OSSIE.md).
 - `semantic-rails import --from ossie` reads a document written by `export --format ossie` back
   into a package. With the sidecar the package comes back exactly, checked by exporting it again,
   and a document edited since the export is refused. Without the sidecar, datasets, column fields,
   joins to a primary key and metrics in the export's aggregate SQL are imported, with the types
   and aggregations it defaults counted in warnings, and anything else is skipped with a warning.
   A refused import leaves no files behind. Reading other Ossie 0.1.x and 0.2 documents is
-  experimental. See [docs/OSSIE.md](docs/OSSIE.md).
+  experimental. See [docs/OSSIE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/OSSIE.md).
 - Compiled statements can carry typed parameter slots that the engine binds per request from
   the host's `TrustedAttributes`. DuckDB receives the values through its own parameter
   binding, never in the SQL text; every other warehouse adapter refuses such statements, and a
   missing or mistyped attribute is denied. Requests with different attribute values no longer
   share a compile-cache entry. `row_filter` policies produce the parameters. See
-  [docs/ADDING_A_DIALECT.md](docs/ADDING_A_DIALECT.md).
+  [docs/ADDING_A_DIALECT.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/ADDING_A_DIALECT.md).
 - A rollup can declare `requires_certification: true`. It then routes only while
   the host's certification provider, installed with
   `semantic_rails.acceleration.routing.set_certification_provider`, says it is
@@ -3656,7 +3656,7 @@ first, and check these changes; each has its entry below.
   carries them through every transport and internal call; request bodies, headers and plans
   can't set or replace them, and they never appear in the public `request_context`, echoed
   queries, errors or audit events. `row_filter` policies read them. See
-  [docs/EMBEDDING.md](docs/EMBEDDING.md).
+  [docs/EMBEDDING.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/EMBEDDING.md).
 
 ### Changed
 
@@ -3681,7 +3681,7 @@ first, and check these changes; each has its entry below.
   1-week window ran through the 13th day on DuckDB and Postgres, and a 1-month window covered
   all of the next month. Conversion rates can drop where converted events fell in that extra
   time; the shipped `jaffle_shop` conversion metrics are unchanged. See
-  [docs/QUERY_API.md](docs/QUERY_API.md).
+  [docs/QUERY_API.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/QUERY_API.md).
 - The query MCP's `plan` and `execute` tool descriptions now say to draft Query IR with `plan`
   first and that `time.end` is exclusive, for hosts that don't pass the server instructions to
   the model. `plan`'s `next.ready_for` now lists only `execute` (over HTTP and the CLI too), and
@@ -3737,7 +3737,7 @@ first, and check these changes; each has its entry below.
   - Smaller defaults: `execute` returns at most 200 rows (`max_rows` up to 100,000);
     `discover` and `inspect` return slim cards (`verbosity: "compact"` for v1's); `plan`
     returns `detail: "query"` (`detail: "best"` for v1's).
-  See [docs/MCP_INTERFACE.md](docs/MCP_INTERFACE.md#migrating-from-interface-v1).
+  See [docs/MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md#migrating-from-interface-v1).
 
 ### Fixed
 
@@ -3796,7 +3796,7 @@ first, and check these changes; each has its entry below.
   instead of 9.0). Such a query is now refused; without fill it answers as before, omitting
   periods with no data. A `distribution` whose input or metric filter has a `rolling` or
   `prior_period` window, which counted entities in periods where they had no rows, is refused
-  too. See [docs/QUERY_IR_SCHEMA.md](docs/QUERY_IR_SCHEMA.md).
+  too. See [docs/QUERY_IR_SCHEMA.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/docs/QUERY_IR_SCHEMA.md).
 - `semantic-rails ls` accepts the REPL's `ls [kind] [search]` form, for example
   `semantic-rails ls metric revenue`.
 - `author model` warns when the seed files changed after the DuckDB file was built, with
@@ -3865,7 +3865,7 @@ on `TIME_WINDOW_UNRESOLVED`. Details are under Fixed.
   `schema_strict: true` package whose relations keep the schema and database that dbt's
   `semantic_manifest.json` records, named the way `import_dbt_project` names dbt relations. A DuckDB
   package reads the database dbt built (`seed: {kind: external}`), and the output is parse-checked.
-  See [mf2sr/README.md](mf2sr/README.md).
+  See [mf2sr/README.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.2rc3/mf2sr/README.md).
 
 ### Changed
 
@@ -4007,7 +4007,7 @@ on `TIME_WINDOW_UNRESOLVED`. Details are under Fixed.
   to 100,000) for more rows, `verbosity="compact"` for full `discover` and
   `inspect` cards, `detail="best"` for v1's `plan` response and
   `verbosity="full"` for v1's segment responses. See "Interface v2" in
-  [docs/MCP_INTERFACE.md](docs/MCP_INTERFACE.md).
+  [docs/MCP_INTERFACE.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/MCP_INTERFACE.md).
 - Add `semantic-rails://catalog/index` for counts and ids per kind and
   `semantic-rails://capabilities/summary` for tool names and titles. These compact resources are
   opt-in. Existing v1 `catalog/summary` keeps its descriptive rows and `counts_total`, and
@@ -4132,7 +4132,7 @@ on `TIME_WINDOW_UNRESOLVED`. Details are under Fixed.
   for Claude Code, Codex, Claude Desktop, Cursor and the hosted demo endpoint. It also
   adds a telemetry and network-access statement, known limitations and a roadmap. The
   agent API path guide is merged into
-  [docs/AGENT_QUICKSTART.md](docs/AGENT_QUICKSTART.md).
+  [docs/AGENT_QUICKSTART.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/AGENT_QUICKSTART.md).
 - ClickHouse and Databricks connections no longer follow server-directed
   redirects or result links. A ClickHouse request that gets an HTTP redirect
   now fails, including during client initialization, instead of following it.
@@ -4949,4 +4949,4 @@ Everything below describes the full surface as shipped in 0.1.0.
   explain payload is available under `response["explain"]` on `compile`'s output, and most
   fields are flattened at the response root via `compile_response_metadata`.
 - The internal workbench surface; the public v1 HTTP surface is locked at the 16 routes listed
-  in [docs/QUERY_API.md](docs/QUERY_API.md#http-routes).
+  in [docs/QUERY_API.md](https://github.com/semantic-rails/semantic-rails/blob/v0.3.8/docs/QUERY_API.md#http-routes).

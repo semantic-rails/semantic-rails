@@ -149,7 +149,7 @@ _RESERVED_WORDS = {
 
 # Set only while ``render_statement`` renders a 0.4.0 statement: a name with an upper-case letter is
 # then quoted where the warehouse folds unquoted names to lower case, so it is read as written.
-# The 0.3.8 renderings are unchanged.
+# While it is not set, such a name is written unquoted.
 _AS_WRITTEN: ContextVar[bool] = ContextVar("names_as_written", default=False)
 
 

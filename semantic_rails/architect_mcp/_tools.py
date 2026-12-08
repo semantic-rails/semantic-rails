@@ -28,8 +28,8 @@ budgets:
   names every column with its type within 4,000, `profile_table` takes `columns` and otherwise
   names the columns it could not show; `check`, `project_status` and a write reply show the
   errors first and say how many findings are not shown (`_replies`).
-- Band 2, not offered: `check`'s `compare_to`, `base_ref` and `tests`; `tests/` files in
-  `write_files`; the Streamable HTTP transport.
+- Not offered in 0.4.0: comparison with a base revision and package tests in `check`; `tests/`
+  files in `write_files`; the Streamable HTTP transport.
 """
 
 from __future__ import annotations

@@ -2,8 +2,8 @@
 
 ``export_metric_portability(path)`` is the JSON dump of
 ``semantic_rails.export_contract(path, format="metrics")``: the metric document of a 0.4.0 package,
-version 2, as a plain dict. The 0.3.8 document (version 1), its ``namespace=`` and
-``import_provenance=`` arguments and ``compare_metric_portability`` are not rebuilt.
+version 2, as a plain dict. Version 1 of the document, the ``namespace=`` and
+``import_provenance=`` arguments and ``compare_metric_portability`` are not part of 0.4.0.
 """
 
 from __future__ import annotations

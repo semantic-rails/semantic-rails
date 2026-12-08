@@ -7,9 +7,9 @@
   [the query call](docs/QUERY_CALL.md).
 - **Breaking:** A 0.3 package does not load as it stands: rewrite it in the new format. Its
   `policies.yml`, segments, examples and `caveats.yml` are refused as `file_not_read`, a `tests/`
-  folder is noted and not read, and each key the new format dropped is refused with its
-  replacement named. A 0.3 call is answered `invalid_request`, naming each key it does not have
-  with its fix (`select` becomes `metrics`, `group_by` becomes `by`).
+  folder is noted and not read, and each key the new format dropped is `unknown_key`, with the
+  keys accepted there. A 0.3 call is answered `invalid_request`, naming each key a call does
+  not have.
 - **Breaking:** The Python facade is `load_package`, `check_package`, `catalog`, `values`,
   `query`, `render_text`, `export_contract` and `profile`, with their types. The 0.3 engine's
   modules are removed with it.

@@ -84,9 +84,8 @@ SQL_FUNCTION_NAMES = frozenset(
         "ARGMAX",
         "ARGMIN",
         "ARRAY_AGG",
-        # Implicit-calendar day series (dialects.SqlDialect.day_series):
-        # Snowflake, BigQuery, Trino/Athena and Databricks spellings. Engine-only:
-        # the dialects' call_names keep them out of `call` expressions.
+        # A generated series of days, in Snowflake's, BigQuery's, Trino/Athena's and Databricks'
+        # spellings. Engine-only: the dialects' call_names keep them out of `call` expressions.
         "ARRAY_GENERATE_RANGE",
         "AVG",
         # A boolean group's lowest and highest value (dialects.SqlDialect.boolean_bounds).
@@ -100,10 +99,7 @@ SQL_FUNCTION_NAMES = frozenset(
         "CONCAT",
         "CONVERT_TIMEZONE",
         "COUNT",
-        # Snowflake / BigQuery native conditional-aggregate forms.
-        # Emitted by ``dialects.SnowflakeDialect.conditional_aggregate``
-        # (and a future BigQuery override) when the pattern
-        # ``<AGG>(CASE WHEN cond THEN body END)`` is detected (0.3.8's compiler).
+        # Snowflake's and BigQuery's native conditional-aggregate forms.
         "COUNT_IF",
         "COUNTIF",
         # Numbers the keys of several columns met by an unmatched count.
@@ -145,8 +141,7 @@ SQL_FUNCTION_NAMES = frozenset(
         "MEDIAN",
         "MIN",
         "MIN_BY",
-        # The current time and a value's physical type, for base time coverage on DuckDB
-        # and Postgres (dialects.SqlDialect.now and utc_timestamp). Engine-only:
+        # The current time and a value's physical type, on DuckDB and Postgres. Engine-only:
         # the dialects' call_names keep them out of `call` expressions.
         "NOW",
         "NULLIF",

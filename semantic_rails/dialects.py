@@ -24,19 +24,11 @@ from .sql_ast import (
     SqlCast,
     SqlCollate,
     SqlDatePart,
-    SqlField,
-    SqlIdentifier,
     SqlIn,
     SqlInterval,
     SqlIsNull,
-    SqlJoin,
-    SqlJsonExtract,
     SqlLiteral,
-    SqlNamedArg,
     SqlOrderTerm,
-    SqlSelect,
-    SqlTableFunction,
-    SqlTableRef,
     SqlWithinGroup,
 )
 from .sql_preparation import (
@@ -227,15 +219,6 @@ def _null_where_null(expr: Any, value: Any) -> Any:
     return SqlCase([SqlCaseWhen(SqlIsNull(expr), SqlLiteral(None))], else_expr=value)
 
 
-def _day_rows(day: Any, source: str, series: SqlTableFunction | None = None) -> SqlSelect:
-    """``SELECT <day> AS date_day FROM <source> [CROSS JOIN <series>]``."""
-    return SqlSelect(
-        select=[SqlField(day, "date_day")],
-        from_table=SqlTableRef(name=source),
-        joins=[SqlJoin("CROSS", table=series)] if series is not None else [],
-    )
-
-
 # ClickHouse holds a date or a time from 1900-01-01 to 2299-12-31 only: a statement that meets a
 # moment or a period start outside them stops with these words (throwIf), and the call is
 # refused, never answered with a day wrapped or clamped.
@@ -317,8 +300,8 @@ class SqlDialect:
     # Whether a filter across a one-to-many hop may run as a correlated EXISTS. Without it, a
     # de-duplicated parent leaf (one row per key before aggregating) answers the filter.
     correlated_exists = True
-    # Whether loaded coverage runs here (:meth:`utc_timestamp`), so a named window under a grain
-    # answers every period it holds: 0 inside the data, NULL after its edge.
+    # Whether loaded coverage runs here, so a named window under a grain answers every period
+    # it holds: 0 inside the data, NULL after its edge.
     reads_coverage = False
     # Whether an EXISTS subquery may sit in a select expression, not only in WHERE.
     exists_in_select = False
@@ -444,7 +427,7 @@ class SqlDialect:
 
     def period_start(self, grain: str, moment: Any, week_start: str = "monday") -> Any:
         """The first instant of the period of ``grain`` (a day or coarser; a week from
-        ``week_start``) that holds ``moment``: the new engine's bucket. A
+        ``week_start``) that holds ``moment``: the engine's bucket. A
         Sunday week is the Monday week of the next day, a day earlier."""
         if grain != "week" or week_start == "monday":
             return self.date_trunc(grain, moment)
@@ -477,39 +460,6 @@ class SqlDialect:
 
     def greatest(self, expr: Any) -> Any:
         return SqlCall("MAX", [self.orderable(expr)])
-
-    def naive_date_clock(self, expr: Any) -> Any:
-        """A DATE clock as the input :meth:`convert_timezone` reads as storage-zone midnight.
-
-        DuckDB and Postgres can resolve ``timezone(zone, DATE)`` through the session zone,
-        so they cast to a naive timestamp first. Only those executions are tested; every
-        other warehouse passes the DATE to its conversion unchanged.
-        """
-        return expr
-
-    @property
-    def has_time_coverage(self) -> bool:
-        """Whether every series' empty time bucket reads 0 only inside the base's loaded range.
-
-        That coverage compares stored instants with the request's ``now`` through
-        :meth:`utc_timestamp`. DuckDB (and MotherDuck and DuckLake, which run it) and Postgres,
-        the warehouses whose execution is tested, read it for every series; the others keep the
-        in-window observation test, and read coverage only for a named window
-        (:attr:`reads_coverage`).
-        """
-        return isinstance(self, DuckDbDialect | PostgresDialect)
-
-    def utc_timestamp(self, expr: Any, storage_zone: str) -> Any:
-        """UTC wall time for naive storage in its declared zone (``column_timezone``).
-
-        On a warehouse without session-zone queries a package stores naive timestamps and
-        declares their zone, so the stored value converts from that zone. Only used where
-        :attr:`reads_coverage` holds.
-        """
-        stored = self.timestamp_cast(expr)
-        if storage_zone == "UTC":
-            return stored
-        return self.convert_timezone(storage_zone, "UTC", stored)
 
     def date_trunc(self, grain: str, ts_expr: Any) -> Any:
         return SqlCall("DATE_TRUNC", [SqlLiteral(grain), self.timestamp_cast(ts_expr)])
@@ -552,80 +502,11 @@ class SqlDialect:
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "IS NOT DISTINCT FROM", right)
 
-    def single_value(self, expr: Any, *, boolean: bool = False) -> Any:
-        """A group's one value of ``expr``, NULL where its known values differ: a one-per-key
-        model's column. ``boolean`` marks a column a dimension declares true/false."""
-        names = self.boolean_bounds if boolean else ("MIN", "MAX")
-        least, most = (SqlCall(name, [expr]) for name in names)
-        return SqlCase([SqlCaseWhen(SqlBinary(least, "=", most), most)])
-
-    @property
-    def outer_lookup_joins(self) -> bool:
-        """Whether a many-to-one lookup may be a LEFT JOIN, keeping rows it finds no match for.
-
-        It needs an unmatched row to read NULL from the looked-up columns. A dialect whose
-        outer join fills them with a type default instead says False, and lookups stay inner.
-        """
-        return True
-
     @property
     def subquery_in_join_on(self) -> bool:
         """Whether a join's ON may hold an uncorrelated ``IN (SELECT …)``, keeping a LEFT
         join's unmatched rows. Each warehouse declares it once its tests prove it."""
         return False
-
-    @property
-    def has_implicit_calendar(self) -> bool:
-        return type(self).day_series is not SqlDialect.day_series
-
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        """Every day from ``start`` through ``end`` (both included) as a DATE ``date_day``.
-
-        ``start`` and ``end`` are DATE expressions over the one-row relation
-        ``source``, which always holds finite bounds. This is the implicit
-        calendar's spine; a warehouse without an override refuses every fill.
-        """
-        raise SemanticLayerError(
-            "REWRITE_NOT_SUPPORTED",
-            f"Warehouse '{self.name}' has no implicit calendar, so time.fill, rolling and "
-            "prior_period are not supported on it yet",
-            details={"warehouse": self.name, "rewrite": "day_series"},
-        )
-
-    def conditional_aggregate(self, aggregation: str, condition: Any, value: Any | None) -> Any:
-        """Emit ``<AGG>(CASE WHEN condition THEN value END)``.
-
-        The portable default works on every SQL dialect. Subclasses may
-        override to emit a native form — Snowflake's ``COUNT_IF`` /
-        ``SUM_IF``, BigQuery's ``COUNTIF``, Postgres-style
-        ``<AGG>(value) FILTER (WHERE condition)``, etc. The hook
-        receives the already-lowered ``condition`` and ``value`` SQL AST
-        nodes so subclasses can compose freely without re-walking the
-        semantic AST. ``value`` is ``None`` for the ``count`` shape
-        (``aggregate_if(count, cond)``); subclasses should treat
-        ``COUNT(CASE WHEN cond THEN 1 END)`` as the canonical fallback.
-        """
-        body = value if value is not None else SqlLiteral(1)
-        case_expr = SqlCase(
-            whens=[SqlCaseWhen(condition=condition, result=body)],
-            else_expr=None,
-        )
-        return SqlCall(aggregation.upper(), [case_expr])
-
-    def json_extract(self, expr: Any, path: list[str], *, as_text: bool) -> Any:
-        """The JSON value at the object keys ``path`` inside ``expr``; text when ``as_text``."""
-        function = "JSON_EXTRACT_STRING" if as_text else "JSON_EXTRACT"
-        return SqlCall(function, [expr, SqlLiteral("$." + ".".join(path))])
-
-    def explode(
-        self, expr: Any, delimiter: str, *, alias: str, column: str
-    ) -> tuple[SqlTableFunction, Any]:
-        """A table function named ``alias`` with one row per element of the list ``expr`` (split
-        on ``delimiter`` when one is given), and the expression that reads the element."""
-        if delimiter:
-            expr = SqlCall("STRING_SPLIT", [expr, SqlLiteral(delimiter)])
-        table = SqlTableFunction("UNNEST", args=[expr], alias=alias, columns=[column])
-        return table, SqlIdentifier(parts=[alias, column])
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -659,21 +540,6 @@ class _ConvertTimezone:
 class _NestedTimezone:
     reads_coverage = True
     exists_in_select = True
-
-    def utc_timestamp(self, expr: Any, storage_zone: str) -> Any:
-        """UTC wall time for an instant, or for naive storage in its declared zone.
-
-        Package timestamp metadata does not distinguish these physical SQL types.
-        Both CASE arms return naive UTC, so session coercion cannot change the cutoff.
-        """
-        aware = SqlBinary(
-            SqlCast(SqlCall("PG_TYPEOF", [expr]), "VARCHAR"),
-            "=",
-            SqlLiteral("timestamp with time zone"),
-        )
-        instant = SqlCall("TIMEZONE", [SqlLiteral("UTC"), SqlCast(expr, "TIMESTAMPTZ")])
-        naive = self.convert_timezone(storage_zone, "UTC", self.timestamp_cast(expr))  # type: ignore[attr-defined]
-        return SqlCase([SqlCaseWhen(aware, instant)], naive)
 
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
         # `timezone(tz, naive_ts)` reads the naive value as wall-clock in
@@ -724,41 +590,8 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         return SqlCall("DATEADD", [SqlDatePart(unit), value_expr, date_expr])
 
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        # ARRAY_GENERATE_RANGE stops before its end, hence the + 1.
-        count = SqlBinary(self.date_diff("day", start, end), "+", SqlLiteral(1))
-        offsets = SqlCall("ARRAY_GENERATE_RANGE", [SqlLiteral(0), count])
-        series = SqlTableFunction(
-            "FLATTEN", named_args=[SqlNamedArg("INPUT", offsets)], alias="day_series", lateral=True
-        )
-        offset = SqlCast(SqlIdentifier(parts=["day_series", "VALUE"]), "INTEGER")
-        return _day_rows(self.date_add("day", offset, start), source, series)
-
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlCall("EQUAL_NULL", [left, right])
-
-    def json_extract(self, expr: Any, path: list[str], *, as_text: bool) -> Any:
-        return SqlJsonExtract(expr, path=path, as_text=as_text)
-
-    def explode(
-        self, expr: Any, delimiter: str, *, alias: str, column: str
-    ) -> tuple[SqlTableFunction, Any]:
-        if delimiter:
-            expr = SqlCall("SPLIT", [expr, SqlLiteral(delimiter)])
-        table = SqlTableFunction(
-            "FLATTEN", named_args=[SqlNamedArg("INPUT", expr)], alias=alias, lateral=True
-        )
-        return table, SqlIdentifier(parts=[alias, "VALUE"])
-
-    def conditional_aggregate(self, aggregation: str, condition: Any, value: Any | None) -> Any:
-        agg = aggregation.lower()
-        if agg == "count" and value is None:
-            return SqlCall("COUNT_IF", [condition])
-        # NOTE: Snowflake has no SUM_IF — the previous native lowering here
-        # raised "Unknown function SUM_IF" live and was caught by the
-        # cross-warehouse conformance suite. The sum shape falls back to the
-        # portable CASE form, which Snowflake executes natively.
-        return super().conditional_aggregate(aggregation, condition, value)
 
     def capabilities(self) -> dict[str, Any]:
         payload = super().capabilities()
@@ -789,21 +622,6 @@ class DuckDbDialect(_NestedTimezone, SqlDialect):
         "STRING_SPLIT",
         "STR_SPLIT",
     }
-
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        # GENERATE_SERIES includes its end; over DATEs it yields midnight TIMESTAMPs.
-        series = SqlTableFunction(
-            "GENERATE_SERIES",
-            args=[start, end, SqlInterval(SqlLiteral(1), "day")],
-            alias="day_series",
-            columns=["series_day"],
-            lateral=True,
-        )
-        day = SqlCast(SqlIdentifier(parts=["day_series", "series_day"]), "DATE")
-        return _day_rows(day, source, series)
-
-    def naive_date_clock(self, expr: Any) -> Any:
-        return self.timestamp_cast(expr)
 
 
 @dataclass(frozen=True)
@@ -848,22 +666,6 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     # ADBC binds the text as ``text``, and ``uuid = text`` has no operator; the cast keeps the
     # column's index.
     uuid_parameter = "CAST({} AS UUID)"
-
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        # Integer day offsets (DATE - DATE is an integer, DATE + integer a DATE), since
-        # there is no renderable INTERVAL literal here; GENERATE_SERIES includes its end.
-        series = SqlTableFunction(
-            "GENERATE_SERIES",
-            args=[SqlLiteral(0), SqlBinary(end, "-", start)],
-            alias="day_series",
-            columns=["day_offset"],
-            lateral=True,
-        )
-        day = SqlBinary(start, "+", SqlIdentifier(parts=["day_series", "day_offset"]))
-        return _day_rows(day, source, series)
-
-    def naive_date_clock(self, expr: Any) -> Any:
-        return self.timestamp_cast(expr)
 
     # Fixed-length units expressed as a timestamp difference (PG renders
     # no bare INTERVAL literal through this AST, but `ts2 - ts1` IS an
@@ -960,17 +762,6 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
 
     def last_value(self, expr: Any, order_expr: Any) -> Any:
         return self._value_by(expr, order_expr, "DESC")
-
-    def single_value(self, expr: Any, *, boolean: bool = False) -> Any:
-        # No MIN or MAX of a boolean, and a column only a measure reads has no declared type:
-        # count the known distinct values, and read the one there is from an array of them
-        # (never of every row).
-        from .sql_ast import SqlIndexAccess
-
-        distinct = SqlCall("ARRAY_AGG", [expr], distinct=True)
-        known = SqlAggregateFilter(distinct, SqlBinary(expr, "IS NOT", SqlLiteral(None)))
-        one = SqlBinary(SqlCall("COUNT", [expr], distinct=True), "=", SqlLiteral(1))
-        return SqlCase([SqlCaseWhen(one, SqlIndexAccess(known, SqlLiteral(1)))])
 
     def _date_of(self, expr: Any) -> Any:
         return SqlCast(expr, "DATE")
@@ -1188,13 +979,6 @@ class BigQueryDialect(SqlDialect):
 
     name: str = "bigquery"
 
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        # GENERATE_DATE_ARRAY includes its end and steps one day by default.
-        series = SqlTableFunction(
-            "UNNEST", args=[SqlCall("GENERATE_DATE_ARRAY", [start, end])], alias="series_day"
-        )
-        return _day_rows(SqlIdentifier(parts=["series_day"]), source, series)
-
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
         # BigQuery has no CONVERT_TIMEZONE. DATETIME(timestamp, tz) renders an instant as
         # naive wall time in the target zone, matching the DATETIME_* family the rest of this
@@ -1342,11 +1126,6 @@ class BigQueryDialect(SqlDialect):
         # parenthesized interval value the SqlInterval node renders.
         return SqlCall("DATETIME_ADD", [date_expr, SqlInterval(value_expr, unit)])
 
-    def conditional_aggregate(self, aggregation: str, condition: Any, value: Any | None) -> Any:
-        if aggregation.lower() == "count" and value is None:
-            return SqlCall("COUNTIF", [condition])
-        return super().conditional_aggregate(aggregation, condition, value)
-
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on BigQuery.
 
@@ -1407,10 +1186,6 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     # A column's own collation (UNICODE, UTF8_LCASE) is set aside: LIKE reads binary text.
     case_fold = "LOWER(({}) COLLATE UTF8_BINARY)"
     text_cast = "CAST({} AS STRING)"
-
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        # SEQUENCE over DATEs includes its end and steps one day by default.
-        return _day_rows(SqlCall("EXPLODE", [SqlCall("SEQUENCE", [start, end])]), source)
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql = rewrite_double_quoted_identifiers(sql, backslash=True)
@@ -1474,11 +1249,6 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "<=>", right)
 
-    def conditional_aggregate(self, aggregation: str, condition: Any, value: Any | None) -> Any:
-        if aggregation.lower() == "count" and value is None:
-            return SqlCall("COUNT_IF", [condition])
-        return super().conditional_aggregate(aggregation, condition, value)
-
 
 @dataclass(frozen=True)
 class MotherDuckDialect(DuckDbDialect):
@@ -1520,21 +1290,6 @@ class AthenaDialect(SqlDialect):
     call_names = PORTABLE_CALL_NAMES | {"DATE_TRUNC", "JSON_EXTRACT", "SPLIT"}
     date_diff_units = ()  # its native date_diff counts complete elapsed units
 
-    def day_series(self, start: Any, end: Any, source: str) -> SqlSelect:
-        # Athena has no SEQUENCE(date, date): it offers SEQUENCE over integers, and over
-        # timestamps only with an INTERVAL step. Integer day offsets include their end, and
-        # DATE_ADD('day', n, date) is a DATE, as the spine needs. The day count is exact,
-        # since both bounds are midnight. SEQUENCE caps at 10,000 elements (about 27 years)
-        # and fails loudly beyond that.
-        series = SqlTableFunction(
-            "UNNEST",
-            args=[SqlCall("SEQUENCE", [SqlLiteral(0), self.date_diff("day", start, end)])],
-            alias="day_series",
-            columns=["day_offset"],
-        )
-        offset = SqlIdentifier(parts=["day_series", "day_offset"])
-        return _day_rows(self.date_add("day", offset, start), source, series)
-
     def prepare_query(self, sql: str) -> PreparedQuery:
         return PreparedQuery(float_nullif_divisions(sql, cast_type="DOUBLE"))
 
@@ -1553,12 +1308,6 @@ class AthenaDialect(SqlDialect):
             "at_timezone",
             [SqlCall("with_timezone", [ts_expr, SqlLiteral(source_tz)]), SqlLiteral(target_tz)],
         )
-
-    def utc_timestamp(self, expr: Any, storage_zone: str) -> Any:
-        # at_timezone returns a zoned value; casting drops the zone and keeps its UTC wall
-        # time, so it compares with the naive ``now`` without the session zone.
-        converted = super().utc_timestamp(expr, storage_zone)
-        return converted if storage_zone == "UTC" else self.timestamp_cast(converted)
 
     def percentile_cont(self, expr: Any, percentile: float) -> Any:
         # Trino has no exact percentile aggregate (APPROX_PERCENTILE is
@@ -1729,17 +1478,6 @@ class ClickHouseDialect(SqlDialect):
                 SqlCast(end_expr, "Nullable(DateTime64(6))"),
             ],
         )
-
-    # No day_series override: it was withheld because an unmatched LEFT JOIN field reads 0
-    # rather than NULL. Every compiled statement now sets join_use_nulls, but a generated
-    # series is untested here, so packages on ClickHouse keep needing an authored calendar
-    # for dense fill.
-
-    @property
-    def outer_lookup_joins(self) -> bool:
-        # The same default fill: an unmatched key or dimension reads '' or 0 unless its column
-        # is Nullable, so a kept row would pair, group and filter as if it had a real value.
-        return False
 
     def round(self, args: list[Any]) -> Any:
         # ROUND of a float breaks a tie to even here, and keeps a decimal's scale (round(Decimal(10,
@@ -2007,56 +1745,6 @@ class ClickHouseDialect(SqlDialect):
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "<=>", right)
 
-    def window_lag(
-        self,
-        value_expr: Any,
-        offset_rows: int,
-        *,
-        partition_by: list[Any],
-        order_by: list[Any],
-    ) -> Any:
-        """LAG-equivalent window expression for prior_period.
-
-        ClickHouse 24.x has no ``LAG`` window function (only
-        ``lagInFrame``). Emulate exact LAG semantics — verified live
-        against ``lagInFrame(toNullable(x), n, NULL)`` including
-        partitions and NULL leading rows::
-
-            CASE WHEN COUNT(1) OVER w = n + 1
-                 THEN argMin(x, <order_key>) OVER w END
-            -- w = (PARTITION BY …, ORDER BY key ASC,
-            --      ROWS BETWEEN n PRECEDING AND CURRENT ROW)
-
-        The frame holds n+1 rows exactly when n rows precede, and the
-        frame's argMin by the order key is the row exactly n back.
-        """
-        from .sql_ast import SqlWindow
-
-        offset = int(offset_rows)
-        frame = f"ROWS BETWEEN {offset} PRECEDING AND CURRENT ROW"
-        order_key = order_by[0].expr
-        count_window = SqlWindow(
-            function=SqlCall("COUNT", [SqlLiteral(1)]),
-            partition_by=list(partition_by),
-            order_by=list(order_by),
-            frame=frame,
-        )
-        value_window = SqlWindow(
-            function=SqlCall("ARGMIN", [value_expr, order_key]),
-            partition_by=list(partition_by),
-            order_by=list(order_by),
-            frame=frame,
-        )
-        return SqlCase(
-            whens=[
-                SqlCaseWhen(
-                    condition=SqlBinary(count_window, "=", SqlLiteral(offset + 1)),
-                    result=value_window,
-                )
-            ],
-            else_expr=None,
-        )
-
     def capabilities(self) -> dict[str, Any]:
         payload = super().capabilities()
         payload.update(
@@ -2066,8 +1754,7 @@ class ClickHouseDialect(SqlDialect):
                 # join conditions, so this capability holds there.
                 "null_safe_equality_operator": "<=>",
                 "percentile_function": "quantileExactInclusive",
-                # LAG is emulated (see window_lag) — ClickHouse 24.x
-                # has no native LAG/LEAD window functions.
+                # ClickHouse 24.x has no native LAG/LEAD window functions.
                 "window_lag_native": False,
             }
         )

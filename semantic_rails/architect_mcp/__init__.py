@@ -15,7 +15,7 @@ boundary only: it imports names of
 - `--timeout-s` and `--query-tag` are passed to every `query()` the server makes; a tag that
   breaks the query-tag rule, or a timeout not a finite number above zero, stops the
   server at start. With no `--timeout-s` there is no timeout. No tool takes either.
-- stdio only in band 1; the Streamable HTTP transport is band 2.
+- stdio only; the Streamable HTTP transport is not offered in 0.4.0.
 """
 
 from __future__ import annotations

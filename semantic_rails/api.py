@@ -2,9 +2,7 @@
 
 Holds the exact signatures, the checks on the arguments that need only their types, and
 `query`'s replies that need no later stage: a call with no metric, and a call or argument the
-engine cannot read (`invalid_request`). Each later stage is wired in here; nothing of band 1
-raises `NotBuiltYet`: only `check_package`'s band 2 arguments (`compare_to`, `base_ref`,
-`run_tests`) still do.
+engine cannot read (`invalid_request`). Each later stage is wired in here.
 
 `connection` is a map of options or an executor (`SqlExecutor`) on
 the five functions that talk to a warehouse; both go through the one connection module.
@@ -30,7 +28,6 @@ from semantic_rails._arguments import (
 )
 from semantic_rails._call_errors import Place, at_of, call_errors
 from semantic_rails._hidden import answer_without_hidden, hidden_names, reference_hidden
-from semantic_rails._not_built import NotBuiltYet
 from semantic_rails.call import Call, parse_call
 from semantic_rails.caller_view import CallerView
 from semantic_rails.contracts.model import Contract, MetricCatalog
@@ -51,7 +48,6 @@ from semantic_rails.seam import (
 )
 
 __all__ = [
-    "NotBuiltYet",
     "SqlExecutor",
     "catalog",
     "check_package",
@@ -109,9 +105,6 @@ def check_package(
     counts_only: bool = False,
     timeout_s: float = 30.0,
     max_rows: int = 1_000_000,
-    compare_to: str | Path | None = None,
-    base_ref: str | None = None,
-    run_tests: bool = False,
     connection: Mapping[str, Any] | SqlExecutor | None = None,
 ) -> CheckReport:
     _require_loaded(package)
@@ -167,8 +160,6 @@ def check_package(
                 )
             ]
         )
-    if compare_to is not None or base_ref is not None or run_tests:
-        raise NotBuiltYet("check_package", "band 2")  # compare and the package tests
     zero = CheckSummary(fail=0, warn=0, ok=0, not_measured=0, stopped=0, failed=0)
     files: dict[str, str] | None = None
     shown = ""  # the folder's name, for a package that names none
@@ -221,7 +212,7 @@ def check_package(
     if not isinstance(package, Package) and not readable_folder(package):
         # no folder to report on: the one case check_package raises
         raise PackageInvalid(not_run("package_error"))
-    if pkg is None or loaded is None:  # band 1: no live check on a package with an error
+    if pkg is None or loaded is None:  # no live check on a package with an error
         return not_run("package_error")
     if not live:
         return not_run("static")
@@ -742,7 +733,7 @@ def export_contract(
     A path is loaded first (`PackageInvalid` when it does not load); a malformed `connection` raises
     `ArgumentInvalid`. With `physical_types=False` no connection is opened. Otherwise column types
     and whether a named column exists are read on at most one connection, read-only, from the
-    argument or the package's own map; only from DuckDB in band 1. A
+    argument or the package's own map; only from DuckDB in 0.4.0. A
     connection that is missing, cannot open or cannot be read leaves the types out and the columns
     unchecked; the export never fails for it. `format="metrics"` returns the
     metric document of version 2, which reads no warehouse.

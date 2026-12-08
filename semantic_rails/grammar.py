@@ -623,7 +623,7 @@ _CURRENCIES = frozenset(
 )
 UNITS: frozenset[str] = frozenset({"percent", "ratio", "count", "number"}) | _CURRENCIES
 
-# 0.3.8's UNSTABLE_CASE_LETTERS (its filter words): letters different warehouses fold differently
+# Letters that different warehouses fold to lower case differently; no text word reads one
 _UNSTABLE_CASE_RANGES = (
     (0x00DF, 0x00DF), (0x0130, 0x0131), (0x019B, 0x019B), (0x023A, 0x023A), (0x023E, 0x0240),
     (0x0250, 0x0252), (0x025C, 0x025C), (0x0261, 0x0261), (0x0264, 0x0266), (0x026A, 0x026C),
@@ -642,7 +642,7 @@ _UNSTABLE_CASE_LETTERS = frozenset(
     chr(point) for low, high in _UNSTABLE_CASE_RANGES for point in range(low, high + 1)
 )
 
-# What a warehouse cannot take, from 0.3.8's dialects (dialects.py): call names, date_diff units,
+# What a warehouse cannot take, from its dialect (dialects.py): call names, date_diff units,
 # and decimal casts
 _NO_CALLS = {"clickhouse": frozenset({"trim"})}
 _DIFF_UNITS_DROPPED = {
@@ -2662,7 +2662,7 @@ class _Checker:
                 self.check_cells(node, "share", "share", None)
 
     def check_summable(self, node: TimeFunction | Share) -> None:
-        """0.3.8's window rule: a summing window or a share reads sums and counts only."""
+        """The window rule: a summing window or a share reads sums and counts only."""
         if self.fold("unsummable", self.opened(node.input), _unsummable):
             self.refuse(
                 "forbidden_by_rule",
@@ -2935,7 +2935,7 @@ class _Checker:
         name = facts.name
         cells = _TABLE[governance.measure_class]
         out: list[Instead] = []
-        # a composed count_distinct(<dim>) has no name in measures: it is sent composed (decision 10)
+        # a composed count_distinct(<dim>) has no name in measures: it is sent composed
         if name in self.measures:
             if governance.measure_class != "non_additive":
                 out.append(Instead(send={"metrics": [name]}, means=f"{name} as defined"))

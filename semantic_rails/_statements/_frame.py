@@ -262,7 +262,7 @@ class Reader:
         if shape.filters:
             for item in ctx.call.where:
                 self.source.where.append(self.filter(item, lead))
-        self.source.apply_view(self.clock)
+        self.source.apply_view(self.local)
         for index, entry in enumerate((*shape.for_, *extra_for)):
             self._for(entry, index)
 
@@ -330,7 +330,7 @@ class Reader:
         ):
             return self.condition(node, measure, places)
         decider = Reader(self.ctx, Shape((), self.shape.window, self.shape.grain, ()), measure)
-        decider.source.apply_view(decider.clock)
+        decider.source.apply_view(decider.local)
         test = decider.condition(node, measure, places)
         inner = decider._pieces(node, measure, places)
         outer = self._pieces(node, measure, places)
@@ -831,7 +831,7 @@ def _snapshot_days(
                 names = {written(r) for r in references_of(part)}
                 if names and names <= {lead.clock}:
                     closer.source.where.append(closer.condition(part, lead, ("where",)))
-    closer.source.apply_view(closer.clock)
+    closer.source.apply_view(local)
     period: list[SqlExpr] = []
     if period_index is not None:
         grain = shape.keys[period_index].grain

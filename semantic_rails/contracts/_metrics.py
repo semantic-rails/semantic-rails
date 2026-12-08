@@ -1,7 +1,7 @@
 """The metric document of a 0.4.0 package, version 2.
 
-``metric_catalog`` builds ``MetricCatalog`` from the loaded package alone: no warehouse is read and
-no module of the 0.3.8 engine is imported. One row for each measure and metric a call may name in
+``metric_catalog`` builds ``MetricCatalog`` from the loaded package alone: no warehouse is read.
+One row for each measure and metric a call may name in
 ``metrics`` (an ``internal: true`` definition has none), sorted by name. What a row says a caller
 can group it by and date it by, and a measure's class, the operations it allows and whether it may
 be added up, are what ``catalog`` gives for the name with no caller view: the caller passes the

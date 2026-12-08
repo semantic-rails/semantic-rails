@@ -2,7 +2,7 @@
 
 What each tool takes, and how it replies:
 
-- `catalog` takes `search`, `kind` and `name`; `tag` is band 2 and is not offered. `values` takes
+- `catalog` takes `search`, `kind` and `name`; `catalog()`'s `tag` is not offered. `values` takes
   `name` (required), `search`, `limit` and `offset`. `query` takes the call's ten keys, key for key,
   `dry_run` among them, and an optional `include` list that only the text reply reads, and
   nothing else: `timeout_s` and `query_tag` are the operator's start
@@ -24,7 +24,7 @@ What each tool takes, and how it replies:
 - The server passes `caller_view=None`, no `connection` (the package's own map is the
   fallback), and the operator's `timeout_s` and `query_tag` to every `query()`.
 - A package that does not load is a tool error that gives the count of its errors; the check
-  report, which names model files, goes to the operator's log (README, "Table names").
+  report, which names model files, goes to the operator's log.
 """
 
 from __future__ import annotations

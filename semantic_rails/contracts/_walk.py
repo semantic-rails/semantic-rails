@@ -34,7 +34,7 @@ of the entity alone. A call starts only on a measure's table, and passes through
 measure only when that table links two entities; a table that holds no link is an end, and what
 the walk reads onward from it no call reads.
 
-Rollups are band 2: they are not walked yet.
+Rollups are not walked: no call uses one in 0.4.0.
 """
 
 from __future__ import annotations

@@ -3,15 +3,18 @@
 Used by the seam (`seam.permit`), the catalog (`_catalog`) and the closest names of a refusal
 (`_query_route`). Private to the engine.
 
-- **What is hidden.** The names of `hidden_names` that the package defines (a name it does not
-  define is ignored), and every metric whose own text, or the text of a metric
-  it reads at any depth, names a hidden measure, metric, attribute, entity or role: in its formula,
-  its `where`, its `for:` entries, a `per` and a `share ... across`. An `internal: true`
-  helper is not hidden by being internal.
+- **What is hidden.** The names of `hidden_names` (each is a name the package defines: one it
+  does not define is a fault of the view, `seam.check_view`, so a misspelled name never hides
+  nothing in silence), every role of a hidden entity, a hidden clock as another table borrows
+  it (`order.ordered_at`), and every metric whose own text, or the
+  text of a metric it reads at any depth, names a hidden measure, metric, attribute, entity or
+  role: in its formula, its `where`, its `for:` entries, a `per` and a `share ... across`. An
+  `internal: true` helper is not hidden by being internal.
 - **Every spelling.** An attribute is hidden when `<entity>.<attribute>` is hidden or
   its entity is; it is then hidden as `<role>.<attribute>` for a role of that entity, inside a
   longer chain, and as the bare column of the table that supplies it, beside a measure of that
-  table. A hidden entity or role is hidden wherever a chain writes it as a step.
+  table. A hidden entity or role is hidden wherever a chain writes it as a step, the last step
+  included: `customer.store` reads the key of `store` as `store` alone does.
 - **What a call wrote** is reported as it wrote it: the hidden step of a chain (`user` of
   `user.country`), otherwise the whole reference (`plan`, `account.region`, `owner.country`). A
   way the package's route takes through a hidden entity is no name the call wrote.
@@ -50,9 +53,9 @@ def roles(package: LoadedPackage) -> dict[str, str]:
     return found
 
 
-def _defined(package: LoadedPackage) -> set[str]:
-    """Every name a call or a view may write: measures, metrics, entities, roles, attributes in
-    their two-part forms, the tables' own dimensions and clocks."""
+def defined_names(package: LoadedPackage) -> set[str]:
+    """Every name a view may hide: measures, metrics, entities, roles, attributes in their
+    two-part forms, the tables' own dimensions and clocks."""
     names: set[str] = set(package.measures) | set(package.metrics) | set(package.graph.entities)
     by_role = roles(package)
     names |= set(by_role)
@@ -69,11 +72,20 @@ def _defined(package: LoadedPackage) -> set[str]:
 
 
 def hidden_names(package: LoadedPackage, view: CallerView | None) -> frozenset[str]:
-    """The names the view hides that the package defines, and every metric hidden by what it
-    reads."""
+    """The names the view hides that the package defines, every role of an entity among them (a
+    role names a member of its entity), every clock as another table borrows it, and every
+    metric hidden by what it reads."""
     if view is None or not view.hidden_names:
         return frozenset()
-    named = frozenset(view.hidden_names) & _defined(package)
+    given = frozenset(view.hidden_names) & defined_names(package)
+    named = given | {role for role, entity in roles(package).items() if entity in given}
+    # a clock another table borrows (`order.ordered_at`) is the clock it borrows
+    named |= {
+        clock.name
+        for defn in package.models.values()
+        for clock in defn.clocks
+        if clock.borrowed is not None and clock.borrowed.steps[-1].name in given
+    }
     hidden = set(named)
     hidden |= {metric for metric, found in _metrics_reading_hidden(package, named).items() if found}
     return frozenset(hidden)
@@ -224,7 +236,7 @@ def reference_hidden(
     entities = package.graph.entities
     by_role = roles(package)
     steps = reference.steps
-    for step in steps[:-1] if len(steps) > 1 else ():
+    for step in steps:  # the last step too: a chain that ends on an entity reads its key
         if step.name in hidden and (step.name in entities or step.name in by_role):
             return text  # the name as the call wrote it
     # an attribute in a two-part spelling, alone or at the end of a longer chain

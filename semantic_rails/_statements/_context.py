@@ -80,7 +80,7 @@ class Unsupported(Exception):
 class _ClickHouse(ClickHouseDialect):
     """ClickHouse as the builder writes it: a clock is cast to a type that holds a blank, since a
     blank clock is left out and counted, never an error, and ClickHouse's
-    ``TIMESTAMP`` holds none. The 0.3.8 engine's dialect is unchanged."""
+    ``TIMESTAMP`` holds none. ``ClickHouseDialect`` itself still writes ``TIMESTAMP``."""
 
     def timestamp_type_name(self) -> str:
         return "Nullable(DateTime64(6))"
@@ -234,7 +234,7 @@ class Ctx:
     def bucket(self, grain: str, value: SqlExpr) -> SqlExpr:
         """The first instant of the period of ``grain`` that holds ``value``; a week starts on the
         package's ``week_start``, written from date_trunc and date_add, so it
-        is band 1 on every dialect. On ClickHouse the period of a day
+        works on every dialect. On ClickHouse the period of a day
         written in the statement is refused when it starts before 1900-01-01 (a Sunday week of
         1900's first days), which ClickHouse cannot hold."""
         week_start = self.package.week_start

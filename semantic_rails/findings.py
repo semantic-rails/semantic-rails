@@ -388,23 +388,6 @@ _KEYS: dict[str, tuple[str, ...]] = {
     "TestExpect": ("verdict", "reason", "rows"),
 }
 
-# A 0.3.8 key names its 0.4.0 form.
-_OLD_KEYS: dict[str, dict[str, str]] = {
-    "ModelFile": {
-        "times": "clocks: [<column>]",
-        "entities": "keys: {<column>: <kind> <entity>}",
-        "primary": "keys: {<column>: primary <entity>}",
-        "foreign": "keys: {<column>: foreign <entity>}",
-        "carries": "keys: {<column>: foreign <entity>}, with the entity's attributes listed on its own table",
-        "describes": "keys: {<column>: unique <entity>}, with the attributes under dimensions",
-        "bridge": "a line a <-> b: <model> under links: in graph.yml",
-        "variants": "rollups: {<rollup table>: {grain, clock, date, measures}}",
-    },
-    "PackageFile": {"default_db": "connection: {path: <the database file>}"},
-    "MeasureLong": {"expr": "is: <the one line>", "expression": "is: <the one line>"},
-    "MetricLong": {"formula": "is: <the formula>", "expr": "is: <the formula>"},
-}
-
 _REQUIRED: dict[str, str] = {
     "table": "table: <the warehouse table's name>",
     "warehouse": "warehouse: <one of duckdb, snowflake, postgres, bigquery, databricks, motherduck, "
@@ -697,21 +680,8 @@ def _translate(title: str, e: _Error, file: str, lines: LineMap) -> Finding:
     if e.type in ("extra_forbidden", "invalid_key"):
         kind = _kind_at(title, parent)
         key = str(last)
-        if key == "additive" and kind in ("MeasureLong", "MetricLong"):
-            return error(
-                "additive_false_gone",
-                file,
-                lines.line(loc),
-                f"{where}: additive is gone in 0.4.0; whether a measure may be added up follows "
-                "from its function and from allow:.",
-                "remove additive: and write allow: with the operations that stay allowed, leaving "
-                "out sum, such as allow: [avg, max, previous]",
-            )
         accepted = ", ".join(_KEYS.get(kind or "", ())) or "none"
-        old = _OLD_KEYS.get(kind or "", {}).get(key)
-        fix = f"write {old}" if old else f"the keys accepted here are: {accepted}"
-        if old:
-            fix += f" (the keys accepted here are: {accepted})"
+        fix = f"the keys accepted here are: {accepted}"
         place = f"{_dotted(parent)}" if parent else "the top level of the file"
         return error("unknown_key", file, lines.line(loc), f"{key} is not a key of {place}.", fix)
     if e.type == "missing":

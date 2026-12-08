@@ -3,8 +3,8 @@ column is written as its expression).
 
 A condition keeps the grammar's meaning of blanks: ``not``, ``!=`` and ``not in`` keep the rows
 whose value is blank (``not`` over ``<``, ``<=``, ``>`` or ``>=`` too, so it is the flipped
-comparison or blank), and the text words compare literally, ignoring letter case, as 0.3.8's filter
-words did (``sql_ast.build_filter_condition``). A caller's value is never written into the text: a
+comparison or blank), and the text words compare literally, ignoring letter case
+(``sql_ast.build_filter_condition``). A caller's value is never written into the text: a
 ``Parameter`` is a placeholder.
 """
 

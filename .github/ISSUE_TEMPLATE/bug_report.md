@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a reproducible problem in the supported runtime, docs, or demo surface
+about: Report a reproducible problem in the supported runtime, docs, or example packages
 title: "[Bug]: "
 labels: bug
 assignees: ""

@@ -3,7 +3,9 @@
 The five entry functions:
 
 - `check_view`: the checks on a view that need the package, one `CallError` per fault, the same
-  on every warehouse. No value of a parameter, and no text of a condition, is in any of them.
+  on every warehouse: a hidden name the package does not define among them, so a view never
+  hides nothing in silence. No value of a parameter, and no text of a condition, is in any of
+  them.
 - `condition_reach`: the way a condition takes is the package's: the table's
   own plain key, else its plain `routes` line, else its single plain way. Several ways and no plain
   route, a route that starts or ends with a role, a way through a dated link or over a key of
@@ -119,6 +121,11 @@ class BoundView:  # what the builder is given
 
 
 _AT = "caller_view.row_conditions"
+_AT_HIDDEN = "caller_view.hidden_names"
+_HIDDEN_FIX = (
+    "Hide a name catalog() lists with no view: a measure, a metric, an entity, a role, an "
+    "attribute written <entity>.<attribute> or <role>.<attribute>, a dimension or a clock."
+)
 _LITERAL_FIX = (
     "Write each value as a parameter, such as `region = :region`, and pass it in `params`."
 )
@@ -134,18 +141,27 @@ def check_view(package: LoadedPackage, view: CallerView) -> tuple[CallError, ...
     writes its conditions: a key that is no entity; a condition outside the filter grammar or
     holding a value written in it; a word that is neither the entity's key nor one of its declared
     attributes; an attribute read from a dated table; a parameter used and not passed, passed and
-    not used, an empty list, or a value band 1 cannot bind. Hidden names are not
-    checked: one the package does not define is ignored."""
+    not used, an empty list, or a value that cannot be bound. Before them, each hidden name the
+    package does not define, in order of name: a name that hides nothing (a misspelling, a path
+    no catalog entry has) is a fault, so a view never fails open on it."""
     errors: list[CallError] = []
     entities = package.graph.entities
+    defined = _hidden.defined_names(package)
+    for name in sorted(view.hidden_names):
+        if name not in defined:
+            errors.append(
+                CallError(
+                    at=_AT_HIDDEN,
+                    problem=f"{_shown(name)} is not a name of the package, so it would hide nothing.",
+                    fix=_HIDDEN_FIX,
+                )
+            )
     slots = slots_for(view)
     for entity, condition in view.row_conditions.items():
         at = f"{_AT}.{entity}"
         if entity not in entities:
             # a key that is no name is shown quoted, so a line break or a dot stays in its place
-            shown = (
-                entity if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entity) else json.dumps(entity)
-            )
+            shown = _shown(entity, dotted=False)
             errors.append(
                 CallError(
                     at=f"{_AT}.{shown}",
@@ -175,6 +191,14 @@ def check_view(package: LoadedPackage, view: CallerView) -> tuple[CallError, ...
         if used is not None:
             errors += _use_faults(entity, tree, condition, slots.get(entity, {}), at)
     return tuple(errors)
+
+
+def _shown(name: str, *, dotted: bool = True) -> str:
+    """A name of the view as a fault prints it: as written when it is a name (a chain of names
+    when ``dotted``), quoted otherwise, so a line break or a dot stays in its place."""
+    word = r"[A-Za-z_][A-Za-z0-9_]*"
+    pattern = rf"{word}(?:\.{word})*" if dotted else word
+    return name if re.fullmatch(pattern, name) else json.dumps(name)
 
 
 def _use_faults(
@@ -268,9 +292,9 @@ def _parameter_faults(
     slots: Mapping[str, tuple[ParameterSlot, ...]],
     at: str,
 ) -> list[CallError]:
-    """A parameter used and not passed, passed and not used, an empty list, or a value band 1
-    cannot bind: each fault at the parameter's own name; the problem names the parameter, never
-    its value."""
+    """A parameter used and not passed, passed and not used, an empty list, or a value that
+    cannot be bound: each fault at the parameter's own name; the problem names the parameter,
+    never its value."""
     errors: list[CallError] = []
     names = list(dict.fromkeys([*(used or []), *condition.params]))
     for name in names:

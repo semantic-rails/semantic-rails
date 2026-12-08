@@ -4,12 +4,11 @@ Implements `create_project`'s reading of a dbt project: the reply lists, for eac
 table name, its columns, and its uniqueness, not-null and relationship tests, as a list the agent
 turns into package files with `write_files`; nothing here writes a model file.
 
-This is a new, small reader of dbt's own JSON, written for the Architect's package. The 0.3.8
-reader drafted 0.3.8 model files from 0.3.8 Architect code, which the surfaces may not import; it
-left with 0.3.8 and was not copied. Seeds and snapshots are listed beside models, since dbt builds
+This is a small reader of dbt's own JSON, written for the Architect's package; it imports
+nothing of dbt. Seeds and snapshots are listed beside models, since dbt builds
 them as tables too. Relations are listed in the manifest's order; `catalog.json` beside the
 manifest, when present, gives every column in table order. A test with
-a `where` filter holds for part of the rows only, so it is left out and counted, as 0.3.8 did. A
+a `where` filter holds for part of the rows only, so it is left out and counted. A
 `relationships` test of an older manifest, with no `attached_node`, is placed by its `model`.
 """
 

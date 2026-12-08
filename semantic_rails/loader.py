@@ -90,16 +90,9 @@ _MODEL_FILE = re.compile(r"models/([^/\\]+)\.yml")
 _METRICS_FILE = re.compile(r"metrics/[^/\\]+\.yml")
 _NAME = re.compile(get_args(Name)[1].pattern)  # the name rule
 
-# What replaced a 0.3.8 file, where something did.
-_REPLACED = {
-    "policies.yml": "a caller's rules are the caller_view argument of each function, not a package file",
-    "segments.yml": "write the condition as a for entry in a call, or in a metric's for:",
-    "defaults.yml": "write the package's settings in package.yml",
-    "package.yaml": "name the file package.yml",
-}
 _ONLY = (
-    "remove it from the package folder; a package holds package.yml, graph.yml, models/*.yml, "
-    "metrics/*.yml and tests/*.yml only"
+    "remove it from the package folder; a package holds package.yml, graph.yml, models/*.yml "
+    "and metrics/*.yml only"
 )
 
 
@@ -338,7 +331,7 @@ class _Load:
             if path in database:
                 continue  # the warehouse's own file, named by connection.path
             if isinstance(text, UnreadableText) and (path == "tests" or path.startswith("tests/")):
-                tests_seen = True  # band 1 does not read tests/, so it need not be readable
+                tests_seen = True  # 0.4.0 does not read tests/, so it need not be readable
                 continue
             if isinstance(text, UnreadableText) and not (
                 _MODEL_FILE.fullmatch(path) or _METRICS_FILE.fullmatch(path)
@@ -358,18 +351,15 @@ class _Load:
             if path.startswith("tests/") and path.endswith(".yml"):
                 tests_seen = True
                 continue
-            replaced = _REPLACED.get(path)
-            if path.startswith("examples/"):
-                replaced = "write a worked call as a test in tests/*.yml (band 2)"
             self.add(
                 "file_not_read",
                 path,
                 None,
                 f"{path or 'A file with no name'} is not one of the files a package holds, so it is not read.",
-                replaced or _ONLY,
+                _ONLY,
             )
         if tests_seen:
-            # band 1 notes the folder and does not read it
+            # the folder is noted and not read
             self.findings.append(
                 Finding(
                     code="tests_not_read",
@@ -377,8 +367,7 @@ class _Load:
                     file="tests",
                     line=None,
                     problem="The tests folder is not read by this loader; its tests do not run on load.",
-                    fix="nothing to change: the package loads, and check_package(run_tests=True) runs the "
-                    "tests when band 2 reads them",
+                    fix="nothing to change: the package loads; 0.4.0 runs no package tests",
                 )
             )
 

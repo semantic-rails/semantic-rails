@@ -1,15 +1,9 @@
-"""Error type and the registered error-code catalog.
-
-Defines :class:`SemanticLayerError`, the exception type the engine raises inside itself.
-``ERROR_CODES`` are the refusals of the code table in :mod:`semantic_rails.issues`.
-"""
+"""The exception type the engine raises inside itself, :class:`SemanticLayerError`."""
 
 from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
-
-from .issues import ERROR_CODES as ERROR_CODES
 
 
 class SemanticLayerError(Exception):

@@ -21,12 +21,12 @@ fragments use neutral wording (what changed, not how to exploit it) until any ad
 ```bash
 uv run python scripts/changelog_fragments.py check    # validate fragments (CI runs this)
 uv run python scripts/changelog_fragments.py preview  # print the pending Unreleased section
-uv run python scripts/changelog_fragments.py release --version 0.3.0 --date 2026-10-01 \
+uv run python scripts/changelog_fragments.py release --version 0.4.0 --date 2026-12-15 \
   --title "Short release theme"
 ```
 
-`release` inserts `## 0.3.0 — 2026-10-01 — Short release theme` below `## Unreleased`, with
+`release` inserts `## 0.4.0 — 2026-12-15 — Short release theme` below `## Unreleased`, with
 `### Added`, `### Changed`, … subsections in the order above, then deletes the folded
 fragments. Bullets keep file-name order compared as text (`142-…` sorts before `99-…`), so
 zero-pad a numeric prefix if the order matters. `--version` also takes a pre-release such as
-`0.3.2rc1`.
+`0.4.0rc1`.

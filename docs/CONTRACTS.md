@@ -49,9 +49,6 @@ warehouse.
 - `export_semantic_contract(path, physical_types=True)`: the contract as a plain dict, the JSON dump
   of `export_contract`.
 - `export_metric_portability(path)`: the metric document as a plain dict.
-- `diff_semantic_contract(path, committed)`: compares a package with a committed contract, already
-  parsed, and reads no warehouse. Its reply holds `ok`, `package_id`, `covered_models`, `drift` and
-  `notes`.
 - `load_contract(name)` and `contract_path(name)`: one of the two version 1 schemas, by file name.
 - `load_contract_fixture("metric_portability.v1.json")`: the conformance corpus the contract
   packages check against.

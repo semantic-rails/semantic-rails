@@ -89,8 +89,7 @@ GRAIN_CHECKS = 3  # column sets tested for one row each
 SNAPSHOT_FILL = 0.9  # a snapshot fills at least 90% of its key-by-date grid
 MAX_TABLES = 1_000  # tables one listing reads
 MAX_CATALOG_COLUMNS = 20_000  # columns one listing reads
-# What a key column's name ends with, for the key-and-date grain candidates (taken from
-# 0.3.8's Architect).
+# What a key column's name ends with, for the key-and-date grain candidates.
 _KEY_SUFFIXES = ("_id", "_key", "_code", "_sk")
 # Warehouses whose information_schema holds table_constraints and key_column_usage.
 _DECLARES_KEYS = frozenset({"duckdb", "motherduck", "postgres"})

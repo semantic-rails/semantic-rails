@@ -1,10 +1,8 @@
-"""semantic_rails.result: the typed query result and verdict_for_code.
+"""semantic_rails.result: the typed query result.
 
-The result's class bodies, and the table of 0.3.8 reply codes behind `verdict_for_code`. Four
-rules shape a result whatever its rows, for the assembler in `api.py` to call (how a result is put
-together is private):
+The result's class bodies, and three rules that shape a result whatever its rows, for the
+assembler in `api.py` to call (how a result is put together is private):
 
-- `refusal_result`: a `Refusal`'s fields copied unchanged into a `QueryResult` on which nothing ran;
 - `run_null_reasons`: the paths a dry run or a failed run leaves null;
 - `failed_result`: the reply of a run the warehouse refused or that ran past its time limit, from
   the reply a dry run of the same call gives;
@@ -28,132 +26,9 @@ from semantic_rails.refusal import (
     Instead,
     NotPermitted,
     Option,
-    Refusal,
     RoutingEntry,
 )
 from semantic_rails.shapes import Cell, Gaps, Grain, Reason, Shape, Verdict
-
-# Each 0.3.8 refusal code that has a query verdict, and that verdict and reason. The table is
-# fixed and is not to be changed. Seven codes of that table have no query verdict and are absent:
-# RESULT_TOO_LARGE leaves, and six are load findings.
-_VERDICTS: tuple[tuple[Verdict, Reason | None, tuple[str, ...]], ...] = (
-    (
-        "more_than_one_meaning",
-        None,
-        (
-            "AMBIGUOUS_ALIAS",
-            "AMBIGUOUS_CHILD_SCOPE",
-            "AMBIGUOUS_PATH",
-            "MIXED_TIME_ROLES",
-            "EMPTY_GROUPS_UNSETTLED",
-            "ENTITY_FILTER_PERIOD_UNSTATED",
-            "ROUTE_DECISION_NOT_RECORDED",
-        ),
-    ),
-    ("not_available", "not_defined", ("OBJECT_NOT_FOUND", "NOT_FOUND", "NO_PLAN", "OUT_OF_SCOPE")),
-    (
-        "not_available",
-        "no_route",
-        ("PATH_NOT_FOUND", "FANOUT_UNSAFE", "PREDICATE_CONTEXT_ENTITY_INCOMPATIBLE"),
-    ),
-    (
-        "not_available",
-        "forbidden_by_rule",
-        (
-            "UNSUPPORTED_AGGREGATION",
-            "ROLLUP_UNSAFE",
-            "MEASURE_VALIDITY_BOUNDARY",
-            "INCOMPATIBLE_TEMPORAL_ROLE",
-            "PREDICATE_GRAIN_UNSAFE",
-            "PREDICATE_SCOPE_UNSAFE",
-        ),
-    ),
-    (
-        "not_available",
-        "unsupported",
-        (
-            "MIXED_GRAIN_INVALID",
-            "ROW_GRAIN_UNSUPPORTED",
-            "REWRITE_NOT_SUPPORTED",
-            "CONVERSION_NOT_SUPPORTED",
-            "CUMULATIVE_TIME_FILTER_UNSUPPORTED",
-            "WINDOWED_TIME_FILTER_UNSUPPORTED",
-            "WINDOW_TOTAL_UNSUPPORTED",
-            "UNSUPPORTED_CONDITIONAL_AGGREGATE",
-            "PREDICATE_NOT_SUPPORTED",
-            "PREDICATE_FILTER_INCOMPATIBLE",
-            "PATH_JOIN_CONFLICT",
-            "RESULT_TYPE_UNSUPPORTED",
-            "RESULT_VALUE_UNSUPPORTED",
-            "NO_VALID_VALUES_SOURCE",
-        ),
-    ),
-    (
-        "not_available",
-        "not_permitted",
-        ("POLICY_DENIED", "NO_AUTHORIZED_PLAN", "RESOURCE_ACCESS_DENIED"),
-    ),
-    (
-        "invalid_request",
-        None,
-        (
-            "INVALID_QUERY",
-            "INVALID_REQUEST",
-            "INVALID_JSON",
-            "INVALID_MCP_ARGUMENTS",
-            "INVALID_EXPRESSION",
-            "INVALID_EXPRESSION_AST",
-            "INVALID_EXPRESSION_KEY",
-            "INVALID_ORDER_BY",
-            "INVALID_METRIC_FILTER",
-            "INVALID_METRIC_PREDICATE",
-            "INVALID_SEGMENT",
-            "INVALID_TEMPORAL_BINDING",
-            "INVALID_TEMPORAL_ROLE",
-            "INVALID_ANCHOR_ROLE",
-            "DUPLICATE_OUTPUT_ALIAS",
-            "OUTPUT_NAME_GOVERNED",
-            "STRUCTURAL_EMPTY_SELECT",
-            "CONVERSION_ENTITY_REQUIRED",
-            "CONVERSION_MATCHING_MODE_REQUIRED",
-            "CONVERSION_WINDOW_REQUIRED",
-            "PREDICATE_ENTITY_REQUIRED",
-            "PREDICATE_INPUT_REQUIRED",
-            "UNKNOWN_MCP_TOOL",
-            "UNKNOWN_MCP_PROMPT",
-            "UNKNOWN_MCP_RESOURCE",
-        ),
-    ),
-    (
-        "failed",
-        None,
-        (
-            "QUERY_EXECUTION_ERROR",
-            "INTERNAL_ERROR",
-            "MISSING_DEPENDENCY",
-            "SERVER_BUSY",
-            "UNSUPPORTED_PLATFORM",
-            "VALIDATE_EXCEPTION",
-            "UNAUTHORIZED",
-            "HOST_NOT_ALLOWED",
-            "ORIGIN_NOT_ALLOWED",
-            "IDENTITY_CLAIM_REFUSED",
-        ),
-    ),
-)
-_VERDICT_OF: dict[str, tuple[Verdict, Reason | None]] = {
-    code: (verdict, reason) for verdict, reason, codes in _VERDICTS for code in codes
-}
-
-KNOWN_CODES: frozenset[str] = frozenset(_VERDICT_OF)  # the 72 codes with one
-
-
-def verdict_for_code(code: str) -> tuple[Verdict, Reason | None]:
-    """The one verdict and reason the table gives a 0.3.8 reply code.
-
-    Raises KeyError for a code the table lacks or gives no query verdict.
-    """
-    return _VERDICT_OF[code]
 
 
 class MayBeAddedUp(Shape):  # the one form everywhere, the catalog included
@@ -389,71 +264,6 @@ NullReason = Literal["dry_run", "withheld_from_caller", "failed"]
 _WITHHELD = "withheld_from_caller"
 _TABLE_NAMING = ("tables_read", "physical_lineage", "sql", "sql_also")  # with to_set_one and
 # warehouse_error.message, the six table-naming fields
-
-
-def refusal_result(
-    refusal: Refusal,
-    *,
-    package: str,
-    revision: str,
-    computed: str | None,
-    time: ResultTime | None,
-    offset: int,
-    limit: int,
-    dry_run: bool,
-    definitions_used: Sequence[DefinitionUsed] = (),
-    caller_view: CallerViewEcho | None = None,
-) -> QueryResult:
-    """The reply on which nothing ran: the refusal's fields copied unchanged.
-
-    Every key of the result is present; what does not apply to a refusal is null or an empty list,
-    and is not listed in `null_reasons`. `sql` is null and `sql_also` is an empty list, since
-    nothing compiled. `computed` and `time` are null only when the call could not be read. A
-    caller whose view does not see SQL gets the table-naming fields withheld.
-    """
-    result = QueryResult.model_validate(
-        {
-            "verdict": refusal.verdict,
-            "reason": refusal.reason,
-            "message": refusal.message,
-            "subject": refusal.subject,
-            "computed": computed,
-            "package": package,
-            "revision": revision,
-            "columns": [],
-            "rows": None,
-            "rows_total": None,
-            "offset": offset,
-            "limit": limit,
-            "next_offset": None,
-            "order": [],
-            "column_summaries": None,
-            "time": None if time is None else time.model_dump(mode="json"),
-            "for": [],
-            "unmatched": None,
-            "routing": _dumped(refusal.routing),
-            "composed_columns": [],
-            "options": _dumped(refusal.options),
-            "closest": _dumped(refusal.closest),
-            "instead": _dumped(refusal.instead),
-            "errors": _dumped(refusal.errors),
-            "not_permitted": None
-            if refusal.not_permitted is None
-            else refusal.not_permitted.model_dump(mode="json"),
-            "warehouse_error": None,
-            "definitions_used": _dumped(definitions_used),
-            "tables_read": None,
-            "physical_lineage": None,
-            "sql": None,
-            "sql_also": [],
-            "caller_view": None if caller_view is None else caller_view.model_dump(mode="json"),
-            "dry_run": dry_run,
-            "null_reasons": {},
-        }
-    )
-    if caller_view is not None and not caller_view.sees_sql:
-        return withhold_from_caller(result)
-    return result
 
 
 def run_null_reasons(

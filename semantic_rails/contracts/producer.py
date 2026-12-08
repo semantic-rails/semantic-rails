@@ -1,7 +1,7 @@
 """The v1 validation contract of a 0.4.0 package: the package's lineage and the contract's rows.
 
 The contract repos' door, ``semantic_rails.contracts.export_semantic_contract``, is the JSON dump
-of ``semantic_rails.export_contract``, which builds its rows here. The new engine's modules are
+of ``semantic_rails.export_contract``, which builds its rows here. The engine's modules are
 imported inside these functions, so importing ``semantic_rails.contracts`` loads none of them.
 """
 
@@ -191,7 +191,7 @@ def _as_catalog_spells(
 ) -> dict[str, tuple[str | None, set[str]]]:
     """A found table's columns, each under the package's own spelling with the catalog's type:
     a name the table lacks is dropped, the catalog is matched without regard
-    to letter case as 0.3.8 matched it, and names that spell one column in two letter cases are
+    to letter case, and names that spell one column in two letter cases are
     listed once, under the first in sorted order, with the definitions of both."""
     out: dict[str, tuple[str | None, set[str]]] = {}
     spelling: dict[str, str] = {}
@@ -206,8 +206,8 @@ def _as_catalog_spells(
 
 def _one_spelling(listing: Mapping[str, set[str]]) -> dict[str, set[str]]:
     """With no catalog to spell them, names that differ only in letter case are listed once, under
-    the first in sorted order, with the definitions of all: both gates and
-    ``diff_semantic_contract`` compare column names without letter case, and refuse a row that
+    the first in sorted order, with the definitions of all: both gates
+    compare column names without letter case, and refuse a row that
     lists one name twice."""
     out: dict[str, set[str]] = {}
     spelling: dict[str, str] = {}
@@ -226,6 +226,7 @@ def _spelled(found: Mapping[str, str], name: str) -> str | None:
 
 
 def _type_name(data_type: str) -> str:
-    """A catalog type as 0.3.8 wrote it: lower case, ``timestamp_tz`` for a zoned timestamp."""
+    """A catalog type as the contract writes it: lower case, ``timestamp_tz`` for a zoned
+    timestamp."""
     lowered = data_type.lower()
     return "timestamp_tz" if lowered == "timestamp with time zone" else lowered

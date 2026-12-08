@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from semantic_rails.package_files import Connection
 
-# Not connection keys, whatever 0.3.8's lists hold.
+# Not connection keys, whatever the adapters' option lists hold.
 _NOT_CONNECTION_KEYS = frozenset({"schema", "statement_timeout_seconds"})
 
 
@@ -39,7 +39,8 @@ def package_keys(warehouse: str) -> tuple[str, ...]:
 
 
 def adapter_keys(warehouse: str) -> tuple[str, ...]:
-    """0.3.8's option list for a warehouse (`dialects.py`; for Snowflake the union of its three)."""
+    """The adapter's option list for a warehouse (`dialects.py`; for Snowflake the union of its
+    three)."""
     from semantic_rails.dialects import warehouse_connector
 
     connector = warehouse_connector(warehouse)
@@ -109,7 +110,7 @@ def connection_faults(warehouse: str, connection: object) -> list[ConnectionFaul
     return faults
 
 
-# The type of each connection option of 0.3.8's lists: a whole number, true
+# The type of each connection option of the adapters' lists: a whole number, true
 # or false, or text for every other key (a host, a name, a path, an environment variable's name).
 _WHOLE_NUMBER_KEYS = frozenset({"port", "connect_timeout_seconds", "read_timeout_seconds"})
 _TRUE_FALSE_KEYS = frozenset({"secure", "use_high_precision"})

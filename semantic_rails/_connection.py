@@ -136,7 +136,7 @@ class ConnectionPlan:
     other options and out of its `repr`."""
 
     warehouse: str
-    kind: str  # 0.3.8's connection kind (Snowflake's depends on the keys)
+    kind: str  # the adapter's connection kind (Snowflake's depends on the keys)
     options: Mapping[str, str]  # every option but the literal secrets, as text
     secrets: Mapping[str, str] = field(repr=False)  # `password`, `token`, ... from the argument
     base: Path | None  # the folder a relative DuckDB path is read from; None: the working folder
@@ -179,7 +179,7 @@ def resolve(
     options = {key: _text(value) for key, value in given.items() if key not in literal}
     secrets = {key: _text(value) for key, value in given.items() if key in literal}
     if package.schema and "." not in package.schema and "schema" in adapter_keys(warehouse):
-        # The top-level schema:, where 0.3.8's adapter read it as the session's default. A
+        # The top-level schema:, where the adapter reads it as the session's default. A
         # dotted one (catalog.schema) is no adapter's single schema; the statements name it.
         options["schema"] = package.schema
     dotted = package.schema.split(".") if package.schema else []
@@ -217,7 +217,7 @@ def _finding(code: str, problem: str, fix: str) -> Finding:
 
 
 def _text(value: object) -> str:
-    """0.3.8's adapters read every option as text."""
+    """The adapters read every option as text."""
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
@@ -299,7 +299,7 @@ class WarehouseConnection:
 
         `max_rows` (0 or more) stops the read after that many rows. `column_count`, when given,
         is the number of output columns the statement names: rows that come back with another
-        number fail, since 0.3.8's adapters key a row by column name and two columns of one
+        number fail, since the adapters key a row by column name and two columns of one
         name (on PostgreSQL, of one first 63 bytes) would come back as one. `columns`, when
         given, are those names in order: an executor's rows are read by them, and a row that
         lacks one fails."""
@@ -314,9 +314,9 @@ class WarehouseConnection:
         hidden = (*hidden, *_value_texts(bound))  # a UUID is bound as its canonical text
         limits: dict[str, Any] = {}
         if max_rows is not None:
-            limits["max_rows"] = max(max_rows, 1)  # 0.3.8 reads a cap of 0 as no cap
+            limits["max_rows"] = max(max_rows, 1)  # an adapter reads a cap of 0 as no cap
         if self._time_zone:
-            limits["time_zone"] = self._time_zone  # 0.3.8's session time-zone step
+            limits["time_zone"] = self._time_zone  # the adapter's session time-zone step
         if self._timeout_s is not None:
             left = self._timeout_s - self._spent
             if left <= 0:
@@ -459,7 +459,8 @@ class WarehouseConnection:
         self, prepared: PreparedQuery, values: Sequence[Any], limits: dict[str, Any]
     ) -> list[dict[str, Any]]:
         if values:
-            # Only an adapter that binds takes values (checked above); 0.3.8's own signature.
+            # Only an adapter that binds takes values (checked above); `parameters` is its own
+            # keyword, which the base class's signature lacks.
             send: Any = self.adapter.query_prepared
             rows: list[dict[str, Any]] = send(
                 prepared, limits=limits or None, parameters=tuple(values)
@@ -514,7 +515,7 @@ def opened(
     Yields None when no connection is found. Raises `ArgumentInvalid` for a malformed
     `connection=`, `timeout_s` or `query_tag`, and `ConnectionFailed` when the connection
     cannot be opened. `time_zone` is the zone the call's statements run their session in
-    (0.3.8's session time-zone step), the package's `timezone`. A dry run, and a call
+    (the adapters' session time-zone step), the package's `timezone`. A dry run, and a call
     refused before SQL is built, never enter this block.
 
     Given an executor, it is the connection: nothing is opened or closed.
@@ -658,7 +659,8 @@ def _secret_values(plan: ConnectionPlan) -> tuple[str, ...]:
     return tuple(value for value in (*plan.secrets.values(), *named) if value)
 
 
-# The secrets 0.3.8's lists name by `<name>_env` (`FORBIDDEN_LITERAL_SECRET_KEYS`, and Snowflake's).
+# The secrets the adapters' option lists name by `<name>_env`
+# (`FORBIDDEN_LITERAL_SECRET_KEYS`, and Snowflake's).
 _SECRET_NAMES = frozenset(
     {"password", "token", "private_key", "private_key_passphrase", "secret", "api_key"}
 )

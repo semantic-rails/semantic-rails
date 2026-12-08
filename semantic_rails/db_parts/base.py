@@ -87,7 +87,7 @@ class WarehouseAdapter(ABC):
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        """Execute a compiled statement, preserving legacy custom adapters.
+        """Execute a compiled statement through `query`, which every adapter defines.
 
         Built-in adapters with SQL compatibility rules override this method to
         send the prepared SQL directly to their driver without rewriting it.

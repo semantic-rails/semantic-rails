@@ -45,7 +45,7 @@ class CatalogEntry(Shape):  # every kind but a measure and a metric
     # MetricEntry); dimension: a column of a table's own rows; attribute: of
     # an entity
     description: str | None
-    tags: list[str]  # band 2; empty until then
+    tags: list[str]  # always empty in 0.4.0: only a measure or a metric carries tags
     cannot_reach: list[str]  # the filtered entities of the caller's view that the definition's
     # table cannot reach; empty when no view is passed or nothing is
     # filtered
@@ -202,7 +202,7 @@ class CheckSummary(Shape):
     failed: int
 
 
-class CompareBaseline(Shape):  # band 2
+class CompareBaseline(Shape):  # of `compare`, which nothing in 0.4.0 fills
     compare_to: str | None
     base_ref: str | None
     revision: str | None
@@ -255,7 +255,7 @@ class Compare(Shape):
     refusal: ListRefusal | None
 
 
-class TestOutcome(Shape):  # band 2
+class TestOutcome(Shape):  # of `tests`, which nothing in 0.4.0 fills
     __test__ = False
     verdict: Verdict
     reason: Reason | None
@@ -297,8 +297,8 @@ class CheckReport(Shape):
     warehouse: str | None  # null when package.yml could not be read
     static: CheckStatic
     live: CheckLive
-    compare: Compare | None  # band 2
-    tests: PackageTests | None  # band 2
+    compare: Compare | None  # always null in 0.4.0: no check compares with a base revision
+    tests: PackageTests | None  # always null in 0.4.0: no package test is run
     summary: CheckSummary
 
 

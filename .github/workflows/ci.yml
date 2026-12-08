@@ -9,6 +9,11 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+    inputs:
+      warehouses:
+        description: Also run tests/query on PostgreSQL and ClickHouse service containers
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,7 +39,9 @@ jobs:
         with:
           filters: |
             backend:
+              - ".env.example"
               - ".github/workflows/**"
+              - "AGENTS.md"
               - "CHANGELOG.md"
               - "changelog.d/**"
               - "CODE_OF_CONDUCT.md"
@@ -46,6 +53,9 @@ jobs:
               - "data/**"
               - "comparisons/semantic_layers/cube/**"
               - "comparisons/semantic_layers/malloy/**"
+              - "docker-compose.warehouses.yml"
+              - "docs/**"
+              - "examples/**"
               - "pyproject.toml"
               - "README.md"
               - "scripts/**"
@@ -53,22 +63,25 @@ jobs:
               - "schemas/**"
               - "semantic_rails/**"
               - "tests/**"
+              - "tools/**"
               - "uv.lock"
 
-  backend:
-    name: Backend (py${{ matrix.python-version }})
+  tests:
+    name: Tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # PRs run Python 3.12 (the version with the warehouse extras). The merge queue runs the
-        # oldest supported Python, 3.12 and the newest; manual runs add 3.13.
+        # PRs run Python 3.12. The merge queue runs the oldest supported Python, 3.12 and the
+        # newest; manual runs add 3.13.
         python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || github.event_name == 'merge_group' && '["3.11", "3.12", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -79,12 +92,30 @@ jobs:
           cache-dependency-glob: uv.lock
       - if: matrix.python-version != '3.12'
         run: uv sync --group dev --locked
-      - name: Install ADBC and Snowflake extras
+      - name: Install with the ADBC and Snowflake extras
         if: matrix.python-version == '3.12'
         run: |
           uv sync --group dev --extra snowflake --extra snowflake-adbc --extra postgres --locked
           uv run --no-sync python -c "import pyarrow, adbc_driver_manager.dbapi, adbc_driver_postgresql.dbapi, snowflake.connector"
-      - run: uv run python scripts/changelog_fragments.py check
+      # No SR_POSTGRES_HOST or SR_CLICKHOUSE_HOST is set here, so the tests of those two
+      # warehouses are skipped; the `warehouses` job runs them.
+      - name: The query tests on DuckDB
+        run: uv run --no-sync pytest tests/query -q -rfE --junitxml=duckdb-results.xml
+      - name: Verify the DuckDB tests ran
+        run: |
+          uv run --no-sync python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("duckdb-results.xml").findall(".//testcase")
+          ran = [c for c in cases if all(c.find(o) is None for o in ("skipped", "failure", "error"))]
+          skipped = [c for c in cases if c.find("skipped") is not None]
+          # every skip is a test of a live warehouse, which names its warehouse in its id
+          other = [c.attrib["name"] for c in skipped
+                   if "postgres" not in c.attrib["name"] and "clickhouse" not in c.attrib["name"]]
+          if len(ran) < 300 or other:
+              raise SystemExit(f"{len(ran)} tests ran; skipped outside the live warehouses: {other}")
+          print(f"{len(ran)} tests ran on DuckDB; {len(skipped)} live-warehouse tests skipped.")
+          PY
 
   lint:
     name: Lint & type-check
@@ -94,6 +125,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -103,12 +136,135 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --locked
+      # ruff reads the whole tree: semantic_rails/, tests/, tools/, scripts/ and examples/.
       - name: ruff check
         run: uv run ruff check .
       - name: ruff format check
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy semantic_rails
+
+  docs:
+    name: Docs, examples & hygiene
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --locked
+      # Every example of README.md, docs/ and examples/ is loaded, run or parsed (the README's
+      # quickstart on the data examples/pigeon_data.py writes), both MCP servers' listings and
+      # cards are measured, and the tree is searched for words that point outside it.
+      - name: Agent surfaces, doc examples and tree hygiene
+        run: uv run --no-sync python tools/check_agent_surfaces.py
+      - name: Changelog fragments
+        run: uv run --no-sync python scripts/changelog_fragments.py check
+      - name: The wheel builds and holds only the package
+        run: |
+          uv build --wheel --out-dir dist
+          uv run --no-sync python - <<'PY'
+          import glob, zipfile
+
+          (wheel,) = glob.glob("dist/*.whl")
+          names = zipfile.ZipFile(wheel).namelist()
+          outside = [n for n in names if not n.startswith(("semantic_rails/", "semantic_rails-"))]
+          if outside:
+              raise SystemExit(f"the wheel holds files outside the package: {outside[:10]}")
+          print(f"{wheel}: {len(names)} files, all of the package")
+          PY
+
+  warehouses:
+    name: Tests on PostgreSQL & ClickHouse
+    # The same tests/query, with a PostgreSQL 16 and a ClickHouse 24.8 service container, and a
+    # check that no test of either warehouse was skipped. It runs on a manual run that asks for
+    # it; it joins the pull-request and merge-queue gate (`all-checks`) once it has run green.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.warehouses }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sr_test
+          POSTGRES_PASSWORD: sr_test_pw
+          POSTGRES_DB: sr_jaffle
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U sr_test -d sr_jaffle"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8
+        env:
+          CLICKHOUSE_DB: sr_jaffle
+          CLICKHOUSE_USER: sr_test
+          CLICKHOUSE_PASSWORD: sr_test_pw
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        ports:
+          - 8123:8123
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+          --ulimit nofile=262144:262144
+    env:
+      # Local-only test values for the two service containers above.
+      SR_POSTGRES_HOST: 127.0.0.1
+      SR_POSTGRES_PORT: "5432"
+      SR_POSTGRES_DATABASE: sr_jaffle
+      SR_POSTGRES_USER: sr_test
+      SR_POSTGRES_PASSWORD: sr_test_pw
+      SR_CLICKHOUSE_HOST: 127.0.0.1
+      SR_CLICKHOUSE_PORT: "8123"
+      SR_CLICKHOUSE_DATABASE: sr_jaffle
+      SR_CLICKHOUSE_USER: sr_test
+      SR_CLICKHOUSE_PASSWORD: sr_test_pw
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --extra postgres --extra clickhouse --locked
+      - name: The query tests on DuckDB, PostgreSQL and ClickHouse
+        run: uv run --no-sync pytest tests/query -q -rfE --junitxml=warehouse-results.xml
+      - name: Verify the PostgreSQL and ClickHouse tests ran
+        run: |
+          uv run --no-sync python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("warehouse-results.xml").findall(".//testcase")
+          # a live test with no server to reach skips itself with this message
+          unreached = [case.attrib["name"] for case in cases
+                       if (skip := case.find("skipped")) is not None
+                       and "HOST is not set" in (skip.get("message") or "")]
+          ran = {"postgres": 0, "clickhouse": 0}
+          for case in cases:
+              if any(case.find(o) is not None for o in ("skipped", "failure", "error")):
+                  continue
+              for warehouse in ran:
+                  if f"[{warehouse}" in case.attrib["name"]:
+                      ran[warehouse] += 1
+          if unreached or not all(ran.values()):
+              raise SystemExit(f"live tests that ran: {ran}; skipped for no server: {unreached}")
+          print(f"live tests that ran, by warehouse: {ran}")
+          PY
 
   security:
     name: Security audit
@@ -157,17 +313,14 @@ jobs:
   all-checks:
     name: All checks pass
     if: ${{ always() }}
-    needs: [changes, backend, lint, security]
+    needs: [changes, tests, lint, docs, security]
     runs-on: ubuntu-latest
     steps:
       - name: Verify no required job failed or was cancelled
-        # Skipped jobs from path filters count as success.
-        # Every path-filtered job (backend, lint, security) must
-        # succeed or be skipped for the gate to pass. The `lint` job runs ruff +
-        # mypy and IS required — they were continue-on-error during
-        # the round-six cleanup but are now load-bearing.
-        # A merge-queue group has no path filter, so there every suite
-        # job must have run and succeeded; a skip there means it never ran.
+        # Skipped jobs from path filters count as success: every path-filtered job (tests, lint,
+        # docs, security) must succeed or be skipped for the gate to pass. A merge-queue group
+        # has no path filter, so there every one of them must have run and succeeded; a skip
+        # there means it never ran.
         run: |
           results='${{ toJSON(needs) }}'
           echo "$results"
@@ -177,7 +330,7 @@ jobs:
           bad = {n: r["result"] for n, r in needs.items()
                  if r["result"] in ("failure", "cancelled")}
           if os.environ["EVENT"] == "merge_group":
-              for name in ("backend", "lint", "security"):
+              for name in ("tests", "lint", "docs", "security"):
                   result = needs.get(name, {}).get("result", "missing")
                   if result != "success":
                       bad[name] = result
