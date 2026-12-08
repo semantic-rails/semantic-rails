@@ -468,7 +468,9 @@ def run_null_reasons(
     exist: a column whose type the definitions do not fix (null on the column the assembler
     passes), a value column's total, a `per` column's members, a measure with a clock. Fields that
     do not apply are left out: `data_through` and `partial_periods` with no window and no grain,
-    the empty-period counts with no grain.
+    the empty-period counts with no grain. A listing (no value column) checks no lookup, so its
+    `unmatched` is `[]` with or without a run, and its own `time.measures` entry (`measure: ""`)
+    has no `data_through`.
     """
     values = [c for c in columns if isinstance(c, ValueColumn)]
     paths = ["rows", "rows_total", "next_offset", "column_summaries"]
@@ -481,13 +483,14 @@ def run_null_reasons(
     if time is not None:
         if time.first_day is not None or time.grain is not None:
             paths += ["time.data_through", "time.partial_periods"]
-        if any(m.clock is not None for m in time.measures):
+        if any(m.clock is not None and m.measure for m in time.measures):
             paths += ["time.measures[].data_through", "time.measures[].data_through_from"]
         if time.grain is not None:
             paths += ["time.empty_periods.omitted", "time.empty_periods.filled"]
     if for_entries:
         paths += ["for[].passing", "for[].of"]
-    paths.append("unmatched")
+    if values:
+        paths.append("unmatched")
     return dict.fromkeys(paths, why)
 
 

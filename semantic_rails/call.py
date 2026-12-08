@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import Any, Literal
 
 from pydantic import (
@@ -26,6 +26,11 @@ from pydantic import (
 from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
 
 from semantic_rails.grammar import (
+    _MAX_DEPTH,
+    _MAX_TREE_DEPTH,
+    And,
+    Conversion,
+    DistinctCount,
     ForEntry,
     Form,
     GrammarError,
@@ -33,7 +38,13 @@ from semantic_rails.grammar import (
     OrderEntry,
     Period,
     Reference,
+    _children,
+    _depth,
+    _rebuilt,
+    _tree_depth,
+    _walk,
     parse,
+    print_tree,
 )
 from semantic_rails.shapes import Grain, StrictShape
 
@@ -66,15 +77,22 @@ def _report(title: str, faults: list[InitErrorDetails]) -> None:
         raise ValidationError.from_exception_data(title, faults)
 
 
-def _each(values: list[Any], key: str, check: Callable[[Any, str], object]) -> list[Any]:
-    """Check every entry of a list field, so that each bad entry is reported at (key, i)."""
+def _entry_faults(
+    values: list[Any], key: str, check: Callable[[Any, str], object]
+) -> list[InitErrorDetails]:
+    """The fault of every bad entry of a list field, each at (key, i)."""
     faults: list[InitErrorDetails] = []
     for index, value in enumerate(values):
         try:
             check(value, f"{key}[{index}]")
         except PydanticCustomError as error:
             faults.append(_fault((index,), error, value))
-    _report("Call", faults)
+    return faults
+
+
+def _each(values: list[Any], key: str, check: Callable[[Any, str], object]) -> list[Any]:
+    """Check every entry of a list field, so that each bad entry is reported at (key, i)."""
+    _report("Call", _entry_faults(values, key, check))
     return values
 
 
@@ -250,7 +268,12 @@ class Call(StrictShape):
     @field_validator("metrics")
     @classmethod
     def _metrics(cls, values: list[str | dict[str, str]]) -> list[str | dict[str, str]]:
-        return _each(values, "metrics", _check_metric)
+        # each entry on its own first, then the compositions that name one another
+        faults = _entry_faults(values, "metrics", _check_metric)
+        unread = {int(fault["loc"][0]) for fault in faults}
+        faults = [*faults, *_chain_faults(values, unread)]
+        _report("Call", sorted(faults, key=lambda fault: int(fault["loc"][0])))
+        return values
 
     @field_validator("by")
     @classmethod
@@ -335,6 +358,326 @@ def _check_metric(entry: str | dict[str, str], at: str) -> None:
     _read(formula, "call_formula", f"{at}.{name}")
 
 
+# ---------------------------------------------------------------- compositions that name others
+# A composition may name a composition given before it in metrics; parse_call puts the earlier
+# composition's tree in place of its name, so every formula of a parsed call names defined names
+# only. The checks below run on the text alone, before any package is read.
+
+_MAX_TERMS = 2000  # nodes of the expanded formulas of one call's chained compositions, in all
+
+
+def _composition(entry: str | dict[str, str]) -> tuple[str, str] | None:
+    """The new name and formula of a composition entry, None for a defined name."""
+    if isinstance(entry, dict) and len(entry) == 1:
+        ((name, formula),) = entry.items()
+        return name, formula
+    return None
+
+
+def _given(entry: str | dict[str, str]) -> str | None:
+    """The result column an entry names: a defined name as written, or a composition's new name;
+    None for an entry that is neither."""
+    if isinstance(entry, str):
+        return entry.strip()
+    written = _composition(entry)
+    return None if written is None else written[0]
+
+
+def formula_names(node: Any) -> Iterator[NameRef]:
+    """The names a formula reads as formula names, in the order they are written; a name inside
+    a condition is not one."""
+    if isinstance(node, NameRef):
+        yield node
+    for child in _children(node):
+        yield from formula_names(child)
+
+
+@dataclass(frozen=True)
+class _Size:
+    """The size of an expanded formula, worked out from its parts without building it.
+
+    `depth` is the deepest node outside the names' own conditions; `names` holds, for each name
+    the formula reads, its depth and the shape of its condition (`_shape`); `conditions` counts
+    the names with no condition, with one condition, and with an `and` of several."""
+
+    nodes: int
+    depth: int
+    names: frozenset[tuple[int, int, int]]
+    conditions: tuple[int, int, int]
+    sealed: bool  # holds count_distinct or conversion, which no condition reaches
+
+    def deepest(self) -> int:
+        """The depth of the whole formula, as parse measures a tree."""
+        below = (_below(kind, inner) + at for at, kind, inner in self.names)
+        return max([self.depth, *below])
+
+    def shifted(self, by: int) -> _Size:
+        """The same formula placed `by` levels further down."""
+        names = frozenset((at + by, kind, inner) for at, kind, inner in self.names)
+        return _Size(self.nodes, self.depth + by, names, self.conditions, self.sealed)
+
+    def carrying(self, condition: Any) -> _Size:
+        """The formula with `condition` joined to the condition of every name in it."""
+        kind, inner = _shape(condition)
+        size = _count(condition)
+        joined = kind == 2  # an `and` takes the name's own conditions in among its own
+        bare, one, several = self.conditions
+        nodes = self.nodes + bare * size + one * (size + 1 - joined) + several * (size - joined)
+        names = frozenset(
+            (at, *_joined((kind, inner), (own, deep))) for at, own, deep in self.names
+        )
+        conditions = (0, bare if kind == 1 else 0, one + several + (bare if kind == 2 else 0))
+        return _Size(nodes, self.depth, names, conditions, self.sealed)
+
+
+def _shape(condition: Any) -> tuple[int, int]:
+    """A name's condition as (kind, inner depth): (0, 0) for none, (1, its depth) for one
+    condition, (2, the depth of its deepest part) for an `and`."""
+    if condition is None:
+        return 0, 0
+    if isinstance(condition, And):
+        return 2, max(_tree_depth(part) for part in condition.args)
+    return 1, _tree_depth(condition)
+
+
+def _below(kind: int, inner: int) -> int:
+    """How many levels a condition of this shape adds under its name."""
+    return (0, inner, inner + 1)[kind]
+
+
+def _joined(carried: tuple[int, int], own: tuple[int, int]) -> tuple[int, int]:
+    """The shape of `_both(carried, own)`."""
+    return carried if own[0] == 0 else (2, max(carried[1], own[1]))
+
+
+def _count(node: Any) -> int:
+    """How many nodes a tree holds."""
+    return sum(1 for item in _walk(node) if not isinstance(item, tuple))
+
+
+def _total(parts: list[_Size]) -> _Size:
+    return _Size(
+        nodes=sum(part.nodes for part in parts),
+        depth=max(part.depth for part in parts),
+        names=frozenset().union(*(part.names for part in parts)),
+        conditions=(
+            sum(part.conditions[0] for part in parts),
+            sum(part.conditions[1] for part in parts),
+            sum(part.conditions[2] for part in parts),
+        ),
+        sealed=any(part.sealed for part in parts),
+    )
+
+
+class _Unsized(Exception):
+    """A formula names a composition whose own formula is at fault: it has no size."""
+
+
+class _ChainFault(Exception):
+    """A fault of one composition, placed at its entry by `_chain_faults`."""
+
+    def __init__(self, fault: str, problem: str, fix: str) -> None:
+        super().__init__(problem)
+        self.fault, self.problem, self.fix = fault, problem, fix
+
+
+def _size(node: Any, at: int, sizes: dict[str, _Size | None]) -> _Size:
+    """The size of `node`, `at` levels down, with each composition in `sizes` expanded."""
+    if isinstance(node, NameRef) and node.name in sizes:
+        named = sizes[node.name]
+        if named is None:
+            raise _Unsized
+        if node.where is not None:
+            if named.sealed:
+                raise _ChainFault(
+                    "composition_filter",
+                    f"a filter on {node.name} cannot reach count_distinct or conversion",
+                    f"write the condition inside {node.name}",
+                )
+            if not named.names:
+                raise _ChainFault(
+                    "composition_filter",
+                    f"a filter on {node.name} has nothing to filter: {node.name} names no "
+                    "measure or metric",
+                    "write the condition on a measure or a metric",
+                )
+            named = named.carrying(node.where)
+        return named.shifted(at - 1)
+    if isinstance(node, NameRef):
+        kind, inner = _shape(node.where)
+        conditions = (int(kind == 0), int(kind == 1), int(kind == 2))
+        nodes = 1 + (0 if node.where is None else _count(node.where))
+        return _Size(nodes, at, frozenset({(at, kind, inner)}), conditions, False)
+    children = _children(node)
+    others = [
+        getattr(node, f.name)
+        for f in fields(node)
+        if not any(getattr(node, f.name) is child for child in children)
+    ]
+    others = [value for value in others if is_dataclass(value) or isinstance(value, tuple)]
+    own = _Size(
+        nodes=1 + sum(_count(value) for value in others),
+        depth=max([at, *(at + _tree_depth(value) for value in others)]),
+        names=frozenset(),
+        conditions=(0, 0, 0),
+        sealed=isinstance(node, Conversion | DistinctCount),
+    )
+    return _total([own, *(_size(child, at + 1, sizes) for child in children)])
+
+
+def _order_fault(
+    name: str, tree: Any, index: int, first: dict[str, int], composed: set[int]
+) -> None:
+    """A composition may name only the compositions given before it. A name first given later as
+    a plain entry is a measure or a metric, not a composition, and is read as one. A composition
+    that names itself is left to the package's faults: its name may be a definition's."""
+    for ref in formula_names(tree):
+        place = first.get(ref.name)
+        if place is not None and place > index and place in composed:
+            raise _ChainFault(
+                "composition_order",
+                f"{name} names {ref.name}, which metrics gives later",
+                f"give {ref.name} before {name}: a composed column may name only the composed "
+                "columns before it",
+            )
+
+
+def _names_earlier(tree: Any, sizes: dict[str, _Size | None]) -> bool:
+    """Whether a formula names a composition given before it."""
+    return any(ref.name in sizes for ref in formula_names(tree))
+
+
+class _Terms:
+    """The terms, written out, of the compositions of one call that name an earlier
+    composition: a running total, held to `_MAX_TERMS` for the whole call."""
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    @property
+    def spent(self) -> bool:
+        return self.total > _MAX_TERMS
+
+    def take(self, name: str, size: _Size) -> None:
+        """Count one composition; the one that takes the total past the limit is refused."""
+        self.total += size.nodes
+        if self.spent:
+            raise _ChainFault(
+                "composition_size",
+                f"with {name}, the compositions of this call hold more than {_MAX_TERMS:,} terms "
+                "in all, written out",
+                "name fewer composed columns, or write shorter formulas",
+            )
+
+
+def _sized(name: str, tree: Any, sizes: dict[str, _Size | None], terms: _Terms) -> _Size:
+    """The size of a composition's expanded formula. One that names an earlier composition counts
+    toward the call's terms, and is refused deeper than a formula read from one text may be."""
+    size = _size(tree, 1, sizes)
+    if not _names_earlier(tree, sizes):
+        return size
+    if terms.spent:  # the call is already refused for its size: this one is not measured
+        raise _Unsized
+    terms.take(name, size)
+    if size.deepest() > _MAX_TREE_DEPTH:
+        raise _ChainFault(
+            "composition_size",
+            f"{name} nests too deep",
+            f"name fewer composed columns inside {name}",
+        )
+    return size
+
+
+def _written_out(name: str, tree: Any, trees: dict[str, Any]) -> Any:
+    """A composition's formula with the earlier compositions it names written out; one whose
+    written-out text nests more brackets than a text may is refused, since that text is the
+    reply's `expr` and is sent again as one composition."""
+    expanded = _expanded(tree, trees)
+    if expanded is not tree and _depth(print_tree(expanded)) > _MAX_DEPTH:
+        raise _ChainFault(
+            "composition_size",
+            f"{name} nests too deep",
+            f"name fewer composed columns inside {name}",
+        )
+    return expanded
+
+
+def _chain_faults(entries: list[str | dict[str, str]], unread: set[int]) -> list[InitErrorDetails]:
+    """The faults of compositions that name other compositions: a name given after the
+    composition itself, a filter that cannot be carried, a formula that expands too deep, and
+    compositions that, written out, hold more terms in all than a call may. `unread` holds the
+    entries already at fault on their own; a composition that names one of them is not
+    measured."""
+    first: dict[str, int] = {}
+    for index, entry in enumerate(entries):
+        given = _given(entry)
+        if given is not None:  # a name given twice is given at its first place
+            first.setdefault(given, index)
+    composed = {index for index, entry in enumerate(entries) if _composition(entry) is not None}
+    sizes: dict[str, _Size | None] = {}
+    trees: dict[str, Any] = {}
+    terms = _Terms()
+    faults: list[InitErrorDetails] = []
+    for index, entry in enumerate(entries):
+        written = _composition(entry)
+        if written is None:
+            continue
+        name, text = written
+        size: _Size | None = None
+        expanded = None
+        if index not in unread:
+            tree = parse(text, "call_formula")
+            try:
+                _order_fault(name, tree, index, first, composed)
+                size = _sized(name, tree, sizes, terms)
+                expanded = _written_out(name, tree, trees)
+            except _ChainFault as fault:
+                size = None
+                error = _refuse(fault.fault, f"metrics[{index}]", fault.problem, fault.fix)
+                faults.append(_fault((index,), error, entry))
+            except _Unsized:
+                pass
+        if first[name] == index:
+            sizes[name] = size
+            if size is not None:
+                trees[name] = expanded
+    return faults
+
+
+def _both(carried: Any, own: Any) -> Any:
+    """One condition holding both: an `and` of their parts, the carried condition first."""
+    if own is None:
+        return carried
+    return And(
+        tuple(part for c in (carried, own) for part in (c.args if isinstance(c, And) else (c,)))
+    )
+
+
+def _filtered(node: Any, condition: Any) -> Any:
+    """The formula with `condition` joined to the condition of every name in it."""
+    if isinstance(node, NameRef):
+        return NameRef(node.name, _both(condition, node.where))
+    children = _children(node)
+    if not children:
+        return node
+    return _rebuilt(node, [_filtered(child, condition) for child in children])
+
+
+def _expanded(node: Any, earlier: dict[str, Any]) -> Any:
+    """The formula with each name of an earlier composition replaced by that composition's
+    expanded formula, a filter on the name carried onto every name inside it."""
+    if isinstance(node, NameRef) and node.name in earlier:
+        tree = earlier[node.name]
+        return tree if node.where is None else _filtered(tree, node.where)
+    children = _children(node)
+    if not children:
+        return node
+    rebuilt = [_expanded(child, earlier) for child in children]
+    if all(new is old for new, old in zip(rebuilt, children, strict=True)):
+        return node
+    return _rebuilt(node, rebuilt)
+
+
 @dataclass(frozen=True)
 class ParsedMetric:
     name: str  # the result column's name
@@ -384,10 +727,29 @@ def _time(time: CallTime) -> ParsedTime:
     return ParsedTime(period(time.from_), period(time.to), time.grain, clock, time.fill, now)  # type: ignore[arg-type]
 
 
+def _metrics_of(entries: list[str | dict[str, str]]) -> tuple[ParsedMetric, ...]:
+    """The metrics in order, each composition's formula with the earlier compositions it names
+    expanded; a name given twice keeps its first formula, and a composition's own name in its
+    formula stays a name."""
+    earlier: dict[str, Any] = {}
+    given: set[str] = set()
+    metrics: list[ParsedMetric] = []
+    for entry in entries:
+        metric = _metric(entry)
+        if metric.composed:
+            metric = replace(metric, formula=_expanded(metric.formula, earlier))
+            if metric.name not in given:
+                earlier[metric.name] = metric.formula
+        given.add(metric.name)
+        metrics.append(metric)
+    return tuple(metrics)
+
+
 def parse_call(call: Call) -> ParsedCall:
-    """The parsed call. Takes a Call that validated; raises nothing."""
+    """The parsed call. Takes a Call that validated; raises nothing. A composition that names an
+    earlier composition holds that composition's formula in place of its name."""
     return ParsedCall(
-        metrics=tuple(_metric(entry) for entry in call.metrics),
+        metrics=_metrics_of(call.metrics),
         by=tuple(parse(text, "reference") for text in call.by),  # type: ignore[misc]
         where=tuple(parse(text, "condition") for text in call.where),
         for_=tuple(parse(text, "for_entry") for text in call.for_),  # type: ignore[misc]

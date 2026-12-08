@@ -14,9 +14,18 @@ from typing import TYPE_CHECKING
 from semantic_rails.dialects import ClickHouseDialect
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.refusal import Refusal
-from semantic_rails.sql_ast import StatementSet
+from semantic_rails.sql_ast import Statement, StatementSet
 
-from ._answer import Column, build_answer, call_keys, column_summaries, page, rows_total, total
+from ._answer import (
+    Column,
+    build_answer,
+    build_listing,
+    call_keys,
+    column_summaries,
+    page,
+    rows_total,
+    total,
+)
 from ._context import Ctx, Unsupported
 from ._counts import data_through, unmatched
 from ._equi import equal_joins
@@ -34,30 +43,31 @@ def build(
 ) -> StatementSet | Refusal:
     """Every statement the call would run, in the order they run: the page,
     ``rows_total``, the total, each ``data_through``, the unmatched counts, the counts of the
-    ``for`` entries, the column summaries.
+    ``for`` entries, the column summaries. A call with no metric (a listing) has the page,
+    ``rows_total`` and the column summaries only.
     A dry run builds the same set."""
     try:
         ctx = Ctx(package, routed, now, view)
         keys = call_keys(ctx)
         columns = [Column(metric.name, metric.formula) for metric in ctx.call.metrics]
         _one_name_each([key.name for key in keys] + [column.name for column in columns])
-        answer = build_answer(ctx, keys, columns, ordered=True)
-        # With a grain, the pairs that have rows, to count the empty periods; built on the
-        # answer's names, so the two can sit in one statement.
-        unfilled = (
-            None
-            if ctx.grain is None
-            else build_answer(ctx, keys, columns, ordered=False, fill_allowed=False)
-        )
-        statements = [page(ctx, answer.tree), rows_total(ctx.fresh(), answer.tree)]
-        totals = total(ctx.fresh(), columns)
-        if totals is not None:
-            statements.append(totals)
-        statements += data_through(ctx.fresh())
-        statements += unmatched(ctx.fresh())
-        passing = for_counts(ctx.fresh())  # after the unmatched counts
-        if passing is not None:
-            statements.append(passing)
+        if not ctx.call.metrics and routed.listing is None:  # nothing to count or to list
+            raise Unsupported(None, "the call names no metric and lists nothing")
+        if routed.listing is not None:
+            answer = build_listing(ctx, keys)
+            statements = [page(ctx, answer.tree), rows_total(ctx.fresh(), answer.tree)]
+            unfilled = None
+        else:
+            answer = build_answer(ctx, keys, columns, ordered=True)
+            # With a grain, the pairs that have rows, to count the empty periods; built on the
+            # answer's names, so the two can sit in one statement.
+            unfilled = (
+                None
+                if ctx.grain is None
+                else build_answer(ctx, keys, columns, ordered=False, fill_allowed=False)
+            )
+            statements = [page(ctx, answer.tree), rows_total(ctx.fresh(), answer.tree)]
+            statements += _counts(ctx, columns)
         statements.append(
             column_summaries(
                 ctx.fresh(),
@@ -85,6 +95,21 @@ def build(
         # one metric names it, so the fault can be found.
         return Refusal("not_available", "unsupported", _one_metric(routed), _CANNOT)
     return StatementSet(answer_tree, answer.names, tuple(statements))
+
+
+def _counts(ctx: Ctx, columns: list[Column]) -> list[Statement]:
+    """The statements of a grouped call between ``rows_total`` and the column summaries: the
+    total, each ``data_through``, the unmatched counts, the counts of the ``for`` entries."""
+    statements: list[Statement] = []
+    totals = total(ctx.fresh(), columns)
+    if totals is not None:
+        statements.append(totals)
+    statements += data_through(ctx.fresh())
+    statements += unmatched(ctx.fresh())
+    passing = for_counts(ctx.fresh())  # after the unmatched counts
+    if passing is not None:
+        statements.append(passing)
+    return statements
 
 
 def _one_metric(routed: object) -> str | None:

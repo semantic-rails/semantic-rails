@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
 from semantic_rails.grammar import (
@@ -32,7 +32,7 @@ from semantic_rails.grammar import (
     Statistic,
     TimeFunction,
 )
-from semantic_rails.routing import Reading
+from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
     SqlBinary,
     SqlCall,
@@ -70,8 +70,12 @@ from ._context import (
 )
 from ._counts import through_period
 from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts
-from ._frame import Key, Relation, Shape, grouped, materialize, zero_where_no_row
+from ._frame import Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
 from ._lower import condition
+from ._source import _own_table, conditions_on
+
+if TYPE_CHECKING:
+    from semantic_rails.seam import TableCondition
 
 _FIRST_ROW = "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
 _GRAIN_NEEDED = {"previous", "rolling", "ytd", "qtd", "mtd", "running"}
@@ -104,7 +108,8 @@ def call_keys(ctx: Ctx) -> tuple[Key, ...]:
 
 def _by_key(ctx: Ctx, reference: Reference) -> Key:
     text = written(reference)
-    for measure in ctx.routed.measures:
+    listed = () if ctx.routed.listing is None else (ctx.routed.listing,)
+    for measure in (*ctx.routed.measures, *listed):
         reading = reading_for(measure, text, ("by",))
         if reading is not None and reading.place == "by":
             return Key(reading.name, "by", text, text=_text_kind(ctx, reading))
@@ -213,6 +218,63 @@ def build_answer(
         ctes=ctes,
     )
     return Answer(tree, names + tuple(f"{n}#members" for _, n in extra))
+
+
+def build_listing(ctx: Ctx, keys: tuple[Key, ...]) -> Answer:
+    """The answer of a call with no metric: the distinct groups of its ``by`` over the anchor's
+    rows, read as a grouped answer reads them (the same keys, lookups, ``where`` and caller's
+    view). The ``SELECT DISTINCT`` is a CTE; the answer reads its columns and orders them, each
+    key with blanks last, so an order key need not be one of the distinct columns."""
+    lead = ctx.routed.listing
+    if lead is None:
+        raise Unsupported(None, "the call lists nothing")
+    if _borrowed_and_unread(ctx, lead):
+        lead = replace(lead, clock=None, clock_set_by=None)
+    reader = Reader(ctx, Shape(keys, ctx.call_window(), None, ()), lead)
+    reader.prepare(())
+    names = tuple(key.name for key in keys)
+    fields = [SqlField(expr, name) for expr, name in zip(reader.keys, names, strict=True)]
+    distinct = reader.source.select(fields, distinct=True)
+    listed = ctx.name("listed")
+    columns: list[SqlExpr] = [SqlIdentifier([listed, name]) for name in names]
+    order = _order(ctx, keys, columns, dict(zip(names, columns, strict=True)))
+    tree = SqlSelect(
+        select=[SqlField(column, name) for column, name in zip(columns, names, strict=True)],
+        from_table=SqlTableRef(listed, listed),
+        order_by=order,
+        ctes=[*distinct.ctes, SqlCte(listed, replace(distinct, ctes=[]))],
+    )
+    return Answer(tree, names)
+
+
+def _borrowed_and_unread(ctx: Ctx, lead: RoutedMeasure) -> bool:
+    """A listing's clock is borrowed from another table and nothing it reads is dated by it: the
+    listing then reads its rows without the clock, so the lending table is not joined for a clock
+    no column reads. Not when a caller's condition on the anchor is tested through a dated
+    table: that test reads at the clock. The reply is unchanged: it names the clock when the
+    listing reads a dated table (as of now), unless the caller's view hides the clock, and no
+    clock when it reads none."""
+    if lead.clock is None or any(read.moment != "now" for read in lead.moments):
+        return False
+    if any(_view_reads_dated(ctx, bound) for bound in conditions_on(ctx, lead.model)):
+        return False
+    return any(
+        clock.name == lead.clock and clock.borrowed is not None
+        for clock in ctx.model(lead.model).clocks
+    )
+
+
+def _view_reads_dated(ctx: Ctx, bound: TableCondition) -> bool:
+    """Whether a caller's condition is tested through a dated table: a step of its way, or the
+    table that lists its entity's members when the test looks that table up (not when the way
+    ends on that table's own row, which is read as it stands)."""
+    hops = bound.way.hops
+    if any(hop.dated for hop in hops):
+        return True
+    own = _own_table(ctx, bound.entity)
+    if own is None or ctx.model(own).valid is None:
+        return False
+    return own != hops[-1].model or any(hop.kind == "any" for hop in hops)
 
 
 def _atoms(ctx: Ctx, columns: list[Column], members: bool) -> list[Atom]:

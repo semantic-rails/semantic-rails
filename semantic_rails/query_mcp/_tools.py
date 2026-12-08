@@ -80,7 +80,7 @@ CALL_PROPERTIES: dict[str, Any] = {
                 {"type": "object", "additionalProperties": {"type": "string"}},
             ]
         },
-        "description": 'Measures or metrics by name; {"new_name": "formula"} composes one',
+        "description": 'Names; {"new_name": "formula"} composes one and may use an earlier new_name',
     },
     "by": _texts("Split by: entity, dimension, entity.attribute, role.attribute"),
     "where": _texts("Row conditions, joined by and: \"status = 'delivered'\""),
@@ -118,8 +118,9 @@ INCLUDE: dict[str, Any] = {  # read by the text reply only
 
 QUERY_DESCRIPTION = (
     'Answer one question. {"metrics": ["<measure>"], "by": ["<entity>.<attribute>"], "time": '
-    '{"from": "2026-01", "to": "2026-03", "grain": "month"}}. Names come from catalog. The reply '
-    "states the way, window and clock used. A refusal is not an error: it names the line to send."
+    '{"from": "2026-01", "to": "2026-03", "grain": "month"}}; "metrics": [] lists by alone. Names '
+    "come from catalog. The reply states the way, window and clock. A refusal is not an error: it "
+    "names the line to send."
 )
 CATALOG_DESCRIPTION = (
     "List the names a question may use: measures with what they allow, metrics, dimensions, "

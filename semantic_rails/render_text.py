@@ -225,7 +225,10 @@ def _what(r: QueryResult) -> list[str]:
     else:
         parts = ["No window: every row is read."]
     for m in t.measures:
-        if m.clock is not None:
+        if not m.measure:  # a listing: its rows, no measure
+            if m.clock is not None:  # none set: no clock, several, or one the caller cannot see
+                parts.append(f"The rows listed are dated by {m.clock}.")
+        elif m.clock is not None:
             parts.append(f"{m.measure} dated by {m.clock}.")
         elif m.window_applied is False:
             parts.append(f"{m.measure} has no clock; the window did not apply to it.")
@@ -240,7 +243,8 @@ def _moments(r: QueryResult) -> list[str]:
     if r.time is not None:
         for m in r.time.measures:
             for moment in m.moments:
-                lines.append(f"{m.measure}: {moment.reads} read {moment.text}.")
+                said = f"{moment.reads} read {moment.text}."
+                lines.append(f"{m.measure}: {said}" if m.measure else said)
     day = "calendar closing day" if r.dry_run else "closing day"
     for c in _value_columns(r.columns):
         if c.read_on:
@@ -502,9 +506,11 @@ def _ways(r: QueryResult) -> list[str]:
         if entry.used is None:
             continue  # nothing ran: the refusal's readings say what to send
         chosen = _CHOSEN_BY_WORDS[entry.chosen_by] if entry.chosen_by is not None else "the rules"
-        lines.append(
-            f"{entry.measure} reaches {entry.entity} {_way_words(entry.used, entry.entity)} ({chosen})."
-        )
+        words = _way_words(entry.used, entry.entity)
+        if entry.measure:
+            lines.append(f"{entry.measure} reaches {entry.entity} {words} ({chosen}).")
+        else:  # a listing: no measure, the entry as the call wrote it
+            lines.append(f"{entry.asked_by} reads {entry.entity} {words} ({chosen}).")
         used = entry.used.split(".")
         for way in entry.ways:
             if way.chain == used:
@@ -616,8 +622,16 @@ def _more_than_one_meaning(r: QueryResult) -> list[list[str]]:
     out = [[_about_line(r)]]
     if lines:
         out.append(lines)
-        out.append(["These are different questions and give different numbers."])
+        gives = "different rows" if _a_listing(r) else "different numbers"
+        out.append([f"These are different questions and give {gives}."])
     return out
+
+
+def _a_listing(r: QueryResult) -> bool:
+    """A reply to a call with no metric: what it computed is `distinct` and its by entries
+    (`distinct account.plan, status`), never a metric `by` its keys."""
+    computed = r.computed or ""
+    return computed.startswith("distinct ") and " by " not in computed
 
 
 def _error_line(at: str, problem: str, fix: str) -> str:

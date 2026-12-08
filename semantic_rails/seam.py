@@ -28,7 +28,7 @@ import datetime as dt
 import json
 import re
 import types
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Literal, cast
 
@@ -57,7 +57,11 @@ from semantic_rails.routing import (
     EntityWay,
     Reading,
     RoutedCall,
+    RoutedMeasure,
     default_way,
+    listing_anchor,
+    listing_candidates,
+    listing_possible,
     plain_ways,
     resolve_reference,
 )
@@ -391,19 +395,46 @@ def _package_way(
 def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPermitted | None:
     """None when the call may go on; otherwise the one `NotPermitted`, the first cause in this
     order: a hidden name the call wrote; a table the call counts or lists that
-    cannot reach a filtered entity; one that has no single plain way to it."""
+    cannot reach a filtered entity; one that has no single plain way to it.
+
+    A call with no metric is judged on its anchor. With no anchor, each possible candidate
+    (`listing_possible`) is judged as an anchor would be; when every one is refused, the
+    refusal of the first by name is returned, so the call never offers a way the view refuses."""
     hidden = _hidden.hidden_names(package, view)
-    written = _hidden.written_hidden(package, call, hidden)
+    filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
+    if not hidden and not filtered:
+        return None
+    anchor = None if call.metrics else listing_anchor(package, call)
+    if not call.metrics and anchor is None:
+        judged = [
+            _judged(package, call, view, hidden, filtered, model)
+            for model in sorted(listing_possible(package, call))
+        ]
+        if judged and all(found is not None for found in judged):
+            return judged[0]
+    return _judged(package, call, view, hidden, filtered, anchor)
+
+
+def _judged(
+    package: LoadedPackage,
+    call: ParsedCall,
+    view: CallerView,
+    hidden: Collection[str],
+    filtered: list[str],
+    anchor: str | None,
+) -> NotPermitted | None:
+    """`permit` for one reading of the call: a listing's rows read from ``anchor``."""
+    written = _hidden.written_hidden(package, call, hidden, () if anchor is None else (anchor,))
     if written:
         return _not_permitted("hidden_name", None, written)
-    filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
     if not filtered:
         return None
     # The tables the call counts or lists first; then the member tables the call's `for`
     # entries and its metrics' `for:` entries count (their statement counts members, and every
     # count a reply carries under a view is over visible rows).
     # Both are decided here, before anything asks whether the warehouse binds.
-    for queried in (_queried(package, call), members_counted(package, call)):
+    counted = _counted(package, call) + _listed_tables(call, anchor)
+    for queried in (counted, members_counted(package, call)):
         for wanted in ("cannot_reach", "no_single_way"):
             for entity in filtered:
                 names: list[str] = []
@@ -414,10 +445,17 @@ def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPer
                         names.append(name)
                         detail = detail or why
                 if names and entity in hidden:  # a hidden entity is never named
-                    return _not_permitted("hidden_name", None, names)
+                    return _hidden_rows(call, names)
                 if names:
                     return _not_permitted(wanted, entity, names, detail)
     return None
+
+
+def _hidden_rows(call: ParsedCall, names: list[str]) -> NotPermitted:
+    """The rows the call counts or lists reach a hidden entity: `hidden_name`, naming what the
+    call wrote; a listing's own words when the names are its by entries."""
+    listing = not call.metrics and set(names) <= set(_listed_names(call))
+    return _not_permitted("hidden_name", None, names, listing=listing)
 
 
 def members_counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
@@ -450,7 +488,20 @@ def members_counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str,
 
 
 def _queried(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
-    """Each table the call counts or lists, with the name the call wrote that brings it: the
+    """Each table the call counts or lists, with the name the call wrote that brings it: what
+    it counts (`_counted`), and the anchor of a call with no metric, which lists the groups of
+    its rows."""
+    anchor = None if call.metrics else listing_anchor(package, call)
+    return _counted(package, call) + _listed_tables(call, anchor)
+
+
+def _listed_tables(call: ParsedCall, anchor: str | None) -> list[tuple[str, str]]:
+    """A listing's anchor, once per by entry as the call wrote it; nothing with no anchor."""
+    return [] if anchor is None else [(name, anchor) for name in _listed_names(call)]
+
+
+def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
+    """Each table the call counts, with the name the call wrote that brings it: the
     table of each measure it asks for, inside a metric, a composed
     column or a `for` entry; and the table that lists what a composed `count_distinct` of an
     attribute counts. (The member table a `for` entry's own statement counts is
@@ -475,10 +526,21 @@ def _queried(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     return out
 
 
+def _listed_names(call: ParsedCall) -> list[str]:
+    """A listing as the call wrote it: its by entries, each a name."""
+    return list(dict.fromkeys(print_tree(reference) for reference in call.by))
+
+
 def queried_tables(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     """Each table the call counts or lists, with the name the call wrote that brings it, for
-    the engine's other modules."""
-    return _queried(package, call)
+    the engine's other modules; for a listing refused before its anchor is found, the tables it
+    was read from."""
+    found = _queried(package, call)
+    if not call.metrics and not found:
+        found = [
+            (name, m) for m in listing_candidates(package, call) for name in _listed_names(call)
+        ]
+    return found
 
 
 def _measure_models(package: LoadedPackage, formula: Any) -> list[str]:
@@ -523,10 +585,15 @@ def _not_permitted(
     entity: str | None,
     names: Sequence[str],
     detail: Detail | None = None,
+    *,
+    listing: bool = False,
 ) -> NotPermitted:
-    """The `not_permitted` object for a cause, its fix filled for that cause."""
+    """The `not_permitted` object for a cause, its fix filled for that cause; a listing refused
+    for a hidden entity its rows reach (``listing``) has a fix of its own."""
     joined = ", ".join(names)
-    if cause == "hidden_name":
+    if cause == "hidden_name" and listing:
+        fix = _LISTING_HIDDEN_FIX
+    elif cause == "hidden_name":
         fix = f"Ask without {joined}."
     elif cause == "cannot_reach":
         fix = (
@@ -546,6 +613,10 @@ def _not_permitted(
     return NotPermitted(cause=cause, entity=entity, names=list(names), fix=fix)
 
 
+# The fix of a listing whose rows reach a hidden entity; its message is told apart by it.
+_LISTING_HIDDEN_FIX = "List other entries, or ask for a metric."
+
+
 def not_permitted_fix(cause: str, entity: str | None, names: Sequence[str]) -> NotPermitted:
     """The `not_permitted` object for a cause the seam names, its fix filled."""
     known: dict[str, Literal["hidden_name", "cannot_reach", "no_single_way", "unchecked_read"]] = {
@@ -560,6 +631,8 @@ def not_permitted_message(found: NotPermitted) -> str:
     """The reply's `message` for a `not_permitted` refusal: it names only
     what the call wrote and the filtered entity."""
     joined = ", ".join(found.names)
+    if found.cause == "hidden_name" and found.fix == _LISTING_HIDDEN_FIX:
+        return f"A listing by {joined} is not available to you."
     if found.cause == "hidden_name":
         return f"{joined} is not available to you."
     if found.cause == "cannot_reach":
@@ -579,8 +652,9 @@ def not_permitted_message(found: NotPermitted) -> str:
 def bind_view(package: LoadedPackage, routed: RoutedCall, view: CallerView) -> BoundView | Refusal:
     """What each model the routed call reads is read through, once `permit` has passed.
 
-    The models read: each measure's table, every table on the way of each reading (the tables in
-    between, those looked up, the members of `any()`), the table that supplies each attribute,
+    The models read: each measure's table (a listing's anchor among them), every table on the way
+    of each reading (the tables in between, those looked up, the members of `any()`), the table
+    that supplies each attribute,
     the member table of each `for` entry's entity, and, for each filtered entity a
     read table reaches, the tables applying its condition reads (the tables on the package's way,
     the entity's own table, the tables of the attributes the condition reads). Each that reaches a
@@ -628,7 +702,7 @@ def bind_view(package: LoadedPackage, routed: RoutedCall, view: CallerView) -> B
                 names = counted[model]
                 assert cell.cause is not None
                 found = (
-                    _not_permitted("hidden_name", None, names)
+                    _hidden_rows(routed.call, names)
                     if entity in _hidden.hidden_names(package, view)
                     else _not_permitted(cell.cause, entity, names, detail)
                 )
@@ -664,7 +738,7 @@ def _any_members(routed: RoutedCall) -> tuple[str, ...]:
     step on the way of a `by` reading."""
     found = {
         hop.model
-        for measure in routed.measures
+        for measure in _routed_reads(routed)
         for reading in measure.readings
         if reading.place == "by" and reading.way is not None
         for hop in reading.way.hops
@@ -687,9 +761,12 @@ def _read_models(
         if model and model in package.models and model not in read:
             read.append(model)
 
-    for measure in routed.measures:
+    for measure in _routed_reads(routed):
         add(measure.model)
-        counted.setdefault(measure.model, []).append(measure.name)
+        names = [measure.name] if measure.name else _listed_names(routed.call)
+        for name in names:
+            if name not in counted.setdefault(measure.model, []):
+                counted[measure.model].append(name)
         for reading in measure.readings:
             for way in (reading.way,) if reading.way is not None else ():
                 for hop in way.hops:
@@ -703,6 +780,11 @@ def _read_models(
         if name not in counted.setdefault(own, []):
             counted[own].append(name)
     return read, counted
+
+
+def _routed_reads(routed: RoutedCall) -> tuple[RoutedMeasure, ...]:
+    """Every routed read of a call: its measures, and a listing's anchor."""
+    return routed.measures if routed.listing is None else (*routed.measures, routed.listing)
 
 
 def _clock_models(package: LoadedPackage, model: str, borrowed: Reference | None) -> list[str]:

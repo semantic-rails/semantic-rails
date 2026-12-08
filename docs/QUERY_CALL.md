@@ -15,8 +15,9 @@ call names no table and no SQL. The examples use Pigeon, the package in
 ```
 
 Contents: [where a call is sent](#where-a-call-is-sent), [the keys](#the-keys), [metrics](#metrics),
-[by](#by), [where](#where), [for](#for), [time](#time),
-[the arguments of query()](#the-arguments-of-query-beside-the-call),
+[compositions that build on each other](#compositions-that-build-on-each-other),
+[by](#by), [listings with no metric](#listings-with-no-metric), [where](#where), [for](#for),
+[time](#time), [the arguments of query()](#the-arguments-of-query-beside-the-call),
 [what comes back](#what-comes-back), [what is refused](#what-is-refused),
 [catalog and values](#catalog-and-values).
 
@@ -32,7 +33,7 @@ These ten keys and the six of `time` are the whole call; any other key is refuse
 
 | Key | Says |
 |---|---|
-| `metrics` | what to compute: names and `{"name": "formula"}` objects |
+| `metrics` | what to compute: names and `{"name": "formula"}` objects; left out or `[]`, the call lists its `by` values |
 | `by` | how to split it |
 | `where` | which rows count, before counting; entries joined by `and` |
 | `for` | which entities count, by a measure; each entry tested apart |
@@ -58,10 +59,62 @@ the same typed result with `rows` and every field that needs the warehouse null,
 | Entry | Means |
 |---|---|
 | a defined name | a measure or a metric, by its own name, with no table or package prefix: `"emails_sent"`; an `internal: true` name is `not_defined` |
-| a composition | `{"emails_per_account": "emails_sent / sending_accounts"}`: a new column's name and any formula of a metric file over defined names, marked `composed`; a form the measure does not allow says what is allowed instead |
+| a composition | `{"emails_per_account": "emails_sent / sending_accounts"}`: a new column's name and any formula of a metric file over defined names and the new names given before it (below), marked `composed`; a form the measure does not allow says what is allowed instead |
 | a distinct count | `{"statuses": "count_distinct(status)"}`: of a dimension, an entity, a role or a chain, on the table of the call's other measures (none, or more than one table: `not_available`, `unsupported`); never added up across groups or periods |
 
-Every result column has its own name. A call with no metric is `not_available`, `unsupported`.
+Every result column has its own name. A call with no metric lists the values of its `by` entries
+([below](#listings-with-no-metric)); a call with neither a metric nor a `by` entry is
+`invalid_request` at `metrics`.
+
+## Compositions that build on each other
+
+A formula in `metrics` may name a new name given earlier in the same list. It is read as if that
+composition were written out in its place, so every rule of a formula holds on the whole (no raw
+column, no statistic over a statistic, the forms each measure allows, the ways, a caller's view),
+and the column is `composed`. A filter on a new name is carried onto every measure under it. Every
+entry is still a result column, and `order` and `having` name a new name as they name any column.
+
+```json
+{"metrics": ["emails_sent", {"bounced": "emails_sent where status = 'bounced'"},
+             {"pro_bounce_rate": "(bounced where account.plan = 'pro') / emails_sent"}],
+ "by": ["campaign.channel"], "having": ["pro_bounce_rate > 0.01"]}
+```
+
+In the reply, `composed_columns` gives each column's `expr` written out over defined names only,
+which can be sent again as one composition: here `(emails_sent where account.plan = 'pro' and
+status = 'bounced') / emails_sent`. Its `base_definitions` are the definitions under it.
+
+A new name that repeats a name given before it in `metrics` is refused as a repeated column; it is
+never read as a new formula for that name. A new name that is a measure's or a metric's name is
+`invalid_request` too (`<name> is the name of a definition.`). A new name that `graph.yml` lists
+under an entity's `disallowed_names` is `not_available`, `forbidden_by_rule`, with an `instead` to
+choose another name. A new name may be an entity's or a dimension's name.
+
+Each of these is `invalid_request` at `metrics[i]`, the entry at fault:
+
+```text
+[{"a": "a + emails_sent"}]                     a names itself
+[{"r": "m / 2"}, {"m": "emails_sent"}]         r names m, which metrics gives later
+[{"u": "count_distinct(account)"},
+ {"f": "u where status = 'bounced'"}]          a filter on u cannot reach count_distinct or conversion
+[{"k": "100"},
+ {"f": "k where status = 'bounced'"}]          a filter on k has nothing to filter: k names no
+                                               measure or metric
+compositions past 2,000 terms in all           with <name>, the compositions of this call hold
+                                               more than 2,000 terms in all, written out
+```
+
+A loop always names a column given later, so the second line refuses it. A composition that names
+itself is found once the package is read, as the definition fault above is; a fault in the call's
+form (a `limit` below 1, a name given later) is found first and comes back alone. When its name is
+a measure's or a metric's, it gets the definition fault instead of the first line. The 2,000 terms
+are counted over the compositions of the call that name an earlier one, each written out; the
+first entry that takes the total past 2,000 is refused, and only it. A chain that nests deeper than
+the grammar allows, or whose written-out `expr` would nest more than 24 brackets (more than a text
+sent in a call may), is refused as `<name> nests too deep`.
+
+An earlier new name is read in a formula only, never inside a condition or inside
+`conversion(...)`: there it is `not_available`, `not_defined`, so write the measure by its own name.
 
 ## by
 
@@ -70,6 +123,82 @@ derived one too); an attribute by the default way (`account.plan`), by a prefix 
 (`campaign.account.plan`) or through a role (`owner.country`); or `any(user).country`, an attribute
 of any one of many members: an account counts once in each country one of its users holds. The
 time grain is `time.grain`, never in `by`.
+
+## Listings with no metric
+
+With `metrics` left out or `[]` and at least one `by` entry, the call lists the distinct values of
+its `by` entries: verdict `defined`, one column per entry, `computed` reading `distinct
+account.plan, user.country`, and SQL that is a `SELECT DISTINCT`. An entity alone (`account`) lists
+its keys from the entity's own table. `where`, `order` (by `by` entries), `limit` and `offset` work
+as in a grouped answer, with `rows_total` and `next_offset`; with no `order` every column is
+ascending, and a blank value (an account with no plan, a user with no account) comes last.
+
+```json
+{"by": ["account.plan", "user.country"], "where": ["account.plan = 'pro'"],
+ "order": ["user.country desc"], "limit": 20}
+```
+
+The rows come from one table, the anchor. The candidates are the tables that hold what the call
+names: an entity's own table, each table holding a role, each table listing a bare dimension. A
+candidate could list the call when every name in `by` and `where` reads from it along declared
+links, each to one row, or when the only thing in the way is a name it reaches more than one way.
+When exactly one candidate could list the call and it reads everything, it is the anchor: here
+`users`, since each user has one account. When that one candidate reaches a name two ways and the
+package names no route, the reply is `more_than_one_meaning`, with one option for each way that
+would answer, and the options give different rows. When more than one candidate could list the
+call (a dimension two tables hold, or a table that could answer once a way is chosen beside one
+that answers now), the call is `not_available`, `unsupported`: the entries can be listed from
+more than one set of rows, so name a metric to say which rows are meant. Each `routing` entry of
+a listing has `measure: ""`.
+
+A listing counts nothing and takes no window, so `time`, `having`, `for` and `any()` in `by` are
+`not_available`, `unsupported`, each with an `instead` (for `having`: write the condition in
+`where`). As for a metric, names no table reaches are `no_route`. An entity alone is `unsupported`
+when no table lists its members: name a measure that counts it.
+
+```json
+{"by": ["campaign.channel", "user.country"]}
+```
+
+This one is `no_route`: a campaign's table reaches its account, never a user, and links are never
+read backwards; the reply offers `owner.country` and `billing.country`.
+
+Take a measure of the anchor that pins no clock, in a call with no `time`. A listing reads an
+attribute of a dated table (one with `valid:`) at the moment that measure would read it: with one
+clock on the anchor, at each row's own clock; with none, as of now. A listing of a snapshot table
+(one with `snapshot:`) lists every day's rows, so it too reads a dated table at each row's own day,
+not at a period's closing day. Any other anchor that lists the members of an entity (its primary
+table, or a side table keyed on it) reads that entity's attributes as of now, as the measure does,
+clock or not. With several clocks, the listing answers when nothing it reads is dated by a clock;
+when something is, it is `not_available`, `unsupported`, naming that entry, since nothing in a
+listing says which clock: name a metric and `time.clock`.
+
+When the anchor is itself a dated table, each of its rows is one version over time. A column of
+those rows, listed by its own name, lists every version's value. An entry that reads the anchor's
+entity back from those same rows (the level of a customer, listed from the table of customer
+levels) is `not_available`, `unsupported`, and names what each row holds instead: the column by
+its own name (`level` for `customer.level`), or the chain from the next step, which the row holds
+(`store.city` for `customer.store.city`).
+
+When a listing reads a dated table, `time.measures` holds one entry for it, with `measure: ""`, its
+`clock`, `clock_set_by` and `moments`; when it reads none, `time.measures` is `[]`. The text says
+`<entry> read as of each row's <clock>.` or `<entry> read as of now.`, and `The rows listed are
+dated by <clock>.` when a clock is set (none is when the anchor has no clock, or several). When the
+caller's view hides the clock, the text says neither line that names it.
+
+When both answer, a listing holds exactly the groups a count of the anchor's rows, split and
+filtered the same way, shows, as long as that count's measure pins no clock and the anchor is not
+a snapshot table. A row whose `where` reads a name through a link with no row to read (a user with
+no account) is left out, as it is from that count. The count reports such rows under `unmatched`;
+a listing's `unmatched` is always `[]`, so send the count to see how many were left out.
+
+Under a caller's view a listing is refused, `not_permitted`, whenever a count of the anchor's rows
+would be refused for its `by`, its `where` or the view's row conditions. A listing with no anchor is
+judged on each candidate that could list it; when the view refuses them all, it is refused with the
+cause of the candidate whose model name sorts first, and offers no way the view would refuse. When
+the view refuses a listing for a row condition on an entity it also hides, the message is `A listing
+by <entries> is not available to you.` and the fix `List other entries, or ask for a metric.`, with
+`names` the `by` entries.
 
 ## where
 
@@ -185,7 +314,7 @@ Every reply has one verdict; `not_available`, one reason.
 
 | Verdict | Means |
 |---|---|
-| `defined` | rows; every result column is one governed definition, unchanged |
+| `defined` | rows; every result column is one governed definition, unchanged, or a `by` entry of a listing |
 | `composed` | rows; at least one column was built in this call from governed parts |
 | `more_than_one_meaning` | the call reads more than one way; nothing runs; `options` lists each reading as one thing to send |
 | `not_available` | the answer is not in the definitions, or the caller may not have it; nothing runs |
@@ -194,21 +323,21 @@ Every reply has one verdict; `not_available`, one reason.
 
 | Reason, with `not_available` | Means |
 |---|---|
-| `not_defined` | a name has no definition, or is `internal` |
+| `not_defined` | a name has no definition, or is `internal`, or is one `graph.yml` disallows (its entity first in `closest`) |
 | `raw_column` | a column was named where a defined name is required |
-| `forbidden_by_rule` | a rule of a definition forbids it, such as adding a balance across days |
-| `unsupported` | the engine cannot compute this shape of question |
-| `no_route` | nothing declared connects the measure's table to what was asked |
+| `forbidden_by_rule` | a rule of a definition forbids it, such as adding a balance across days; or a composed column takes a name `graph.yml` disallows |
+| `unsupported` | the engine cannot compute this shape of question, such as a listing given `time` |
+| `no_route` | nothing declared connects the measure's table (a listing's rows) to what was asked |
 | `not_permitted` | the caller's view hides it |
 
 A refusal is an answer, not an error: `instead` holds calls that are allowed, each as a fragment to
 send, and `closest` the names nearest an unknown one. Beside the rows, the reply states the window
-and its days, the clock of each measure, the way each entity was reached (`routing`), the scope of
-each `for` entry, how many empty periods were left out or filled, the rows a lookup could not
-match (`unmatched`), and whether each column may be added up (`may_be_added_up`). A column's `unit`
-is the definition's label: `as percent` is a label for display; the value stays a fraction (0.5,
-not 50). `render_text(result)` prints it as text, compact by default; `include` adds the
-definitions used, the tables read and the SQL.
+and its days, the clock of each measure (and of a listing's rows when it reads a dated table), the
+way each entity was reached (`routing`), the scope of each `for` entry, how many empty periods were
+left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
+added up (`may_be_added_up`). A column's `unit` is the definition's label: `as percent` is a label
+for display; the value stays a fraction (0.5, not 50). `render_text(result)` prints it as text,
+compact by default; `include` adds the definitions used, the tables read and the SQL.
 
 ```json
 {"metrics": [{"naive": "sum(credit_balance per day)"}], "time": {"from": "2026-01", "to": "2026-01"}}
@@ -233,6 +362,8 @@ every one.
 | a wrong type (a bare string for a list, a `limit` below 1, a negative `offset`) | the accepted type; "wrap it in a list" |
 | a `grain`, `clock`, `order` or `having` entry that names nothing of its kind | the grain words, the clocks of the call's tables, the result columns |
 | a formula with no name (`"emails_sent / sending_accounts"`), or a name a definition has | give it a new name: `{"emails_per_account": "..."}` |
+| a composed column that names itself or one given later; a filter on one that holds `count_distinct` or `conversion`, or no measure or metric; compositions past 2,000 terms in all | give it before; write the condition inside it, or on a measure or a metric; name fewer composed columns, or write shorter formulas ([above](#compositions-that-build-on-each-other)) |
+| neither a metric nor a `by` entry | name a measure or metric, or list with `by` alone |
 | a table or model name where an entity belongs | "write the entity or role" |
 | a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`; the `for` form |
 | `like`; a function the grammar does not know | `contains`, `starts_with`, `ends_with`; the functions it knows |

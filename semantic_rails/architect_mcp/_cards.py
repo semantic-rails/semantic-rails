@@ -265,7 +265,11 @@ query sends one call, as the Query server takes it:
  "order": ["emails_sent desc"], "limit": 50, "offset": 0, "dry_run": false}
 ```
 
-- metrics: names, or {"new_name": "formula"} to compose one.
+- metrics: names, or {"new_name": "formula"} to compose one. A formula may name a new_name \
+given earlier in the list, read as if written out; a new_name is never a measure's or metric's name.
+- metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
+keys); where, order, limit and offset apply; time, having, for and any() need a metric, and so \
+do entries two tables could each list.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.
 - where: row conditions; for: entity filters by a measure; having: conditions on result columns.
@@ -273,6 +277,18 @@ picks the way (campaign.account.plan), a role (owner.country), any(user).country
 to year; clock; fill none or zero; now.
 - dry_run: true returns the SQL and the verdict, and runs nothing.
 - include, beside the call: ["definitions", "lineage", "sql"] adds those sections to the text.
+
+A listing, and a ratio built on a column composed before it:
+
+```json
+{"by": ["account.plan", "user.country"], "where": ["account.plan = 'pro'"]}
+```
+
+```json
+{"metrics": ["emails_sent", {"bounced": "emails_sent where status = 'bounced'"},
+             {"bounce_rate": "bounced / emails_sent"}],
+ "by": ["account.plan"], "order": ["bounce_rate desc"]}
+```
 
 The reply's verdict: defined, composed, not_available (with the reason and what to send \
 instead), more_than_one_meaning (the readings to choose from), invalid_request (each fault, \

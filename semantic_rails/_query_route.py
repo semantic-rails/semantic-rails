@@ -2,11 +2,12 @@
 
 Implements the call faults that need the package's names (a table or model name where an entity
 is due, `any()` and a measure in `where`, a `time.clock` no measure's table lists, an `order` or
-`having` entry that names no result column, a composition named like a definition), then
-`check_formula` on every formula and `route_call`, and the reply for a refusal decided there: the
-verdict, reason, subject, message, `options`, `closest`, `instead` and `routing`, with nothing
-compiled. Every refusal has the per-entity forms of its `instead` whose entity does not reach the
-measure dropped before it leaves. For api.py only.
+`having` entry that names no result column, a composition named like a definition or one that
+names itself), then `check_formula` on every formula and `route_call`, or, for a call with no
+metric, what a listing does not take and `route_listing`; and the reply for a refusal decided
+there: the verdict, reason, subject, message, `options`, `closest`, `instead` and `routing`, with
+nothing compiled. Every refusal has the per-entity forms of its `instead` whose entity does not
+reach the measure dropped before it leaves. For api.py only.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 from semantic_rails import _hidden
 from semantic_rails._answer import computed_text, refusal_time
 from semantic_rails._catalog import catalog_entries
-from semantic_rails.call import Call, ParsedCall, parse_call
+from semantic_rails.call import Call, ParsedCall, formula_names, parse_call
 from semantic_rails.grammar import (
     ChainStep,
     Formula,
@@ -40,11 +41,13 @@ from semantic_rails.result import QueryResult, withhold_from_caller
 from semantic_rails.routing import (
     VERDICT_RANK,
     RoutedCall,
+    _disallowed,
     call_faults,
     column_readers,
     counted_entities,
     drop_unreached,
     route_call_ranked,
+    route_listing,
     unlisted_column_message,
 )
 from semantic_rails.seam import queried_tables
@@ -58,16 +61,7 @@ def package_faults(package: Package, call: Call) -> list[CallError]:
     loaded: LoadedPackage = package._loaded
     parsed = parse_call(call)
     errors = list(call_faults(loaded, parsed))
-    defined = set(loaded.measures) | set(loaded.metrics)
-    for index, metric in enumerate(parsed.metrics):
-        if metric.composed and metric.name in defined:
-            errors.append(
-                CallError(
-                    at=f"metrics[{index}]",
-                    problem=f"{metric.name} is the name of a definition.",
-                    fix="choose a name no definition uses",
-                )
-            )
+    errors += _composed_name_faults(loaded, parsed)
     errors += _repeated_columns(parsed)
     columns = _result_columns(parsed)
     for index, entry in enumerate(parsed.order):
@@ -91,6 +85,38 @@ def package_faults(package: Package, call: Call) -> list[CallError]:
                     at=f"having[{index}]",
                     problem=f"{print_tree(unknown[0])} is not a result column.",
                     fix=f"{_RESULT_FIX}: {', '.join(columns)}",
+                )
+            )
+    return errors
+
+
+def _composed_name_faults(loaded: LoadedPackage, call: ParsedCall) -> list[CallError]:
+    """A composition named like a measure or a metric, and a composition whose formula names
+    itself under a name no definition has; a name given twice is judged at its first place."""
+    defined = set(loaded.measures) | set(loaded.metrics)
+    first: dict[str, int] = {}
+    for index, metric in enumerate(call.metrics):
+        first.setdefault(metric.name, index)
+    errors: list[CallError] = []
+    for index, metric in enumerate(call.metrics):
+        if not metric.composed:
+            continue
+        if metric.name in defined:
+            errors.append(
+                CallError(
+                    at=f"metrics[{index}]",
+                    problem=f"{metric.name} is the name of a definition.",
+                    fix="choose a name no definition uses",
+                )
+            )
+        elif first[metric.name] == index and any(
+            ref.name == metric.name for ref in formula_names(metric.formula)
+        ):
+            errors.append(
+                CallError(
+                    at=f"metrics[{index}]",
+                    problem=f"{metric.name} names itself",
+                    fix="a composed column cannot name itself",
                 )
             )
     return errors
@@ -180,9 +206,9 @@ def _answers(package: Package, data: dict[str, Any]) -> bool:
             return False
         loaded: LoadedPackage = package._loaded
         parsed = parse_call(changed)
-        if _formula_refusal(loaded, parsed)[0] is not None:
+        if parsed.metrics and _formula_refusal(loaded, parsed)[0] is not None:
             return False
-        routed, _ = route_call_ranked(loaded, parsed)
+        routed = route_call_ranked(loaded, parsed)[0] if parsed.metrics else _listed(loaded, parsed)
         if isinstance(routed, Refusal) or _repeated_by_columns(routed) is not None:
             return False
         built = build_statements(loaded, routed, now=now_of(parsed))
@@ -197,12 +223,13 @@ def _repeated_by_columns(routed: RoutedCall) -> Refusal | None:
     only the routed call knows the long form."""
     seen: dict[str, int] = {}
     errors: list[CallError] = []
+    listed = () if routed.listing is None else (routed.listing,)
     for index, reference in enumerate(routed.call.by):
         text = print_tree(reference)
         name = next(
             (
                 r.name
-                for m in routed.measures
+                for m in (*routed.measures, *listed)
                 for r in m.readings
                 if r.reference == text and r.place == "by"
             ),
@@ -261,16 +288,21 @@ def decide(
     statement builder."""
     loaded: LoadedPackage = package._loaded
     parsed = parse_call(call)
-    refusal, at = _formula_refusal(loaded, parsed)
-    routed, rank = route_call_ranked(loaded, parsed)
-    # The verdict first, then the place read first; a tie goes to
-    # check_formula, which reads the metric's own formula.
-    if (
-        isinstance(routed, Refusal)
-        and rank is not None
-        and (refusal is None or rank < (VERDICT_RANK[refusal.verdict], 0, at))
-    ):
-        refusal = routed
+    if not parsed.metrics:  # a listing: its own refusals, then its anchor
+        listed = _listed(loaded, parsed)
+        refusal = listed if isinstance(listed, Refusal) else None
+        routed: RoutedCall | Refusal = listed
+    else:
+        refusal, at = _formula_refusal(loaded, parsed)
+        routed, rank = route_call_ranked(loaded, parsed)
+        # The verdict first, then the place read first; a tie goes to
+        # check_formula, which reads the metric's own formula.
+        if (
+            isinstance(routed, Refusal)
+            and rank is not None
+            and (refusal is None or rank < (VERDICT_RANK[refusal.verdict], 0, at))
+        ):
+            refusal = routed
     if refusal is None:
         assert not isinstance(routed, Refusal)
         refusal = _repeated_by_columns(routed)
@@ -280,6 +312,58 @@ def decide(
     return refusal_reply(
         package, refusal, parsed, dry_run=dry_run, view_echo=view_echo, hidden=hidden
     )
+
+
+def _listed(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
+    """A call with no metric: what a listing does not take, then its anchor (`route_listing`)."""
+    return listing_fault(call) or route_listing(package, call)
+
+
+def listing_fault(call: ParsedCall) -> Refusal | None:
+    """What a listing does not take, the first in this order: a time block (a listing has no
+    window), `having` (no value to test), a `for` entry, and `any()` in `by`
+    (nothing is counted over the members). Each `not_available`, `unsupported`."""
+    faults: list[tuple[bool, str, str, str]] = [
+        (
+            call.time is not None,
+            "time",
+            "a listing with no metric takes no time block: it has no window, and where narrows "
+            "its rows.",
+            "name a metric in metrics to use time",
+        ),
+        (
+            bool(call.having),
+            "having",
+            "a listing with no metric has no value to test: write the condition in where.",
+            "write the condition in where",
+        ),
+        (
+            bool(call.for_),
+            "for",
+            "a listing with no metric takes no for entry.",
+            "name a metric in metrics to use for",
+        ),
+    ]
+    faults += [
+        (
+            True,
+            print_tree(reference),
+            "a listing with no metric does not read any().",
+            "name a metric in metrics to group by any()",
+        )
+        for reference in call.by
+        if any(step.any for step in reference.steps)
+    ]
+    for given, subject, message, means in faults:
+        if given:
+            return Refusal(
+                "not_available",
+                "unsupported",
+                subject,
+                message,
+                instead=(Instead(send=None, means=means),),
+            )
+    return None
 
 
 def too_deep(
@@ -460,13 +544,23 @@ def _text_hidden(package: LoadedPackage, text: str, hidden: frozenset[str]) -> b
 
 
 def _formula_refusal(package: LoadedPackage, call: ParsedCall) -> tuple[Refusal | None, int]:
-    """`check_formula` on each formula of the call, in order; the first refusal and the index of
-    its metric."""
+    """`check_formula` on each formula of the call, in order, a composed column whose name
+    graph.yml disallows refused first; the first refusal and the index of its metric."""
     facts = _facts(package)
     formulas: dict[str, Formula] = {name: m.tree for name, m in package.metrics.items()}
     columns = _columns(package)
     grain = None if call.time is None else call.time.grain
     for index, metric in enumerate(call.metrics):
+        disallowed = _disallowed(package, metric.name) if metric.composed else None
+        if disallowed is not None:  # a composed column's own name, as graph.yml disallows it
+            return Refusal(
+                "not_available",
+                "forbidden_by_rule",
+                metric.name,
+                f"{metric.name} is a name the package disallows for {disallowed}; choose "
+                "another name for the column.",
+                instead=(Instead(send=None, means="choose another name for the composed column"),),
+            ), index
         # an internal metric may be used by a metric, never named by a call
         hidden = [
             name

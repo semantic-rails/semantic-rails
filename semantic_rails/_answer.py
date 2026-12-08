@@ -214,11 +214,19 @@ def now_of(call: ParsedCall) -> dt.datetime:
 
 def computed_text(call: ParsedCall) -> str:
     """What a refused call asked for, in call words: the metrics, then
-    the grain and each by entry as written."""
-    names = ", ".join(m.name for m in call.metrics)
-    keys: list[str] = [] if call.time is None or call.time.grain is None else [call.time.grain]
+    the grain and each by entry as written; a call with no metric lists `distinct` keys, its by
+    entries only (a listing has no grain)."""
+    grain = None if call.time is None or not call.metrics else call.time.grain
+    keys: list[str] = [] if grain is None else [grain]
     keys += [print_tree(reference) for reference in call.by]
-    return names if not keys else f"{names} by {', '.join(keys)}"
+    return _what_computed([m.name for m in call.metrics], keys)
+
+
+def _what_computed(names: list[str], keys: list[str]) -> str:
+    """`emails_sent by account.plan`; with no metric, `distinct account.plan`."""
+    if not names:
+        return f"distinct {', '.join(keys)}" if keys else ""
+    return ", ".join(names) if not keys else f"{', '.join(names)} by {', '.join(keys)}"
 
 
 def refusal_time(loaded: LoadedPackage, call: ParsedCall) -> ResultTime:
@@ -465,10 +473,9 @@ class _Shape:
         return result
 
     def _computed(self) -> str:
-        """What was computed, in call words: `emails_sent by account.plan`."""
-        names = ", ".join(m.name for m in self.call.metrics)
-        keys = self._key_names()
-        return names if not keys else f"{names} by {', '.join(keys)}"
+        """What was computed, in call words: `emails_sent by account.plan`; a listing,
+        `distinct account.plan`."""
+        return _what_computed([m.name for m in self.call.metrics], self._key_names())
 
     def _key_names(self) -> list[str]:
         call = self.call
@@ -785,6 +792,9 @@ class _Shape:
             else self.loaded.empty_periods_set_by
         )
         measures = [self._measure_time(m, got) for m in self.routed.measures]
+        listed = self.routed.listing
+        if listed is not None and listed.moments:  # a listing says when it read a dated table
+            measures.append(self._measure_time(listed, got))
         dated = [m.data_through for m in measures if m.data_through is not None]
         asked = first is not None or grain is not None
         data_through = min(dated) if dated and asked else None
@@ -814,7 +824,9 @@ class _Shape:
         window_applied = measure.window_applied
         if window_applied is not None and self._converted_only(measure):
             window_applied = False  # the converted side is read past it
-        through = got.data_through(measure.name) if measure.clock is not None else None
+        # a listing (no measure name) counts nothing, so no statement reads its last row
+        dated = measure.clock is not None and bool(measure.name)
+        through = got.data_through(measure.name) if dated else None
         return MeasureTime(
             measure=self._shown(measure.name),
             clock=measure.clock,
@@ -940,7 +952,8 @@ class _Shape:
 
     def _links(self) -> list[str]:
         found: dict[str, None] = {}
-        for measure in self.routed.measures:
+        listed = self.routed.listing
+        for measure in (*self.routed.measures, *(() if listed is None else (listed,))):
             for reading in measure.readings:
                 if reading.way is None:
                     continue
@@ -1329,8 +1342,8 @@ class _Read:
         return unmatched_checks(self.shape.loaded, self.shape.routed)
 
     def unmatched(self) -> list[dict[str, Any]] | None:
-        if self.ran is None:
-            return None
+        if self.ran is None:  # a listing checks no lookup: its list is empty, run or not
+            return [] if self.shape.routed.listing is not None else None
         found: dict[str, Any] = {}
         snapshots: dict[int, list[dict[str, Any]]] = {}
         for _, names, rows in self._of("unmatched"):

@@ -818,6 +818,7 @@ def _entity_reading(
 
 
 _NOTHING_REACHES = "Nothing declared reaches {} from these rows."
+_BY_NAME = "Nothing declared reaches {} from these rows; it can be read by name."
 
 
 def _no_way(package: LoadedPackage, model: str, entity: str, text: str, attribute: str) -> _Fail:
@@ -844,11 +845,7 @@ def _no_way(package: LoadedPackage, model: str, entity: str, text: str, attribut
     by_name = tuple(
         ByName(send=s.send + rest, kind=s.kind, overlapping=s.kind == "any") for s in found
     )
-    message = (
-        f"Nothing declared reaches {entity} from these rows; it can be read by name."
-        if found
-        else _NOTHING_REACHES.format(entity)
-    )
+    message = _BY_NAME.format(entity) if found else _NOTHING_REACHES.format(entity)
     fail = _refuse("no_route", text, message)
     return _Fail(fail.refusal, entity, (), by_name, line, rest)
 
@@ -1341,11 +1338,295 @@ def route_call_ranked(
             "invalid_request", None, None, "the call could not be read", errors=errors
         )
         return refusal, (VERDICT_RANK["invalid_request"], 0, 0)
+    if not call.metrics:  # a call with no metric is a listing: it is read from its anchor
+        listed = route_listing(package, call)
+        if isinstance(listed, RoutedCall):
+            return listed, None
+        return listed, (VERDICT_RANK[listed.verdict], _PLACE_RANK["by"], 0)
     router = _CallRouter(package, call)
     routed = router.run()
     if isinstance(routed, RoutedCall):
         return routed, None
     return routed, min(rank for rank, *_ in router.fails)
+
+
+def route_listing(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
+    """A call with no metric: the distinct groups of its `by`, read from one anchor model.
+
+    The candidates are the home models of every `by` entry and every reference inside `where`,
+    in the order they are written: an entity's primary table, each table that holds a role, each
+    table that lists a bare dimension. Each reference is read from a candidate as a measure of
+    that table reads it. A candidate is possible when every reference reads from it, or fails
+    from it only because it can be reached more than one way. The one possible candidate is the
+    anchor when it reads everything, and otherwise its question back is the reply; several
+    possible candidates are several sets of rows, and refused. With none, the failure of the
+    first candidate; with no candidate at all, what the models, read by name in turn, give the
+    references (`_unlisted`). An anchor with several clocks is refused when a reference reads a
+    dated table at the row's clock (`_dated_by_several`), and a dated anchor when a reference
+    reads its entity back from the anchor's own rows (`_reads_own_versions`)."""
+    if not call.by:
+        return Refusal(
+            "not_available",
+            "unsupported",
+            "by",
+            "a call with no metric lists its by entries, and this one has none.",
+        )
+    references = _listing_references(call)
+    tried = _tried(package, call)
+    possible = [(router, routed) for _, router, routed in tried if _possible(router, routed)]
+    entries = ", ".join(print_tree(r) for r in call.by)
+    subject = print_tree(call.by[0])
+    if len(possible) == 1:
+        router, routed = possible[0]
+        if routed is None:
+            return _no_any(router.refusal())
+        return _dated_by_several(package, routed) or _reads_own_versions(package, routed) or routed
+    if possible:
+        return Refusal(
+            "not_available",
+            "unsupported",
+            subject,
+            f"{entries} can be listed from more than one set of rows; name a metric to say "
+            "which rows are meant.",
+            instead=(Instead(send=None, means="name a metric in metrics, and keep by"),),
+        )
+    refused = [_no_any(router.refusal()) for _, router, _ in tried]
+    if refused:
+        return refused[0]
+    unread = _unlisted(package, call)
+    if unread is not None:
+        return unread
+    lone = next(
+        (
+            r.steps[0].name
+            for r, _ in references
+            if len(r.steps) == 1 and r.steps[0].name in package.graph.entities
+        ),
+        None,
+    )
+    if lone is None:
+        return Refusal(
+            "not_available",
+            "unsupported",
+            subject,
+            f"no one table lists {entries}; name a metric to say which rows are meant.",
+            instead=(Instead(send=None, means="name a metric in metrics, and keep by"),),
+        )
+    return Refusal(
+        "not_available",
+        "unsupported",
+        lone,
+        f"no table lists the members of {lone}; name a metric to list the {lone} values it counts.",
+        instead=(Instead(send=None, means="name a measure in metrics, and the entity in by"),),
+    )
+
+
+def _tried(
+    package: LoadedPackage, call: ParsedCall
+) -> list[tuple[str, _CallRouter, RoutedCall | None]]:
+    """Each candidate of a listing, its router (holding its failures) and the routed listing
+    read from it, or None when a reference fails from it."""
+    tried: list[tuple[str, _CallRouter, RoutedCall | None]] = []
+    for model in listing_candidates(package, call):
+        router = _CallRouter(package, call)
+        tried.append((model, router, router.listing(model)))
+    return tried
+
+
+def _possible(router: _CallRouter, routed: RoutedCall | None) -> bool:
+    """A candidate every reference reads from, or fails from only because it is reached more
+    than one way."""
+    return routed is not None or all(
+        fail.refusal.verdict == "more_than_one_meaning" for _, fail, _, _ in router.fails
+    )
+
+
+def listing_possible(package: LoadedPackage, call: ParsedCall) -> list[str]:
+    """The possible candidates of a call with no metric, in the order they are written: the
+    models every reference reads from, or fails from only because it is reached more than one
+    way. Empty for a call that names a metric."""
+    if call.metrics or not call.by:
+        return []
+    return [model for model, router, routed in _tried(package, call) if _possible(router, routed)]
+
+
+def _dated_by_several(package: LoadedPackage, routed: RoutedCall) -> Refusal | None:
+    """A listing whose anchor has more than one clock, and that reads a dated table at a moment a
+    clock sets (a row's clock, a snapshot's day): nothing in the call says which clock, so it is
+    refused naming the first such reference. None when nothing it reads depends on the clock."""
+    listed = routed.listing
+    if listed is None:
+        return None
+    clocks = [c.name for c in package.models[listed.model].clocks]
+    if len(clocks) < 2:
+        return None
+    dated = _moments(package, listed.model, list(listed.readings), clocks[0], routed.call.time)
+    first = next((m.reads for m in dated if m.moment != "now"), None)
+    if first is None:
+        return None
+    return Refusal(
+        "not_available",
+        "unsupported",
+        first,
+        f"{first} is read from a dated table, and the rows listed can be dated by "
+        f"{' or '.join(clocks)}; nothing in a listing says which.",
+        instead=(Instead(send=None, means="name a metric in metrics and a clock in time.clock"),),
+    )
+
+
+def _reads_own_versions(package: LoadedPackage, routed: RoutedCall) -> Refusal | None:
+    """A listing whose anchor is a dated table, so that its rows are versions over time, and that
+    reads through an entity an attribute or a step the listed row itself holds: each row would
+    read its own version, not the entity as of now. Refused, naming the first such reference and
+    the name that reads what each listed row holds; None when no reference does. A way that
+    leaves the listed row (through a role, or a table looked up) reads another row at a moment,
+    as a measure of the anchor reads it."""
+    listed = routed.listing
+    if listed is None or package.models[listed.model].valid is None:
+        return None
+    for reading in listed.readings:
+        if reading.way is not None and _in_listed_row(package, listed.model, reading):
+            held = _as_the_rows_hold(reading)
+            return Refusal(
+                "not_available",
+                "unsupported",
+                reading.reference,
+                f"{reading.reference} would be read from each listed row's own version, not as "
+                f"of now; write {held} for what each listed row holds.",
+                instead=(Instead(send=None, means=f"write {held}, read from each listed row"),),
+            )
+    return None
+
+
+def _as_the_rows_hold(reading: Reading) -> str:
+    """A reading that takes its first step into the listed row, written from that row: the chain
+    after the first step, then the attribute (`customer.store.city` is `store.city`,
+    `customer.level` is `level`)."""
+    assert reading.way is not None
+    names = [hop.name for hop in reading.way.hops[1:]]
+    if reading.attribute is not None:
+        names.append(reading.attribute)
+    return ".".join(names)
+
+
+def _in_listed_row(package: LoadedPackage, anchor: str, reading: Reading) -> bool:
+    """Whether a reading takes a step, or an attribute, from the listed row itself, as the
+    statement reads it: the step after the first stays in the row when the anchor holds the
+    entity before it on the very columns the first step stands on (nothing is looked up); past a
+    step that leaves the row, every read is a lookup. With no later step, an attribute the anchor
+    supplies is read from the row when the first step stands on the anchor's own key of it."""
+    assert reading.way is not None
+    hops = reading.way.hops
+    at = hops[0].columns
+    if len(hops) > 1:
+        before, hop = hops[0], hops[1]
+        on = _own_key(package.models[hop.model], before.entity)
+        return hop.kind != "any" and hop.model == anchor and on is not None and set(on) == set(at)
+    if reading.reads != "attribute" or reading.supplier != anchor or reading.entity is None:
+        return False
+    held = _own_key(package.models[anchor], reading.entity)
+    return held is not None and set(held) == set(at)
+
+
+def _own_key(defn: ModelDef, entity: str) -> tuple[str, ...] | None:
+    """The columns that hold an entity's key as a model's own row: its plain primary or unique
+    key; None when the model holds none."""
+    for key in defn.keys:
+        if key.entity == entity and key.kind in {"primary", "unique"} and key.role is None:
+            return key.columns
+    return None
+
+
+def _row_moments(moments: tuple[MomentRead, ...], clock: str | None) -> tuple[MomentRead, ...]:
+    """A listing reads every row of its anchor, a snapshot's every day included, so a dated table
+    that is not read as of now is read at each row's own clock."""
+    if clock is None:
+        return moments
+    out: list[MomentRead] = []
+    for moment in moments:
+        row = moment if moment.moment == "now" else MomentRead(moment.reads, "row_time", clock)
+        if row not in out:
+            out.append(row)
+    return tuple(out)
+
+
+def _unlisted(package: LoadedPackage, call: ParsedCall) -> Refusal | None:
+    """A listing whose references have no home, read from each model by name in turn: None when
+    one model reads them all; else the refusal of the first model that knows a name it refuses
+    (a key column, a clock, a column it does not list), or the first model's refusal."""
+    refused: list[Refusal] = []
+    for model in sorted(package.models):
+        router = _CallRouter(package, call)
+        if router.listing(model) is not None:
+            return None
+        refused.append(_no_any(router.refusal()))
+    return next((r for r in refused if r.reason != "not_defined"), refused[0])
+
+
+def _no_any(refusal: Refusal) -> Refusal:
+    """A listing's refusal with no reading by name through any(), which a listing does not
+    read; an entry left with no reading by name says nothing reaches its entity."""
+    if not any(b.kind == "any" for entry in refusal.routing for b in entry.by_name):
+        return refusal
+    routing = []
+    for entry in refusal.routing:
+        kept = [b for b in entry.by_name if b.kind != "any"]
+        routing.append(entry.model_copy(update={"by_name": kept}))
+    message = refusal.message
+    first = routing[0]
+    if message == _BY_NAME.format(first.entity) and not first.by_name:
+        message = _NOTHING_REACHES.format(first.entity)
+    return _replace_refusal(refusal, routing=tuple(routing), message=message)
+
+
+def listing_anchor(package: LoadedPackage, call: ParsedCall) -> str | None:
+    """The anchor model of a call with no metric; None when the call names a metric or its
+    listing is refused."""
+    if call.metrics:
+        return None
+    routed = route_listing(package, call)
+    if isinstance(routed, Refusal) or routed.listing is None:
+        return None
+    return routed.listing.model
+
+
+def listing_candidates(package: LoadedPackage, call: ParsedCall) -> list[str]:
+    """The home models of a listing's references, in the order they are written, each once."""
+    found: list[str] = []
+    for reference, _ in _listing_references(call):
+        for model in _homes(package, reference):
+            if model not in found:
+                found.append(model)
+    return found
+
+
+def _listing_references(call: ParsedCall) -> list[tuple[Reference, Place]]:
+    """Every `by` entry, then every reference inside `where`."""
+    found: list[tuple[Reference, Place]] = [(r, "by") for r in call.by]
+    found += [(r, "where") for c in call.where for r in _condition_references(c)]
+    return found
+
+
+def _homes(package: LoadedPackage, reference: Reference) -> list[str]:
+    """The models a reference starts from: an entity's primary table, the tables that hold a
+    role, the tables that list a bare dimension or derived column. A name that is none of these
+    has no home."""
+    head = reference.steps[0]
+    if head.any:
+        return []
+    found: list[str] = []
+    entity = package.graph.entities.get(head.name)
+    primary = None if entity is None else entity.primary_model
+    if primary is not None and primary in package.models:
+        found.append(primary)
+    found += [name for name, d in package.models.items() if head.name in _roles(d)]
+    if len(reference.steps) == 1:
+        found += [
+            name
+            for name, d in package.models.items()
+            if head.name in d.dimensions or head.name in d.derived
+        ]
+    return list(dict.fromkeys(found))
 
 
 VERDICT_RANK = {"invalid_request": 0, "not_available": 1, "more_than_one_meaning": 2}
@@ -1789,15 +2070,7 @@ class _CallRouter:
                     self.anchor_of[name] = beside[0]
                 main.append(name)
         for name in main:
-            for index, reference in enumerate(call.by):
-                self.uses[name].asks.append(
-                    (reference, "by", print_tree(reference), ("by", index), None)
-                )
-            for index, condition in enumerate(call.where):
-                for reference in _condition_references(condition):
-                    self.uses[name].asks.append(
-                        (reference, "where", print_tree(reference), ("where", index), condition)
-                    )
+            self.ask_call(self.uses[name])
         for index, entry in enumerate(call.for_):
             self.for_entry(entry, ("for", index), f"for[{index}]", main)
         measures = []
@@ -1809,6 +2082,36 @@ class _CallRouter:
         if self.fails:
             return self.refusal()
         return RoutedCall(call, tuple(measures), tuple(entries))
+
+    def ask_call(self, use: _Use) -> None:
+        """Every `by` entry and every reference inside `where`, asked of one use."""
+        for index, reference in enumerate(self.call.by):
+            use.asks.append((reference, "by", print_tree(reference), ("by", index), None))
+        for index, condition in enumerate(self.call.where):
+            for reference in _condition_references(condition):
+                use.asks.append(
+                    (reference, "where", print_tree(reference), ("where", index), condition)
+                )
+
+    def listing(self, model: str) -> RoutedCall | None:
+        """The call's `by` and `where` read from one model, as a measure of that model reads
+        them, dated as a measure of that model with no pinned clock is in a call with no time:
+        by the model's only clock, else by none. The routed listing, its routing entries naming
+        no measure; None when a reference fails (each failure is noted)."""
+        use = _Use("", model)
+        self.ask_call(use)
+        entries: list[RoutingEntry] = []
+        readings = self.read_asks(use, entries, "")
+        if self.fails:
+            return None
+        clocks = [c.name for c in self.package.models[model].clocks]
+        clock = clocks[0] if len(clocks) == 1 else None
+        set_by: Literal["only_clock"] | None = None if clock is None else "only_clock"
+        moments = _row_moments(
+            _moments(self.package, model, readings, clock, self.call.time), clock
+        )
+        listed = RoutedMeasure("", model, clock, set_by, None, tuple(_unique(readings)), moments)
+        return RoutedCall(self.call, (), tuple(entries), listed)
 
     def member_clocks(self, use: _Use, readings: list[Reading]) -> bool:
         """Past any(x), a dated lookup is read at the members' own clock; when the member table
@@ -1912,6 +2215,28 @@ class _CallRouter:
             readings.append(replace(reading, place="measure"))
             if reading.entity is not None:
                 entries.append(_entry(anchor, shown, reading, inside=False))
+        # a composed count's entries name what anchors it
+        named = use.name if composed is None else composed[0]
+        readings += self.read_asks(use, entries, named)
+        clock = self.clock(use)
+        if clock is None:
+            return None
+        chosen, set_by = clock
+        time = self.call.time
+        window = None if time is None or time.start is None else chosen is not None
+        if not self.member_clocks(use, readings):
+            return None
+        moments = _moments(package, use.model, readings, chosen, time)
+        return RoutedMeasure(
+            use.name, use.model, chosen, set_by, window, tuple(_unique(readings)), moments
+        )
+
+    def read_asks(self, use: _Use, entries: list[RoutingEntry], named: str) -> list[Reading]:
+        """What each reference asked of a use reads from its model; a reference that fails is
+        noted, placed where the call wrote it. Every entity reached adds a routing entry naming
+        ``named``."""
+        package = self.package
+        readings: list[Reading] = []
         for reference, place, asked_by, key, condition in use.asks:
             got = _read(package, use.model, reference, place)
             if isinstance(got, _Fail):
@@ -1931,23 +2256,10 @@ class _CallRouter:
             readings.append(got)
             if got.entity is not None:  # every entity the question reached
                 shown = f"per {asked_by}" if place == "per" else asked_by
-                # a composed count's entries name what anchors it
-                named = use.name if composed is None else composed[0]
                 entry = _entry(named, shown, got, inside=False)
                 if entry not in entries:
                     entries.append(entry)
-        clock = self.clock(use)
-        if clock is None:
-            return None
-        chosen, set_by = clock
-        time = self.call.time
-        window = None if time is None or time.start is None else chosen is not None
-        if not self.member_clocks(use, readings):
-            return None
-        moments = _moments(package, use.model, readings, chosen, time)
-        return RoutedMeasure(
-            use.name, use.model, chosen, set_by, window, tuple(_unique(readings)), moments
-        )
+        return readings
 
     def placed(
         self, fail: _Fail, place: Place, key: tuple[str, int], reference: Reference, condition: Any
@@ -2473,3 +2785,6 @@ class RoutedCall:
     call: ParsedCall
     measures: tuple[RoutedMeasure, ...]  # in order of first use
     routing: tuple[RoutingEntry, ...]  # the reply's routing
+    # a call with no metric: the anchor model and what by and where read from it, shaped as a
+    # routed measure with an empty name; never in `measures`
+    listing: RoutedMeasure | None = None

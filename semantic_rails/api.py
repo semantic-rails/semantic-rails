@@ -603,12 +603,13 @@ def _query(
 ) -> QueryResult:
     """What query does, in order.
 
-    A call with no metric is answered first, before any other part of the call is read; then every
-    fault of the call, of the arguments beside it, of the call against the package's names and of
-    the caller's view (`check_view`) is one `errors[]` entry of an `invalid_request` reply. Then,
-    with a view, `permit`: a hidden name, or a table the call counts that cannot reach a filtered
-    entity, is `not_permitted` on every warehouse. Then `check_formula` and
-    `route_call`: a refusal they decide is the reply. Then, with a view, `bind_view` (on a
+    Every fault of the call (no metric and no `by` entry among them), of the arguments beside it,
+    of the call against the package's names and of the caller's view (`check_view`) is one
+    `errors[]` entry of an `invalid_request` reply. Then, with a view, `permit`: a hidden name, or
+    a table the call counts or lists that cannot reach a filtered entity, is `not_permitted` on
+    every warehouse. Then `check_formula` and `route_call`, or for a call with no metric what a
+    listing does not take and `route_listing`: a refusal they decide is the reply. Then, with a
+    view, `bind_view` (on a
     warehouse that binds nothing a row condition is `unsupported` here); `build_statements`
     through the bound view; `verify_statement` on every statement; and, on a run, every statement
     on the call's one connection with its values bound apart from its text (`_answer`). With
@@ -636,10 +637,10 @@ def _query(
         else {"row_conditions_applied": [], "sees_sql": caller_view.sees_sql}
     )
     asked_dry_run = dry_run is True or (data is not None and data.get("dry_run") is True)
-    if data is not None and _names_no_metric(data):
-        return _no_metric(package, data, asked_dry_run, view_echo)
     read: Call | None = None
     if data is not None:
+        if _names_nothing(data):
+            errors.append(_NOTHING_NAMED)
         try:
             read = Call.model_validate(data)
         except ValidationError as error:
@@ -1029,17 +1030,23 @@ def _written(data: Mapping[str, Any] | None) -> str:
         return repr(data)
 
 
-def _names_no_metric(data: Mapping[str, Any]) -> bool:
-    """No `metrics` key, or an empty list: checked before the `Call` model,
-    but after the call's unknown keys: a call that carries a key the call
-    does not have is `invalid_request`, each such key named with its fix, with `metrics` or without."""
-    metrics = data.get("metrics", [])
-    if not (isinstance(metrics, list) and not metrics):
+def _names_nothing(data: Mapping[str, Any]) -> bool:
+    """No metric and no `by` entry to list: `metrics` and `by` each missing or an empty list.
+    A call that also carries a key the call does not have is refused at that key alone, each
+    such key named with its fix."""
+    metrics, by = data.get("metrics", []), data.get("by", [])
+    if not (isinstance(metrics, list) and not metrics and isinstance(by, list) and not by):
         return False
     known = {field.alias or name for name, field in Call.model_fields.items()}
-    # the call's own top-level keys only (an unknown one, such as `select` or `group_by`, is
-    # refused): a key inside `time` with no measure stays the no-measure refusal
     return all(key in known for key in data)
+
+
+_NOTHING_NAMED = CallError(
+    at="metrics",
+    problem="a call names a metric, or a by entry to list",
+    fix='name a measure or metric in "metrics", or list with "by" alone: '
+    '{"by": ["<entity>.<attribute>"]}',
+)
 
 
 def _argument_errors(
@@ -1065,41 +1072,6 @@ def _argument_errors(
     if problem:
         errors.append(CallError(at="query_tag", problem=problem, fix=QUERY_TAG_FIX))
     return errors
-
-
-def _no_metric(
-    package: Package, data: Mapping[str, Any], dry_run: bool, view_echo: dict[str, Any] | None
-) -> QueryResult:
-    """A call with no metric is not in 0.4.0. Its time block states now and the time zone,
-    from the call's own time when that reads (`time` is null only when the call could not be
-    read)."""
-    from semantic_rails._answer import refusal_time
-
-    try:
-        parsed = parse_call(Call.model_validate(data))
-    except ValidationError:
-        parsed = parse_call(Call())
-    time = refusal_time(package._loaded, parsed).model_dump(mode="json", by_alias=True)
-    instead = [
-        Instead(
-            send=None,
-            means="group a count by the entity: name a measure in metrics, and the entity in by",
-        ),
-        Instead(send=None, means="for the values of one attribute of the entity, call values"),
-    ]
-    return _refusal(
-        package,
-        verdict="not_available",
-        reason="unsupported",
-        subject="metrics",
-        message="a call names at least one measure or metric; listing an entity's members with no measure is not in 0.4.0.",
-        instead=instead,
-        errors=[],
-        page=(50, 0),
-        dry_run=dry_run,
-        view_echo=view_echo,
-        time=time,
-    )
 
 
 def _could_not_read(

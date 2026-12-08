@@ -668,7 +668,8 @@ _FORM_SHAPES: dict[str, str] = {
     "row_value": "a column, a number, a 'text', true, false, a call such as if(condition, a, b), "
     "or + - * / over them",
     "metric_line": "<formula>[ as <unit>], such as emails_delivered / emails_sent as percent",
-    "call_formula": "a formula over defined names, such as emails_sent / sending_accounts",
+    "call_formula": "a formula over defined names and earlier new names, such as "
+    "emails_sent / sending_accounts",
     "condition": "<name> <comparison> <literal>, joined by and, or, not, such as status = 'delivered'",
     "row_condition": "<name> <comparison> :<parameter>, such as region = :region",
     "for_entry": "<entity> with <measure> <comparison> <number>, or <entity> with (<measure> where "

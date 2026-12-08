@@ -263,13 +263,19 @@ def call_models(package: LoadedPackage, call: ParsedCall) -> set[str]:
     return models
 
 
-def written_hidden(package: LoadedPackage, call: ParsedCall, hidden: Collection[str]) -> list[str]:
+def written_hidden(
+    package: LoadedPackage,
+    call: ParsedCall,
+    hidden: Collection[str],
+    listed: Collection[str] = (),
+) -> list[str]:
     """Every hidden name the call wrote, in the order it wrote them, each once: inside
     its metrics and composed columns, `by`, `where`, `for`, `having` and
-    `time.clock`."""
+    `time.clock`. A bare name is read against the tables of the call's measures and the
+    ``listed`` tables (a listing's anchor)."""
     if not hidden:
         return []
-    models = call_models(package, call)
+    models = call_models(package, call) | set(listed)
     found: dict[str, None] = {}
 
     def look(node: Any) -> None:
