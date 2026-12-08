@@ -1,0 +1,289 @@
+"""Grammar primitives, row conditions and arithmetic."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import pyparsing as pp
+
+from .literals import _fail, _number, _period
+from .printer import _print_reference
+from .trees import (
+    And,
+    Arithmetic,
+    ChainStep,
+    Comparison,
+    InList,
+    IsNull,
+    Lit,
+    Negative,
+    Not,
+    Or,
+    Parameter,
+    Period,
+    Reference,
+    TextMatch,
+)
+from .words import _FORM_SHAPES, _IDENT, _UNSTABLE_CASE_LETTERS, RESERVED
+
+
+# ---------------------------------------------------------------- the grammar, built once
+@dataclass(frozen=True)
+class _Word:
+    """A bare grammar word where a call's argument is due: date_trunc(month, x)."""
+
+    word: str
+    position: int
+
+
+@dataclass(frozen=True)
+class _Tail:
+    """The part of a condition after its name."""
+
+    kind: str
+    position: int
+    a: Any = None
+    b: Any = None
+
+
+def _named(toks: pp.ParseResults, name: str) -> Any:
+    """The one value a results name holds, or None when the text left it out."""
+    if name not in toks:
+        return None
+    value = toks[name]
+    while isinstance(value, pp.ParseResults):
+        value = value[0]
+    return value
+
+
+def _kw(word: str) -> pp.ParserElement:
+    return pp.Keyword(word)
+
+
+def _skw(word: str) -> pp.ParserElement:
+    return pp.Suppress(pp.Keyword(word))
+
+
+_LP = pp.Suppress("(")
+_RP = pp.Suppress(")")
+_COMMA = pp.Suppress(",")
+
+
+def _not_reserved(s: str, loc: int, toks: pp.ParseResults) -> bool:
+    return str(toks[0]) not in RESERVED
+
+
+def _name() -> pp.ParserElement:
+    return pp.Regex(_IDENT).add_condition(_not_reserved)
+
+
+def _quoted() -> pp.ParserElement:
+    return pp.Regex(r'"[^"\x00\n]+"').set_parse_action(lambda s, loc, toks: toks[0][1:-1])
+
+
+def _reference() -> pp.ParserElement:
+    any_step = (_skw("any") + _LP + _name() + _RP).set_parse_action(
+        lambda s, loc, toks: ChainStep(str(toks[0]), any=True)
+    )
+    plain_step = (_name() | _quoted()).set_parse_action(
+        lambda s, loc, toks: ChainStep(str(toks[0]))
+    )
+    step = any_step | plain_step
+    return (step + pp.ZeroOrMore(pp.Suppress(".") + step)).set_parse_action(
+        lambda s, loc, toks: Reference(tuple(toks))
+    )
+
+
+def _text_value(s: str, loc: int, toks: pp.ParseResults) -> Lit:
+    return Lit("text", str(toks[0])[1:-1].replace("''", "'"))
+
+
+def _text() -> pp.ParserElement:
+    return pp.Regex(r"'(?:[^']|'')*'").set_parse_action(_text_value)
+
+
+def _unsigned_number() -> pp.ParserElement:
+    return pp.Regex(r"\d+(?:\.\d+)?(?![A-Za-z0-9_.])").set_parse_action(
+        lambda s, loc, toks: Lit("number", _number(str(toks[0])))
+    )
+
+
+def _signed_number() -> pp.ParserElement:
+    return pp.Regex(r"-?\d+(?:\.\d+)?(?![A-Za-z0-9_.])").set_parse_action(
+        lambda s, loc, toks: Lit("number", _number(str(toks[0])))
+    )
+
+
+def _period_value(s: str, loc: int, toks: pp.ParseResults) -> Period:
+    raw = str(toks[0])
+    period = _period(raw)
+    if period is None:
+        _fail(
+            "unknown_word",
+            f"{raw} is not a period literal the grammar can read.",
+            _FORM_SHAPES["period"],
+            s,
+            loc,
+        )
+    return period
+
+
+def _period_literal() -> pp.ParserElement:
+    """A period literal: a year, a quarter, a month or a day."""
+    return pp.Regex(r"\d{4}(?:-(?:Q\d|\d{2}(?:-\d{2})?))?(?![A-Za-z0-9_.\-])").set_parse_action(
+        _period_value
+    )
+
+
+def _dated_literal() -> pp.ParserElement:
+    """A date or period literal in a condition (it has a dash; a bare year is a number)."""
+    return pp.Regex(r"\d{4}-(?:Q\d|\d{2}(?:-\d{2})?)(?![A-Za-z0-9_.\-])").set_parse_action(
+        lambda s, loc, toks: Lit("period", _period_value(s, loc, toks).text)
+    )
+
+
+def _parameter() -> pp.ParserElement:
+    return pp.Regex(r":" + _IDENT).set_parse_action(
+        lambda s, loc, toks: Parameter(str(toks[0])[1:])
+    )
+
+
+def _like_fix(name: str, negated: bool, pattern: str) -> str:
+    """The one text word the pattern means, or all three where it fits none."""
+    lead = "not " if negated else ""
+    for word, shape in (
+        ("contains", r"%([^%_\\]+)%"),
+        ("starts_with", r"([^%_\\]+)%"),
+        ("ends_with", r"%([^%_\\]+)"),
+    ):
+        found = re.fullmatch(shape, pattern)
+        if found and not any(letter in _UNSTABLE_CASE_LETTERS for letter in found.group(1)):
+            quoted = found.group(1).replace("'", "''")
+            return f"{lead}{name} {word} '{quoted}'"
+    return (
+        f"write {lead}{name} contains 'x', {lead}{name} starts_with 'x' or {lead}{name} ends_with 'x', "
+        f"or list the exact values with {name} in ('a', 'b')"
+    )
+
+
+def _build_atom(s: str, loc: int, toks: pp.ParseResults) -> Any:
+    name: Reference = toks[0]
+    tail: _Tail = toks[1]
+    shown = _print_reference(name)
+    if any(step.any for step in name.steps):
+        _fail(
+            "unknown_word",
+            "any() is for by only; a condition cannot read many members as one.",
+            # the for form
+            "filter entities in for: account with (users where country = 'US') > 0",
+            s,
+            loc,
+        )
+    if tail.kind == "cmp":
+        return Comparison(name, tail.a, tail.b)
+    if tail.kind == "in":
+        return InList(name, tuple(tail.b), negated=tail.a)
+    if tail.kind == "is":
+        return IsNull(name, negated=tail.a)
+    if tail.kind == "like":
+        pattern = tail.b.value if isinstance(tail.b, Lit) else ""
+        _fail(
+            "like_refused",
+            "like and ilike are not in the grammar; a text word says what a pattern says.",
+            _like_fix(shown, tail.a, str(pattern)),
+            s,
+            tail.position,
+        )
+    text = tail.b
+    if isinstance(text, Lit):
+        letters = sorted({c for c in str(text.value) if c in _UNSTABLE_CASE_LETTERS})
+        if letters:
+            _fail(
+                "text_word_letter",
+                f"{' '.join(letters)} folds to lower case differently on different warehouses, so "
+                f"{tail.a} cannot read it.",
+                f"match the exact values with {shown} in ('...')",
+                s,
+                tail.position,
+            )
+        text = str(text.value)
+    return TextMatch(name, tail.a, text)
+
+
+def _fold_logic(kind: type[And] | type[Or]) -> Callable[[str, int, pp.ParseResults], Any]:
+    def fold(s: str, loc: int, toks: pp.ParseResults) -> Any:
+        if len(toks) == 1:
+            return toks[0]
+        args: list[Any] = []
+        for item in toks:
+            args.extend(item.args if isinstance(item, kind) else (item,))
+        return kind(tuple(args))
+
+    return fold
+
+
+def _conditions(value: pp.ParserElement, text_value: pp.ParserElement) -> pp.ParserElement:
+    """A condition, with `value` the right side a comparison takes."""
+    cond = pp.Forward()
+    cmp_op = pp.Regex(r"!=|<=|>=|=|<|>")
+    cmp_tail = (cmp_op + value).set_parse_action(
+        lambda s, loc, toks: _Tail("cmp", loc, str(toks[0]), toks[1])
+    )
+    in_tail = (
+        pp.Optional(_kw("not")) + _skw("in") + _LP + pp.Group(pp.DelimitedList(value)) + _RP
+    ).set_parse_action(lambda s, loc, toks: _Tail("in", loc, len(toks) == 2, list(toks[-1])))
+    is_tail = (_skw("is") + pp.Optional(_kw("not")) + _skw("null")).set_parse_action(
+        lambda s, loc, toks: _Tail("is", loc, len(toks) == 1)
+    )
+    text_tail = (
+        (_kw("contains") | _kw("starts_with") | _kw("ends_with")) + text_value
+    ).set_parse_action(lambda s, loc, toks: _Tail("text", loc, str(toks[0]), toks[1]))
+    like_tail = (
+        pp.Optional(_kw("not")) + (_kw("like") | _kw("ilike")) + pp.Optional(_text())
+    ).set_parse_action(
+        lambda s, loc, toks: _Tail(
+            "like", loc, str(toks[0]) == "not", toks[-1] if isinstance(toks[-1], Lit) else None
+        )
+    )
+    atom = pp.Forward()
+    core = (_reference() + (cmp_tail | in_tail | is_tail | text_tail | like_tail)).set_parse_action(
+        _build_atom
+    )
+    negated = (_skw("not") + atom).set_parse_action(lambda s, loc, toks: Not(toks[0]))
+    atom <<= negated | (_LP + cond + _RP) | core
+    conjunction = (atom + pp.ZeroOrMore(_skw("and") + atom)).set_parse_action(_fold_logic(And))
+    cond <<= (conjunction + pp.ZeroOrMore(_skw("or") + conjunction)).set_parse_action(
+        _fold_logic(Or)
+    )
+    return cond
+
+
+_LITERAL = (
+    _dated_literal()
+    | _signed_number()
+    | _text()
+    | _kw("true").set_parse_action(lambda s, loc, toks: Lit("boolean", True))
+    | _kw("false").set_parse_action(lambda s, loc, toks: Lit("boolean", False))
+)
+_CONDITION = _conditions(_LITERAL, _text())
+_ROW_CONDITION = _conditions(_parameter(), _parameter())
+
+
+def _fold_arithmetic(s: str, loc: int, toks: pp.ParseResults) -> Any:
+    node = toks[0]
+    for index in range(1, len(toks), 2):
+        node = Arithmetic(str(toks[index]), node, toks[index + 1])  # type: ignore[arg-type]
+    return node
+
+
+def _arithmetic(operand: pp.ParserElement, whole: pp.Forward) -> pp.ParserElement:
+    """+ - * / with their precedence, and a leading minus: formula, term and factor of 5.3."""
+    unary = pp.Forward()
+    unary <<= (pp.Suppress("-") + unary).set_parse_action(
+        lambda s, loc, toks: Negative(toks[0])
+    ) | operand
+    term = (unary + pp.ZeroOrMore(pp.one_of("* /") + unary)).set_parse_action(_fold_arithmetic)
+    return (term + pp.ZeroOrMore(pp.one_of("+ -") + term)).set_parse_action(_fold_arithmetic)

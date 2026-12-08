@@ -1,0 +1,794 @@
+"""Governed formula validation and non-additive grouping."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from dataclasses import fields
+from typing import Any, NoReturn, cast
+
+from semantic_rails.refusal import Instead, Refusal
+from semantic_rails.shapes import Grain
+
+from .classification import _TABLE, _TIMED_FORMS, _WHY, _class_allows
+from .printer import _print_reference, print_tree
+from .trees import (
+    Arithmetic,
+    ChainStep,
+    Conversion,
+    DistinctCount,
+    Formula,
+    Governance,
+    Lit,
+    MeasureFacts,
+    MetricLine,
+    NameRef,
+    Negative,
+    Reference,
+    Share,
+    Statistic,
+    TimeFunction,
+    _walk,
+)
+from .words import _GRAIN_RANK, _SUMMING
+
+# ---------------------------------------------------------------- check_formula
+_DISTINCT_GOVERNANCE = Governance("distinct", _class_allows("distinct", False), False, False)
+
+
+class _Refused(Exception):
+    def __init__(self, refusal: Refusal) -> None:
+        super().__init__(refusal.message)
+        self.refusal = refusal
+
+
+_ON_ITS_OWN = Instead(send=None, means="ask for each measure on its own")
+
+
+def _composed_name(expr: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", expr.lower()).strip("_")
+
+
+def _composed(expr: str, means: str) -> Instead:
+    return Instead(send={"metrics": [{_composed_name(expr): expr}]}, means=means)
+
+
+class _Checker:
+    """One run of check_formula: the arguments, read only."""
+
+    def __init__(
+        self,
+        measures: Mapping[str, MeasureFacts],
+        metrics: Mapping[str, Formula],
+        columns: Collection[str],
+        by: Sequence[Reference] | None,
+        grain: Grain | None,
+    ) -> None:
+        self.measures = measures
+        # a metric may arrive as its whole line (formula and unit): the rules read its formula
+        self.metrics = {
+            name: line.formula if isinstance(line, MetricLine) else line
+            for name, line in metrics.items()
+        }
+        self.columns = frozenset(columns)
+        self.by = by
+        self.grain = grain
+        self.at_call = by is not None
+        # Metrics already checked clean by this checker, at load: their own nodes pass every
+        # rule again, whatever reads them, so a formula that names one is not walked into it.
+        self.trusted: set[str] = set()
+        # What is worked out once per node of the opened trees, kept with the node itself so the
+        # id stays its own: a metric chain of any depth is read with no recursion, in time that
+        # grows with its length.
+        self._memo: dict[str, dict[int, tuple[Any, Any]]] = {}
+
+    # ---- the tree, with metric names opened
+    def nodes(
+        self, node: Any, opened: tuple[str, ...] = (), in_stat: bool = False
+    ) -> Iterator[tuple[Any, bool]]:
+        """Every node in pre-order, metrics opened, each with whether it sits inside a statistic.
+        A metric this checker has already checked clean is not opened again (`trusted`)."""
+        stack: list[tuple[Any, tuple[str, ...], bool]] = [(node, opened, in_stat)]
+        while stack:
+            item, path, inside = stack.pop()
+            yield item, inside
+            if (
+                isinstance(item, NameRef)
+                and item.name in self.metrics
+                and item.name not in self.measures
+            ):
+                if item.name in path:
+                    self.refuse(
+                        "not_defined",
+                        item.name,
+                        f"The metrics {' and '.join(path)} name each other in a loop.",
+                    )
+                if item.name not in self.trusted:
+                    stack.append((self.metrics[item.name], (*path, item.name), inside))
+            elif isinstance(item, Statistic):
+                stack.append((item.input, path, True))
+            elif isinstance(item, TimeFunction | Share):
+                stack.append((item.input, path, inside))
+            elif isinstance(item, Arithmetic):
+                stack += [(item.right, path, inside), (item.left, path, inside)]
+            elif isinstance(item, Negative):
+                stack.append((item.operand, path, inside))
+
+    def _metric_of(self, node: Any) -> Any:
+        """The formula a node stands for when it names a metric, else None."""
+        if (
+            isinstance(node, NameRef)
+            and node.name in self.metrics
+            and node.name not in self.measures
+        ):
+            return self.metrics[node.name]
+        return None
+
+    def opened(self, node: Any) -> Any:
+        """The node with every metric name replaced by its formula, all the way down; built once
+        per node, from the bottom up, with no recursion."""
+        memo = self._memo.setdefault("opened", {})
+        busy: set[int] = set()
+        stack = [node]
+        while stack:
+            item = stack[-1]
+            if id(item) in memo:
+                stack.pop()
+                continue
+            target = self._metric_of(item)
+            needs = (target,) if target is not None else _children(item)
+            waiting = [n for n in needs if id(n) not in memo and id(n) not in busy]
+            if waiting and id(item) not in busy:
+                busy.add(id(item))
+                stack.extend(reversed(waiting))
+                continue
+            stack.pop()
+            busy.discard(id(item))
+            built = [memo[id(n)][1] if id(n) in memo else n for n in needs]
+            if target is not None:
+                memo[id(item)] = (item, built[0])
+            else:
+                memo[id(item)] = (item, _rebuilt(item, built))
+        return memo[id(node)][1]
+
+    def fold(self, name: str, node: Any, combine: Callable[[Any, list[Any]], Any]) -> Any:
+        """A value of an opened node worked out from its own and its children's, each node once,
+        bottom up, with no recursion."""
+        memo = self._memo.setdefault(name, {})
+        stack = [node]
+        while stack:
+            item = stack[-1]
+            if id(item) in memo:
+                stack.pop()
+                continue
+            waiting = [n for n in _children(item) if id(n) not in memo]
+            if waiting:
+                stack.extend(reversed(waiting))
+                continue
+            stack.pop()
+            memo[id(item)] = (item, combine(item, [memo[id(n)][1] for n in _children(item)]))
+        return memo[id(node)][1]
+
+    def leaves(self, node: Any) -> list[MeasureFacts]:
+        """The measures under a node, metrics opened; a composed distinct count is in the distinct class."""
+
+        def combine(item: Any, below: list[list[MeasureFacts]]) -> list[MeasureFacts]:
+            own: list[MeasureFacts] = []
+            if isinstance(item, NameRef) and item.name in self.measures:
+                own.append(self.measures[item.name])
+            elif isinstance(item, DistinctCount):
+                shown = _print_reference(item.dimension)
+                own.append(
+                    MeasureFacts(
+                        f"count_distinct({shown})", _DISTINCT_GOVERNANCE, None, None, None, False
+                    )
+                )
+            return own + [facts for part in below for facts in part]
+
+        return list(self.fold("leaves", self.opened(node), combine))
+
+    def refuse(
+        self, reason: str, subject: str, message: str, instead: Sequence[Instead] = ()
+    ) -> NoReturn:
+        raise _Refused(Refusal("not_available", reason, subject, message, instead=tuple(instead)))  # type: ignore[arg-type]
+
+    # ---- the rules, in order
+    def run(self, formula: Any) -> Refusal | None:
+        try:
+            self.check_names(formula)
+            self.check_nesting(formula)
+            self.check_operations(formula)
+            self.check_products(formula)
+            if self.at_call:
+                self.check_call_shape(formula)
+                self.check_grouping(formula)
+        except _Refused as refused:
+            return refused.refusal
+        return None
+
+    def check_names(self, formula: Any) -> None:
+        """A column name is raw_column, an unknown name not_defined."""
+        written = _direct_names(formula) if self.at_call else []
+        for node, _ in self.nodes(formula):
+            names: list[tuple[str, bool]] = []
+            if isinstance(node, NameRef):
+                names.append((node.name, node in written))
+            elif isinstance(node, Conversion):
+                names += [(node.base, False), (node.converted, False)]
+            for name, direct in names:
+                if name in self.measures:
+                    if direct and self.at_call and self.measures[name].internal:
+                        self.refuse("not_defined", name, f"{name} is not defined for a call.")
+                elif name in self.metrics:
+                    continue
+                elif name in self.columns:
+                    self.refuse(
+                        "raw_column",
+                        name,
+                        f"{name} is a column; a formula reads measures and metrics, never a raw column.",
+                        [
+                            Instead(
+                                send=None,
+                                means=f"name a measure defined on {name}, or define one in its model",
+                            )
+                        ],
+                    )
+                else:
+                    self.refuse("not_defined", name, f"{name} is not a measure or a metric.")
+
+    def check_nesting(self, formula: Any) -> None:
+        """One stage only; previous may wrap one other time function."""
+        for node, _ in self.nodes(formula):
+            if isinstance(node, TimeFunction):
+                inner = self.fold("time_depth", self.opened(node.input), _time_depth)
+                if inner > (1 if node.function == "previous" else 0):
+                    self.refuse(
+                        "unsupported",
+                        print_tree(node),
+                        f"{node.function}() wraps another time function; only previous may wrap one.",
+                        [
+                            Instead(
+                                send=None,
+                                means="previous may wrap one other time function, such as previous(ytd(m))",
+                            )
+                        ],
+                    )
+            if isinstance(node, Statistic):
+                first, inner_stat = self.fold("special", self.opened(node.input), _special)
+                if inner_stat is not None:
+                    self.refuse(
+                        "forbidden_by_rule",
+                        print_tree(node),
+                        f"{node.stat}() runs over another statistic; a statistic is taken in one stage only: "
+                        f"{_classes_of(self.leaves(inner_stat.input))}.",
+                        [
+                            *self.on_its_own(inner_stat, "the inner statistic on its own"),
+                            *self.forms_of(node.input),
+                        ],
+                    )
+                if first is not None:
+                    self.refuse(
+                        "unsupported",
+                        print_tree(node),
+                        f"{node.stat}() runs over a time function, a share or a conversion, which has no lowering.",
+                        [
+                            *self.on_its_own(first, "that function on its own"),
+                            *self.forms_of(node.input),
+                        ],
+                    )
+
+    def check_operations(self, formula: Any) -> None:
+        """Each operation against the class and the allow: of every measure under it."""
+        for node, _ in self.nodes(formula):
+            if isinstance(node, Conversion):
+                self.check_conversion(node)
+            elif isinstance(node, Statistic):
+                if node.per is None:
+                    form = "row_sum" if node.stat == "sum" else "row_stat"
+                elif isinstance(node.per, str):
+                    form = "sum_grain" if node.stat == "sum" else "stat_grain"
+                else:
+                    form = "sum_entity" if node.stat == "sum" else "stat_entity"
+                if form in ("row_stat", "row_sum", "sum_entity", "sum_grain") and self.fold(
+                    "quotient", self.opened(node.input), _has_quotient
+                ):
+                    self.refuse(
+                        "forbidden_by_rule",
+                        print_tree(node),
+                        "A quotient of two values never takes a row-level statistic or a sum per members or periods.",
+                        self.forms_of(node.input),
+                    )
+                self.check_cells(node, node.stat, form, node.per)
+            elif isinstance(node, TimeFunction):
+                summing = node.function in _SUMMING
+                if summing:
+                    self.check_summable(node)
+                self.check_cells(node, node.function, "summing" if summing else "previous", None)
+            elif isinstance(node, Share):
+                if self.fold("quotient", self.opened(node.input), _has_quotient):
+                    self.refuse(
+                        "forbidden_by_rule",
+                        print_tree(node),
+                        "A quotient of two values never takes a share.",
+                        self.forms_of(node.input),
+                    )
+                self.check_summable(node)
+                self.check_cells(node, "share", "share", None)
+
+    def check_summable(self, node: TimeFunction | Share) -> None:
+        """The window rule: a summing window or a share reads sums and counts only."""
+        if self.fold("unsummable", self.opened(node.input), _unsummable):
+            self.refuse(
+                "forbidden_by_rule",
+                print_tree(node),
+                f"{print_tree(node)} would add up a value that is not a sum or a count.",
+                self.forms_of(node.input),
+            )
+
+    def check_cells(
+        self, node: Any, operation: str, form: str, per: Reference | str | None
+    ) -> None:
+        for facts in self.leaves(node.input):
+            governance = facts.governance
+            cell = _TABLE[governance.measure_class][form]
+            if cell == "P":
+                own = (
+                    Reference((ChainStep(facts.primary_entity),)) if facts.primary_entity else None
+                )
+                cell = "A" if own is not None and per == own else "F"
+            if cell == "U":
+                self.refuse(
+                    "unsupported",
+                    print_tree(node),
+                    f"{operation} has no meaning for {facts.name}, a measure of the class {governance.measure_class}.",
+                )
+            if cell == "F" or operation not in governance.allows:
+                why = (
+                    f"its allow: leaves out {operation}"
+                    if cell != "F"
+                    else _WHY[governance.measure_class]
+                )
+                self.refuse(
+                    "forbidden_by_rule",
+                    print_tree(node),
+                    f"{print_tree(node)} is forbidden by a rule of the definition: {facts.name} is "
+                    f"{_article(governance.measure_class)} {governance.measure_class.replace('_', ' ')} "
+                    f"measure, and {why}.",
+                    self.forms(facts, timed=form in ("summing", "previous", "share")),
+                )
+
+    def check_conversion(self, node: Conversion) -> None:
+        for name in (node.base, node.converted):
+            facts = self.measures.get(name)
+            if (
+                facts is None
+                or facts.governance.measure_class != "event_count"
+                or facts.primary_entity is None
+            ):
+                self.refuse(
+                    "unsupported",
+                    print_tree(node),
+                    f"{name} cannot be an operand of conversion: an operand counts the events of a table "
+                    "with a primary key line.",
+                )
+            if "conversion" not in facts.governance.allows:
+                self.refuse(
+                    "forbidden_by_rule",
+                    print_tree(node),
+                    f"{name}'s allow: leaves out conversion.",
+                    self.forms(facts),
+                )
+
+    def check_products(self, formula: Any) -> None:
+        """No product rebuilds a forbidden sum."""
+        for node, _ in self.nodes(formula):
+            if isinstance(node, Arithmetic | Negative) or node is formula:
+                bad = self.fold("bad_term", self.opened(node), self.bad_term)
+                if bad is not None:
+                    facts = [m for g in bad for m in self.leaves(g)]
+                    self.refuse(
+                        "forbidden_by_rule",
+                        print_tree(node),
+                        f"{print_tree(node)} multiplies a value that may not be added up by a count or a "
+                        f"sum, which rebuilds a sum the definitions forbid: {_classes_of(facts)}.",
+                        [i for m in facts for i in self.forms(m)],
+                    )
+
+    def bad_term(self, node: Any, below: list[Any]) -> tuple[Any, ...] | None:
+        """The product check over the terms of an opened node (split at + and -), in order: the
+        first term that multiplies a guarded factor by a counting one at the same power, as its
+        guarded factors at that power; None when no term does."""
+        if isinstance(node, Arithmetic) and node.op in "+-":
+            return below[0] if below[0] is not None else below[1]
+        if isinstance(node, Negative):
+            return cast("tuple[Any, ...] | None", below[0])
+        by_power = self.fold("factor_kinds", node, self.factor_kinds)
+        for power in (1, -1):
+            guarded, counting = by_power[power]
+            if guarded and counting:
+                return guarded
+        return None
+
+    def factor_kinds(self, node: Any, below: list[Any]) -> dict[int, tuple[tuple[Any, ...], bool]]:
+        """The factors of one term (split at * and /), read at the powers +1 and -1: the guarded
+        factors at each power, in order, and whether a counting factor stands at it."""
+        if isinstance(node, Arithmetic) and node.op in "*/":
+            left, right = below
+            if node.op == "/":
+                right = {1: right[-1], -1: right[1]}
+            return {p: (left[p][0] + right[p][0], left[p][1] or right[p][1]) for p in (1, -1)}
+        if isinstance(node, Negative):
+            return cast("dict[int, tuple[tuple[Any, ...], bool]]", below[0])
+        kind = self.kind(node)
+        return {1: ((node,) if kind == "guarded" else (), kind == "counting"), -1: ((), False)}
+
+    def kind(self, factor: Any) -> str:
+        """A factor is guarded, counting, or neither."""
+        if isinstance(factor, NameRef):
+            facts = self.measures.get(factor.name)
+            if facts is None:
+                return "neither"
+            measure_class = facts.governance.measure_class
+            if measure_class in ("snapshot", "intensive"):
+                return "guarded"
+            return (
+                "counting"
+                if measure_class in ("event_count", "additive_flow", "distinct")
+                else "neither"
+            )
+        if isinstance(factor, DistinctCount):
+            return "counting"
+        if isinstance(factor, Statistic):
+            classes = {m.governance.measure_class for m in self.leaves(factor.input)}
+            if classes & {"snapshot", "intensive", "distinct", "non_additive"}:
+                return "guarded"
+            return "counting" if factor.stat == "sum" else "neither"
+        if isinstance(factor, TimeFunction):
+            return self.kind(factor.input)
+        if isinstance(factor, Arithmetic | Negative):
+            guarded, some, counting = self.fold("flat_kinds", factor, self.flat_kinds)
+            if guarded:
+                return "guarded"
+            return "counting" if some and counting else "neither"
+        return "neither"
+
+    def flat_kinds(self, node: Any, below: list[Any]) -> tuple[bool, bool, bool]:
+        """Over the factors of every term of a node (split at + - * / and a minus sign), a
+        number aside: whether one is guarded, whether there is one, and whether all count."""
+        if isinstance(node, Arithmetic | Negative):
+            return (
+                any(b[0] for b in below),
+                any(b[1] for b in below),
+                all(b[2] for b in below),
+            )
+        if isinstance(node, Lit):
+            return (False, False, True)
+        kind = self.kind(node)
+        return (kind == "guarded", True, kind == "counting")
+
+    def check_call_shape(self, formula: Any) -> None:
+        """What the call's grain and by must hold."""
+        for node, _ in self.nodes(formula):
+            if isinstance(node, TimeFunction) and node.function == "rolling" and self.grain is None:
+                self.refuse(
+                    "unsupported",
+                    print_tree(node),
+                    "rolling() needs a grain in the call.",
+                    [
+                        Instead(
+                            send={"time": {"grain": node.unit}}, means=f"add the grain {node.unit}"
+                        )
+                    ],
+                )
+            if (
+                isinstance(node, TimeFunction)
+                and node.unit is not None
+                and self.grain is not None
+                and not _divides(node.unit, self.grain)
+            ):
+                self.refuse(
+                    "unsupported",
+                    print_tree(node),
+                    f"{node.function}() steps by {node.unit}s, which is not a whole number of the "
+                    f"call's {self.grain}s.",
+                    [
+                        Instead(
+                            send={"time": {"grain": node.unit}},
+                            means=f"ask at the grain {node.unit}",
+                        )
+                    ],
+                )
+            if (
+                isinstance(node, Share)
+                and node.across is not None
+                and node.across not in (self.by or ())
+            ):
+                by = [_print_reference(r) for r in self.by or ()] + [_print_reference(node.across)]
+                self.refuse(
+                    "unsupported",
+                    print_tree(node),
+                    f"share across {_print_reference(node.across)} needs that column in by.",
+                    [
+                        Instead(
+                            send={"by": by}, means=f"group by {_print_reference(node.across)} too"
+                        )
+                    ],
+                )
+
+    def check_grouping(self, formula: Any) -> None:
+        """A bare non-additive measure answers only at one stored row per output row."""
+        for node, in_stat in self.nodes(formula):
+            if in_stat or not isinstance(node, NameRef) or node.name not in self.measures:
+                continue
+            facts = self.measures[node.name]
+            if facts.governance.measure_class != "non_additive":
+                continue
+            by = tuple(self.by or ())
+            if facts.primary_entity is not None and _one_step(facts.primary_entity) in by:
+                continue
+            if (
+                facts.snapshot_of is not None
+                and _one_step(facts.snapshot_of) in by
+                and (
+                    self.grain == "day"
+                    or (facts.snapshot_every is not None and _one_step(facts.snapshot_every) in by)
+                )
+            ):
+                continue
+            asked = ", ".join(_print_reference(r) for r in by) or "no grouping"
+            instead = [
+                _composed(f"{stat}({facts.name})", f"the row-level {stat} of {facts.name}")
+                for stat in ("avg", "max", "min", "median")
+                if stat in facts.governance.allows
+            ]
+            if facts.primary_entity is not None:
+                instead += [
+                    _composed(
+                        f"{stat}({facts.name} per {facts.primary_entity})",
+                        f"the {stat} over {facts.primary_entity}s",
+                    )
+                    for stat in ("avg", "max", "min", "median")
+                    if stat in facts.governance.allows
+                ]
+                instead.append(
+                    Instead(
+                        send={"by": [facts.primary_entity]},
+                        means=f"group by {facts.primary_entity}, one stored row per row",
+                    )
+                )
+            elif facts.snapshot_of is not None:
+                instead.append(
+                    Instead(
+                        send={
+                            "by": [facts.snapshot_of, facts.snapshot_every],
+                            "time": {"grain": "day"},
+                        },
+                        means=f"group by {facts.snapshot_of} and each day, one stored row per row",
+                    )
+                )
+            else:
+                instead.append(
+                    Instead(
+                        send=None,
+                        means="declare the table's primary key, so its stored rows are known",
+                    )
+                )
+            self.refuse(
+                "forbidden_by_rule",
+                facts.name,
+                f"{facts.name} is a sum that may not be added up past its stored rows (its allow: leaves out "
+                f"sum), and the call groups by {asked}.",
+                instead,
+            )
+
+    # ---- the allowed forms a refusal names (6.5)
+    def forms(self, facts: MeasureFacts, timed: bool = False) -> list[Instead]:
+        """The allowed forms of one measure (6.5); with `timed`, for a refused time function or
+        share, also the time functions and the share the measure allows."""
+        governance = facts.governance
+        name = facts.name
+        cells = _TABLE[governance.measure_class]
+        out: list[Instead] = []
+        # a composed count_distinct(<dim>) has no name in measures: it is sent composed
+        if name in self.measures:
+            if governance.measure_class != "non_additive":
+                out.append(Instead(send={"metrics": [name]}, means=f"{name} as defined"))
+        else:
+            out.append(_composed(name, f"{name} as defined"))
+        if timed:
+            out += [
+                _composed(f"{op}({name})", f"{op} of {name}")
+                for op, cell in _TIMED_FORMS
+                if op in governance.allows
+                and cells[cell] == "A"
+                # a time function needs a grain: offered to a call only when it has one
+                and (op == "share" or not self.at_call or self.grain is not None)
+            ]
+        stats = [s for s in ("avg", "max", "min", "median", "sum") if s in governance.allows]
+        if not stats:
+            return out or [_ON_ITS_OWN]
+        for stat in stats:  # every statistic the measure allows (6.5: the allowed forms)
+            level = "sum" if stat == "sum" else "stat"
+            if cells[f"row_{level}"] == "A":
+                out.append(_composed(f"{stat}({name})", f"the {stat} of {name} over its rows"))
+            if cells[f"{level}_grain"] == "A":
+                out.append(_composed(f"{stat}({name} per day)", f"the {stat} of each day's {name}"))
+            for entity in self.entities(facts):
+                if cells[f"{level}_entity"] == "A" or (
+                    cells[f"{level}_entity"] == "P" and entity == facts.primary_entity
+                ):
+                    out.append(
+                        _composed(
+                            f"{stat}({name} per {entity})", f"the {stat} of each {entity}'s {name}"
+                        )
+                    )
+        return out
+
+    def on_its_own(self, node: Any, means: str) -> list[Instead]:
+        """The inner form of a refused formula, offered only when the engine would answer it: it
+        passes the nesting rules, the class table and allow: of every measure under it."""
+        try:
+            self.check_nesting(node)
+            self.check_operations(node)
+        except _Refused:
+            return []
+        return [_composed(print_tree(node), means)]
+
+    def forms_of(self, node: Any) -> list[Instead]:
+        out: list[Instead] = []
+        for facts in self.leaves(node):
+            out += [i for i in self.forms(facts) if i not in out]
+        return out or [_ON_ITS_OWN]
+
+    def entities(self, facts: MeasureFacts) -> list[str]:
+        """The entities a per-entity form of this measure groups by: its own model's
+        primary entity and snapshot entity. A measure with neither, such as emails_sent, still has
+        its per-entity forms (such as avg(emails_sent per account)), and MeasureFacts
+        says nothing of which entities reach it, so it is offered the entities the others name."""
+        own = [e for e in (facts.primary_entity, facts.snapshot_of) if e]
+        if own:
+            return list(dict.fromkeys(own))
+        found = [e for o in self.measures.values() for e in (o.primary_entity, o.snapshot_of)]
+        return list(dict.fromkeys(e for e in found if e))
+
+
+def _replace(node: Any, **changes: Any) -> Any:
+    values = {f.name: getattr(node, f.name) for f in fields(node)}
+    values.update(changes)
+    return type(node)(**values)
+
+
+def _article(word: str) -> str:
+    return "an" if word[0] in "aeiou" else "a"
+
+
+def _one_step(name: str) -> Reference:
+    return Reference((ChainStep(name),))
+
+
+def _divides(unit: str, grain: str) -> bool:
+    """Whether one unit is a whole number of the call's periods."""
+    if _GRAIN_RANK[unit] < _GRAIN_RANK[grain]:
+        return False
+    if grain == "day" or unit == grain:
+        return True
+    return grain != "week" and (grain, unit) in {
+        ("month", "quarter"),
+        ("month", "year"),
+        ("quarter", "year"),
+    }
+
+
+def _children(node: Any) -> tuple[Any, ...]:
+    """The formula nodes right under a node, in the order they are written."""
+    if isinstance(node, Statistic | TimeFunction | Share):
+        return (node.input,)
+    if isinstance(node, Arithmetic):
+        return (node.left, node.right)
+    if isinstance(node, Negative):
+        return (node.operand,)
+    return ()
+
+
+def _rebuilt(node: Any, children: list[Any]) -> Any:
+    """The node with its children replaced (each a fresh node, as opening builds one)."""
+    if isinstance(node, Statistic | TimeFunction | Share):
+        return _replace(node, input=children[0])
+    if isinstance(node, Arithmetic):
+        return Arithmetic(node.op, children[0], children[1])
+    if isinstance(node, Negative):
+        return Negative(children[0])
+    return node
+
+
+def _time_depth(node: Any, below: list[int]) -> int:
+    """How many time functions sit inside one another at the deepest point."""
+    if isinstance(node, TimeFunction):
+        return 1 + below[0]
+    return max(below, default=0)
+
+
+def _has_quotient(node: Any, below: list[bool]) -> bool:
+    """Whether a formula is, or holds outside any function, a quotient of two values (not by a number)."""
+    if isinstance(node, Arithmetic):
+        if node.op == "/" and not isinstance(node.right, Lit) and not isinstance(node.left, Lit):
+            return True
+        return below[0] or below[1]
+    if isinstance(node, Negative):
+        return below[0]
+    return isinstance(node, Conversion)
+
+
+def _special(node: Any, below: list[tuple[Any, Any]]) -> tuple[Any, Any]:
+    """In pre-order, the first statistic, time function, share or conversion of a tree, and its
+    first statistic."""
+    first = next((b[0] for b in below if b[0] is not None), None)
+    stat = next((b[1] for b in below if b[1] is not None), None)
+    if isinstance(node, Statistic):
+        return node, node
+    if isinstance(node, TimeFunction | Share | Conversion):
+        return node, stat
+    return first, stat
+
+
+def _unsummable(node: Any, below: list[bool]) -> bool:
+    """Whether a tree holds a statistic other than sum, a share or a conversion."""
+    if (isinstance(node, Statistic) and node.stat != "sum") or isinstance(node, Share | Conversion):
+        return True
+    return any(below)
+
+
+def _classes_of(facts: Sequence[MeasureFacts]) -> str:
+    """Each measure once with its class, as a forbidden_by_rule message names them (the
+    measure, its class)."""
+    named = {f.name: f.governance.measure_class for f in facts}
+    return ", ".join(
+        f"{name} is {_article(c)} {c.replace('_', ' ')} measure" for name, c in named.items()
+    )
+
+
+def _direct_names(formula: Any) -> list[NameRef]:
+    """The names the formula itself writes, outside any metric it names."""
+    return [n for n in _walk(formula) if isinstance(n, NameRef)]
+
+
+class _FormulaChecks:
+    """check_formula at load for every metric of one package, sharing what each check works out:
+    `check(formula)` gives what `check_formula(formula,
+    measures=..., metrics=...)` gives. Checked inner metrics first, a metric chain of any depth is
+    read once in all, with no recursion: a metric that passed is not walked again, since its own
+    nodes pass every rule again whatever reads them."""
+
+    def __init__(self, measures: Mapping[str, MeasureFacts], metrics: Mapping[str, Formula]):
+        self._checker = _Checker(measures, metrics, (), None, None)
+        self._done: dict[str, Refusal | None] = {}
+
+    def check_metric(self, name: str) -> Refusal | None:
+        """The refusal of one metric's formula, or None; worked out once."""
+        if name not in self._done:
+            formula = self._checker.metrics[name]
+            self._done[name] = self.check(formula)
+            if self._done[name] is None:
+                self._checker.trusted.add(name)
+        return self._done[name]
+
+    def check(self, formula: Formula) -> Refusal | None:
+        if isinstance(formula, MetricLine):
+            formula = formula.formula
+        return self._checker.run(formula)
+
+
+def check_formula(
+    formula: Formula,
+    *,
+    measures: Mapping[str, MeasureFacts],
+    metrics: Mapping[str, Formula],
+    columns: Collection[str] = (),
+    by: Sequence[Reference] | None = None,
+    grain: Grain | None = None,
+) -> Refusal | None:
+    """The formula rules and the non-additive grouping rule; with
+    by=None (a metric at load) the call's grouping and grain are not read. Raises nothing."""
+    if isinstance(formula, MetricLine):
+        formula = formula.formula
+    return _Checker(measures, metrics, columns, by, grain).run(formula)
