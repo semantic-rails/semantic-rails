@@ -308,6 +308,18 @@ def test_a_hidden_version_is_counted_as_no_version_not_as_two(chain):
     assert cases["two_versions"] == (0, 0)
 
 
+def test_a_dated_lookup_on_a_derived_key_reads_only_visible_versions(tmp_path, duckdb_built):
+    model = MODELS["customer_levels"].replace("customer_id: unique", "lookup_customer: unique")
+    models = MODELS | {"customer_levels": model + "derived:\n  lookup_customer: customer_id + 0\n"}
+    built = duckdb_built(tmp_path, graph=GRAPH, models=models, tables=TABLES, name="chain")
+    result = query(built.package, BY_NOTE, caller_view=OSLO_VIEW, connection=built.connection)
+    assert result.verdict == "defined", result.message
+    assert result.rows == CASES["count_as_of_now"][2]
+    cases = _counts(result, "customer")
+    assert cases["no_version"] == (1, 1)
+    assert cases["two_versions"] == (0, 0)
+
+
 @pytest.mark.parametrize(("call", "rows"), CONTROLS.values(), ids=CONTROLS)
 def test_a_condition_on_the_dated_tables_own_entity_tests_the_key(chain, call, rows):
     """The looked-up version is tested by its key alone, and every version of a member the view

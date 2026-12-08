@@ -1009,17 +1009,22 @@ class _Labels:
         names = [cte.name for s in self.selects for cte in s.ctes if cte.query is select]
         if len(names) != 1:
             return False
-        # a CTE of the table's rows (the member CTE of any()), joined on a column that is one of
-        # its keys, is tied as that key would be
-        lines = self._key_lines(alias, models)
-        keyed = [
-            [(SqlIdentifier(["", f.alias]), entity)]
-            for f in select.select
-            for line in lines
-            if len(line) == 1
-            for read, entity in line
-            if f.expression == read
-        ]
+        # Every part of a declared key must survive projection and be tied by the outer join.
+        keyed: list[list[tuple[Any, str | None]]] = []
+        distinct_names = len({f.alias for f in select.select}) == len(select.select)
+        for line in self._key_lines(alias, models):
+            parts = [
+                [
+                    (SqlIdentifier(["", f.alias]), entity)
+                    for f in select.select
+                    if f.expression == read
+                ]
+                for read, entity in line
+            ]
+            if len(parts) == 1:
+                keyed.extend([part] for part in parts[0])
+            elif distinct_names and all(len(part) == 1 for part in parts):
+                keyed.append([part[0] for part in parts])
         return self._joined_only(names[0], keyed, carried)
 
     def _key_lines(self, alias: str, models: set[str]) -> list[list[tuple[Any, str | None]]]:

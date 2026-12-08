@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from .errors import SemanticLayerError
 from .sql_ast import (
+    CHAIN_WIDTH,
     LIKE_ESCAPE,
     RenderedStatement,
     SqlAggregateFilter,
@@ -54,6 +55,7 @@ from .sql_ast import (
     SqlTableRef,
     SqlWindow,
     SqlWithinGroup,
+    boolean_chain,
     is_null_literal,
     normalize_sql_binary_operator,
     normalize_sql_cast_type_name,
@@ -278,6 +280,28 @@ def _binary_precedence(op: str) -> int:
 def _render_conjunct(expr: SqlExpr) -> str:
     """One item of an AND-joined clause list: an OR inside it keeps its parentheses."""
     return render_expr(expr, parent_precedence=_binary_precedence("AND"))
+
+
+def _render_where(predicates: list[SqlExpr]) -> str:
+    dialect = _ACTIVE_DIALECT.get()
+    if dialect is not None and dialect.name == "duckdb":
+        # DuckDB flattens an AND across parentheses in its planner. A WHERE keeps
+        # only TRUE, so reject each non-TRUE group in a CASE arm of bounded width.
+        pending = list(reversed(predicates))
+        terms: list[SqlExpr] = []
+        while pending:
+            term = pending.pop()
+            if isinstance(term, SqlBinary) and term.op == "AND":
+                pending.extend((term.right, term.left))
+            else:
+                terms.append(term)
+        if len(terms) > CHAIN_WIDTH:
+            arms = []
+            for start in range(0, len(terms), CHAIN_WIDTH):
+                group = boolean_chain("AND", terms[start : start + CHAIN_WIDTH])
+                arms.append(f"WHEN ({render_expr(group)}) IS NOT TRUE THEN FALSE")
+            return "CASE " + " ".join(arms) + " ELSE TRUE END"
+    return "\n  AND ".join(_render_conjunct(item) for item in predicates)
 
 
 def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
@@ -584,7 +608,7 @@ def _select_clauses(query: SqlSelect, bound: list[frozenset[str]]) -> list[str]:
                 join_sql += f" ON {render_expr(join.on)}"
         chunks.append(join_sql)
     if query.where:
-        chunks.append("WHERE\n  " + "\n  AND ".join(_render_conjunct(item) for item in query.where))
+        chunks.append("WHERE\n  " + _render_where(query.where))
     if query.group_by:
         chunks.append("GROUP BY\n  " + ",\n  ".join(render_expr(item) for item in query.group_by))
     if query.having:

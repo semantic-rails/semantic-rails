@@ -148,7 +148,8 @@ one of them is a `unique` line with no role, the line a lookup lands on. Two lin
 same columns in two orders are `key_column_order` when each pairs in the order written with a line
 of other columns: with a primary line of other columns, when one of the two is a `unique` line
 with no role; with no primary line, when a call joins the two and joins each of them to a line as
-wide of other columns.
+wide of other columns. A line such as `u + u: foreign slot` loads and pairs its columns
+as written. The informational finding `repeated_key_column` identifies that declaration.
 
 **clocks**, the time columns: with more than one and none pinned by the measure, a call names the
 clock, or is asked which. A table with no time column of its own may borrow one by a plain way, as
@@ -377,7 +378,7 @@ row; on a model with no `primary` key, never; in a metric too.
 Every load reports every finding in one reply, ordered by file and line, each with `severity`,
 `file`, `line`, `code`, `problem` (plain words) and `fix` (the line to write). An `error` stops the
 package from loading; a `warning` (`route_needed` on a measure, `pass_through_metric`,
-`unused_entity`) and an `info` (`tests_not_read`) do not. The codes:
+`unused_entity`) and an `info` (`tests_not_read` or `repeated_key_column`) do not. The codes:
 
 - **Reading**: `repeated_key`, `yaml_unreadable`, `file_not_read`, `tests_not_read`.
 - **Shape**: `unknown_key`, `missing_key`, `bad_value`, `bad_name`, `text_too_long`,
@@ -389,8 +390,8 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
 - **Tables**: `primary_with_valid`, `role_on_primary`, `two_plain_keys`, `snapshot_sum`,
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
   `snapshot_every_not_clock`, `gaps_not_snapshot`, `allow_cannot_widen`.
-- **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `two_primary_tables`,
-  `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
+- **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `repeated_key_column`,
+  `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
   `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,
   `borrowed_clock_borrowed`, `borrowed_clock_no_way`, `borrowed_clock_several_ways`,
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,

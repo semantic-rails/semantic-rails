@@ -24,7 +24,7 @@ class Finding(Shape):
     code: str  # a finding code, or one of
     # check_package's own findings: the warning column_never_read,
     # and derived_shadows_column
-    severity: Literal["error", "warning", "info"]  # info: tests_not_read only
+    severity: Literal["error", "warning", "info"]
     file: str | None  # the path inside the package; null on an ArgumentInvalid finding
     line: int | None  # 1-based; null for a finding about a whole file or folder
     problem: str  # what is wrong, one or two plain sentences

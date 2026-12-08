@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import cached_property
 from typing import Any, Literal
 
 from semantic_rails._statements._for_counts import (
@@ -400,6 +401,14 @@ class _Shape:
     def call(self) -> ParsedCall:
         return self.routed.call
 
+    @cached_property
+    def _routed_by_name(self) -> dict[str, RoutedMeasure]:
+        return {m.name: m for m in self.routed.measures}
+
+    @cached_property
+    def _metric_trees(self) -> dict[str, Any]:
+        return {name: metric.tree for name, metric in self.loaded.metrics.items()}
+
     # ------------------------------------------------------------ the whole reply
     def reply(self, ran: _Ran | None) -> QueryResult:
         call = self.call
@@ -524,17 +533,12 @@ class _Shape:
         call = self.call
         grain = None if call.time is None else call.time.grain
         fixed = self._fixed_type(formula)
-        kind = (
-            got.type_of(index)
-            or fixed
-            or self._type_of_input(formula, got)
-            or got.named_type(index)
-        )
+        kind = got.type_of(index) or fixed or got.type_of_input(formula) or got.named_type(index)
         addable = self._addable(formula)
         marks: list[Literal["overlapping_groups", "window_not_applied", "snapshot"]] = []
         if any(self._overlapping(r) for m in measures for r in m.readings if r.place == "by"):
             marks.append("overlapping_groups")
-        if any(m.window_applied is False for m in measures if not self._converted_only(m)):
+        if any(m.window_applied is False for m in measures if m.name not in self._converted_only):
             marks.append("window_not_applied")
         snapshot = self._snapshot_measure(formula)
         if snapshot is not None:
@@ -640,7 +644,7 @@ class _Shape:
 
     def _measures_of(self, formula: Any) -> list[RoutedMeasure]:
         """The routed measures a column reads, in order: its measures, and a composed count's own."""
-        routed = {m.name: m for m in self.routed.measures}
+        routed = self._routed_by_name
         names = [n for n in self._names_in(formula) if n in routed]
         for node in _walk(formula, self.loaded):
             if isinstance(node, DistinctCount):
@@ -652,23 +656,26 @@ class _Shape:
                     names.append(anchor)
         return [routed[n] for n in names]
 
+    @cached_property
+    def _anchors_by_model(self) -> dict[str, str]:
+        anchors: dict[str, str] = {}
+        for measure in self.routed.measures:
+            if measure.name in self.loaded.measures:
+                anchors.setdefault(measure.model, measure.name)
+        return anchors
+
     def _anchor(self, composed: str) -> str | None:
         """The listed measure whose table anchors a composed count."""
-        routed = {m.name: m for m in self.routed.measures}
-        own = routed.get(composed)
-        if own is None:
-            return None
-        for measure in self.routed.measures:
-            if measure.name in self.loaded.measures and measure.model == own.model:
-                return measure.name
-        return None
+        own = self._routed_by_name.get(composed)
+        return self._anchors_by_model.get(own.model) if own is not None else None
 
     def _names_in(self, formula: Any) -> list[str]:
-        metrics = {n: m.tree for n, m in self.loaded.metrics.items()}
+        metrics = self._metric_trees
         return [n for n in names_in(formula, metrics) if n in self.loaded.measures]
 
-    def _converted_only(self, measure: RoutedMeasure) -> bool:
-        """A measure read only as the converted side of a conversion."""
+    @cached_property
+    def _converted_only(self) -> set[str]:
+        """Measures read only as the converted side of a conversion."""
         converted: set[str] = set()
         plain: set[str] = set()
         for metric in self.call.metrics:
@@ -678,21 +685,7 @@ class _Shape:
                     plain.add(node.base)
                 elif isinstance(node, NameRef) and node.name in self.loaded.measures:
                     plain.add(node.name)
-        return measure.name in converted and measure.name not in plain
-
-    def _type_of_input(self, formula: Any, got: _Read) -> ColumnType | None:
-        """A time function's value has its input's type: with every value of the column blank,
-        the type is read from another value column of the reply that holds that input."""
-        node = self._expanded(formula)
-        while isinstance(node, TimeFunction | Negative):
-            node = node.input if isinstance(node, TimeFunction) else node.operand
-        keys = len(self._key_names())
-        for offset, other in enumerate(self.call.metrics):
-            if self._expanded(other.formula) == node:
-                found = got.type_of(keys + offset)
-                if found is not None:
-                    return found
-        return None
+        return converted - plain
 
     def _fixed_type(self, formula: Any) -> ColumnType | None:
         """The type a definition fixes with no warehouse: a count is an integer; a quotient, a
@@ -822,7 +815,7 @@ class _Shape:
 
     def _measure_time(self, measure: RoutedMeasure, got: _Read) -> MeasureTime:
         window_applied = measure.window_applied
-        if window_applied is not None and self._converted_only(measure):
+        if window_applied is not None and measure.name in self._converted_only:
             window_applied = False  # the converted side is read past it
         # a listing (no measure name) counts nothing, so no statement reads its last row
         dated = measure.clock is not None and bool(measure.name)
@@ -860,7 +853,7 @@ class _Shape:
         has_window = time is not None and time.start is not None
         grain = None if time is None else time.grain
         raw = self.raw.for_
-        routed = {m.name: m for m in self.routed.measures}
+        routed = self._routed_by_name
         for index, entry in enumerate(for_entries(self.loaded, call)):
             sent = raw[index] if index < len(call.for_) and index < len(raw) else None
             scope_word, text = _scope(entry.scope, time, has_window)
@@ -885,7 +878,7 @@ class _Shape:
 
     # ------------------------------------------------------------ composed columns, definitions
     def _composed(self) -> list[ComposedColumn]:
-        metrics = {n: m.tree for n, m in self.loaded.metrics.items()}
+        metrics = self._metric_trees
         texts: dict[str, str] = {}
         for name, defined in self.loaded.metrics.items():
             texts.setdefault(defined.text, name)
@@ -908,7 +901,7 @@ class _Shape:
         """Every definition the answer read, in the order the call names them, each followed by
         its inputs; then each for entry's measure; then each link travelled."""
         loaded = self.loaded
-        metrics = {n: m.tree for n, m in loaded.metrics.items()}
+        metrics = self._metric_trees
         names: dict[str, None] = {}
         for metric in self.call.metrics:
             if not metric.composed:
@@ -954,7 +947,7 @@ class _Shape:
 
     def _metric_for_measures(self, formula: Any) -> list[str]:
         out: list[str] = []
-        metrics = {n: m.tree for n, m in self.loaded.metrics.items()}
+        metrics = self._metric_trees
         for name in names_in(formula, metrics):
             metric = self.loaded.metrics.get(name)
             if metric is None:
@@ -1239,12 +1232,18 @@ class _Read:
             for row in rows
         ]
 
+    @cached_property
+    def _formulas_by_name(self) -> dict[str, Any]:
+        formulas: dict[str, Any] = {}
+        for metric in self.shape.call.metrics:
+            formulas.setdefault(metric.name, metric.formula)
+        return formulas
+
     def _counted_column(self, name: str, *, composed: bool = False) -> bool:
         """A value column that is a count or a distinct count measure as defined (with
         ``composed``, a composed ``count_distinct(x)`` too): a COUNT, which reads 0 over no rows
         and is never blank, so a blank one is a value the engine cannot read and fails the call."""
-        metric = next((m for m in self.shape.call.metrics if m.name == name), None)
-        formula = None if metric is None else metric.formula
+        formula = self._formulas_by_name.get(name)
         if composed and isinstance(formula, DistinctCount):
             return True
         if not isinstance(formula, NameRef):
@@ -1261,12 +1260,31 @@ class _Read:
         for row in rows:
             if index < len(row) and row[index] is not None:
                 return _kind(row[index])
-        summary = self._summary_row()
+        summary = self._summary_row
         if summary is not None:
             for key in (f"c{index}_min", f"c{index}_max"):
                 if summary.get(key) is not None:
                     return _kind(summary[key])
         return None
+
+    @cached_property
+    def _input_types(self) -> dict[Any, ColumnType]:
+        """First observed type per expanded formula, in the order its columns were requested."""
+        types: dict[Any, ColumnType] = {}
+        if self.ran is not None:
+            start = len(self.shape._key_names())
+            for index, metric in enumerate(self.shape.call.metrics, start):
+                kind = self.type_of(index)
+                if kind is not None:
+                    types.setdefault(self.shape._expanded(metric.formula), kind)
+        return types
+
+    def type_of_input(self, formula: Any) -> ColumnType | None:
+        """A blank time-function column can take its input's type from another result column."""
+        node = self.shape._expanded(formula)
+        while isinstance(node, TimeFunction | Negative):
+            node = node.input if isinstance(node, TimeFunction) else node.operand
+        return self._input_types.get(node)
 
     def named_type(self, index: int) -> ColumnType | None:
         """A column's type from the name the warehouse gives the column's type, read with no
@@ -1274,7 +1292,7 @@ class _Read:
         blank."""
         if self._page() is None:
             return None
-        summary = self._summary_row()
+        summary = self._summary_row
         named = None if summary is None else summary.get(f"c{index}_type")
         return _type_word(named) if isinstance(named, str) else None
 
@@ -1297,11 +1315,12 @@ class _Read:
             return {}
         return dict(zip(names, rows[0], strict=False))
 
+    @cached_property
     def _summary_row(self) -> dict[str, Any] | None:
         return self._one_row("column_summaries")
 
     def summaries(self, columns: Sequence[Column]) -> dict[str, Any] | None:
-        row = self._summary_row()
+        row = self._summary_row
         if row is None:
             return None
         out: dict[str, Any] = {}
@@ -1324,10 +1343,18 @@ class _Read:
             ).model_dump(mode="json")
         return out
 
+    @cached_property
+    def _total_rows(self) -> list[tuple[set[str], dict[str, Any]]]:
+        return [
+            (set(statement.about), dict(zip(names, rows[0], strict=False)))
+            for statement, names, rows in self._of("total")
+            if rows
+        ]
+
     def total(self, name: str, kind: ColumnType | None) -> Any:
-        for statement, names, rows in self._of("total"):
-            if name in statement.about and rows:
-                value = dict(zip(names, rows[0], strict=False)).get(name)
+        for about, row in self._total_rows:
+            if name in about:
+                value = row.get(name)
                 if self._counted_column(name):
                     return whole(value)
                 if kind == "decimal" and isinstance(value, float):
@@ -1336,8 +1363,7 @@ class _Read:
         return None
 
     def members(self, name: str) -> int | None:
-        for _, names, rows in self._of("total"):
-            row = dict(zip(names, rows[0], strict=False)) if rows else {}
+        for _, row in self._total_rows:
             key = f"{name}#members"
             if key in row:
                 return _int(row[key]) or 0
@@ -1597,7 +1623,7 @@ class _Read:
         omitted after it."""
         if self.ran is None or grain is None:
             return None, None
-        summary = self._summary_row() or {}
+        summary = self._summary_row or {}
         grouped = len(self.shape.call.by) > 0
         groups = (_int(summary.get("e_groups")) or 0) if grouped else 1
         span = self._answer_span(first, last, grain, data_through)

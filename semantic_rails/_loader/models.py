@@ -6,7 +6,7 @@ import re
 from types import MappingProxyType
 
 from semantic_rails._loader.state import _LoadState
-from semantic_rails.findings import LineMap, Loc, YamlText
+from semantic_rails.findings import Finding, LineMap, Loc, YamlText
 from semantic_rails.grammar import (
     GrammarError,
     KeySpec,
@@ -42,9 +42,19 @@ class _ModelDefinitions(_LoadState):
                 columns = parse(raw, "key_columns")
                 key = parse(value, "key_line")
                 assert isinstance(columns, tuple) and isinstance(key, KeySpec)
-                keys.append(
-                    KeyLine(columns, key.kind, key.entity, key.role, lines.line(("keys", raw)))
-                )
+                line = lines.line(("keys", raw))
+                keys.append(KeyLine(columns, key.kind, key.entity, key.role, line))
+                if len(set(columns)) < len(columns):
+                    self.findings.append(
+                        Finding(
+                            code="repeated_key_column",
+                            severity="info",
+                            file=model.file,
+                            line=line,
+                            problem=f"The key {raw} uses the same column in more than one position.",
+                            fix="Keep the key if intended, or name the distinct columns it should pair.",
+                        )
+                    )
             derived = {
                 name: DerivedColumn(
                     name,
