@@ -282,6 +282,23 @@ def test_a_looked_up_version_the_view_hides_reads_blank(chain, call, view, rows)
     assert result.rows == rows
 
 
+@pytest.mark.parametrize("view", [OSLO_VIEW, ONLY_10_11], ids=["store", "customer"])
+def test_clickhouse_verifies_optional_dated_lookups_at_the_rows_moment(
+    tmp_path, package_writer, view
+):
+    package = package_writer(
+        tmp_path, "clickhouse", "chain", graph=GRAPH, models=MODELS, name="chain"
+    )
+    result = query(
+        package,
+        {"metrics": ["trips"], "by": ["customer", "customer.note"]},
+        caller_view=view,
+        dry_run=True,
+    )
+    assert result.verdict == "defined", result.message
+    assert result.caller_view.row_conditions_applied == list(view.row_conditions)
+
+
 def test_a_hidden_version_is_counted_as_no_version_not_as_two(chain):
     """Customer 10 has no version the view shows as of now; customer 12's second open version is
     hidden, so it has one."""

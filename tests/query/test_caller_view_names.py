@@ -761,6 +761,25 @@ def test_a_view_through_a_dated_table_is_tested_at_the_rows_moment_in_any_zone(
 
 
 @pytest.mark.parametrize("zone", ZONES)
+def test_clickhouse_verifies_a_required_dated_member_at_the_rows_moment(
+    tmp_path, package_writer, zone
+):
+    package = package_writer(
+        tmp_path,
+        "clickhouse",
+        "zoned",
+        graph=ZONED_GRAPH,
+        models=ZONED_MODELS,
+        name="zoned",
+        timezone=zone,
+    )
+    for call in (BY_LABEL, {"metrics": ["trips"]}, {"by": ["label"]}):
+        result = query(package, call, caller_view=ZONE_ONE, dry_run=True)
+        assert result.verdict == "defined", result.message
+        assert result.caller_view.row_conditions_applied == ["zone"]
+
+
+@pytest.mark.parametrize("zone", ZONES)
 def test_with_no_view_every_trip_is_counted_in_any_zone(tmp_path, duckdb_built, zone):
     """A control: the zone moves no row out of an all-time count."""
     built = duckdb_built(
