@@ -1,0 +1,189 @@
+"""Compiled calls, bound parameters, and native execution controls without a warehouse."""
+
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from semantic_rails import CallerView, RowCondition, query
+from semantic_rails.loader import load_package_texts
+
+WAREHOUSES = ("snowflake", "bigquery", "databricks")
+COUNT = {"metrics": ["accounts"]}
+TAG = "warehouse-contract"
+
+
+@pytest.fixture
+def package_on(pigeon_texts):
+    def load(warehouse):
+        pigeon_texts["package.yml"] = (
+            f"package: pigeon\nwarehouse: {warehouse}\nschema: pigeon\ntimezone: America/Denver\n"
+        )
+        loaded = load_package_texts(pigeon_texts)
+        assert loaded.package is not None, loaded.findings
+        return loaded.package
+
+    return load
+
+
+@pytest.mark.parametrize(
+    ("warehouse", "wall_time", "grain"),
+    [
+        (
+            "snowflake",
+            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP_NTZ))",
+            "DATE_TRUNC('day'",
+        ),
+        (
+            "bigquery",
+            "DATETIME(CAST(email_sends_1.sent_at AS TIMESTAMP), 'America/Denver')",
+            "DATETIME_TRUNC(",
+        ),
+        (
+            "databricks",
+            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP))",
+            "DATE_TRUNC('day'",
+        ),
+    ],
+    ids=WAREHOUSES,
+)
+def test_daily_sql_groups_and_filters_by_local_wall_time(package_on, warehouse, wall_time, grain):
+    out = query(
+        package_on(warehouse),
+        {
+            "metrics": ["emails_sent"],
+            "time": {
+                "from": "2026-03",
+                "to": "2026-03",
+                "grain": "day",
+                "now": "2026-04-01T12:00:00Z",
+            },
+        },
+        dry_run=True,
+    )
+    assert out.verdict == "defined" and out.time.timezone == "America/Denver"
+    assert wall_time in out.sql.partition("FROM")[0] and grain in out.sql
+    assert f"{wall_time} >= '2026-03-01'" in out.sql
+    assert f"{wall_time} < '2026-04-01'" in out.sql
+
+
+@pytest.fixture
+def regional_view():
+    return CallerView(
+        row_conditions={
+            "account": RowCondition(
+                where="region = :region and plan = :plan",
+                params={"plan": "subscriber-plan", "region": "O'Brien region"},
+            )
+        }
+    )
+
+
+@pytest.mark.parametrize("warehouse", WAREHOUSES)
+def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
+    package_on, warehouse, regional_view
+):
+    executor = Mock(supports_parameters=True)
+    executor.execute.return_value = []
+    out = query(package_on(warehouse), COUNT, caller_view=regional_view, connection=executor)
+    assert out.verdict == "defined" and out.warehouse_error is None
+    assert out.caller_view.row_conditions_applied == ["account"]
+    assert executor.execute.call_args_list
+    for call in executor.execute.call_args_list:
+        sql, values = call.args
+        assert sql.count("?") == len(values)
+        assert sql.index(".region END = ?") < sql.index(".plan END = ?")
+        assert tuple(values) == ("O'Brien region", "subscriber-plan")
+        assert all(value not in sql for value in values)
+
+
+@pytest.mark.parametrize("warehouse", WAREHOUSES)
+def test_native_connection_without_binding_refuses_before_open(
+    package_on, warehouse, regional_view, monkeypatch
+):
+    open_adapter = Mock(side_effect=AssertionError("refused call reached a driver"))
+    monkeypatch.setattr("semantic_rails._connection.open_adapter", open_adapter)
+    out = query(package_on(warehouse), COUNT, caller_view=regional_view, connection={})
+    assert (out.verdict, out.reason, out.sql) == ("not_available", "unsupported", None)
+    open_adapter.assert_not_called()
+
+
+@pytest.mark.parametrize("warehouse", WAREHOUSES)
+def test_timeout_and_tag_belong_to_the_executor(package_on, warehouse):
+    executor = Mock(supports_parameters=True)
+    out = query(package_on(warehouse), COUNT, connection=executor, timeout_s=3, query_tag=TAG)
+    assert out.verdict == "invalid_request"
+    assert {error.at for error in out.errors} == {"timeout_s", "query_tag"}
+    executor.execute.assert_not_called()
+
+
+def test_snowflake_native_applies_session_tag_and_scopes_timeout(package_on, monkeypatch):
+    cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
+    cursor.fetchone.return_value = ("STATEMENT_TIMEOUT_IN_SECONDS", "29")
+    connection = Mock(_network_timeout=60, _socket_timeout=60)
+    connection.cursor.return_value = cursor
+    connector = SimpleNamespace(connect=Mock(return_value=connection))
+    monkeypatch.setitem(sys.modules, "snowflake", SimpleNamespace(connector=connector))
+    monkeypatch.setitem(sys.modules, "snowflake.connector", connector)
+    monkeypatch.setenv("SR_TEST_ACCOUNT", "example")
+    monkeypatch.setenv("SR_TEST_USER", "reader")
+    out = query(
+        package_on("snowflake"),
+        COUNT,
+        timeout_s=3,
+        query_tag=TAG,
+        connection={
+            "account_env": "SR_TEST_ACCOUNT",
+            "user_env": "SR_TEST_USER",
+            "authenticator": "externalbrowser",
+        },
+    )
+    assert out.verdict == "defined", out.warehouse_error
+    assert connector.connect.call_args.kwargs["session_parameters"]["QUERY_TAG"] == TAG
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    assert statements[:2] == [
+        "show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session",
+        "alter session set statement_timeout_in_seconds = 3",
+    ]
+    assert "COUNT(1)" in statements[2] and TAG not in statements[2]
+    assert statements[3] == "alter session set statement_timeout_in_seconds = 29"
+
+
+def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypatch):
+    client = Mock()
+    client.query.return_value.result.return_value = []
+    driver = SimpleNamespace(Client=Mock(return_value=client), QueryJobConfig=SimpleNamespace)
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.bigquery.import_driver", lambda *args, **kw: driver
+    )
+    out = query(
+        package_on("bigquery"), COUNT, connection={"project": "example"}, timeout_s=3, query_tag=TAG
+    )
+    assert out.verdict == "defined", out.warehouse_error
+    assert client.query.call_args_list
+    assert client.query.call_args_list[0].kwargs["job_config"].job_timeout_ms == 3000
+    for call in client.query.call_args_list:
+        assert call.args[0].startswith(f"/* semantic-rails: {TAG} */\n")
+        assert 0 < call.kwargs["job_config"].job_timeout_ms <= 3000
+
+
+def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeypatch):
+    cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
+    driver = Mock()
+    driver.connect.return_value.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.databricks.import_driver", lambda *args, **kw: driver
+    )
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.databricks.DatabricksNativeAdapter._connect_kwargs",
+        lambda self: {},
+    )
+    out = query(package_on("databricks"), COUNT, connection={}, timeout_s=3, query_tag=TAG)
+    assert out.verdict == "defined", out.warehouse_error
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    assert statements[0] == "SET STATEMENT_TIMEOUT = 3"
+    assert statements[1].startswith(f"/* semantic-rails: {TAG} */\nSELECT")
+    assert statements[2] == "RESET STATEMENT_TIMEOUT"

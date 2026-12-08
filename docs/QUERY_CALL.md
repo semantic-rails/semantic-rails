@@ -322,7 +322,7 @@ print(result.verdict, result.rows_total)
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
 
-  A row condition has three limits in 0.4.0:
+  Row conditions rely on the following key and validity guarantees:
 
   - It relies on the keys the package declares. Where several rows share a `primary` or `unique`
     key that has no `valid:`, or a snapshot table declares `unique` for its own entity, a
@@ -331,9 +331,12 @@ print(result.verdict, result.rows_total)
     passes on the warehouse it reads.
   - On an entity whose only table is dated, two versions of one member that overlap in time
     count a row once for each version. `check` reports the overlap as `valid_overlaps`.
-  - ClickHouse: its adapter binds no parameter, so a call under a row condition is
-    `not_available`, `unsupported`, before anything is sent. Hidden names work on ClickHouse as
-    everywhere.
+
+  The ClickHouse adapter binds typed parameters for both `query` and `values`. DuckDB,
+  PostgreSQL and the Snowflake ADBC connector also support native binding. An injected
+  executor that declares `supports_parameters = True` receives the SQL and its values
+  separately. When the selected connection cannot bind, the engine refuses the condition
+  before sending SQL.
 
 ```python
 from collections.abc import Mapping, Sequence

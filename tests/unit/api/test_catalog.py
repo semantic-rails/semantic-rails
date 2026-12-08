@@ -872,10 +872,10 @@ def test_a_hidden_name_asked_by_name_is_not_defined_and_never_not_permitted(pkg,
 @pytest.mark.parametrize(
     "view", [None, ON_USER, ON_ACCOUNT], ids=["no view", "on user", "on account"]
 )
-def test_a_catalog_that_lists_is_not_refused_under_a_row_condition(pkg_on_clickhouse, view):
+def test_a_catalog_that_lists_is_not_refused_under_a_row_condition(pkg_on_bigquery, view):
     # Neither new code is the catalog's. `catalog` talks to no warehouse and binds nothing, so a row
     # condition on a warehouse that binds nothing stops no listing (it fills `cannot_reach`)
-    cat = catalog(pkg_on_clickhouse, caller_view=view)
+    cat = catalog(pkg_on_bigquery, caller_view=view)
     assert cat.refusal is None and cat.entries
 
 

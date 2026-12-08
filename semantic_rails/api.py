@@ -375,7 +375,7 @@ def values(
     _check_page(limit, offset)
     if caller_view is not None:  # before any connection
         _check_view_argument(package, caller_view)
-        stopped = _values_stopped(package, name, caller_view)
+        stopped = _values_stopped(package, name, caller_view, connection)
         if stopped is not None:
             return Values(
                 name=name,
@@ -452,7 +452,9 @@ def _check_view_argument(package: Package, view: CallerView) -> None:
         )
 
 
-def _values_stopped(package: Package, name: str, view: CallerView) -> ListRefusal | None:
+def _values_stopped(
+    package: Package, name: str, view: CallerView, connection: object
+) -> ListRefusal | None:
     """What the caller's view stops of a `values` call, in this order: a hidden attribute, then
     a table that cannot reach a filtered entity, both
     `not_permitted`; then, for a name the package defines, a row condition on a warehouse whose
@@ -493,9 +495,9 @@ def _values_stopped(package: Package, name: str, view: CallerView) -> ListRefusa
             if any(condition_reach(loaded, m, entity, view).cause == wanted for m in suppliers):
                 # a hidden entity is never named
                 return refused("hidden_name", None) if entity in hidden else refused(wanted, entity)
-    from semantic_rails._connection_adapters import binds_parameters
+    from semantic_rails._connection import native_refuses_row_conditions
 
-    if filtered and not binds_parameters(loaded.warehouse, loaded.connection or {}):
+    if filtered and native_refuses_row_conditions(loaded, connection):
         return ListRefusal(
             code="unsupported",
             message=(
@@ -698,7 +700,7 @@ def _query(
                     hidden=hidden,
                 )
         if caller_view is not None:  # step 4: what each table the call reads is read through
-            binding = bind_view(loaded, decided, caller_view)
+            binding = bind_view(loaded, decided, caller_view, connection=connection)
             if isinstance(binding, Refusal):
                 return refusal_reply(
                     package,

@@ -317,6 +317,14 @@ def test_without_supports_parameters_a_view_with_no_row_condition_still_runs(pkg
     assert out.verdict == "failed" and fake.calls  # it was sent; the fake raised
 
 
+def test_a_parameter_free_row_condition_still_runs_through_an_executor_without_binding(pkg):
+    view = CallerView(row_conditions={"account": RowCondition(where="region is null", params={})})
+    fake = Recording()
+    result = query(pkg, {"metrics": ["accounts"]}, caller_view=view, connection=fake)
+    assert result.verdict == "defined" and result.caller_view.row_conditions_applied == ["account"]
+    assert fake.calls and all(not params for _, params in fake.calls)
+
+
 # ---------------------------------------------------------------- the seam's order through an executor
 # With `supports_parameters` false "a row condition is refused as `unsupported`, exactly as on a
 # warehouse that binds nothing"; there the view is checked, then what the call may see is decided,

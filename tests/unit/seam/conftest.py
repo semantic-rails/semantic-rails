@@ -6,7 +6,7 @@
   account` is dated (dated links and dated attributes under a condition);
 - with `internal: true` on the measure `emails_sent` (unchanged);
 - with only its `warehouse:` line changed, to `postgres`, which binds parameters, and to
-  `clickhouse`, which does not.
+  `bigquery`, which does not.
 
 Nothing is written; the Pigeon files are only read."""
 
@@ -132,10 +132,10 @@ def pigeon_postgres(_pigeon_texts_once):
 
 
 @pytest.fixture(scope="session")
-def pigeon_clickhouse(_pigeon_texts_once):
-    """Pigeon on ClickHouse, whose adapter binds nothing."""
+def pigeon_bigquery(_pigeon_texts_once):
+    """Pigeon on BigQuery, whose adapter binds nothing."""
     texts = _texts(_pigeon_texts_once)
-    return _load(_edit(texts, "package.yml", "warehouse: duckdb", "warehouse: clickhouse"))
+    return _load(_edit(texts, "package.yml", "warehouse: duckdb", "warehouse: bigquery"))
 
 
 @pytest.fixture(scope="session")

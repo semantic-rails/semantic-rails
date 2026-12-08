@@ -18,7 +18,7 @@ model in unconditioned").
   table read, and is empty when the view had conditions but none applied.
 - TableCondition.where is the parsed RowCondition.where, a Condition, which is the grammar's
   `parse(text, "row_condition")`; the way is the one condition_reach gives.
-- On a warehouse that binds nothing (ClickHouse) a view with a row condition comes back from
+- On a warehouse that binds nothing (BigQuery) a view with a row condition comes back from
   `bind_view` as a `Refusal`, `not_available`, `unsupported`, before anything is built; PostgreSQL
   binds, so `bind_view` gives there what it gives on DuckDB."""
 
@@ -404,13 +404,13 @@ def test_on_postgresql_a_row_condition_binds_as_it_does_on_duckdb(
     assert on_postgres.applied == ("account",)
 
 
-def test_on_clickhouse_a_row_condition_is_refused_as_unsupported_and_nothing_is_bound(
-    pigeon_clickhouse, routed
+def test_on_bigquery_a_row_condition_is_refused_as_unsupported_and_nothing_is_bound(
+    pigeon_bigquery, routed
 ):
-    """Refused by bind_view, as a Refusal, before any statement is built; ClickHouse is the warehouse
+    """Refused by bind_view, as a Refusal, before any statement is built; BigQuery is the warehouse
     that binds nothing. The sentence holds no value of the condition."""
     view = on_account("region = :region", {"region": "Zq7731secret"})
-    out = bind_view(pigeon_clickhouse, routed(pigeon_clickhouse, SMS_BY_ACCOUNT), view)
+    out = bind_view(pigeon_bigquery, routed(pigeon_bigquery, SMS_BY_ACCOUNT), view)
     assert isinstance(out, Refusal)
     assert (out.verdict, out.reason) == ("not_available", "unsupported")
     assert out.message.strip() and "Zq7731secret" not in out.message
@@ -421,9 +421,9 @@ def test_on_clickhouse_a_row_condition_is_refused_as_unsupported_and_nothing_is_
     [CallerView(), CallerView(hidden_names=frozenset({"sms_cost"})), CallerView(sees_sql=False)],
     ids=["empty", "hidden_only", "no_sql"],
 )
-def test_on_clickhouse_a_view_with_no_row_condition_binds(pigeon_clickhouse, routed, view):
+def test_on_bigquery_a_view_with_no_row_condition_binds(pigeon_bigquery, routed, view):
     """A view with hidden names only, or sees_sql false only, carries no row condition."""
-    bound = bind_view(pigeon_clickhouse, routed(pigeon_clickhouse, SMS_BY_ACCOUNT), view)
+    bound = bind_view(pigeon_bigquery, routed(pigeon_bigquery, SMS_BY_ACCOUNT), view)
     assert isinstance(bound, BoundView)
     assert (bound.conditions, bound.applied) == ((), ())
 

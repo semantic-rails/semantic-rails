@@ -717,7 +717,9 @@ def not_permitted_message(found: NotPermitted) -> str:
 
 
 # ---------------------------------------------------------------- binding
-def bind_view(package: LoadedPackage, routed: RoutedCall, view: CallerView) -> BoundView | Refusal:
+def bind_view(
+    package: LoadedPackage, routed: RoutedCall, view: CallerView, *, connection: object = None
+) -> BoundView | Refusal:
     """What each model the routed call reads is read through, once `permit` has passed.
 
     The models read: each measure's table (a listing's anchor among them), every table on the way
@@ -783,9 +785,9 @@ def bind_view(package: LoadedPackage, routed: RoutedCall, view: CallerView) -> B
                 )
         if not held:
             unconditioned.append(model)
-    from semantic_rails._connection_adapters import binds_parameters
+    from semantic_rails._connection import native_refuses_row_conditions
 
-    if not binds_parameters(package.warehouse, package.connection or {}):  # after not_permitted
+    if native_refuses_row_conditions(package, connection):  # after not_permitted
         return Refusal(
             "not_available",
             "unsupported",

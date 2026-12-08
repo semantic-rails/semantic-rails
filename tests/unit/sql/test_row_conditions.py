@@ -7,9 +7,7 @@
 - With a caller's view, `tables_read` and `physical_lineage` include the columns the condition
   reads.
 
-- PostgreSQL binds parameters, so a statement under a row condition is built and rendered there as
-  on DuckDB (ClickHouse, which binds nothing, is refused by the seam before anything is built:
-  tests/unit/seam/test_bind_view.py and tests/unit/api/test_query_caller_view.py)."""
+- PostgreSQL uses numbered parameters. The renderer preserves the slot order across dialects."""
 
 from __future__ import annotations
 
