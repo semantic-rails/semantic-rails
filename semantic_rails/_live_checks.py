@@ -41,7 +41,7 @@ from semantic_rails._profiler import (
     StatementRun,
     TableCounts,
 )
-from semantic_rails._statements._context import Ctx, Unsupported
+from semantic_rails._statements._context import Ctx, Unsupported, in_order_of, key_pairs, matched
 from semantic_rails._statements._lower import row_value
 from semantic_rails.call import ParsedCall
 from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
@@ -815,7 +815,7 @@ class _Run:
         subject: CheckSubject,
     ) -> CheckItem:
         names = ("type", "primary_type")
-        pairs = _paired(key.columns, primary_key.columns)
+        pairs = key_pairs(key.columns, primary_key.columns)
         derived = [
             column
             for column, other in pairs
@@ -1132,7 +1132,7 @@ class _Run:
         unread = self.unread(model, primary)
         if unread is not None:
             return self._catalog_ended(check, subject, unread, names)
-        pairs = _paired(key.columns, primary_key.columns)
+        pairs = key_pairs(key.columns, primary_key.columns)
         if not pairs:
             return self._missing(check, subject, names, [model, primary])
         lacking = [
@@ -1404,9 +1404,9 @@ class _Run:
     def _route(self, model: str, way: EntityWay) -> Route:
         """A plain way as the profiler's `Route`: the model's own key values, then each hop's
         table, its key of the entity the way has reached, and the key it carries on. A hop's key
-        columns pair with the values carried by name when the two lines name the same columns,
-        else in the order written; the last hop's values are put in the
-        order of the entity's primary key, so two ways compare column by column."""
+        columns meet the values carried through the entity's primary line (`matched`); the last
+        hop's values are put in the order of the entity's primary key, so two ways compare
+        column by column."""
         carried = list(way.hops[0].columns)
         start = [self.expr(model, column) for column in carried]
         hops: list[RouteHop] = []
@@ -1418,19 +1418,19 @@ class _Run:
             if key is None:
                 raise _NotLowered(f"{hop.model} holds no plain key of {before.entity}")
             primary = self._primary_key(before.entity)
-            matched = _matched(carried, key.columns, None if primary is None else primary.columns)
-            if not matched:
+            met = matched(carried, key.columns, None if primary is None else primary.columns)
+            if not met:
                 raise _NotLowered(f"{hop.model}'s key of {before.entity} has another width")
             carried = list(hop.columns)
             if hop is way.hops[-1]:
                 primary_key = self._primary_key(hop.entity)
                 if primary_key is not None:
-                    carried = _in_order_of(carried, primary_key.columns)
+                    carried = in_order_of(carried, primary_key.columns)
             valid = holder.valid if hop.dated else None
             hops.append(
                 RouteHop(
                     table=self.table(hop.model).relation,
-                    key=[self.expr(hop.model, column) for column in matched],
+                    key=[self.expr(hop.model, column) for column in met],
                     to=[self.expr(hop.model, column) for column in carried],
                     as_of=None if valid is None else self.as_of(hop.model, valid),
                 )
@@ -1885,40 +1885,6 @@ def _measure_columns(tree: MeasureLine) -> set[str]:
     if tree.function != "count_distinct" and tree.argument is not None:
         names |= _column_names(tree.argument)
     return names
-
-
-def _paired(columns: Sequence[str], other: Sequence[str]) -> list[tuple[str, str]]:
-    """A key line's columns beside the member's key columns: by name when both lines name the
-    same columns, else in the order written; none when they hold different numbers."""
-    if len(columns) != len(other):
-        return []
-    if set(columns) == set(other):
-        return [(c, c) for c in columns]
-    return list(zip(columns, other, strict=True))
-
-
-def _matched(
-    carried: Sequence[str], key: Sequence[str], primary: Sequence[str] | None
-) -> list[str]:
-    """The columns of `key` that meet each of the `carried` values in turn, two lines of one
-    entity: each line pairs with the entity's primary line, by name when the two name the same
-    columns, else in the order written, so two lines meet where they pair
-    with the same primary column. With no primary line, `key` pairs with `carried` directly.
-    Empty when the widths differ."""
-    if primary is None:
-        return [column for _, column in _paired(carried, key)]
-    if not len(carried) == len(key) == len(primary):
-        return []
-    by_primary = dict(zip(_in_order_of(carried, primary), _in_order_of(key, primary), strict=True))
-    return [by_primary[column] for column in carried]
-
-
-def _in_order_of(columns: Sequence[str], other: Sequence[str]) -> list[str]:
-    """`columns` in the order of `other` when the two name the same columns; else as written,
-    which pairs them by order."""
-    if len(columns) == len(other) and set(columns) == set(other):
-        return list(other)
-    return list(columns)
 
 
 def _place(table: str, schema: str) -> tuple[str | None, str, str]:

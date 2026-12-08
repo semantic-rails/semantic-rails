@@ -45,7 +45,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
-from semantic_rails._statements._context import Ctx, Unsupported
+from semantic_rails._statements._context import Ctx, Unsupported, paired
 from semantic_rails._statements._lower import condition, row_value
 from semantic_rails._statements._source import Source
 from semantic_rails.call import ParsedCall
@@ -311,22 +311,32 @@ class _Walker:
 
             def read(source: Source, key: Any = key) -> list[SqlExpr]:
                 carried = [source.column(column) for column in key.columns]
-                return carried + self._member_key(source, key.entity, carried, exclude=model.name)
+                return carried + self._member_key(
+                    source, key.entity, key.columns, carried, exclude=model.name
+                )
 
             out += self._statement(_key_label(key.entity, key.role), model.name, read)
         return out
 
     def _member_key(
-        self, source: Source, entity: str, carried: list[SqlExpr], *, exclude: str
+        self,
+        source: Source,
+        entity: str,
+        names: tuple[str, ...],
+        carried: list[SqlExpr],
+        *,
+        exclude: str,
     ) -> list[SqlExpr]:
-        """The key of the entity's member table, looked up on the key carried."""
+        """The key of the entity's member table, looked up on the key carried by the line that
+        names ``names``, paired through the entity's primary line (``paired``)."""
         member = self._member_model(entity)
         if member is None or member == exclude:
             return []
         own = self.ctx.entity_key(member, entity)
         if own is None or len(own) != len(carried):
             return []
-        alias = source.look_up(member, own, carried, self._moment())
+        key = paired(own, names, carried, self.ctx.primary_line(entity))
+        alias = source.look_up(member, own, key, self._moment())
         return [source.column(column, alias, member) for column in own]
 
     def _member_model(self, entity: str) -> str | None:
@@ -356,7 +366,9 @@ class _Walker:
                         continue
                     carried = [source.column(column) for column in key.columns]
                     values += carried
-                    values += self._member_key(source, entity, carried, exclude=holder.name)
+                    values += self._member_key(
+                        source, entity, key.columns, carried, exclude=holder.name
+                    )
                 if holder.valid is not None:
                     source.where += source.covers(source.alias, holder.name, self._moment())
                 return values

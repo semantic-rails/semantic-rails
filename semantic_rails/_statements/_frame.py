@@ -401,12 +401,14 @@ class Reader:
             hops = reading.way.hops
             at = self.source.walk(reading.way, moment, upto=at_index)
             if at_index < len(hops):
-                on = self.ctx.entity_key(hops[at_index].model, hops[at_index - 1].entity)
+                entity = hops[at_index - 1].entity
+                on = self.ctx.entity_key(hops[at_index].model, entity)
             else:
-                on = self.ctx.entity_key(reading.supplier, reading.entity or reading.way.entity)
+                entity = reading.entity or reading.way.entity
+                on = self.ctx.entity_key(reading.supplier, entity)
             if on is None:
                 raise Unsupported(name, f"{name} is read on no key")
-            pieces.extend(self.source.key_on(at, on))
+            pieces.extend(self.source.key_on(at, on, entity))
             if self.local is not None and moment is self.local:
                 pieces.append(moment)  # a moment of "now" is the same for every row
         return pieces

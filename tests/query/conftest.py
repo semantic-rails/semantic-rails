@@ -1,4 +1,5 @@
-"""A small shop package and its rows, shared by the query tests.
+"""A small shop package and its rows, shared by the query tests, and the helpers that let a test
+module write its own package and tables on DuckDB, PostgreSQL and ClickHouse.
 
 The package, `shop`:
 
@@ -23,18 +24,43 @@ The package, `shop`:
 Every model but the dated side table has its own row count, so each listing can be held to a
 grouped count of the same rows. The same package is written for PostgreSQL and ClickHouse with a
 schema passed in.
+
+Any test module reaches the helpers through fixtures, with no import:
+
+- `table_sql(warehouse, schema, tables)`: the statements that create and fill `tables`, described
+  as `{name: ([(column, kind), ...], [row, ...])}`. A kind is `int`, `text`, `date`, `timestamp`
+  or `money`; a kind ending in `?` marks a column that holds blanks (Nullable on ClickHouse).
+- `package_writer(folder, warehouse, schema, graph=..., models=..., metrics=..., name=...)`: writes
+  a package and loads it.
+- `duckdb_built(root, graph=..., models=..., tables=..., metrics=..., name=...)`: the package and
+  its tables in a DuckDB file under `root`, as a `Built` (package, connection, folder).
+- `live_warehouse`: once per module and per live warehouse (PostgreSQL, ClickHouse), a
+  `LiveWarehouse` with `name`, `run(sql)`, the `schema` (a database on ClickHouse) made for the
+  module and dropped after it, the `connection` the engine is given, and `build(...)`, which
+  writes tables and a package into that schema. The server is named by the SR_POSTGRES_* and
+  SR_CLICKHOUSE_* variables (`.env.example`); with no host set, the warehouse's tests are skipped.
+  No secret is printed or written into a test's name or message.
+- `plain(rows)`: numbers as floats rounded to six places, so each warehouse's number types compare.
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import pytest
 
 from semantic_rails import Package, load_package
+
+# a column (name, kind); a table: (its columns, its rows)
+Column = tuple[str, str]
+Table = tuple[Sequence[Column], Sequence[Sequence[Any]]]
 
 GRAPH = """\
 entities:
@@ -129,20 +155,21 @@ revenue_per_order: revenue / orders
 avg_customer_revenue: avg(revenue per customer)
 """
 
-# table -> (columns with a neutral type, rows)
-TABLES: dict[str, tuple[list[tuple[str, str]], list[tuple[Any, ...]]]] = {
-    "regions": ([("region_id", "int"), ("name", "text")], [(1, "North"), (2, "South")]),
+# table -> (columns with a neutral type, rows); on ClickHouse every number and text of the shop
+# is Nullable, so each is marked as holding blanks
+TABLES: dict[str, Table] = {
+    "regions": ([("region_id", "int?"), ("name", "text?")], [(1, "North"), (2, "South")]),
     "stores": (
-        [("store_id", "int"), ("manager_id", "int"), ("founder_id", "int"), ("city", "text")],
+        [("store_id", "int?"), ("manager_id", "int?"), ("founder_id", "int?"), ("city", "text?")],
         [(1, 10, 11, "Oslo"), (2, 11, 12, "Lima")],
     ),
     "customers": (
         [
-            ("customer_id", "int"),
-            ("store_id", "int"),
-            ("region_id", "int"),
-            ("country", "text"),
-            ("tier", "text"),
+            ("customer_id", "int?"),
+            ("store_id", "int?"),
+            ("region_id", "int?"),
+            ("country", "text?"),
+            ("tier", "text?"),
         ],
         [
             (10, 1, 1, "NO", "gold"),
@@ -153,17 +180,17 @@ TABLES: dict[str, tuple[list[tuple[str, str]], list[tuple[Any, ...]]]] = {
         ],
     ),
     "promos": (
-        [("promo_id", "int"), ("store_id", "int"), ("code", "text"), ("channel", "text")],
+        [("promo_id", "int?"), ("store_id", "int?"), ("code", "text?"), ("channel", "text?")],
         [(100, 1, "A", "web"), (101, 2, "B", "shop")],
     ),
     "orders": (
         [
-            ("order_id", "int"),
-            ("customer_id", "int"),
-            ("promo_id", "int"),
+            ("order_id", "int?"),
+            ("customer_id", "int?"),
+            ("promo_id", "int?"),
             ("ordered_at", "timestamp"),
-            ("status", "text"),
-            ("channel", "text"),
+            ("status", "text?"),
+            ("channel", "text?"),
             ("amount", "money"),
         ],
         [
@@ -174,14 +201,14 @@ TABLES: dict[str, tuple[list[tuple[str, str]], list[tuple[Any, ...]]]] = {
             (5, 13, None, "2026-02-03 10:00:00", "paid", "shop", "3.00"),
         ],
     ),
-    "sensors": ([("sensor_id", "int"), ("kind", "text")], [(1, "temp"), (2, "door")]),
+    "sensors": ([("sensor_id", "int?"), ("kind", "text?")], [(1, "temp"), (2, "door")]),
     # customer 10 was silver until February, customer 12 bronze until March; 13 has no level
     "customer_levels": (
         [
-            ("customer_id", "int"),
+            ("customer_id", "int?"),
             ("valid_from", "timestamp"),
-            ("valid_to", "timestamp_or_blank"),
-            ("level", "text"),
+            ("valid_to", "timestamp?"),
+            ("level", "text?"),
         ],
         [
             (10, "2025-01-01 00:00:00", "2026-02-01 00:00:00", "silver"),
@@ -194,11 +221,11 @@ TABLES: dict[str, tuple[list[tuple[str, str]], list[tuple[Any, ...]]]] = {
     ),
     "returns": (
         [
-            ("return_id", "int"),
-            ("customer_id", "int"),
+            ("return_id", "int?"),
+            ("customer_id", "int?"),
             ("requested_at", "timestamp"),
-            ("closed_at", "timestamp_or_blank"),
-            ("reason", "text"),
+            ("closed_at", "timestamp?"),
+            ("reason", "text?"),
         ],
         [
             (1, 10, "2026-01-10 10:00:00", "2026-02-10 10:00:00", "damaged"),
@@ -211,22 +238,22 @@ TYPES = {
     "duckdb": {
         "int": "INTEGER",
         "text": "VARCHAR",
+        "date": "DATE",
         "timestamp": "TIMESTAMP",
-        "timestamp_or_blank": "TIMESTAMP",
         "money": "DECIMAL(10, 2)",
     },
     "postgres": {
         "int": "INTEGER",
         "text": "TEXT",
+        "date": "DATE",
         "timestamp": "TIMESTAMP",
-        "timestamp_or_blank": "TIMESTAMP",
         "money": "NUMERIC(10, 2)",
     },
     "clickhouse": {
-        "int": "Nullable(Int32)",
-        "text": "Nullable(String)",
+        "int": "Int32",
+        "text": "String",
+        "date": "Date",
         "timestamp": "DateTime",
-        "timestamp_or_blank": "Nullable(DateTime)",
         "money": "Decimal(10, 2)",
     },
 }
@@ -240,17 +267,65 @@ def _literal(value: Any) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _column_type(warehouse: str, table: str, column: str, kind: str, rows: Sequence[Any]) -> str:
+    """The warehouse's type of a column; a kind ending in `?` holds blanks (Nullable on
+    ClickHouse). A blank in a column not so marked is a fault of the test's description."""
+    blanks = kind.endswith("?")
+    base = TYPES[warehouse][kind.removesuffix("?")]
+    if not blanks and any(value is None for value in rows):
+        raise ValueError(f"{table}.{column} holds a blank: write its kind as {kind}?")
+    if blanks and warehouse == "clickhouse":
+        return f"Nullable({base})"
+    return base
+
+
+def table_statements(warehouse: str, schema: str, tables: Mapping[str, Table]) -> list[str]:
+    """The statements that create and fill `tables` in `schema` (a database on ClickHouse); the
+    schema itself is created by the caller. A table with no rows is created and left empty."""
+    statements = []
+    for table, (columns, rows) in tables.items():
+        typed = ", ".join(
+            f"{name} {_column_type(warehouse, table, name, kind, [row[i] for row in rows])}"
+            for i, (name, kind) in enumerate(columns)
+        )
+        engine = " ENGINE = MergeTree ORDER BY tuple()" if warehouse == "clickhouse" else ""
+        statements.append(f"CREATE TABLE {schema}.{table} ({typed}){engine}")
+        if rows:
+            values = ", ".join("(" + ", ".join(_literal(v) for v in row) + ")" for row in rows)
+            statements.append(f"INSERT INTO {schema}.{table} VALUES {values}")
+    return statements
+
+
 def create_statements(warehouse: str, schema: str) -> list[str]:
     """The statements that create and fill the shop's tables in `schema` (a database on
     ClickHouse); the schema itself is created by the caller."""
-    statements = []
-    for table, (columns, rows) in TABLES.items():
-        typed = ", ".join(f"{name} {TYPES[warehouse][kind]}" for name, kind in columns)
-        engine = " ENGINE = MergeTree ORDER BY tuple()" if warehouse == "clickhouse" else ""
-        statements.append(f"CREATE TABLE {schema}.{table} ({typed}){engine}")
-        values = ", ".join("(" + ", ".join(_literal(v) for v in row) + ")" for row in rows)
-        statements.append(f"INSERT INTO {schema}.{table} VALUES {values}")
-    return statements
+    return table_statements(warehouse, schema, TABLES)
+
+
+def write_files(
+    folder: pathlib.Path,
+    warehouse: str,
+    schema: str,
+    *,
+    graph: str,
+    models: Mapping[str, str],
+    metrics: str | None = None,
+    name: str = "shop",
+) -> Package:
+    """Writes a package named `name` for `warehouse` with its tables in `schema`, and loads it:
+    `graph.yml`, one `models/<model>.yml` for each of `models` ({model: text}), and
+    `metrics/<name>.yml` when `metrics` is given."""
+    files = {
+        "package.yml": f"package: {name}\nwarehouse: {warehouse}\nschema: {schema}\ntimezone: UTC\n",
+        "graph.yml": graph,
+        **({f"metrics/{name}.yml": metrics} if metrics is not None else {}),
+        **{f"models/{model}.yml": text for model, text in models.items()},
+    }
+    for relative, text in files.items():
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return load_package(folder)
 
 
 def write_package(
@@ -266,42 +341,56 @@ def write_package(
     graph = GRAPH
     for old, new in names.items():
         graph = graph.replace(f": {old}\n", f": {new}\n")
-    files = {
-        "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: {schema}\ntimezone: UTC\n",
-        "graph.yml": graph,
-        "metrics/shop.yml": METRICS,
-        **{f"models/{names.get(name, name)}.yml": text for name, text in MODELS.items()},
-    }
-    for relative, text in files.items():
-        path = folder / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    return load_package(folder)
+    models = {names.get(name, name): text for name, text in MODELS.items()}
+    return write_files(folder, warehouse, schema, graph=graph, models=models, metrics=METRICS)
 
 
 @dataclass(frozen=True)
-class Shop:
+class Built:
+    """A package written beside its tables, and the connection the engine is given."""
+
     package: Package
     connection: dict[str, Any]
     folder: pathlib.Path
 
 
-@pytest.fixture(scope="session")
-def shop(tmp_path_factory: pytest.TempPathFactory) -> Shop:
-    """The shop on DuckDB: the package folder and a database file beside it."""
+Shop = Built
+
+
+def build_duckdb(
+    root: pathlib.Path,
+    *,
+    graph: str,
+    models: Mapping[str, str],
+    tables: Mapping[str, Table],
+    metrics: str | None = None,
+    name: str = "shop",
+) -> Built:
+    """`tables` in a DuckDB file `root/data.duckdb`, in a schema named `name`, and the package in
+    `root/<name>`."""
     duckdb = pytest.importorskip("duckdb")
-    root = tmp_path_factory.mktemp("shop")
+    root.mkdir(parents=True, exist_ok=True)
     # a file named like the schema would make the schema's name ambiguous in DuckDB
     database = root / "data.duckdb"
     con = duckdb.connect(str(database))
     try:
-        con.execute("CREATE SCHEMA shop")
-        for statement in create_statements("duckdb", "shop"):
+        con.execute(f"CREATE SCHEMA {name}")
+        for statement in table_statements("duckdb", name, tables):
             con.execute(statement)
     finally:
         con.close()
-    package = write_package(root / "shop", "duckdb", "shop")
-    return Shop(package, {"path": str(database)}, root / "shop")
+    folder = root / name
+    package = write_files(
+        folder, "duckdb", name, graph=graph, models=models, metrics=metrics, name=name
+    )
+    return Built(package, {"path": str(database)}, folder)
+
+
+@pytest.fixture(scope="session")
+def shop(tmp_path_factory: pytest.TempPathFactory) -> Shop:
+    """The shop on DuckDB: the package folder and a database file beside it."""
+    root = tmp_path_factory.mktemp("shop")
+    return build_duckdb(root, graph=GRAPH, models=MODELS, tables=TABLES, metrics=METRICS)
 
 
 class ShopFor(Protocol):
@@ -327,3 +416,174 @@ def shop_for() -> ShopFor:
 def shop_tables() -> Callable[[str, str], list[str]]:
     """The statements that create and fill the shop's tables: (warehouse, schema)."""
     return create_statements
+
+
+@pytest.fixture(scope="session")
+def table_sql() -> Callable[[str, str, Mapping[str, Table]], list[str]]:
+    """The statements that create and fill tables: (warehouse, schema, tables)."""
+    return table_statements
+
+
+@pytest.fixture(scope="session")
+def package_writer() -> Callable[..., Package]:
+    """Writes and loads a package: (folder, warehouse, schema, graph=, models=, metrics=, name=)."""
+    return write_files
+
+
+@pytest.fixture(scope="session")
+def duckdb_built() -> Callable[..., Built]:
+    """A package and its tables in a DuckDB file: (root, graph=, models=, tables=, metrics=,
+    name=); give it a folder under `tmp_path`."""
+    return build_duckdb
+
+
+def plain_numbers(rows: Sequence[Sequence[Any]] | None) -> list[list[Any]] | None:
+    """Numbers as floats rounded to six places, so each warehouse's number types compare."""
+    if rows is None:
+        return None
+    number = (int, float, Decimal)
+    return [
+        [
+            round(float(v), 6) if isinstance(v, number) and not isinstance(v, bool) else v
+            for v in row
+        ]
+        for row in rows
+    ]
+
+
+@pytest.fixture(scope="session")
+def plain() -> Callable[[Sequence[Sequence[Any]] | None], list[list[Any]] | None]:
+    """Numbers as floats rounded to six places, so each warehouse's number types compare."""
+    return plain_numbers
+
+
+# the live warehouses
+
+PREFIX = {"postgres": "SR_POSTGRES_", "clickhouse": "SR_CLICKHOUSE_"}
+VERSION = {"postgres": "PostgreSQL 16.", "clickhouse": "24.8."}
+
+Run = Callable[[str], Any]
+
+
+def _settings(warehouse: str) -> dict[str, str]:
+    prefix = PREFIX[warehouse]
+    if not os.environ.get(prefix + "HOST"):
+        pytest.skip(f"{prefix}HOST is not set")
+    keys = ("HOST", "PORT", "DATABASE", "USER", "PASSWORD")
+    return {key.lower(): os.environ.get(prefix + key, "") for key in keys}
+
+
+def _postgres(settings: dict[str, str]) -> tuple[Run, Callable[[], None]]:
+    dbapi = pytest.importorskip("adbc_driver_postgresql.dbapi")
+    user, password = quote(settings["user"], safe=""), quote(settings["password"], safe="")
+    address = f"{settings['host']}:{settings['port'] or 5432}/{quote(settings['database'])}"
+    try:
+        connection = dbapi.connect(f"postgresql://{user}:{password}@{address}", autocommit=True)
+    except Exception:  # the driver's message may carry the address it was given
+        connection = None
+    if connection is None:
+        pytest.fail("could not connect to PostgreSQL with the SR_POSTGRES_ settings", pytrace=False)
+
+    def run(sql: str) -> Any:
+        with connection.cursor() as cursor:
+            cursor.execute(sql)
+            return cursor.fetchall() if cursor.description else None
+
+    return run, connection.close
+
+
+def _clickhouse(settings: dict[str, str]) -> tuple[Run, Callable[[], None]]:
+    clickhouse_connect = pytest.importorskip("clickhouse_connect")
+    try:
+        client = clickhouse_connect.get_client(
+            host=settings["host"],
+            port=int(settings["port"] or 8123),
+            username=settings["user"] or None,
+            password=settings["password"],
+            database=settings["database"] or None,
+        )
+    except Exception:  # the driver's message may carry the settings it was given
+        client = None
+    if client is None:
+        pytest.fail(
+            "could not connect to ClickHouse with the SR_CLICKHOUSE_ settings", pytrace=False
+        )
+
+    def run(sql: str) -> Any:
+        if sql.startswith("SELECT"):
+            return client.query(sql).result_rows
+        return client.command(sql)
+
+    return run, client.close
+
+
+@dataclass(frozen=True)
+class LiveWarehouse:
+    """One live warehouse for one test module: `run(sql)` sends a statement (a SELECT gives its
+    rows), `schema` is made for the module (a database on ClickHouse), and `connection` is the
+    mapping the engine is given; it names the variables that hold the host, the user and the
+    password, never their values."""
+
+    name: str
+    run: Run
+    schema: str
+    connection: dict[str, Any]
+    folders: pytest.TempPathFactory = field(repr=False)
+
+    def build(
+        self,
+        *,
+        graph: str,
+        models: Mapping[str, str],
+        tables: Mapping[str, Table],
+        metrics: str | None = None,
+        name: str = "shop",
+    ) -> Package:
+        """Creates and fills `tables` in the module's schema, and writes and loads the package
+        (named `name`) that reads them."""
+        for statement in table_statements(self.name, self.schema, tables):
+            self.run(statement)
+        folder = self.folders.mktemp(self.name) / name
+        return write_files(
+            folder, self.name, self.schema, graph=graph, models=models, metrics=metrics, name=name
+        )
+
+
+def _engine_connection(warehouse: str, settings: dict[str, str], schema: str) -> dict[str, Any]:
+    prefix = PREFIX[warehouse]
+    connection: dict[str, Any] = {
+        "host_env": prefix + "HOST",
+        "user_env": prefix + "USER",
+        "password_env": prefix + "PASSWORD",
+        "database": settings["database"] if warehouse == "postgres" else schema,
+    }
+    if settings["port"]:
+        connection["port"] = int(settings["port"])
+    return connection
+
+
+@pytest.fixture(scope="module", params=list(PREFIX))
+def live_warehouse(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveWarehouse]:
+    """One live warehouse for the module, with a schema (a database on ClickHouse) made under a
+    unique name and dropped after the module, also when a test fails."""
+    warehouse: str = request.param
+    settings = _settings(warehouse)
+    run, close = (_postgres if warehouse == "postgres" else _clickhouse)(settings)
+    name = f"sr_query_{uuid.uuid4().hex[:12]}"
+    kind = "SCHEMA" if warehouse == "postgres" else "DATABASE"
+    try:
+        version = str(run("SELECT version()")[0][0])
+        if not version.startswith(VERSION[warehouse]):
+            print(
+                f"note: {warehouse} is {version}; these tests were written on {VERSION[warehouse]}x"
+            )
+        run(f"CREATE {kind} {name}")
+        try:
+            connection = _engine_connection(warehouse, settings, name)
+            yield LiveWarehouse(warehouse, run, name, connection, tmp_path_factory)
+        finally:
+            run(f"DROP {kind} IF EXISTS {name}" + (" CASCADE" if warehouse == "postgres" else ""))
+    finally:
+        close()

@@ -1487,20 +1487,64 @@ def _reads_own_versions(package: LoadedPackage, routed: RoutedCall) -> Refusal |
     for reading in listed.readings:
         if reading.way is not None and _in_listed_row(package, listed.model, reading):
             held = _as_the_rows_hold(reading)
+            moment = "as of now"
+            if listed.clock is not None:
+                moment = _moment_words(
+                    package, listed.model, reading, [listed.clock], routed.call.time, listed=True
+                )
             return Refusal(
                 "not_available",
                 "unsupported",
                 reading.reference,
-                f"{reading.reference} would be read from each listed row's own version, not as "
-                f"of now; write {held} for what each listed row holds.",
+                f"{reading.reference} would be read from each listed row's own version, not "
+                f"{moment}; write {held} for what each listed row holds.",
                 instead=(Instead(send=None, means=f"write {held}, read from each listed row"),),
             )
     return None
 
 
+def moment_text(moment: MomentRead) -> str:
+    """When a dated table is read, as a reply words it: `as of now`, `as of each period's closing
+    day`, `as of each row's <clock>` or `as of each member's <clock>`."""
+    if moment.moment == "row_time":
+        return f"as of each row's {moment.clock}"
+    if moment.moment == "period_closing_day":
+        return "as of each period's closing day"
+    if moment.moment == "member_time":
+        return f"as of each member's {moment.clock}"
+    return "as of now"
+
+
+def _moment_words(
+    package: LoadedPackage,
+    model: str,
+    reading: Reading,
+    clocks: Sequence[str | None],
+    time: ParsedTime | None,
+    *,
+    listed: bool = False,
+) -> str:
+    """The moment a reply reading `reading` from `model` would state, worded: under each of
+    `clocks` in turn (the one that dates the rows, or each a call could name), the clocks of a
+    moment they set joined with " or "; as of now when no dated table is read. `listed` reads
+    the moment as a listing does, at each listed row's clock."""
+    found: list[MomentRead] = []
+    for clock in clocks:
+        moments = _moments(package, model, [reading], clock, time)
+        if listed:
+            moments = _row_moments(moments, clock)
+        found += [m for m in moments if m not in found]
+    if not found:
+        return "as of now"
+    named = [m.clock for m in found if m.clock is not None]
+    if len(found) > 1 and len(named) == len(found):
+        return moment_text(replace(found[0], clock=" or ".join(named)))
+    return moment_text(found[0])
+
+
 def _as_the_rows_hold(reading: Reading) -> str:
-    """A reading that takes its first step into the listed row, written from that row: the chain
-    after the first step, then the attribute (`customer.store.city` is `store.city`,
+    """A reading that takes its first step into the listed or counted row, written from that row:
+    the chain after the first step, then the attribute (`customer.store.city` is `store.city`,
     `customer.level` is `level`)."""
     assert reading.way is not None
     names = [hop.name for hop in reading.way.hops[1:]]
@@ -1510,8 +1554,8 @@ def _as_the_rows_hold(reading: Reading) -> str:
 
 
 def _in_listed_row(package: LoadedPackage, anchor: str, reading: Reading) -> bool:
-    """Whether a reading takes a step, or an attribute, from the listed row itself, as the
-    statement reads it: the step after the first stays in the row when the anchor holds the
+    """Whether a reading takes a step, or an attribute, from the listed or counted row itself, as
+    the statement reads it: the step after the first stays in the row when the anchor holds the
     entity before it on the very columns the first step stands on (nothing is looked up); past a
     step that leaves the row, every read is a lookup. With no later step, an attribute the anchor
     supplies is read from the row when the first step stands on the anchor's own key of it."""
@@ -1656,14 +1700,24 @@ class _CallRouter:
         # it, the name as written, and what it reads
         self.composed: dict[str, tuple[str, str, Reading]] = {}
         self.for_only: set[str] = set()  # measures read only by a for entry: not grouped
+        # measures a for entry with no scope counts in each row's own period of the call's grain
+        self.for_by_period: set[str] = set()
         # a composed count beside listed measures of the table it counts, all pinned to one clock:
         # one of them, whose clock dates it
         self.anchor_of: dict[str, str] = {}
+        # (measure, reference as written) -> the package metric or measure whose own text asks it
+        self.defined_in: dict[tuple[str, str], str] = {}
 
     # -- collecting the measures
     def fail(self, fail: _Fail, key: tuple[str, int], measure: str, asked_by: str) -> None:
         rank = (VERDICT_RANK[fail.refusal.verdict], _PLACE_RANK[key[0]], key[1])
         self.fails.append((rank, fail, measure, asked_by))
+
+    def note_definition(self, measure: str, reference: Reference, opened: tuple[str, ...]) -> None:
+        """Notes that a package definition's own text (the innermost of `opened`: a metric, or the
+        measure itself) asks `reference` of `measure`; nothing when the call itself writes it."""
+        if opened:
+            self.defined_in.setdefault((measure, print_tree(reference)), opened[-1])
 
     def use(self, name: str) -> _Use:
         if name not in self.uses:
@@ -1684,7 +1738,9 @@ class _CallRouter:
                 metric = package.metrics[node.name]
                 found = self.gather(metric.tree, index, (*opened, node.name))
                 for entry in metric.for_:
-                    self.for_entry(entry, ("metrics", index), f"inside {node.name}", found)
+                    self.for_entry(
+                        entry, ("metrics", index), f"inside {node.name}", found, node.name
+                    )
             elif node.name in package.metrics:
                 self.fail(
                     _refuse(
@@ -1708,6 +1764,7 @@ class _CallRouter:
             if node.where is not None:
                 for name in found:
                     for reference in _condition_references(node.where):
+                        self.note_definition(name, reference, opened)
                         self.uses[name].asks.append(
                             (
                                 reference,
@@ -1722,6 +1779,7 @@ class _CallRouter:
             found = self.gather(node.input, index, opened)
             if isinstance(node.per, Reference):
                 for name in found:
+                    self.note_definition(name, node.per, opened)
                     self.uses[name].asks.append(
                         (node.per, "per", print_tree(node.per), ("metrics", index), None)
                     )
@@ -1746,20 +1804,30 @@ class _CallRouter:
         return []
 
     def for_entry(
-        self, entry: ForEntry, key: tuple[str, int], asked_by: str, counted: list[str]
+        self,
+        entry: ForEntry,
+        key: tuple[str, int],
+        asked_by: str,
+        counted: list[str],
+        defined_in: str | None = None,
     ) -> None:
         """A for entry: its entity, reached by the counted measures and by its own measure, and its
-        where, read by its own measure."""
+        where, read by its own measure. `defined_in` names the package metric that writes the
+        entry, None for the call's own."""
         entity = Reference((ChainStep(entry.entity),))
         for name in counted:
             self.uses[name].asks.append((entity, "for", asked_by, key, None))
         before = set(self.uses)
         own = self.gather(NameRef(entry.measure), key[1], ())
         self.for_only |= set(self.uses) - before
+        if entry.scope is None:
+            self.for_by_period |= set(own)
+        opened = () if defined_in is None else (defined_in,)
         for name in own:
             self.uses[name].asks.append((entity, "for", asked_by, key, None))
             if entry.where is not None:
                 for reference in _condition_references(entry.where):
+                    self.note_definition(name, reference, opened)
                     self.uses[name].asks.append(
                         (reference, "where", print_tree(reference), key, entry.where)
                     )
@@ -2113,6 +2181,105 @@ class _CallRouter:
         listed = RoutedMeasure("", model, clock, set_by, None, tuple(_unique(readings)), moments)
         return RoutedCall(self.call, (), tuple(entries), listed)
 
+    def own_versions(self, use: _Use, readings: list[Reading]) -> bool:
+        """A measure of a dated table counts every version of its rows: a reference that reads
+        the table's entity back from each counted row (an attribute the row supplies, or a step
+        the row holds) would read that row's own version, not the entity at the moment the reply
+        states. Refused, naming the first such reference and the name that reads what each
+        counted row holds, as a listing of the same rows is. A snapshot table is read on each
+        period's closing day and is not refused here; nor is a measure of a table with no clock
+        that the call's grain groups (one the call counts, or a for entry with no scope counts
+        in each period), refused when its statement is built. A for entry's measure counted over
+        a scope of its own is not grouped by the grain and is refused here. False when
+        refused."""
+        package = self.package
+        defn = package.models[use.model]
+        time = self.call.time
+        grain = time is not None and time.grain is not None
+        grouped = use.name not in self.for_only or use.name in self.for_by_period
+        if (
+            defn.valid is None
+            or defn.snapshot is not None
+            or (grain and not defn.clocks and grouped)
+        ):
+            return True
+        for reading in readings:
+            if reading.way is None or not _in_listed_row(package, use.model, reading):
+                continue
+            key = next(
+                (k for r, _, _, k, _ in use.asks if print_tree(r) == reading.reference),
+                ("metrics", 0),
+            )
+            self.fail(self.read_back(use, reading), key, use.name, reading.reference)
+            return False
+        return True
+
+    def read_back(self, use: _Use, reading: Reading) -> _Fail:
+        """The refusal of a reference a measure of a dated table would read from each counted
+        row's own version: it names the moment the reply would state, and what to write instead.
+        A package metric or measure whose own text asks the reference can be changed by its
+        author only; beside a measure of another table that the call groups or filters by the
+        same reference, the measure is asked in a call of its own, where the name each counted row
+        holds is read. An internal definition, which no call may name, is not named: its text
+        says a definition the call uses, and an internal measure beside another table's has no
+        call of its own, so nothing is offered."""
+        chosen, _ = self.chosen_clock(use)
+        clocks: list[str | None] = [c.name for c in self.package.models[use.model].clocks]
+        if chosen is not None or not clocks:
+            clocks = [chosen]
+        moment = _moment_words(self.package, use.model, reading, clocks, self.call.time)
+        held = _as_the_rows_hold(reading)
+        said = (
+            f"{reading.reference} would be read from each counted row's own version, not {moment}; "
+        )
+        definition = self.defined_in.get((use.name, reading.reference))
+        # a for entry's own measure reads its where alone, so the name its rows hold answers there
+        others = [
+            other.name
+            for other in self.uses.values()
+            if other.model != use.model
+            and use.name not in self.for_only
+            and other.name not in self.for_only
+            and any(print_tree(r) == reading.reference for r, _, _, _, _ in other.asks)
+        ]
+        instead: tuple[Instead, ...]
+        if definition is not None and self.internal(definition):
+            text = (
+                f"{said}a definition the call uses reads it, and only its author can write "
+                f"{held} there for what each counted row holds."
+            )
+            instead = (Instead(send=None, means=f"its author writes {held} in that definition"),)
+        elif definition is not None:
+            text = (
+                f"{said}{definition} reads it in its definition, and only its author can write "
+                f"{held} there for what each counted row holds."
+            )
+            means = f"the author of {definition} writes {held} in its definition"
+            instead = (Instead(send=None, means=means),)
+        elif others and self.internal(use.name):
+            text = (
+                f"{said}the measure that counts those rows is read beside a measure of another "
+                "table and cannot be asked in a call of its own."
+            )
+            instead = ()
+        elif others:
+            text = (
+                f"{said}ask {use.name} in a call of its own and write {held} for what each "
+                "counted row holds."
+            )
+            instead = (
+                Instead(send=None, means=f"ask {use.name} in a call of its own, and write {held}"),
+            )
+        else:
+            text = f"{said}write {held} for what each counted row holds."
+            instead = (Instead(send=None, means=f"write {held}, read from each counted row"),)
+        return _refuse("unsupported", reading.reference, text, instead=instead)
+
+    def internal(self, name: str) -> bool:
+        """Whether a package measure or metric is `internal: true`: no call may name it."""
+        definition = self.package.measures.get(name) or self.package.metrics.get(name)
+        return definition is not None and definition.internal
+
     def member_clocks(self, use: _Use, readings: list[Reading]) -> bool:
         """Past any(x), a dated lookup is read at the members' own clock; when the member table
         has more than one, nothing in a call says which, so the call is refused naming them.
@@ -2202,6 +2369,8 @@ class _CallRouter:
             and isinstance(measure.tree.argument, Reference)
         ):
             got = _read(package, use.model, measure.tree.argument, "measure")
+            # the measure's own definition asks its argument
+            self.note_definition(use.name, measure.tree.argument, (use.name,))
             asked = f"inside {use.name}"
             if isinstance(got, Reading):
                 readings.append(got)
@@ -2218,6 +2387,8 @@ class _CallRouter:
         # a composed count's entries name what anchors it
         named = use.name if composed is None else composed[0]
         readings += self.read_asks(use, entries, named)
+        if not self.own_versions(use, readings):
+            return None
         clock = self.clock(use)
         if clock is None:
             return None
@@ -2287,25 +2458,17 @@ class _CallRouter:
         clocks = [c.name for c in package.models[use.model].clocks]
         time = self.call.time
         asked = None if time is None or time.clock is None else print_tree(time.clock)
-        measure = package.measures.get(use.name)
-        pinned = None if measure is None else measure.pinned_clock
+        chosen, set_by = self.chosen_clock(use)
         anchor = self.anchor_of.get(use.name)
-        if anchor is not None and package.measures[anchor].pinned_clock is not None:
-            # A composed count counts among the rows the measure anchoring it counts, dated as
-            # that measure dates them; a clock the call names against that pin is the anchor's
-            # refusal, not the count's.
-            return package.measures[anchor].pinned_clock, "measure_pin"
-        if pinned is not None:
-            if asked is not None and asked != pinned and asked in clocks:
-                self.fail(self.forbidden(use, pinned, asked), ("time", 0), use.name, "time.clock")
+        anchored = anchor is not None and package.measures[anchor].pinned_clock is not None
+        # a clock the call names against the anchor's pin is the anchor's refusal, not the count's
+        if set_by == "measure_pin" and not anchored:
+            assert chosen is not None
+            if asked is not None and asked != chosen and asked in clocks:
+                self.fail(self.forbidden(use, chosen, asked), ("time", 0), use.name, "time.clock")
                 return None
-            return pinned, "measure_pin"
-        if not clocks:
-            return None, None
-        if len(clocks) == 1:
-            return clocks[0], "only_clock"
-        if asked in clocks:
-            return asked, "call"
+        if set_by is not None or not clocks:
+            return chosen, set_by
         readings = tuple((c, f"date {use.name} by {c}", False) for c in clocks)
         fail = _Fail(
             Refusal(
@@ -2321,6 +2484,30 @@ class _CallRouter:
         )
         self.fail(fail, ("time", 0), use.name, "time.clock")
         return None
+
+    def chosen_clock(
+        self, use: _Use
+    ) -> tuple[str | None, Literal["only_clock", "measure_pin", "call"] | None]:
+        """The clock that dates a measure, by the first rule that holds: the pin of the measure
+        a composed count is anchored by (it counts among that measure's rows, dated as that
+        measure dates them), the measure's own pin, its table's only clock, the clock the call
+        names among its table's. (None, None) when the table has no clock, or several and the
+        call names none of them. Nothing is refused here."""
+        package = self.package
+        clocks = [c.name for c in package.models[use.model].clocks]
+        time = self.call.time
+        asked = None if time is None or time.clock is None else print_tree(time.clock)
+        anchor = self.anchor_of.get(use.name)
+        if anchor is not None and package.measures[anchor].pinned_clock is not None:
+            return package.measures[anchor].pinned_clock, "measure_pin"
+        measure = package.measures.get(use.name)
+        if measure is not None and measure.pinned_clock is not None:
+            return measure.pinned_clock, "measure_pin"
+        if len(clocks) == 1:
+            return clocks[0], "only_clock"
+        if asked in clocks:
+            return asked, "call"
+        return None, None
 
     def forbidden(self, use: _Use, pinned: str, asked: str) -> _Fail:
         """A call clock other than a measure's pin; instead the call with no

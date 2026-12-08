@@ -135,9 +135,10 @@ class Source:
             SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", moment)),
         ]
 
-    def key_on(self, at: Carried, on: Sequence[str]) -> tuple[SqlExpr, ...]:
-        """The key ``at`` carries, its parts paired with ``on`` (by name where they match)."""
-        return paired(on, at.columns, self.carried_key(at))
+    def key_on(self, at: Carried, on: Sequence[str], entity: str) -> tuple[SqlExpr, ...]:
+        """The key of ``entity`` that ``at`` carries, its parts paired with ``on`` through the
+        entity's primary line (``paired``)."""
+        return paired(on, at.columns, self.carried_key(at), self.ctx.primary_line(entity))
 
     def carried_key(self, carried: Carried) -> tuple[SqlExpr, ...]:
         if carried.member is not None:
@@ -179,7 +180,7 @@ class Source:
                     hop.name,
                     self.no_moment or f"{hop.name} is dated and read at a moment; none is set",
                 )
-            alias = self.look_up(hop.model, on, self.key_on(at, on), moment)
+            alias = self.look_up(hop.model, on, self.key_on(at, on, before.entity), moment)
             at = Carried(alias, hop.model, hop.columns)
         return at
 
@@ -187,7 +188,7 @@ class Source:
         link = self.ctx.foreign_key(hop.model, before.entity)
         if link is None:
             raise Unsupported(hop.name, f"no member of {hop.name} names its {before.entity}")
-        carried = self.key_on(at, link)
+        carried = self.key_on(at, link, before.entity)
         dated = self.ctx.model(hop.model).valid is not None
         if dated and moment is None:
             raise Unsupported(hop.name, f"{hop.name} is dated and read at a moment; none is set")
@@ -267,7 +268,7 @@ class Source:
         keys = self.carried_key(at)
         if own is None or (reading.supplier == at.model and own == at.columns):
             return all_of([SqlBinary(key, "IS NOT", SqlLiteral(None)) for key in keys])
-        alias = self.look_up(reading.supplier, own, self.key_on(at, own), moment)
+        alias = self.look_up(reading.supplier, own, self.key_on(at, own, entity), moment)
         column = self.column(own[0], alias, reading.supplier)
         return SqlBinary(column, "IS NOT", SqlLiteral(None))
 
@@ -307,7 +308,7 @@ class Source:
             raise Unsupported(
                 subject, self.no_moment or f"{subject} is dated and read at a moment; none is set"
             )
-        alias = self.look_up(supplier, own, self.key_on(at, own), moment)
+        alias = self.look_up(supplier, own, self.key_on(at, own, entity), moment)
         return self.column(columns[0], alias, supplier)
 
     # ------------------------------------------------------------ the caller's view
@@ -440,13 +441,58 @@ def _own_table(ctx: Ctx, entity: str) -> str | None:
 def visible(ctx: Ctx, alias: str, model: str, on: Sequence[str]) -> list[SqlExpr]:
     """The tests that keep a looked-up row of ``model`` only when the caller may see it: its key
     is among the keys of the rows its own conditions keep. A looked-up table is read through the
-    condition as a counted one is."""
+    condition as a counted one is. The key is taken as declared: a table with no ``valid:``
+    whose key line looked up on is a plain primary or unique line is read as one row per key, as
+    it declares, and its row passes when a row with its key passes. Otherwise several rows may
+    share the key looked up on (a dated table's versions, a bridge's rows), and the row is tested
+    by its own value of each column its conditions start from, so that another row with the same
+    key never lets it through."""
     if not conditions_on(ctx, model):
         return []
     if len(on) != 1:
         raise Unsupported(None, "a condition is read over a key of one column")
+    if not _one_row_per_key(ctx, model, on):
+        return _visible_by_columns(ctx, alias, model)
     inner = Source(ctx, model)
     inner.apply_view(None)
     key = inner.column(on[0])
     query = inner.select([SqlField(key, "k")], where=[SqlBinary(key, "IS NOT", SqlLiteral(None))])
     return [SqlInQuery(inner.column(on[0], alias, model), query)]
+
+
+def _one_row_per_key(ctx: Ctx, model: str, on: Sequence[str]) -> bool:
+    """A table is taken to hold one row for each value of ``on``, as its key lines declare: it
+    has no ``valid:`` and ``on`` is the columns of one of its plain primary or unique key lines.
+    The rows are not read to see whether the key holds."""
+    defn = ctx.model(model)
+    return defn.valid is None and any(
+        key.kind in {"primary", "unique"} and key.role is None and tuple(key.columns) == tuple(on)
+        for key in defn.keys
+    )
+
+
+def _visible_by_columns(ctx: Ctx, alias: str, model: str) -> list[SqlExpr]:
+    """The tests that keep a looked-up row of a table whose key several rows share (a dated
+    table's versions, a bridge's rows) only when the caller may see that row. The table's rows
+    are read through every condition, as a counted table's are; then each column the row holds
+    for the first step of a condition's way is among that column's values in the rows kept, one
+    test per distinct column. Whether a row passes a condition depends on that column alone, so
+    the tests hold for exactly the row found, at whatever moment it was looked up, and never
+    through another row that shares its key."""
+    columns: list[str] = []
+    for bound in conditions_on(ctx, model):
+        first = bound.way.hops[0].columns
+        if len(first) != 1:
+            raise Unsupported(None, "a condition is read over a key of one column")
+        if first[0] not in columns:
+            columns.append(first[0])
+    tests: list[SqlExpr] = []
+    for column in columns:
+        inner = Source(ctx, model)
+        inner.apply_view(None)
+        link = inner.column(column)
+        query = inner.select(
+            [SqlField(link, "k")], where=[SqlBinary(link, "IS NOT", SqlLiteral(None))]
+        )
+        tests.append(SqlInQuery(inner.column(column, alias, model), query))
+    return tests

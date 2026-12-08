@@ -49,7 +49,9 @@ repository.
 
 The engine's unit, smoke and end-to-end tests are kept outside this repository until 0.4.0 is
 released. `tests/RETIRED.md` records each test of the 0.3.8 engine that was retired with it, and
-what holds its cases now.
+what holds its cases now. `tests/query/` holds public tests of the query call: run them with
+`uv run pytest tests/query`; those on PostgreSQL and ClickHouse run when `SR_POSTGRES_HOST` or
+`SR_CLICKHOUSE_HOST` is set (`.env.example` names the variables) and are skipped otherwise.
 
 ## Validation
 

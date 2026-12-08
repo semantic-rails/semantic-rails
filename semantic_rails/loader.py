@@ -897,6 +897,8 @@ class _Load:
                         f"{key.entity} in {primary[key.entity].file}, joined by +",
                     )
         for name in listed:
+            self.key_column_order(name, models, primary_line.get(name), primary.get(name))
+        for name in listed:
             side = [
                 m.name
                 for m in sorted(models, key=lambda m: m.file)
@@ -933,6 +935,83 @@ class _Load:
             )
         self.unused_entities(glines, listed)
         self.build_links(glines)
+
+    def key_column_order(
+        self, entity: str, models: list[ModelDef], main: KeyLine | None, holder: ModelDef | None
+    ) -> None:
+        """Two key lines of ``entity`` that name the same columns in two orders, where each pairs
+        in the order written with a line of other columns, is ``key_column_order``, at the later
+        line: with a primary line that names other columns, when one of the two is a plain
+        ``unique`` line; with no primary line, when the two meet and a line as wide that names
+        other columns meets both. Two lines meet when one of them is a plain ``unique`` line, the
+        line a lookup lands on. A line that names the primary line's columns pairs with it by name
+        and is never refused. A line that names a column twice is left out, and so is every
+        line of an entity whose primary line names one twice: those pair directly (``paired``)."""
+        lines = [
+            (model, key)
+            for model in sorted(models, key=lambda m: m.file)
+            for key in sorted(model.keys, key=lambda k: k.line)
+            if key.entity == entity
+            and len(key.columns) > 1
+            and len(set(key.columns)) == len(key.columns)
+        ]
+        if main is not None:
+            if len(set(main.columns)) != len(main.columns):
+                return
+            assert holder is not None
+            width = len(main.columns)
+            lines = [
+                (m, k)
+                for m, k in lines
+                if len(k.columns) == width and set(k.columns) != set(main.columns)
+            ]
+        for index, (model, key) in enumerate(lines):
+            for earlier_model, earlier in lines[:index]:
+                if set(earlier.columns) != set(key.columns) or earlier.columns == key.columns:
+                    continue
+                place = next(i for i, c in enumerate(key.columns) if c != earlier.columns[i])
+                mine, theirs = key.columns[place], earlier.columns[place]
+                if main is not None:
+                    if not (_plain_unique(key) or _plain_unique(earlier)):
+                        continue
+                    assert holder is not None
+                    that = f"the primary line {' + '.join(main.columns)}"
+                    through = f"each pairs with {that} ({holder.file} line {main.line})"
+                    meeting = f"this key's {mine} meets that key's {theirs}"
+                else:
+                    other = next(
+                        (
+                            (m, k)
+                            for m, k in lines
+                            if len(k.columns) == len(key.columns)
+                            and set(k.columns) != set(key.columns)
+                            and _meet(k, key)
+                            and _meet(k, earlier)
+                        ),
+                        None,
+                    )
+                    if other is None or not _meet(key, earlier):
+                        continue
+                    that = f"the key {' + '.join(other[1].columns)}"
+                    through = (
+                        f"the two pair by name, but each pairs with {that} "
+                        f"({other[0].file} line {other[1].line})"
+                    )
+                    meeting = (
+                        f"this key's {mine} and that key's {theirs} both meet its "
+                        f"{other[1].columns[place]}"
+                    )
+                self.add(
+                    "key_column_order",
+                    model.file,
+                    key.line,
+                    f"The key {' + '.join(key.columns)} names the columns of the key "
+                    f"{' + '.join(earlier.columns)} ({earlier_model.file} line {earlier.line}) in "
+                    f"another order; {through} in the order written, so {meeting}.",
+                    f"write this key and the key in {earlier_model.file} line {earlier.line} in "
+                    f"one order: each column in the place of the column of {that} it holds",
+                )
+                break
 
     def unused_entities(self, glines: LineMap, listed: list[str]) -> None:
         """An entity no model's key line names is the warning `unused_entity`,
@@ -2257,6 +2336,17 @@ def static_identity(files: Mapping[str, str]) -> tuple[str | None, str | None]:
         name if isinstance(name, str) else None,
         warehouse if isinstance(warehouse, str) else None,
     )
+
+
+def _plain_unique(key: KeyLine) -> bool:
+    """A side table's own key line: a lookup lands on it."""
+    return key.kind == "unique" and key.role is None
+
+
+def _meet(one: KeyLine, other: KeyLine) -> bool:
+    """Two lines of one entity that a call can join: one of them is a side table's own line,
+    which the other is looked up in."""
+    return _plain_unique(one) or _plain_unique(other)
 
 
 __all__ = [

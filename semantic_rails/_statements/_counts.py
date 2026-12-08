@@ -686,8 +686,8 @@ def _moment(
 def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
     """Stage two: one row per numbered row, each step's key and, on a dated lookup, how many
     versions cover the row's moment. One dated table is read per measure, so the versions are
-    not multiplied by another's. A key of several columns is paired by name with the table it
-    is looked up in, and whether it was found there is read from a join on all its columns."""
+    not multiplied by another's. A key of several columns is paired with the table it is looked
+    up in through the entity's primary line (``paired``), and whether it was found there is read from a join on all its columns."""
     measure = item.measure
     fields = [
         SqlField(SqlIdentifier([rows, "rid"]), "rid"),
@@ -717,10 +717,17 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         fields.append(SqlField(SqlCall("COUNT", [SqlIdentifier([alias, column])]), name))
         return name
 
-    def equal(alias: str, on: tuple[str, ...], names: tuple[str, ...], key: tuple[SqlExpr, ...]):
+    def equal(
+        alias: str,
+        on: tuple[str, ...],
+        names: tuple[str, ...],
+        key: tuple[SqlExpr, ...],
+        entity: str,
+    ):
+        pairs = paired(on, names, key, ctx.primary_line(entity))
         return [
             SqlBinary(SqlIdentifier([alias, column]), "=", value)
-            for column, value in zip(on, paired(on, names, key), strict=True)
+            for column, value in zip(on, pairs, strict=True)
         ]
 
     def walk(step: _Step, upto: int) -> tuple[SqlExpr, ...]:
@@ -740,7 +747,7 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
             if on is None:
                 raise Unsupported(chain, f"{before.entity} is looked up on no key of its own")
             alias = ctx.alias(hop.model)
-            tests: list[SqlExpr] = equal(alias, on, before_columns(step, i), carried)
+            tests: list[SqlExpr] = equal(alias, on, before_columns(step, i), carried, before.entity)
             if hop.dated:
                 moment = _moment(ctx, measure, step, row_time, member_clock(step, i - 1))
                 tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
@@ -766,7 +773,7 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         if link is None:
             raise Unsupported(chain, f"no member of {hop.entity} names its {before.entity}")
         alias = ctx.alias(hop.model)
-        tests: list[SqlExpr] = equal(alias, link, before_columns(step, i), carried)
+        tests: list[SqlExpr] = equal(alias, link, before_columns(step, i), carried, before.entity)
         if hop.dated:
             moment = _moment(ctx, measure, step, row_time, member_clock(step, i - 1))
             tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
@@ -784,8 +791,8 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
     def found_in(step: _Step, lookup: _Lookup, key: tuple[SqlExpr, ...]) -> None:
         """For a key of several columns: whether a row of ``lookup`` has it, by a join."""
         alias = ctx.alias(lookup.model)
-        columns = step.way.hops[step.index].columns
-        on = equal(alias, lookup.columns, columns, key)
+        hop = step.way.hops[step.index]
+        on = equal(alias, lookup.columns, hop.columns, key, hop.entity)
         on += visible(ctx, alias, lookup.model, lookup.columns)
         joins.append(
             SqlJoin("LEFT", SqlTableRef(ctx.table(lookup.model), alias), boolean_chain("AND", on))
@@ -821,7 +828,8 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         else:
             alias = ctx.alias(lookup.model)
             moment = _moment(ctx, measure, step, row_time, member_clock(step, step.index))
-            on = equal(alias, lookup.columns, hops[step.index].columns, key)
+            carrier = hops[step.index]
+            on = equal(alias, lookup.columns, carrier.columns, key, carrier.entity)
             on += Source(ctx, lookup.model).covers(alias, lookup.model, moment)
             on += visible(ctx, alias, lookup.model, lookup.columns)
             step.versions = count_versions(alias, lookup.columns[0])

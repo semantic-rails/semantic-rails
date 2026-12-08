@@ -469,7 +469,8 @@ def _raw_column_seen(
 def without_hidden(package: LoadedPackage, refusal: Refusal, hidden: frozenset[str]) -> Refusal:
     """The refusal with every reading, option and offer that writes a hidden name left out. A
     refusal past `permit` answers a call that wrote no hidden name, so a sentence that names one
-    (a reading it lists, a definition it offers) is said again without the names."""
+    (a reading it lists, a definition it offers) is said again without the names, and a subject
+    that names one is left blank."""
     options = tuple(o for o in refusal.options if not _sends_hidden(package, o.send, hidden))
     instead = tuple(
         i
@@ -479,9 +480,19 @@ def without_hidden(package: LoadedPackage, refusal: Refusal, hidden: frozenset[s
     )
     routing = tuple(hidden_routing(package, refusal.routing, hidden))
     message = refusal.message
+    subject = refusal.subject
     if refusal.not_permitted is None and _hidden.text_hidden(message, hidden):
         message = "the call cannot be answered as written; catalog() lists the names you may use"
-    return _replace(refusal, options=options, instead=instead, routing=routing, message=message)
+    # a subject read from a definition the call did not write can name a hidden name
+    if (
+        refusal.not_permitted is None
+        and subject is not None
+        and _hidden.text_hidden(subject, hidden)
+    ):
+        subject = None
+    return _replace(
+        refusal, options=options, instead=instead, routing=routing, message=message, subject=subject
+    )
 
 
 def hidden_routing(

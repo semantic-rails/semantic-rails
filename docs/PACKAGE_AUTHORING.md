@@ -114,6 +114,19 @@ a `primary` key, and never shares a name with an entity or a model. A key's colu
 column. An entity's attributes are the dimensions of its `primary` table and of its `unique` side
 tables; an attribute name is unique per entity. A table needs no key of its own.
 
+A key of several columns joins them with `+` (`site_no + slot_no: primary slot`). Every other line
+of that entity pairs with the primary line: by name when it names the same columns, in any order;
+otherwise in the order written, so `to_site + to_no: foreign slot as target` reads `to_site` as
+`site_no`. A line that names only some of the primary line's columns pairs in the order written
+too: in `slot_no + bay: foreign slot`, `slot_no` holds the `site_no`. Two lines meet where they
+pair with the same column of the primary line. With no primary line, two lines pair by name when
+they name the same columns, otherwise in the order written, and a call joins two lines only when
+one of them is a `unique` line with no role, the line a lookup lands on. Two lines that name the
+same columns in two orders are `key_column_order` when each pairs in the order written with a line
+of other columns: with a primary line of other columns, when one of the two is a `unique` line
+with no role; with no primary line, when a call joins the two and joins each of them to a line as
+wide of other columns.
+
 **clocks**, the time columns: with more than one and none pinned by the measure, a call names the
 clock, or is asked which. A table with no time column of its own may borrow one by a plain way, as
 `<entity>.<clock>`, from the entity's primary table; a borrowed clock is never borrowed again. Only
@@ -183,6 +196,9 @@ are `last(col)`, `first(col)` or `count_distinct(...)`.
 
 `valid: [valid_from, valid_to]` marks versioned rows: `unique` then means at most one row per
 member at any one moment, and a call reads an attribute at the moment each counted row happened.
+A measure on a dated table that is not a snapshot table counts every version: group it by the
+table's own columns (`level`); its entity's attributes read back from the same rows
+(`customer.level`) are refused.
 An empty `valid_to` means still valid; an empty `valid_from`, valid since the beginning. `primary`
 with `valid:` is `primary_with_valid`: write `unique`.
 
@@ -348,13 +364,14 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
 - **Tables**: `primary_with_valid`, `role_on_primary`, `two_plain_keys`, `snapshot_sum`,
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
   `snapshot_every_not_clock`, `gaps_not_snapshot`, `allow_cannot_widen`.
-- **Across files**: `unknown_entity`, `key_column_count`, `two_primary_tables`, `role_name_taken`,
-  `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`, `route_left_not_model`,
-  `route_not_one_way`, `route_names_any`, `route_over_own_key`, `borrowed_clock_borrowed`,
-  `borrowed_clock_no_way`, `borrowed_clock_several_ways`, `borrowed_clock_not_listed`,
-  `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`, `name_collision`,
-  `disallowed_name`, `conversion_needs_primary`, `route_needed`, `no_way`, `forbidden_by_rule`,
-  `nested_time_function`, `unsupported`, `pass_through_metric`, `unused_entity`.
+- **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `two_primary_tables`,
+  `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
+  `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,
+  `borrowed_clock_borrowed`, `borrowed_clock_no_way`, `borrowed_clock_several_ways`,
+  `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,
+  `name_collision`, `disallowed_name`, `conversion_needs_primary`, `route_needed`, `no_way`,
+  `forbidden_by_rule`, `nested_time_function`, `unsupported`, `pass_through_metric`,
+  `unused_entity`.
 
 ## The loop
 

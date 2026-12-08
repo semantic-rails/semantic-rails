@@ -832,8 +832,10 @@ def verify_statement(
     in the statement unchanged up to the names of the aliases: for a table a select reads in its
     FROM, as one whole entry of that select's WHERE (an AND of the WHERE's entries, so nothing can
     widen it), with every lookup the test reads joined as the condition joins it; for a table
-    looked up, as one AND-part of its join's ON, a test of its key against a select of the same
-    table that carries the condition the same way. A test made otherwise, a part widened by an OR,
+    looked up, as AND-parts of its join's ON, a test of its key against a select of the same
+    table that carries the condition the same way, or, for a table whose key several rows share
+    (a dated table's versions, a bridge's rows), one such test for each distinct column its
+    conditions start from, every one of them there. A test made otherwise, a part widened by an OR,
     negated or changed in any way, or a tree the check cannot read is `unchecked_read`."""
     tree = getattr(statement, "tree", statement)
     try:
@@ -1107,14 +1109,20 @@ class _Expected:
 
     def in_lookup(self, join: SqlJoin, alias: str, models: set[str]) -> bool:
         """The table a join looks up under `alias` carries its conditions: one AND-part of the
-        join's ON tests its key against the keys of the rows its own conditions keep."""
+        join's ON tests its key against the keys of the rows its own conditions keep; for a
+        table whose key several rows share (a dated table's versions, a bridge's rows), one
+        AND-part for each distinct column its conditions start from, every one of them there."""
         from semantic_rails._statements._source import visible
 
         parts = list(_conjuncts([join.on] if join.on is not None else []))
         for model in sorted(models):
             for on in self._keys(model):
-                (test,) = visible(self.ctx.fresh(), _OUTER, model, on)
-                if any(_Names({_OUTER: alias}).same(test, part) for part in parts):
+                # one test in all, or one per distinct column a condition's way starts from
+                tests = visible(self.ctx.fresh(), _OUTER, model, on)
+                if tests and all(
+                    any(_Names({_OUTER: alias}).same(test, part) for part in parts)
+                    for test in tests
+                ):
                     return True
         return False
 

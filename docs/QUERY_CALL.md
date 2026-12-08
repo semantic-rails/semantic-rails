@@ -124,6 +124,23 @@ derived one too); an attribute by the default way (`account.plan`), by a prefix 
 of any one of many members: an account counts once in each country one of its users holds. The
 time grain is `time.grain`, never in `by`.
 
+A measure of a dated table (one with `valid:`, not a snapshot table) counts every version of its
+rows. An entry that reads the table's entity back from those rows (`customer.level`, counted from
+the table of customer levels) would read each row's own version, not the entity at the moment the
+reply states, so it is `not_available`, `unsupported`. The message names that moment (`as of now`;
+`as of each period's closing day` under a grain; `as of each row's <clock>` for a chain past a
+link the row holds) and what each row holds instead: the column by its own name (`level`), or the
+chain from the next step, which the row holds (`store.city` for `customer.store.city`). Beside a
+measure of another table that the call groups or filters by the same entry, it says to ask the
+dated table's measure in a call of its own, or, when that measure is `internal: true` and no call
+may ask it, says so and offers nothing. A `for` entry's own measure reads the entry's `where`
+alone, so there the message says to write the held name, which answers when written in the `for`
+entry. When a package metric's or measure's own text reads the entry, it names that definition,
+whose author writes the held name there (an internal definition is not named). Read through
+another table (`customer.tier`, or a second dated table of customers) the entity is read as for
+any other measure. A snapshot table with `valid:` is read on each period's closing day and is not
+refused this way.
+
 ## Listings with no metric
 
 With `metrics` left out or `[]` and at least one `by` entry, the call lists the distinct values of
@@ -176,9 +193,9 @@ listing says which clock: name a metric and `time.clock`.
 When the anchor is itself a dated table, each of its rows is one version over time. A column of
 those rows, listed by its own name, lists every version's value. An entry that reads the anchor's
 entity back from those same rows (the level of a customer, listed from the table of customer
-levels) is `not_available`, `unsupported`, and names what each row holds instead: the column by
-its own name (`level` for `customer.level`), or the chain from the next step, which the row holds
-(`store.city` for `customer.store.city`).
+levels) is `not_available`, `unsupported`, as it is in a count of the same rows, and names what
+each row holds instead: the column by its own name (`level` for `customer.level`), or the chain
+from the next step, which the row holds (`store.city` for `customer.store.city`).
 
 When a listing reads a dated table, `time.measures` holds one entry for it, with `measure: ""`, its
 `clock`, `clock_set_by` and `moments`; when it reads none, `time.measures` is `[]`. The text says
@@ -281,7 +298,10 @@ print(result.verdict, result.rows_total)
 - **query_tag**: goes to the warehouse's own query tag, or a leading SQL comment; at most 200
   characters of ASCII letters, digits, space and `_ - . : = , /`.
 - **caller_view**: limits what one caller may see; a hidden name is `not_available`,
-  `not_permitted`.
+  `not_permitted`. Under a row condition, each version of a dated table (`valid:`) the condition
+  applies to is tested on its own: what a call reads from a looked-up version is shown only when
+  that version passes the condition, not when another version of the same member does. A version
+  the condition hides reads blank, as if it were not in the warehouse.
 
 ```python
 from collections.abc import Mapping, Sequence

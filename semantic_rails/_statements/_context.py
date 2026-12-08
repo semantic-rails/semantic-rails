@@ -169,6 +169,14 @@ class Ctx:
                 return key.columns
         return None
 
+    def primary_line(self, entity: str) -> tuple[str, ...] | None:
+        """The columns of ``entity``'s primary line, as written; None when no model holds it as
+        primary. Every other line of the entity pairs with it (``paired``)."""
+        found = self.package.graph.entities.get(entity)
+        if found is None or found.primary_model is None:
+            return None
+        return self.entity_key(found.primary_model, entity)
+
     def foreign_key(self, model: str, entity: str) -> tuple[str, ...] | None:
         """The columns of ``model`` that carry ``entity``'s key as a plain foreign key."""
         for key in self.model(model).keys:
@@ -358,14 +366,60 @@ def whole_periods(unit: str, count: int, grain: str) -> int | None:
     return None
 
 
-def paired(on: Sequence[str], names: Sequence[str], carried: Sequence[Any]) -> tuple[Any, ...]:
-    """The carried key's parts in the order of ``on``, the looked-up table's key columns: by
-    name when the two lines name the same columns, else in the order written."""
+def paired(
+    on: Sequence[str],
+    names: Sequence[str],
+    carried: Sequence[Any],
+    primary: Sequence[str] | None,
+) -> tuple[Any, ...]:
+    """The carried key's parts in the order of ``on``, the looked-up table's key columns, where
+    ``names`` is the line that carries them and ``primary`` the entity's primary line: each part
+    meets the column of ``on`` that ``matched`` pairs with its column of ``names``. When one of
+    the lines names a column twice, the two lines pair with each other directly: by name when
+    they name the same columns, else in the order written."""
     if len(on) != len(carried):
         raise Unsupported(None, "a key is looked up on as many columns as it has")
-    if len(names) == len(carried) and set(names) == set(on):
-        return tuple(carried[list(names).index(column)] for column in on)
-    return tuple(carried)
+    if any(len(set(line)) != len(line) for line in (on, names, primary or ())):
+        if len(names) == len(carried) and set(names) == set(on):
+            return tuple(carried[list(names).index(column)] for column in on)
+        return tuple(carried)
+    meets = matched(names, on, primary) if len(names) == len(carried) else []
+    if not meets:
+        return tuple(carried)
+    by_column = dict(zip(meets, carried, strict=True))
+    return tuple(by_column[column] for column in on)
+
+
+def matched(carried: Sequence[str], key: Sequence[str], primary: Sequence[str] | None) -> list[str]:
+    """The columns of ``key`` that meet each of the ``carried`` columns in turn, two lines of one
+    entity: each line pairs with the entity's primary line, by name when the two name the same
+    columns, else in the order written, so two lines meet where they pair with the same primary
+    column. With no primary line, ``key`` pairs with ``carried`` directly. Empty when the widths
+    differ."""
+    if primary is None:
+        return [column for _, column in key_pairs(carried, key)]
+    if not len(carried) == len(key) == len(primary):
+        return []
+    by_primary = dict(zip(in_order_of(carried, primary), in_order_of(key, primary), strict=True))
+    return [by_primary[column] for column in carried]
+
+
+def key_pairs(columns: Sequence[str], other: Sequence[str]) -> list[tuple[str, str]]:
+    """A key line's columns beside another line's: by name when both lines name the same
+    columns, else in the order written; none when they hold different numbers."""
+    if len(columns) != len(other):
+        return []
+    if set(columns) == set(other):
+        return [(c, c) for c in columns]
+    return list(zip(columns, other, strict=True))
+
+
+def in_order_of(columns: Sequence[str], other: Sequence[str]) -> list[str]:
+    """``columns`` in the order of ``other`` when the two name the same columns; else as written,
+    which pairs them by order."""
+    if len(columns) == len(other) and set(columns) == set(other):
+        return list(other)
+    return list(columns)
 
 
 def written(reference: Reference) -> str:
