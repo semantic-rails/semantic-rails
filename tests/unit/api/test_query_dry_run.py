@@ -304,8 +304,22 @@ def test_the_first_call_dry_run_states_its_time_block(pkg):
 
 def test_the_first_call_dry_run_lists_the_definitions_used(pkg):
     assert _dry(pkg, CALL_61)["definitions_used"] == [
-        {"name": "emails_sent", "kind": "measure", "expr": "count()", "internal": False},
-        {"name": "user -> account", "kind": "link", "expr": None, "internal": False},
+        {
+            "name": "emails_sent",
+            "kind": "measure",
+            "expr": "count()",
+            "internal": False,
+            "business_owner": None,
+            "technical_owner": None,
+        },
+        {
+            "name": "user -> account",
+            "kind": "link",
+            "expr": None,
+            "internal": False,
+            "business_owner": None,
+            "technical_owner": None,
+        },
     ]
 
 

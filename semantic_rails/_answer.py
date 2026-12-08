@@ -926,13 +926,27 @@ class _Shape:
             if name in loaded.measures:
                 m = loaded.measures[name]
                 out.append(
-                    DefinitionUsed(name=name, kind="measure", expr=m.text, internal=m.internal)
+                    DefinitionUsed(
+                        name=name,
+                        kind="measure",
+                        expr=m.text,
+                        internal=m.internal,
+                        business_owner=m.business_owner,
+                        technical_owner=m.technical_owner,
+                    )
                 )
             elif name in loaded.metrics:
                 defined = loaded.metrics[name]
                 expr = defined.text if defined.unit is None else f"{defined.text} as {defined.unit}"
                 out.append(
-                    DefinitionUsed(name=name, kind="metric", expr=expr, internal=defined.internal)
+                    DefinitionUsed(
+                        name=name,
+                        kind="metric",
+                        expr=expr,
+                        internal=defined.internal,
+                        business_owner=defined.business_owner,
+                        technical_owner=defined.technical_owner,
+                    )
                 )
         for link in self._links():
             out.append(DefinitionUsed(name=link, kind="link", expr=None, internal=False))

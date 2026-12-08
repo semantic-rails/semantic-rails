@@ -567,7 +567,7 @@ def test_a_test_call_period_written_as_a_date_is_refused():
 
 
 # ---------------------------------------------------------------- Finding, LineMap, YamlText
-def test_finding_has_the_six_fields_in_the_reference_order():
+def test_finding_fields_follow_reference_order_with_optional_technical_owner_last():
     finding = Finding(
         code="snapshot_sum",
         severity="error",
@@ -583,7 +583,9 @@ def test_finding_has_the_six_fields_in_the_reference_order():
         "line",
         "problem",
         "fix",
+        "technical_owner",
     ]
+    assert finding.model_dump(mode="json")["technical_owner"] is None
 
 
 def test_the_reference_finding_example_validates_as_a_finding():

@@ -191,6 +191,8 @@ class DefinitionUsed(Shape):
     kind: Literal["measure", "metric", "link"]
     expr: str | None
     internal: bool
+    business_owner: str | None = None
+    technical_owner: str | None = None
 
 
 class CallerViewEcho(Shape):

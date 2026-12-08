@@ -73,6 +73,8 @@ class ModelDef:  # one model file
     shared: bool
     rollups: Mapping[str, RollupDef]
     description: str | None
+    business_owner: str | None = None
+    technical_owner: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,9 @@ class MeasureDef:
     tags: tuple[str, ...]
     file: str
     line: int
+    business_owner: str | None = None
+    technical_owner: str | None = None
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +110,9 @@ class MetricDef:
     tags: tuple[str, ...]
     file: str
     line: int
+    business_owner: str | None = None
+    technical_owner: str | None = None
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +172,8 @@ class LoadedPackage:
     models: Mapping[str, ModelDef]
     measures: Mapping[str, MeasureDef]  # every model's measures, by their one flat name
     metrics: Mapping[str, MetricDef]
+    business_owner: str | None = None
+    technical_owner: str | None = None
 
 
 class Package(Shape):  # public

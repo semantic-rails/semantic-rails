@@ -285,6 +285,10 @@ class _Run:
         return self.loaded.models[name]
 
     @cached_property
+    def owners_by_file(self) -> dict[str, str | None]:
+        return {model.file: model.technical_owner for model in self.loaded.models.values()}
+
+    @cached_property
     def started(self) -> dt.datetime:
         """The call's start, to the second: the moment a dated hop is read at."""
         return dt.datetime.now(dt.UTC).replace(microsecond=0)
@@ -466,6 +470,7 @@ class _Run:
             sql=sql,
             tables_read=dict(tables_read or {}),
             warehouse_error=self.withheld(error),
+            technical_owner=self.owners_by_file.get(subject.file),
         )
 
     def withheld(self, error: WarehouseError | None) -> WarehouseError | None:
@@ -1090,7 +1095,10 @@ class _Run:
                 f"{link.source} {link.arrow} {link.target}: {link.model}"
             )
             subject = CheckSubject(file="graph.yml", line=link.line, text=text)
-            yield self._orphans("link_orphans", link.model, key, target, subject)
+            item = self._orphans("link_orphans", link.model, key, target, subject)
+            yield item.model_copy(
+                update={"technical_owner": self.model(link.model).technical_owner}
+            )
 
     def key_orphans(self) -> Iterator[CheckItem]:
         linked = {(link.model, id(key)) for link, _, key in self._links()}
@@ -1244,7 +1252,10 @@ class _Run:
             for entity in self.loaded.graph.entities:
                 ways = plain_ways(self.loaded, name, entity)
                 if len(ways) > 1:
-                    yield self._route_divergence(name, entity, ways)
+                    item = self._route_divergence(name, entity, ways)
+                    yield item.model_copy(
+                        update={"technical_owner": self.model(name).technical_owner}
+                    )
 
     def _route_divergence(self, model: str, entity: str, ways: Sequence[EntityWay]) -> CheckItem:
         names = ("pairs", "picked")

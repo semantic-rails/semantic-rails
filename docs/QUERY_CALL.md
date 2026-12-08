@@ -430,6 +430,15 @@ A name that parses but has no definition is not `invalid_request`; it is `not_av
 be grouped and dated by), metrics, dimensions, `entity.attribute`, roles, entities and clocks, each
 with its `description`. It reads the files only.
 
+Catalog entries carry the resolved `business_owner` and `technical_owner`. Measures
+and metrics also carry their display `label`. Use `catalog(package, name=...)` for
+a named definition. In Python, `catalog(package, caller_view=view).by_owner(technical_owner="data-team")`
+selects visible entries with that exact owner. Supplying both roles requires both to match.
+
+In a query reply, the measure and metric records in `definitions_used` carry both
+resolved owners. In a package check, model-specific findings and check items carry
+the model's `technical_owner`.
+
 `values` lists the values of one attribute from the warehouse, each with a count, a page at a
 time; use it to write a `where` with a value that exists.
 

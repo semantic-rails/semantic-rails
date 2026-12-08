@@ -49,10 +49,11 @@ class CatalogEntry(Shape):  # every kind but a measure and a metric
     cannot_reach: list[str]  # the filtered entities of the caller's view that the definition's
     # table cannot reach; empty when no view is passed or nothing is
     # filtered
+    business_owner: str | None = None
+    technical_owner: str | None = None
 
 
-class MeasureEntry(Shape):  # a measure's entry: the five common fields, and six more
-    # written before cannot_reach
+class MeasureEntry(Shape):
     name: str
     kind: Literal["measure"]
     description: str | None
@@ -66,9 +67,12 @@ class MeasureEntry(Shape):  # a measure's entry: the five common fields, and six
     dimensions: list[str]  # the names `by` takes for it with no
     # ask-back and no refusal, sorted
     cannot_reach: list[str]
+    business_owner: str | None = None
+    technical_owner: str | None = None
+    label: str | None = None
 
 
-class MetricEntry(Shape):  # a metric's entry: the common fields, and two more
+class MetricEntry(Shape):
     name: str
     kind: Literal["metric"]
     description: str | None
@@ -77,6 +81,9 @@ class MetricEntry(Shape):  # a metric's entry: the common fields, and two more
     # the intersection, sorted
     clocks: list[str]  # the clocks its measures are dated by: the union, sorted
     cannot_reach: list[str]
+    business_owner: str | None = None
+    technical_owner: str | None = None
+    label: str | None = None
 
 
 class Catalog(Shape):
@@ -85,6 +92,18 @@ class Catalog(Shape):
     entries: list[Annotated[MeasureEntry | MetricEntry | CatalogEntry, Field(discriminator="kind")]]
     total: int
     refusal: ListRefusal | None
+
+    def by_owner(
+        self, *, business_owner: str | None = None, technical_owner: str | None = None
+    ) -> Catalog:
+        """Keep visible entries matching every specified owner identifier exactly."""
+        entries = [
+            entry
+            for entry in self.entries
+            if (business_owner is None or entry.business_owner == business_owner)
+            and (technical_owner is None or entry.technical_owner == technical_owner)
+        ]
+        return self.model_copy(update={"entries": entries, "total": len(entries)})
 
 
 class ValueCount(Shape):
@@ -179,6 +198,7 @@ class CheckItem(Shape):
     sql: list[str]
     tables_read: dict[str, list[str]]
     warehouse_error: WarehouseError | None
+    technical_owner: str | None = None
 
 
 class CheckStatic(Shape):

@@ -63,17 +63,19 @@ class _MetricChecks(_LoadState):
         cycles: dict[frozenset[str], tuple[str, ...]] = {}
         clean: list[str] = []  # the metrics that reach no loop, each after those it reads
         for name, metric in self.metrics.items():
+            long = metric.entry if isinstance(metric.entry, MetricLong) else None
             self.metric_defs[name] = MetricDef(
                 name=name,
                 tree=metric.line_tree.formula,
                 text=print_tree(metric.line_tree.formula),
                 unit=metric.line_tree.unit,
                 for_=metric.for_,
-                internal=metric.entry.internal if isinstance(metric.entry, MetricLong) else False,
-                description=metric.entry.description
-                if isinstance(metric.entry, MetricLong)
-                else None,
-                tags=tuple(metric.entry.tags) if isinstance(metric.entry, MetricLong) else (),
+                internal=long.internal if long else False,
+                description=long.description if long else None,
+                tags=tuple(long.tags) if long else (),
+                business_owner=long.business_owner if long else None,
+                technical_owner=long.technical_owner if long else None,
+                label=long.label if long else None,
                 file=metric.file,
                 line=metric.line,
             )

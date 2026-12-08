@@ -190,7 +190,32 @@ class Connection(RootModel[dict[str, str | int | bool]]):
     model_config = ConfigDict(frozen=True, strict=True)
 
 
-class PackageFile(StrictShape):  # package.yml
+def valid_metadata_text(value: str) -> bool:
+    return bool(value.strip()) and value.isprintable()
+
+
+def _metadata_text(value: str, info: ValidationInfo) -> str:
+    if not valid_metadata_text(value):
+        raise PydanticCustomError(
+            "bad_value",
+            "{problem}",
+            {
+                "problem": f"{info.field_name} must contain nonblank, printable text.",
+                "fix": "write a string on one line, or omit the field",
+            },
+        )
+    return value
+
+
+MetadataText = Annotated[str, AfterValidator(_metadata_text)]
+
+
+class OwnerFields(StrictShape):
+    business_owner: MetadataText | None = None
+    technical_owner: MetadataText | None = None
+
+
+class PackageFile(OwnerFields):  # package.yml
     package: Name | None = None  # default: the folder's name
     warehouse: Warehouse
     schema_: WarehouseName = Field(alias="schema")  # a name
@@ -343,8 +368,9 @@ class Snapshot(StrictShape):  # a model's snapshot:
     gaps: Gaps | None = None
 
 
-class MeasureLong(StrictShape):  # a measure's long form
+class MeasureLong(OwnerFields):  # a measure's long form
     is_: str = Field(alias="is")  # the one line
+    label: MetadataText | None = None
     description: Text | None = None
     internal: bool = False
     allow: list[Operation] | None = None  # narrows only
@@ -361,7 +387,7 @@ class Rollup(StrictShape):  # one entry of a model's rollups:; used by no call i
     measures: Annotated[dict[Name, str], Field(min_length=1)]
 
 
-class ModelFile(StrictShape):  # models/<name>.yml
+class ModelFile(OwnerFields):  # models/<name>.yml
     table: WarehouseName  # a name
     derived: dict[Name, str] = {}  # new column -> row value (validator: parse row_value)
     keys: dict[str, str] = {}  # column(s) -> "<kind> <entity>[ as <role>]"; each column of
@@ -827,8 +853,9 @@ class ModelRules:
 
 
 # ---------------------------------------------------------------- a metrics file
-class MetricLong(StrictShape):  # a metric's long form
+class MetricLong(OwnerFields):  # a metric's long form
     is_: str = Field(alias="is")
+    label: MetadataText | None = None
     description: Text | None = None
     internal: bool = False
     for_: list[str] = Field(default=[], alias="for")

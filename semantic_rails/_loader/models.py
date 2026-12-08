@@ -93,6 +93,10 @@ class _ModelDefinitions(_LoadState):
                 shared=spec.shared,
                 rollups=MappingProxyType(rollups),
                 description=spec.description,
+                business_owner=spec.business_owner
+                or (self.package.business_owner if self.package else None),
+                technical_owner=spec.technical_owner
+                or (self.package.technical_owner if self.package else None),
             )
             has_primary = any(key.kind == "primary" for key in keys)
             for name, entry in spec.measures.items():
@@ -117,6 +121,11 @@ class _ModelDefinitions(_LoadState):
                     gaps=long.gaps if long else None,
                     description=long.description if long else None,
                     tags=tuple(long.tags) if long else (),
+                    business_owner=(long.business_owner if long else None)
+                    or model.defn.business_owner,
+                    technical_owner=(long.technical_owner if long else None)
+                    or model.defn.technical_owner,
+                    label=long.label if long else None,
                     file=model.file,
                     line=lines.line(("measures", name)),
                 )

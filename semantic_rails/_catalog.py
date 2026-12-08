@@ -19,7 +19,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import get_args
 
-from semantic_rails._hidden import entry_hidden, hidden_names, reached, reference_hidden
+from semantic_rails._hidden import entry_hidden, hidden_names, reference_hidden
+from semantic_rails._ownership import agreed_owner, metric_models
 from semantic_rails.call import Call, parse_call
 from semantic_rails.caller_view import CallerView
 from semantic_rails.grammar import (
@@ -35,7 +36,7 @@ from semantic_rails.package_model import LoadedPackage, MeasureDef
 from semantic_rails.reports import CatalogEntry, MeasureEntry, MetricEntry
 from semantic_rails.result import MayBeAddedUp
 from semantic_rails.routing import RoutedCall, route_call
-from semantic_rails.seam import condition_reach, own_table
+from semantic_rails.seam import condition_reach
 from semantic_rails.shapes import Operation
 
 KINDS = ("measure", "metric", "dimension", "attribute", "entity", "role", "clock")
@@ -61,22 +62,6 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
     order = {name: i for i, name in enumerate(get_args(Operation))}
     entries: dict[tuple[str, str], Entry] = {}
 
-    def common(name: str, kind: str, cannot: list[str]) -> None:
-        if entry_hidden(package, name, kind, hidden) or hidden.intersection(cannot):
-            return
-        entries.setdefault(
-            (kind, name),
-            CatalogEntry.model_validate(
-                {
-                    "name": name,
-                    "kind": kind,
-                    "description": None,
-                    "tags": [],
-                    "cannot_reach": cannot,
-                }
-            ),
-        )
-
     for measure in package.measures.values():
         if measure.internal or measure.name in hidden:
             continue
@@ -90,6 +75,9 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                 "kind": "measure",
                 "description": measure.description,
                 "tags": list(measure.tags),
+                "business_owner": measure.business_owner,
+                "technical_owner": measure.technical_owner,
+                "label": measure.label,
                 "class": gov.measure_class,
                 "allows": sorted(gov.allows, key=lambda op: order.get(op, len(order))),
                 "may_be_added_up": MayBeAddedUp(
@@ -126,6 +114,9 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                 "kind": "metric",
                 "description": metric.description,
                 "tags": list(metric.tags),
+                "business_owner": metric.business_owner,
+                "technical_owner": metric.technical_owner,
+                "label": metric.label,
                 "dimensions": sorted(set.intersection(*dimensions))
                 if dimensions and not cannot
                 else [],
@@ -133,28 +124,50 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                 "cannot_reach": cannot,
             }
         )
+    # A bare dimension, clock or role can be supplied by several models.
+    suppliers: dict[tuple[str, str], set[str]] = {}
     for entity in package.graph.entities.values():
-        common(entity.name, "entity", [])
+        suppliers["entity", entity.name] = (
+            {entity.primary_model}
+            if entity.primary_model is not None
+            else set(entity.unique_models)
+        )
         for attribute, supplier in entity.attributes.items():
-            common(f"{entity.name}.{attribute}", "attribute", unreached.get(supplier, []))
-    listed: dict[str, set[str]] = {}
+            suppliers["attribute", f"{entity.name}.{attribute}"] = {supplier}
     for model, defn in package.models.items():
         for dimension in defn.dimensions:
-            listed.setdefault(dimension, set()).update(unreached.get(model, []))
-    for defn in package.models.values():
-        for dimension in defn.dimensions:
-            # a column of the table's own rows, usable with its measures; an entity's
-            # attribute is listed as entity.attribute as well
-            common(dimension, "dimension", sorted(listed[dimension]))
+            suppliers.setdefault(("dimension", dimension), set()).add(model)
         for clock in defn.clocks:
             if clock.borrowed is None:
-                common(clock.name, "clock", [])
+                suppliers.setdefault(("clock", clock.name), set()).add(model)
         for key in defn.keys:
             if key.role is not None and key.entity in package.graph.entities:
-                # the role alone, as a call writes it in `by`, and each attribute through it
-                common(key.role, "role", [])
-                for attribute in package.graph.entities[key.entity].attributes:
-                    common(f"{key.role}.{attribute}", "role", [])
+                suppliers.setdefault(("role", key.role), set()).add(model)
+                for attribute, supplier in package.graph.entities[key.entity].attributes.items():
+                    suppliers.setdefault(("role", f"{key.role}.{attribute}"), set()).add(supplier)
+    for (kind, name), models in suppliers.items():
+        cannot = (
+            sorted({entity for model in models for entity in unreached.get(model, [])})
+            if kind in ("dimension", "attribute")
+            else []
+        )
+        if entry_hidden(package, name, kind, hidden) or hidden.intersection(cannot):
+            continue
+        entries[kind, name] = CatalogEntry.model_validate(
+            {
+                "name": name,
+                "kind": kind,
+                "description": None,
+                "tags": [],
+                "cannot_reach": cannot,
+                "business_owner": agreed_owner(
+                    (package.models[m].business_owner for m in models), package.business_owner
+                ),
+                "technical_owner": agreed_owner(
+                    (package.models[m].technical_owner for m in models), package.technical_owner
+                ),
+            }
+        )
     return [entries[key] for key in sorted(entries)]
 
 
@@ -168,24 +181,6 @@ def _unreached(package: LoadedPackage, view: CallerView | None) -> dict[str, lis
         model: [e for e in filtered if condition_reach(package, model, e, view).cause is not None]
         for model in package.models
     }
-
-
-def _metric_models(package: LoadedPackage) -> dict[str, frozenset[str]]:
-    """For each metric, the tables of the measures it reads at any depth, its `for:` entries
-    included, and the member table each `for:` entry counts: the tables its value counts. Every
-    metric at once, each read once, inner metrics first with no recursion."""
-    edges: dict[str, list[str]] = {}
-    own: dict[str, frozenset[str]] = {}
-    for name, defn in package.metrics.items():
-        read = [*names_in(defn.tree), *(entry.measure for entry in defn.for_)]
-        edges[name] = [n for n in read if n in package.metrics]
-        # the member table a `for:` entry's own statement counts
-        members = [own_table(package, entry.entity) for entry in defn.for_]
-        own[name] = frozenset(
-            [package.measures[n].model for n in read if n in package.measures]
-            + [m for m in members if m is not None]
-        )
-    return reached(edges, own)
 
 
 def table_holds(package: LoadedPackage, model: str) -> dict[str, str]:
@@ -224,7 +219,7 @@ class _Reach:
                 read = ()
             self.metric_measures[name] = [n for n in read if n in package.measures]
         # the tables each metric's value counts, which a view's filtered entities are tested on
-        self.metric_models = _metric_models(package)
+        self.metric_models = metric_models(package)
 
 
 _LOCK = threading.Lock()
