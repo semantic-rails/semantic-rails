@@ -9,11 +9,6 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
-    inputs:
-      warehouses:
-        description: Also run tests/query on PostgreSQL and ClickHouse service containers
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -202,11 +197,10 @@ jobs:
   warehouses:
     name: Tests on PostgreSQL & ClickHouse
     # The same tests/query, with a PostgreSQL 16 and a ClickHouse 24.8 service container, and a
-    # check that no test of either warehouse was skipped. It runs on pull requests, in the merge
-    # queue and on a manual run that asks for it; it joins the gate (`all-checks`) once it has
-    # run green here.
+    # check that no test of either warehouse was skipped. Part of the gate (`all-checks`) on pull
+    # requests and in the merge queue.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.warehouses) || (github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true')) }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -330,14 +324,14 @@ jobs:
   all-checks:
     name: All checks pass
     if: ${{ always() }}
-    needs: [changes, tests, lint, docs, security]
+    needs: [changes, tests, warehouses, lint, docs, security]
     runs-on: ubuntu-latest
     steps:
       - name: Verify no required job failed or was cancelled
-        # Skipped jobs from path filters count as success: every path-filtered job (tests, lint,
-        # docs, security) must succeed or be skipped for the gate to pass. A merge-queue group
-        # has no path filter, so there every one of them must have run and succeeded; a skip
-        # there means it never ran.
+        # Skipped jobs from path filters count as success: every path-filtered job (tests,
+        # warehouses, lint, docs, security) must succeed or be skipped for the gate to pass. A
+        # merge-queue group has no path filter, so there every one of them must have run and
+        # succeeded; a skip there means it never ran.
         run: |
           results='${{ toJSON(needs) }}'
           echo "$results"
@@ -347,7 +341,7 @@ jobs:
           bad = {n: r["result"] for n, r in needs.items()
                  if r["result"] in ("failure", "cancelled")}
           if os.environ["EVENT"] == "merge_group":
-              for name in ("tests", "lint", "docs", "security"):
+              for name in ("tests", "warehouses", "lint", "docs", "security"):
                   result = needs.get(name, {}).get("result", "missing")
                   if result != "success":
                       bad[name] = result
