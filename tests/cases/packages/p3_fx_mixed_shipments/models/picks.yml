@@ -1,0 +1,6 @@
+table: picks
+keys:
+  pick_id: primary pick
+  bin_id: foreign bin
+measures:
+  picks: count()

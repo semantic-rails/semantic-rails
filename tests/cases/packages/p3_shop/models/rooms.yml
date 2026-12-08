@@ -1,0 +1,11 @@
+table: room_rows
+derived:
+  room_floor: '"floor"'
+keys:
+  room_id: primary room
+dimensions: [building, room_floor, accessible]
+measures:
+  room_count: count() as count
+  room_area: sum(area)
+  average_area: avg(area)
+  room_buildings: count_distinct(building)

@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantic-rails.com/schemas/metric_portability.v2.json",
+  "title": "Semantic Rails metric document, version 2",
+  "description": "export_contract(package, format=\"metrics\"): one row for every measure and metric a call may name, with the smallest call that asks for it. A key with no value is left out.",
+  "$defs": {
+    "MetricCall": {
+      "additionalProperties": false,
+      "properties": {
+        "metrics": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Metrics",
+          "type": "array"
+        }
+      },
+      "required": [
+        "metrics"
+      ],
+      "title": "MetricCall",
+      "type": "object"
+    },
+    "MetricMayBeAddedUp": {
+      "additionalProperties": false,
+      "properties": {
+        "across_groups": {
+          "title": "Across Groups",
+          "type": "boolean"
+        },
+        "across_periods": {
+          "title": "Across Periods",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "across_groups",
+        "across_periods"
+      ],
+      "title": "MetricMayBeAddedUp",
+      "type": "object"
+    },
+    "MetricPackage": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "namespace": {
+          "title": "Namespace",
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^[0-9a-f]{12}$",
+          "title": "Revision",
+          "type": "string"
+        },
+        "semantic_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Semantic Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "namespace",
+        "revision",
+        "semantic_hash"
+      ],
+      "title": "MetricPackage",
+      "type": "object"
+    },
+    "MetricRow": {
+      "additionalProperties": false,
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "class"
+              ]
+            },
+            {
+              "required": [
+                "allows"
+              ]
+            },
+            {
+              "required": [
+                "may_be_added_up"
+              ]
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "measure"
+          }
+        }
+      },
+      "properties": {
+        "id": {
+          "pattern": "^metric\\.",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "measure",
+            "metric"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "formula": {
+          "title": "Formula",
+          "type": "string"
+        },
+        "call": {
+          "$ref": "#/$defs/MetricCall"
+        },
+        "inputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "description": {
+          "pattern": "\\S",
+          "title": "Description",
+          "type": "string"
+        },
+        "clocks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Clocks",
+          "type": "array"
+        },
+        "dimensions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "class": {
+          "enum": [
+            "event_count",
+            "additive_flow",
+            "snapshot",
+            "intensive",
+            "distinct",
+            "non_additive"
+          ],
+          "title": "Class",
+          "type": "string"
+        },
+        "allows": {
+          "items": {
+            "enum": [
+              "sum",
+              "avg",
+              "min",
+              "max",
+              "median",
+              "percentile",
+              "previous",
+              "ytd",
+              "qtd",
+              "mtd",
+              "running",
+              "rolling",
+              "share",
+              "conversion"
+            ],
+            "type": "string"
+          },
+          "title": "Allows",
+          "type": "array"
+        },
+        "may_be_added_up": {
+          "$ref": "#/$defs/MetricMayBeAddedUp",
+          "title": "May Be Added Up"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "formula",
+        "call",
+        "inputs",
+        "clocks",
+        "dimensions"
+      ],
+      "then": {
+        "required": [
+          "class",
+          "allows",
+          "may_be_added_up"
+        ]
+      },
+      "title": "MetricRow",
+      "type": "object"
+    },
+    "Producer": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "const": "semantic-rails",
+          "default": "semantic-rails",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "Producer",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "metric_format_version": {
+      "const": 2,
+      "default": 2,
+      "title": "Metric Format Version",
+      "type": "integer"
+    },
+    "producer": {
+      "$ref": "#/$defs/Producer"
+    },
+    "package": {
+      "$ref": "#/$defs/MetricPackage"
+    },
+    "metrics": {
+      "items": {
+        "$ref": "#/$defs/MetricRow"
+      },
+      "title": "Metrics",
+      "type": "array"
+    }
+  },
+  "required": [
+    "metric_format_version",
+    "producer",
+    "package",
+    "metrics"
+  ],
+  "type": "object"
+}

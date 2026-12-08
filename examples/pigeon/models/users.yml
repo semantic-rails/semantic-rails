@@ -1,0 +1,8 @@
+table: users
+keys:
+  user_id: primary user
+  account_id: foreign account
+clocks: [created_at]
+dimensions: [country, role]
+measures:
+  users: count()

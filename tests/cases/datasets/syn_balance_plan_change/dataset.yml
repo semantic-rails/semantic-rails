@@ -1,0 +1,15 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_balance_plan_change
+file: syn_balance_plan_change.duckdb
+schema: syn
+build: seed.sql
+tables:
+  account_plans:
+    rows: 8
+    digest: a5719ea9456b4d96c242391786d809517a903800618f00ab2b485fa190cbe618
+  accounts:
+    rows: 4
+    digest: abb8a58ab04b0f9825c0fd86d7fc4812d1bf9dec7e5f17ee85e5e6c3ed57bbfd
+  balances:
+    rows: 180
+    digest: 6873fec43d0fd34da1037c74fd6128c09b0e536c268787044ef3260ef0b0d698

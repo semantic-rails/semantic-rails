@@ -1,0 +1,6 @@
+table: accounts
+keys:
+  account_id: primary account
+dimensions: [account_name, plan]
+measures:
+  accounts: count()

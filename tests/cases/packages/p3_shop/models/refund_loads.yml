@@ -1,0 +1,4 @@
+table: refund_loads
+keys:
+  run_id: primary refund_load
+clocks: [through_day]

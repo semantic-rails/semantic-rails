@@ -1,0 +1,12 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_composite_key
+file: syn_composite_key.duckdb
+schema: syn
+build: seed.sql
+tables:
+  picks:
+    rows: 3
+    digest: 057b8a23eeeec1eb4f864c3a3392e097a98d3722d342e0c979f89e8f5a931cf8
+  shelf:
+    rows: 3
+    digest: de69a2613116da6cf35d46665cf7b385c47b663fafa8c86f4c1f163b94a86deb

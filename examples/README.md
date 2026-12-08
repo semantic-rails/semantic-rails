@@ -1,31 +1,24 @@
 # Examples
 
-Worked query calls for the bundled synthetic `jaffle_shop` package. Pass a file to the
-CLI with `--query-json @examples/<file>`, or send its contents as the `query` field of an MCP
-tool call or an `/api/v1/*` request. `tests/semantic_rails/test_examples.py` checks every file
-against `schemas/query.v2.json` and the runtime, so they stay current.
-
-| File | Shows |
-| --- | --- |
-| `jaffle_shop_revenue_by_store.json` | Revenue by store: a measure grouped by a dimension, ordered and limited |
-| `inline_yoy.json` | Monthly revenue next to the same month a year earlier, as a `prior_period` expression |
-| `cross_clock_conversion.json` | A 7-day, same-store session-to-order conversion rate by session day |
-| `qualified_metric_rollup.json` | Orders by store and month, counting only customers with four or more orders (an entity filter), top 10 rows |
-| `percentile_threshold.json` | Revenue from the top decile of customers by lifetime spend, with the percentile threshold inline in one query |
-| `anchored_window_cohort_retention.json` | A per-customer anchored window. **Contract only:** it validates to a structured `INVALID_ANCHOR_ROLE` error until SQL lowering ships |
-
-The `_note` field in a file explains its shape and any limits.
-
-From a source checkout:
+[`pigeon/`](pigeon) is a complete package: accounts, their users, the email campaigns they run,
+the emails and text messages they send, and a daily credit balance per account. Every page of the
+[docs](../docs/README.md) uses its names.
 
 ```bash
-uv run semantic-rails validate --package jaffle_shop --query-json @examples/inline_yoy.json
-uv run semantic-rails compile --package jaffle_shop --query-json @examples/inline_yoy.json
-uv run semantic-rails query --package jaffle_shop --query-json @examples/jaffle_shop_revenue_by_store.json
+semantic-rails check --static --path examples/pigeon
+semantic-rails catalog --path examples/pigeon
+semantic-rails query --path examples/pigeon --dry-run --query-json '{"metrics": ["emails_sent", "delivery_rate"], "by": ["account.plan"], "time": {"from": "2026-01", "to": "2026-03", "grain": "month"}}'
 ```
 
-`bi_consumer/metric_card.py` shows a small BI integration. It stores a metric's identity from
-the metric portability contract and executes the governed query by reference, without
-constructing SQL.
+The repository holds the package, not its data. [`pigeon_data.py`](pigeon_data.py) writes Pigeon's
+six tables, a few rows each, into `pigeon/pigeon.duckdb`, the file the package's own
+`connection: {path: pigeon.duckdb}` names; after it, the calls run on rows:
 
-To model your own data, start with `semantic-rails init` (see the [README](../README.md)).
+```bash
+python examples/pigeon_data.py
+semantic-rails check --path examples/pigeon
+semantic-rails values --path examples/pigeon account.plan
+semantic-rails query --path examples/pigeon --query-json '{"metrics": ["emails_sent", "delivery_rate"], "by": ["account.plan"]}'
+```
+
+From Python, a call may name another file: `connection={"path": ...}`.

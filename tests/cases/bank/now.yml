@@ -1,0 +1,138 @@
+version: 2
+cases:
+- id: now.plan_before_change
+  group: now
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Accounts by their plan as of now, with now fixed at 2026-02-01 00:00 UTC, before account 2 moves from free to pro.
+  assumes:
+  - an account is one row of accounts
+  - an account's plan as of a moment is the account_plans version with valid_from at or before the moment and valid_to after it, or no valid_to
+  - an account with no version at that moment is in the blank group
+  call:
+    metrics:
+    - accounts
+    by:
+    - account.plan
+    time:
+      now: '2026-02-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+      FROM accounts AS a
+      LEFT JOIN account_plans AS p
+        ON p.account_id = a.account_id
+       AND CAST(p.valid_from AS TIMESTAMP) <= TIMESTAMP '2026-02-01 00:00:00'
+       AND (p.valid_to IS NULL OR CAST(p.valid_to AS TIMESTAMP) > TIMESTAMP '2026-02-01 00:00:00')
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - accounts
+    rows:
+    - - free
+      - 2
+    - - pro
+      - 1
+    - - starter
+      - 1
+    ordered: true
+    result_fields:
+      time.now: '2026-02-01T00:00:00Z'
+      columns[name=accounts].type: integer
+      columns[name=account.plan].type: string
+      time.measures[measure=accounts].moments[reads=account.plan].moment: now
+      time.measures[measure=accounts].moments[reads=account.plan].text: as of now
+    text_contains:
+    - as of now
+    must_not_return:
+    - meaning: the version that is still open (no valid_to), as if the call's now were not read
+      sql: |
+        SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+        FROM accounts AS a
+        LEFT JOIN account_plans AS p
+          ON p.account_id = a.account_id
+         AND p.valid_to IS NULL
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - accounts
+      rows:
+      - - free
+        - 1
+      - - pro
+        - 2
+      - - starter
+        - 1
+      ordered: true
+- id: now.plan_after_change
+  group: now
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Accounts by their plan as of now, with now fixed at 2026-03-01 00:00 UTC, after account 2 moves from free to pro.
+  assumes:
+  - an account is one row of accounts
+  - an account's plan as of a moment is the account_plans version with valid_from at or before the moment and valid_to after it, or no valid_to
+  - an account with no version at that moment is in the blank group
+  call:
+    metrics:
+    - accounts
+    by:
+    - account.plan
+    time:
+      now: '2026-03-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+      FROM accounts AS a
+      LEFT JOIN account_plans AS p
+        ON p.account_id = a.account_id
+       AND CAST(p.valid_from AS TIMESTAMP) <= TIMESTAMP '2026-03-01 00:00:00'
+       AND (p.valid_to IS NULL OR CAST(p.valid_to AS TIMESTAMP) > TIMESTAMP '2026-03-01 00:00:00')
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - accounts
+    rows:
+    - - free
+      - 1
+    - - pro
+      - 2
+    - - starter
+      - 1
+    ordered: true
+    result_fields:
+      time.now: '2026-03-01T00:00:00Z'
+      columns[name=accounts].type: integer
+      time.measures[measure=accounts].moments[reads=account.plan].moment: now
+      time.measures[measure=accounts].moments[reads=account.plan].text: as of now
+    text_contains:
+    - as of now
+    must_not_return:
+    - meaning: the plan as of 2026-02-01, as if now were not read
+      sql: |
+        SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+        FROM accounts AS a
+        LEFT JOIN account_plans AS p
+          ON p.account_id = a.account_id
+         AND CAST(p.valid_from AS TIMESTAMP) <= TIMESTAMP '2026-02-01 00:00:00'
+         AND (p.valid_to IS NULL OR CAST(p.valid_to AS TIMESTAMP) > TIMESTAMP '2026-02-01 00:00:00')
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - accounts
+      rows:
+      - - free
+        - 2
+      - - pro
+        - 1
+      - - starter
+        - 1
+      ordered: true

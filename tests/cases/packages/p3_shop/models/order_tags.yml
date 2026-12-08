@@ -1,0 +1,6 @@
+table: order_tags
+keys:
+  order_id: foreign order
+  tag_id: foreign tag
+measures:
+  tag_links: count() as count

@@ -1,0 +1,971 @@
+version: 2
+cases:
+- id: p1_snapshots.own_column_changes_inside_the_period
+  group: p1_snapshots
+  kind: query
+  dataset: shop
+  package: shop
+  question: Seats by plan for the week of 2024-01-01 to 2024-01-07, where plan is a column of the snapshot rows themselves and two accounts change plan inside the week. Each account is counted once, under its plan on the closing day.
+  assumes:
+  - account_days is a snapshot of account every snapshot_day; seats is last(seats)
+  - The closing day is the last day of the window with any row, 2024-01-07.
+  - account 3's last row in the window is 2024-01-05, so it has no row on the closing day and is left out (gaps none)
+  call:
+    metrics:
+    - seats
+    by:
+    - plan
+    time:
+      from: '2024-01-01'
+      to: '2024-01-07'
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT account_id, snapshot_day, plan, seats FROM account_days
+        WHERE snapshot_day >= DATE '2024-01-01' AND snapshot_day <= DATE '2024-01-07'),
+      c AS (SELECT MAX(snapshot_day) AS day FROM w)
+      SELECT w.plan AS plan, SUM(w.seats) AS seats
+      FROM w JOIN c ON w.snapshot_day = c.day
+      GROUP BY w.plan
+      ORDER BY w.plan
+    columns:
+    - plan
+    - seats
+    rows:
+    - - builder
+      - 1006
+    - - pro
+      - 16
+    ordered: true
+    result_fields:
+      columns[name=plan].type: string
+      columns[name=seats].type: integer
+      columns[name=seats].marks:
+        $holds:
+        - snapshot
+      columns[name=seats].read_on[0].day:
+        $from_fact: closing_day
+        value: '2024-01-07'
+      unmatched[measure=seats,case=snapshot_missing].keys:
+        $from_fact: missing
+        value: 1
+      unmatched[measure=seats,case=snapshot_missing].gaps: none
+    must_not_return:
+    - meaning: another reading
+      sql: |
+        WITH w AS (
+          SELECT account_id, snapshot_day, plan, seats FROM account_days
+          WHERE snapshot_day >= DATE '2024-01-01' AND snapshot_day <= DATE '2024-01-07'),
+        l AS (SELECT account_id, plan, MAX(snapshot_day) AS day FROM w GROUP BY account_id, plan)
+        SELECT w.plan AS plan, SUM(w.seats) AS seats
+        FROM w JOIN l ON l.account_id = w.account_id AND l.plan = w.plan AND l.day = w.snapshot_day
+        GROUP BY w.plan
+        ORDER BY w.plan
+      columns:
+      - plan
+      - seats
+      rows:
+      - - builder
+        - 1018
+      - - pro
+        - 1017
+      - - team
+        - 100
+      ordered: true
+  facts:
+  - name: closing_day
+    fact: the last day of the window with any account_days row
+    sql: |
+      SELECT MAX(snapshot_day) AS day FROM account_days
+      WHERE snapshot_day >= DATE '2024-01-01' AND snapshot_day <= DATE '2024-01-07'
+    columns:
+    - day
+    rows:
+    - - '2024-01-07'
+  - name: missing
+    fact: Accounts with a row earlier in the window than the closing day and none on it
+    sql: |
+      WITH w AS (
+        SELECT account_id, snapshot_day FROM account_days
+        WHERE snapshot_day >= DATE '2024-01-01' AND snapshot_day <= DATE '2024-01-07'),
+      c AS (SELECT MAX(snapshot_day) AS day FROM w),
+      seen AS (SELECT DISTINCT w.account_id AS account_id FROM w CROSS JOIN c WHERE w.snapshot_day < c.day),
+      there AS (SELECT DISTINCT w.account_id AS account_id FROM w CROSS JOIN c WHERE w.snapshot_day = c.day)
+      SELECT COUNT(*) AS accounts FROM seen
+      WHERE account_id NOT IN (SELECT account_id FROM there)
+    columns:
+    - accounts
+    rows:
+    - - 1
+- id: p1_snapshots.no_window_reads_the_last_day_with_a_row
+  group: p1_snapshots
+  kind: query
+  dataset: shop
+  package: shop
+  question: Seats with no time at all. The snapshot is read on the last day the table has any row, 2024-01-15; account 2, last seen on 2024-01-07, is not carried forward.
+  assumes:
+  - with no window the one period is every row the table holds, and its closing day is the last day with any row
+  - account 2 has rows before 2024-01-15 and none that day, so it is left out (gaps none) and counted
+  call:
+    metrics:
+    - seats
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(seats) AS seats FROM account_days
+      WHERE snapshot_day = (SELECT MAX(snapshot_day) FROM account_days)
+    columns:
+    - seats
+    rows:
+    - - 220
+    ordered: true
+    result_fields:
+      columns[name=seats].type: integer
+      columns[name=seats].marks:
+        $holds:
+        - snapshot
+      columns[name=seats].read_on[0].day:
+        $from_fact: closing_day
+        value: '2024-01-15'
+      unmatched[measure=seats,case=snapshot_missing].keys:
+        $from_fact: missing
+        value: 1
+      unmatched[measure=seats,case=snapshot_missing].gaps: none
+    must_not_return:
+    - meaning: each account's own last row, which carries account 2's 1,006 forward from 2024-01-07
+      sql: |
+        WITH l AS (SELECT account_id, MAX(snapshot_day) AS day FROM account_days GROUP BY account_id)
+        SELECT SUM(a.seats) AS seats
+        FROM account_days a JOIN l ON l.account_id = a.account_id AND l.day = a.snapshot_day
+      columns:
+      - seats
+      rows:
+      - - 1226
+      ordered: true
+    - meaning: every row summed across days
+      sql: |
+        SELECT SUM(seats) AS seats FROM account_days
+      columns:
+      - seats
+      rows:
+      - - 7832
+      ordered: true
+  facts:
+  - name: closing_day
+    fact: the last day with any account_days row
+    sql: |
+      SELECT MAX(snapshot_day) AS day FROM account_days
+    columns:
+    - day
+    rows:
+    - - '2024-01-15'
+  - name: missing
+    fact: Accounts with a row before the last day and none on it
+    sql: |
+      WITH c AS (SELECT MAX(snapshot_day) AS day FROM account_days),
+      seen AS (SELECT DISTINCT a.account_id AS account_id FROM account_days a CROSS JOIN c WHERE a.snapshot_day < c.day),
+      there AS (SELECT DISTINCT a.account_id AS account_id FROM account_days a CROSS JOIN c WHERE a.snapshot_day = c.day)
+      SELECT COUNT(*) AS accounts FROM seen
+      WHERE account_id NOT IN (SELECT account_id FROM there)
+    columns:
+    - accounts
+    rows:
+    - - 1
+- id: p1_snapshots.blank_clock_never_the_last_day
+  group: p1_snapshots
+  kind: query
+  dataset: shop
+  package: p1_shop_closed_orders
+  question: The last amount of the snapshot of orders by their closing time, with no time at all, where eight of the eleven rows have a blank closed_at. A row with a blank clock is never read as the latest; the closing day is 2023-12-02.
+  assumes:
+  - orders is a snapshot of order every closed_at; last_amount is last(amount)
+  - the closing day is the last day that has a row with a clock, 2023-12-02; only order 3 has a row that day
+  call:
+    metrics:
+    - last_amount
+  expect:
+    verdict: defined
+    sql: |
+      WITH c AS (SELECT CAST(MAX(closed_at) AS DATE) AS day FROM orders)
+      SELECT SUM(o.amount) AS last_amount
+      FROM orders o CROSS JOIN c
+      WHERE o.closed_at >= CAST(c.day AS TIMESTAMP) AND o.closed_at < CAST(c.day AS TIMESTAMP) + INTERVAL '1' DAY
+    columns:
+    - last_amount
+    rows:
+    - - 7
+    ordered: true
+    result_fields:
+      columns[name=last_amount].type: decimal
+      columns[name=last_amount].marks:
+        $holds:
+        - snapshot
+      columns[name=last_amount].read_on[0].day:
+        $from_fact: closing_day
+        value: '2023-12-02'
+    must_not_return:
+    - meaning: the rows with a blank clock read as the latest (a blank sorted first in a descending order, as PostgreSQL sorts it)
+      sql: |
+        SELECT SUM(amount) AS last_amount FROM orders WHERE closed_at IS NULL
+      columns:
+      - last_amount
+      rows:
+      - - 52
+      ordered: true
+    - meaning: every order's own row, the blank-clock rows included
+      sql: |
+        SELECT SUM(amount) AS last_amount FROM orders
+      columns:
+      - last_amount
+      rows:
+      - - 74
+      ordered: true
+  facts:
+  - name: closing_day
+    fact: the last day with an orders row whose closed_at is not blank
+    sql: |
+      SELECT CAST(MAX(closed_at) AS DATE) AS day FROM orders
+    columns:
+    - day
+    rows:
+    - - '2023-12-02'
+  - name: blank_clocks
+    fact: orders rows whose closed_at is blank
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders WHERE closed_at IS NULL
+    columns:
+    - orders
+    rows:
+    - - 8
+- id: p1_snapshots.lookup_finds_nothing_kept_blank
+  group: p1_snapshots
+  kind: query
+  dataset: shop
+  package: p1_shop_people_snapshot
+  question: The last salary of the snapshot of people by their start day, by room building and week, 2024-03-11 to 2024-04-21. Person 6 names a room the room list lacks and person 7 names no room; each is kept under the blank building, read on its week's closing day.
+  assumes:
+  - people is a snapshot of person every started_on; last_salary is last(salary); a room's building comes from room_rows
+  - each week's closing day is its last day with any people row
+  call:
+    metrics:
+    - last_salary
+    by:
+    - room.building
+    time:
+      from: '2024-03-11'
+      to: '2024-04-21'
+      grain: week
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT person_id, room_id, salary, started_on,
+               CAST(date_trunc('week', CAST(started_on AS TIMESTAMP)) AS DATE) AS week
+        FROM people
+        WHERE started_on >= DATE '2024-03-11' AND started_on <= DATE '2024-04-21'),
+      c AS (SELECT week, MAX(started_on) AS day FROM w GROUP BY week)
+      SELECT c.week AS week, CASE WHEN r.hit = 1 THEN r.building END AS "room.building", SUM(w.salary) AS last_salary
+      FROM c
+      JOIN w ON w.started_on = c.day
+      LEFT JOIN (SELECT room_id, building, 1 AS hit FROM room_rows) r ON r.room_id = w.room_id
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - week
+    - room.building
+    - last_salary
+    rows:
+    - - '2024-03-11'
+      - south
+      - 60
+    - - '2024-04-01'
+      - null
+      - 50
+    - - '2024-04-15'
+      - null
+      - 70
+    ordered: true
+    result_fields:
+      columns[name=week].type: date
+      columns[name=room.building].type: string
+      columns[name=last_salary].type: integer
+      columns[name=last_salary].marks:
+        $holds:
+        - snapshot
+    must_not_return:
+    - meaning: the lookup read as an inner join, which drops the two people whose room is not found
+      sql: |
+        WITH w AS (
+          SELECT person_id, room_id, salary, started_on,
+                 CAST(date_trunc('week', CAST(started_on AS TIMESTAMP)) AS DATE) AS week
+          FROM people
+          WHERE started_on >= DATE '2024-03-11' AND started_on <= DATE '2024-04-21'),
+        c AS (SELECT week, MAX(started_on) AS day FROM w GROUP BY week)
+        SELECT c.week AS week, r.building AS "room.building", SUM(w.salary) AS last_salary
+        FROM c
+        JOIN w ON w.started_on = c.day
+        JOIN room_rows r ON r.room_id = w.room_id
+        GROUP BY 1, 2
+        ORDER BY 1, 2 NULLS LAST
+      columns:
+      - week
+      - room.building
+      - last_salary
+      rows:
+      - - '2024-03-11'
+        - south
+        - 60
+      ordered: true
+  facts:
+  - name: people_read
+    fact: the people on each week's closing day, the room each names, and whether room_rows holds it
+    sql: |
+      WITH w AS (
+        SELECT person_id, room_id, started_on,
+               CAST(date_trunc('week', CAST(started_on AS TIMESTAMP)) AS DATE) AS week
+        FROM people
+        WHERE started_on >= DATE '2024-03-11' AND started_on <= DATE '2024-04-21'),
+      c AS (SELECT week, MAX(started_on) AS day FROM w GROUP BY week),
+      k AS (SELECT DISTINCT room_id, 1 AS hit FROM room_rows)
+      SELECT w.person_id AS person_id, w.room_id AS room_id, CASE WHEN k.hit = 1 THEN 1 ELSE 0 END AS room_found
+      FROM c JOIN w ON w.started_on = c.day
+      LEFT JOIN k ON k.room_id = w.room_id
+      ORDER BY w.person_id
+    columns:
+    - person_id
+    - room_id
+    - room_found
+    rows:
+    - - 5
+      - r4
+      - 1
+    - - 6
+      - r9
+      - 0
+    - - 7
+      - null
+      - 0
+    ordered: true
+- id: p1_snapshots.statistic_per_member_reads_closing_day
+  group: p1_snapshots
+  kind: query
+  dataset: syn_weekly_snapshot
+  package: syn_weekly_snapshot
+  question: The average account's month-end balance for January to March 2026 with no grain. Only the accounts with a row on the closing day, 2026-03-31, are averaged; account 2, last seen on 2026-01-31, is left out.
+  assumes:
+  - credit_balance is last(balance_usd) of bal2, a snapshot of account every balance_date
+  - the closing day is the last day of the window with any bal2 row, 2026-03-31; only account 1 has a row that day
+  call:
+    metrics:
+    - avg_balance: avg(credit_balance per account)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: composed
+    sql: |
+      SELECT AVG(balance_usd) AS avg_balance FROM bal2
+      WHERE balance_date = (SELECT MAX(balance_date) FROM bal2
+                            WHERE balance_date >= DATE '2026-01-01' AND balance_date <= DATE '2026-03-31')
+    columns:
+    - avg_balance
+    rows:
+    - - 100.0
+    ordered: true
+    result_fields:
+      columns[name=avg_balance].basis: composed
+      columns[name=avg_balance].per.of: account
+      columns[name=avg_balance].per.members:
+        $from_fact: members
+        value: 1
+    must_not_return:
+    - meaning: the average of each account's own last row in the window, which carries account 2's 900 forward
+      sql: |
+        WITH w AS (SELECT account_id, balance_date, balance_usd FROM bal2
+                   WHERE balance_date >= DATE '2026-01-01' AND balance_date <= DATE '2026-03-31'),
+        l AS (SELECT account_id, MAX(balance_date) AS day FROM w GROUP BY account_id)
+        SELECT AVG(w.balance_usd) AS avg_balance
+        FROM w JOIN l ON l.account_id = w.account_id AND l.day = w.balance_date
+      columns:
+      - avg_balance
+      rows:
+      - - 500.0
+      ordered: true
+  facts:
+  - name: members
+    fact: accounts with a bal2 row on the window's closing day
+    sql: |
+      SELECT COUNT(DISTINCT account_id) AS accounts FROM bal2
+      WHERE balance_date = (SELECT MAX(balance_date) FROM bal2
+                            WHERE balance_date >= DATE '2026-01-01' AND balance_date <= DATE '2026-03-31')
+    columns:
+    - accounts
+    rows:
+    - - 1
+- id: p1_snapshots.two_snapshots_each_own_closing_day
+  group: p1_snapshots
+  kind: query
+  dataset: syn_weekly_snapshot
+  package: syn_weekly_snapshot
+  question: The month-end balance and the weekly balance side by side, by month, January to March 2026. Each is read on its own table's closing day (2026-01-31 and 2026-01-26 for January), never on one day shared by both.
+  assumes:
+  - credit_balance is last(balance_usd) of bal2 and weekly_balance last(balance_usd) of bal, each a snapshot of account every balance_date
+  - each month's closing day is, for each table, its last day in the month with any row
+  call:
+    metrics:
+    - credit_balance
+    - weekly_balance
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH b2 AS (
+        SELECT account_id, balance_date, balance_usd,
+               CAST(date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS DATE) AS month
+        FROM bal2 WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c2 AS (SELECT month, MAX(balance_date) AS day FROM b2 GROUP BY month),
+      m2 AS (SELECT c2.month AS month, SUM(b2.balance_usd) AS v FROM c2 JOIN b2 ON b2.balance_date = c2.day GROUP BY c2.month),
+      b1 AS (
+        SELECT account_id, balance_date, balance_usd,
+               CAST(date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS DATE) AS month
+        FROM bal WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c1 AS (SELECT month, MAX(balance_date) AS day FROM b1 GROUP BY month),
+      m1 AS (SELECT c1.month AS month, SUM(b1.balance_usd) AS v FROM c1 JOIN b1 ON b1.balance_date = c1.day GROUP BY c1.month)
+      SELECT m2.month AS month, m2.v AS credit_balance, m1.v AS weekly_balance
+      FROM m2 JOIN m1 ON m1.month = m2.month
+      ORDER BY m2.month
+    columns:
+    - month
+    - credit_balance
+    - weekly_balance
+    rows:
+    - - '2026-01-01'
+      - 1000
+      - 300
+    - - '2026-02-01'
+      - 100
+      - 300
+    - - '2026-03-01'
+      - 100
+      - 300
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=credit_balance].type: integer
+      columns[name=weekly_balance].type: integer
+      columns[name=credit_balance].marks:
+        $holds:
+        - snapshot
+      columns[name=weekly_balance].marks:
+        $holds:
+        - snapshot
+      columns[name=credit_balance].read_on[0].day:
+        $from_fact: closing_days
+        row: 0
+        column: credit_balance_day
+        value: '2026-01-31'
+      columns[name=weekly_balance].read_on[0].day:
+        $from_fact: closing_days
+        row: 0
+        column: weekly_balance_day
+        value: '2026-01-26'
+      columns[name=credit_balance].read_on[2].day:
+        $from_fact: closing_days
+        row: 2
+        column: credit_balance_day
+        value: '2026-03-31'
+      columns[name=weekly_balance].read_on[2].day:
+        $from_fact: closing_days
+        row: 2
+        column: weekly_balance_day
+        value: '2026-03-30'
+    must_not_return:
+    - meaning: one closing day shared by both columns, the later of the two tables' days, on which the weekly table has no row
+      sql: |
+        WITH b2 AS (
+          SELECT account_id, balance_date, balance_usd,
+                 CAST(date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS DATE) AS month
+          FROM bal2 WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+        c2 AS (SELECT month, MAX(balance_date) AS day FROM b2 GROUP BY month),
+        b1 AS (
+          SELECT account_id, balance_date, balance_usd,
+                 CAST(date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS DATE) AS month
+          FROM bal WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+        c1 AS (SELECT month, MAX(balance_date) AS day FROM b1 GROUP BY month),
+        s AS (SELECT c2.month AS month, CASE WHEN c2.day > c1.day THEN c2.day ELSE c1.day END AS day
+              FROM c2 JOIN c1 ON c1.month = c2.month),
+        x2 AS (SELECT s.month AS month, SUM(b2.balance_usd) AS v FROM s JOIN b2 ON b2.balance_date = s.day GROUP BY s.month),
+        x1 AS (SELECT s.month AS month, SUM(b1.balance_usd) AS v, 1 AS hit FROM s JOIN b1 ON b1.balance_date = s.day GROUP BY s.month)
+        SELECT s.month AS month, x2.v AS credit_balance, CASE WHEN x1.hit = 1 THEN x1.v END AS weekly_balance
+        FROM s
+        JOIN x2 ON x2.month = s.month
+        LEFT JOIN x1 ON x1.month = s.month
+        ORDER BY s.month
+      columns:
+      - month
+      - credit_balance
+      - weekly_balance
+      rows:
+      - - '2026-01-01'
+        - 1000
+        - null
+      - - '2026-02-01'
+        - 100
+        - null
+      - - '2026-03-01'
+        - 100
+        - null
+      ordered: true
+  facts:
+  - name: closing_days
+    fact: each month's closing day in each table
+    sql: |
+      WITH c2 AS (SELECT CAST(date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS DATE) AS month, MAX(balance_date) AS day
+                  FROM bal2 WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01' GROUP BY 1),
+      c1 AS (SELECT CAST(date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS DATE) AS month, MAX(balance_date) AS day
+             FROM bal WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01' GROUP BY 1)
+      SELECT c2.month AS month, c2.day AS credit_balance_day, c1.day AS weekly_balance_day
+      FROM c2 JOIN c1 ON c1.month = c2.month
+      ORDER BY c2.month
+    columns:
+    - month
+    - credit_balance_day
+    - weekly_balance_day
+    rows:
+    - - '2026-01-01'
+      - '2026-01-31'
+      - '2026-01-26'
+    - - '2026-02-01'
+      - '2026-02-28'
+      - '2026-02-23'
+    - - '2026-03-01'
+      - '2026-03-31'
+      - '2026-03-30'
+    ordered: true
+- id: p1_snapshots.closing_day_in_package_zone
+  group: p1_snapshots
+  kind: query
+  dataset: shop
+  package: p1_shop_orders_la
+  question: The last amount of the snapshot of orders by their order time, by month, February to July 2024, in America/Los_Angeles, a window that crosses the change to summer time on 2024-03-10. Each closing day is the last local day with a row; orders placed in the first hours of a month in UTC close the month before.
+  assumes:
+  - orders is a snapshot of order every ordered_at, a plain timestamp written in UTC; last_amount is last(amount)
+  - Los Angeles is UTC-8 before 2024-03-10 10:00 UTC and UTC-7 from then to 2024-11-03 09:00 UTC (and UTC-8 after 2023-11-05 09:00 UTC)
+  - a month's closing day is its last local day with any row; every row of that local day is read
+  call:
+    metrics:
+    - last_amount
+    time:
+      from: 2024-02
+      to: 2024-07
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH o AS (
+        SELECT order_id, amount,
+               CAST(CASE WHEN ordered_at >= TIMESTAMP '2024-03-10 10:00:00' AND ordered_at < TIMESTAMP '2024-11-03 09:00:00'
+                         THEN ordered_at - INTERVAL '7' HOUR
+                         ELSE ordered_at - INTERVAL '8' HOUR END AS DATE) AS local_day
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2023-11-05 09:00:00' AND ordered_at < TIMESTAMP '2025-03-09 10:00:00'),
+      w AS (
+        SELECT order_id, amount, local_day,
+               CAST(date_trunc('month', CAST(local_day AS TIMESTAMP)) AS DATE) AS month
+        FROM o
+        WHERE local_day >= DATE '2024-02-01' AND local_day <= DATE '2024-07-31'),
+      c AS (SELECT month, MAX(local_day) AS day FROM w GROUP BY month)
+      SELECT c.month AS month, SUM(w.amount) AS last_amount
+      FROM c JOIN w ON w.local_day = c.day
+      GROUP BY c.month
+      ORDER BY c.month
+    columns:
+    - month
+    - last_amount
+    rows:
+    - - '2024-02-01'
+      - 8
+    - - '2024-03-01'
+      - 4
+    - - '2024-05-01'
+      - 6
+    - - '2024-06-01'
+      - 12
+    - - '2024-07-01'
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=last_amount].type: decimal
+      columns[name=last_amount].marks:
+        $holds:
+        - snapshot
+      columns[name=last_amount].read_on[period=2024-02-01].day: '2024-02-29'
+      columns[name=last_amount].read_on[period=2024-06-01].day: '2024-06-30'
+      columns[name=last_amount].read_on[period=2024-07-01].day: '2024-07-31'
+    must_not_return:
+    - meaning: the days and months taken in UTC, not in the package's zone (February empty, June 3, July 9)
+      sql: |
+        WITH w AS (
+          SELECT order_id, amount, CAST(ordered_at AS DATE) AS day,
+                 CAST(date_trunc('month', ordered_at) AS DATE) AS month
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2024-02-01 00:00:00' AND ordered_at < TIMESTAMP '2024-08-01 00:00:00'),
+        c AS (SELECT month, MAX(day) AS day FROM w GROUP BY month)
+        SELECT c.month AS month, SUM(w.amount) AS last_amount
+        FROM c JOIN w ON w.day = c.day
+        GROUP BY c.month
+        ORDER BY c.month
+      columns:
+      - month
+      - last_amount
+      rows:
+      - - '2024-03-01'
+        - 4
+      - - '2024-05-01'
+        - 6
+      - - '2024-06-01'
+        - 3
+      - - '2024-07-01'
+        - 9
+      ordered: true
+  facts:
+  - name: local_days
+    fact: each order of the window, its local day in Los Angeles and its day in UTC
+    sql: |
+      SELECT order_id,
+             CAST(CASE WHEN ordered_at >= TIMESTAMP '2024-03-10 10:00:00' AND ordered_at < TIMESTAMP '2024-11-03 09:00:00'
+                       THEN ordered_at - INTERVAL '7' HOUR
+                       ELSE ordered_at - INTERVAL '8' HOUR END AS DATE) AS local_day,
+             CAST(ordered_at AS DATE) AS utc_day
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-02-01 08:00:00' AND ordered_at < TIMESTAMP '2024-08-01 07:00:00'
+      ORDER BY order_id
+    columns:
+    - order_id
+    - local_day
+    - utc_day
+    rows:
+    - - 5
+      - '2024-02-29'
+      - '2024-03-01'
+    - - 6
+      - '2024-03-31'
+      - '2024-03-31'
+    - - 7
+      - '2024-05-06'
+      - '2024-05-06'
+    - - 8
+      - '2024-05-20'
+      - '2024-05-20'
+    - - 9
+      - '2024-06-30'
+      - '2024-06-30'
+    - - 10
+      - '2024-06-30'
+      - '2024-07-01'
+    - - 11
+      - '2024-07-31'
+      - '2024-08-01'
+    ordered: true
+- id: p1_snapshots.fact_at_version_end_has_no_version
+  group: p1_snapshots
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue in March 2024 by the customer version valid at each order's time. Order 5 is placed at 02:00 on 2024-03-01, exactly the end of customer 104's only version, so it has no version and stands under the blank group.
+  assumes:
+  - customer.customer_id is customer_history's dimension, read as of each row's ordered_at
+  - a version covers valid_from included to valid_to not included; there is no later version of customer 104
+  call:
+    metrics:
+    - revenue
+    by:
+    - customer.customer_id
+    time:
+      from: 2024-03
+      to: 2024-03
+  expect:
+    verdict: defined
+    sql: |
+      WITH m AS (
+        SELECT o.order_id AS order_id, h.customer_id AS customer_id
+        FROM orders o JOIN customer_history h ON h.customer_id = o.customer_id
+        WHERE (h.valid_from IS NULL OR h.valid_from <= o.ordered_at) AND (h.valid_to IS NULL OR h.valid_to > o.ordered_at))
+      SELECT CASE WHEN x.hit = 1 THEN x.customer_id END AS "customer.customer_id", SUM(o.amount) AS revenue
+      FROM orders o
+      LEFT JOIN (SELECT order_id, customer_id, 1 AS hit FROM m) x ON x.order_id = o.order_id
+      WHERE o.ordered_at >= TIMESTAMP '2024-03-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - customer.customer_id
+    - revenue
+    rows:
+    - - 102
+      - 4
+    - - null
+      - 8
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      unmatched[measure=revenue,case=no_version].rows:
+        $from_fact: no_version
+        value: 1
+    must_not_return:
+    - meaning: the version's end read as included, so order 5 falls in customer 104's version
+      sql: |
+        WITH m AS (
+          SELECT o.order_id AS order_id, h.customer_id AS customer_id
+          FROM orders o JOIN customer_history h ON h.customer_id = o.customer_id
+          WHERE (h.valid_from IS NULL OR h.valid_from <= o.ordered_at) AND (h.valid_to IS NULL OR h.valid_to >= o.ordered_at))
+        SELECT CASE WHEN x.hit = 1 THEN x.customer_id END AS "customer.customer_id", SUM(o.amount) AS revenue
+        FROM orders o
+        LEFT JOIN (SELECT order_id, customer_id, 1 AS hit FROM m) x ON x.order_id = o.order_id
+        WHERE o.ordered_at >= TIMESTAMP '2024-03-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - customer.customer_id
+      - revenue
+      rows:
+      - - 102
+        - 4
+      - - 104
+        - 8
+      ordered: true
+  facts:
+  - name: no_version
+    fact: orders of March 2024 whose customer has no version covering the order's time
+    sql: |
+      WITH m AS (
+        SELECT o.order_id AS order_id
+        FROM orders o JOIN customer_history h ON h.customer_id = o.customer_id
+        WHERE (h.valid_from IS NULL OR h.valid_from <= o.ordered_at) AND (h.valid_to IS NULL OR h.valid_to > o.ordered_at))
+      SELECT COUNT(*) AS orders FROM orders o
+      WHERE o.ordered_at >= TIMESTAMP '2024-03-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-04-01 00:00:00'
+        AND o.order_id NOT IN (SELECT order_id FROM m)
+    columns:
+    - orders
+    rows:
+    - - 1
+- id: p1_snapshots.not_equal_on_dated_attribute_leaves_untested_rows_out
+  group: p1_snapshots
+  kind: query
+  dataset: fx_mixed
+  package: fx_mixed
+  question: Orders of January to March 2026 whose store's region at the order's time is not south. Orders 4, 6 and 8 have no region version at their time and order 9 names no store; the filter cannot test them, so they are left out, never kept as "not south".
+  assumes:
+  - store.region comes from store_regions, read as of each order's ordered_on; a version covers valid_from included to valid_to not included
+  - orders is count() by ordered_on
+  call:
+    metrics:
+    - orders
+    where:
+    - store.region != 'south'
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS orders
+      FROM orders o
+      JOIN store_regions r ON r.store_id = o.store_id
+      WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on <= DATE '2026-03-31'
+        AND (r.valid_from IS NULL OR r.valid_from <= o.ordered_on)
+        AND (r.valid_to IS NULL OR r.valid_to > o.ordered_on)
+        AND r.region <> 'south'
+    columns:
+    - orders
+    rows:
+    - - 3
+    ordered: true
+    result_fields:
+      columns[name=orders].type: integer
+      unmatched[measure=orders,case=filter_untested].rows:
+        $from_fact: untested
+        value: 4
+    must_not_return:
+    - meaning: '"Not south" keeps the orders with no version at their time, the blank-key order still left out'
+      sql: |
+        SELECT COUNT(*) AS orders FROM orders o
+        WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on <= DATE '2026-03-31' AND o.store_id IS NOT NULL
+          AND o.order_id NOT IN (
+            SELECT o2.order_id FROM orders o2 JOIN store_regions r ON r.store_id = o2.store_id
+            WHERE (r.valid_from IS NULL OR r.valid_from <= o2.ordered_on) AND (r.valid_to IS NULL OR r.valid_to > o2.ordered_on)
+              AND r.region = 'south')
+      columns:
+      - orders
+      rows:
+      - - 6
+      ordered: true
+    - meaning: '"not south" keeps every order whose region is blank or not found'
+      sql: |
+        SELECT COUNT(*) AS orders FROM orders o
+        WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on <= DATE '2026-03-31'
+          AND o.order_id NOT IN (
+            SELECT o2.order_id FROM orders o2 JOIN store_regions r ON r.store_id = o2.store_id
+            WHERE (r.valid_from IS NULL OR r.valid_from <= o2.ordered_on) AND (r.valid_to IS NULL OR r.valid_to > o2.ordered_on)
+              AND r.region = 'south')
+      columns:
+      - orders
+      rows:
+      - - 7
+      ordered: true
+  facts:
+  - name: untested
+    fact: orders of the window whose store has no region version at the order's time, a blank store included
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders o
+      WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on <= DATE '2026-03-31'
+        AND o.order_id NOT IN (
+          SELECT o2.order_id FROM orders o2 JOIN store_regions r ON r.store_id = o2.store_id
+          WHERE (r.valid_from IS NULL OR r.valid_from <= o2.ordered_on) AND (r.valid_to IS NULL OR r.valid_to > o2.ordered_on))
+    columns:
+    - orders
+    rows:
+    - - 4
+- id: p1_snapshots.foreign_key_changing_on_snapshot_rows
+  group: p1_snapshots
+  kind: query
+  dataset: p1_owner_change
+  package: p1_owner_change
+  question: The fee by owner region for the week of 2026-09-14, where account 2's owner changes from the east owner to the west owner on 2026-09-17. Account 2 is read under the owner of its closing-day row, never its former owner.
+  assumes:
+  - fees is a snapshot of account every fee_date; fee is last(fee); each row names its owner by owner_id
+  - the week's closing day is 2026-09-20, the last day with any row; each account's row of that day names its owner
+  call:
+    metrics:
+    - fee
+    by:
+    - owner.region
+    time:
+      from: '2026-09-14'
+      to: '2026-09-20'
+      grain: week
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT account_id, fee_date, owner_id, fee,
+               CAST(date_trunc('week', CAST(fee_date AS TIMESTAMP)) AS DATE) AS week
+        FROM fees
+        WHERE fee_date >= DATE '2026-09-14' AND fee_date <= DATE '2026-09-20'),
+      c AS (SELECT week, MAX(fee_date) AS day FROM w GROUP BY week)
+      SELECT c.week AS week, o.region AS "owner.region", SUM(w.fee) AS fee
+      FROM c
+      JOIN w ON w.fee_date = c.day
+      JOIN owners o ON o.owner_id = w.owner_id
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - week
+    - owner.region
+    - fee
+    rows:
+    - - '2026-09-14'
+      - east
+      - 10
+    - - '2026-09-14'
+      - west
+      - 20
+    ordered: true
+    result_fields:
+      columns[name=week].type: date
+      columns[name=owner.region].type: string
+      columns[name=fee].type: integer
+      columns[name=fee].marks:
+        $holds:
+        - snapshot
+    must_not_return:
+    - meaning: each account's last row under each owner it had in the week, which counts account 2 under its former owner too
+      sql: |
+        WITH w AS (
+          SELECT account_id, fee_date, owner_id, fee,
+                 CAST(date_trunc('week', CAST(fee_date AS TIMESTAMP)) AS DATE) AS week
+          FROM fees
+          WHERE fee_date >= DATE '2026-09-14' AND fee_date <= DATE '2026-09-20'),
+        l AS (SELECT week, account_id, owner_id, MAX(fee_date) AS day FROM w GROUP BY week, account_id, owner_id)
+        SELECT l.week AS week, o.region AS "owner.region", SUM(w.fee) AS fee
+        FROM l
+        JOIN w ON w.account_id = l.account_id AND w.owner_id = l.owner_id AND w.fee_date = l.day
+        JOIN owners o ON o.owner_id = l.owner_id
+        GROUP BY 1, 2
+        ORDER BY 1, 2 NULLS LAST
+      columns:
+      - week
+      - owner.region
+      - fee
+      rows:
+      - - '2026-09-14'
+        - east
+        - 30
+      - - '2026-09-14'
+        - west
+        - 20
+      ordered: true
+- id: p1_snapshots.foreign_key_changing_on_snapshot_rows_filtered
+  group: p1_snapshots
+  kind: query
+  dataset: p1_owner_change
+  package: p1_owner_change
+  question: The fee for the week of 2026-09-14 of the rows whose owner is in the east region. On the closing day, 2026-09-20, only account 1's row names an east owner; account 2's rows under its former east owner end on 2026-09-16 and are not read.
+  assumes:
+  - the where keeps the fee rows whose owner's region is east
+  - the week's closing day is 2026-09-20; account 2 has no row that day the where keeps, so it is left out (gaps none)
+  call:
+    metrics:
+    - fee
+    where:
+    - owner.region = 'east'
+    time:
+      from: '2026-09-14'
+      to: '2026-09-20'
+      grain: week
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT f.account_id, f.fee_date, f.fee,
+               CAST(date_trunc('week', CAST(f.fee_date AS TIMESTAMP)) AS DATE) AS week
+        FROM fees f JOIN owners o ON o.owner_id = f.owner_id
+        WHERE f.fee_date >= DATE '2026-09-14' AND f.fee_date <= DATE '2026-09-20' AND o.region = 'east'),
+      c AS (SELECT week, MAX(fee_date) AS day FROM w GROUP BY week)
+      SELECT c.week AS week, SUM(w.fee) AS fee
+      FROM c JOIN w ON w.fee_date = c.day
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - week
+    - fee
+    rows:
+    - - '2026-09-14'
+      - 10
+    ordered: true
+    result_fields:
+      columns[name=fee].type: integer
+    must_not_return:
+    - meaning: each account's own last east row in the week, which reads account 2 on 2026-09-16 under its former owner
+      sql: |
+        WITH w AS (
+          SELECT f.account_id, f.fee_date, f.fee,
+                 CAST(date_trunc('week', CAST(f.fee_date AS TIMESTAMP)) AS DATE) AS week
+          FROM fees f JOIN owners o ON o.owner_id = f.owner_id
+          WHERE f.fee_date >= DATE '2026-09-14' AND f.fee_date <= DATE '2026-09-20' AND o.region = 'east'),
+        l AS (SELECT week, account_id, MAX(fee_date) AS day FROM w GROUP BY week, account_id)
+        SELECT l.week AS week, SUM(w.fee) AS fee
+        FROM l JOIN w ON w.account_id = l.account_id AND w.fee_date = l.day
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - week
+      - fee
+      rows:
+      - - '2026-09-14'
+        - 30
+      ordered: true

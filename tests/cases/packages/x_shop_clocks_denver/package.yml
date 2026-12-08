@@ -1,0 +1,8 @@
+package: x_shop_clocks_denver
+warehouse: duckdb
+schema: shop
+timezone: America/Denver
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

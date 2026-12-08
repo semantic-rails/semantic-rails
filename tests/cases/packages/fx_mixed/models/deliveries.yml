@@ -1,0 +1,8 @@
+table: deliveries
+derived:
+  store_key: if(source != 'legacy', store_id, legacy_store_id)
+keys:
+  delivery_id: primary delivery
+  store_key: foreign store
+measures:
+  deliveries: count()

@@ -1,0 +1,544 @@
+"""semantic_rails._hidden: which names a caller's view hides, in every spelling.
+
+Used by the seam (`seam.permit`), the catalog (`_catalog`) and the closest names of a refusal
+(`_query_route`). Private to the engine.
+
+- **What is hidden.** The names of `hidden_names` (each is a name the package defines: one it
+  does not define is a fault of the view, `seam.check_view`, so a misspelled name never hides
+  nothing in silence), every role of a hidden entity, a hidden clock as another table borrows
+  it (`order.ordered_at`, also when its chain passes a hidden entity or role), every `derived:`
+  column that reads a hidden column of its own table, and every metric whose own text, or the
+  text of a metric it reads at any depth, names a hidden measure, metric, attribute, entity or
+  role: in its formula, its `where`, its `for:` entries, a `per` and a `share ... across`. An
+  `internal: true` helper is not hidden by being internal.
+- **Every spelling.** An attribute is hidden when `<entity>.<attribute>` is hidden or
+  its entity is; it is then hidden as `<role>.<attribute>` for a role of that entity, inside a
+  longer chain, and as the bare column of the table that supplies it, beside a measure of that
+  table. A hidden entity or role is hidden wherever a chain writes it as a step, the last step
+  included: `customer.store` reads the key of `store` as `store` alone does.
+- **What a call wrote** is reported as it wrote it: the hidden step of a chain (`user` of
+  `user.country`), otherwise the whole reference (`plan`, `account.region`, `owner.country`). A
+  way the package's route takes through a hidden entity is no name the call wrote.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import fields, is_dataclass
+from typing import Any
+
+from semantic_rails.call import ParsedCall
+from semantic_rails.caller_view import CallerView
+from semantic_rails.grammar import (
+    ChainStep,
+    Conversion,
+    ForEntry,
+    NameRef,
+    Reference,
+    names_in,
+    print_tree,
+)
+from semantic_rails.package_files import columns_read
+from semantic_rails.package_model import LoadedPackage
+from semantic_rails.result import QueryResult, ValueColumn
+
+
+# ---------------------------------------------------------------- what the package defines
+def roles(package: LoadedPackage) -> dict[str, str]:
+    """Every role a model's key line names, with the entity it names."""
+    found: dict[str, str] = {}
+    for defn in package.models.values():
+        for key in defn.keys:
+            if key.role is not None:
+                found.setdefault(key.role, key.entity)
+    return found
+
+
+def defined_names(package: LoadedPackage) -> set[str]:
+    """Every name a view may hide: measures, metrics, entities, roles, attributes in their
+    two-part forms, the tables' own dimensions and clocks."""
+    names: set[str] = set(package.measures) | set(package.metrics) | set(package.graph.entities)
+    by_role = roles(package)
+    names |= set(by_role)
+    for entity in package.graph.entities.values():
+        names |= {f"{entity.name}.{a}" for a in entity.attributes}
+    for role, entity_name in by_role.items():
+        held = package.graph.entities.get(entity_name)
+        if held is not None:
+            names |= {f"{role}.{a}" for a in held.attributes}
+    for defn in package.models.values():
+        names |= set(defn.dimensions) | set(defn.derived)
+        names |= {clock.name for clock in defn.clocks}
+    return names
+
+
+def hidden_names(package: LoadedPackage, view: CallerView | None) -> frozenset[str]:
+    """The names the view hides that the package defines, every role of an entity among them (a
+    role names a member of its entity), every clock as another table borrows it, every derived
+    column that reads a hidden column, and every metric hidden by what it reads."""
+    if view is None or not view.hidden_names:
+        return frozenset()
+    given = frozenset(view.hidden_names) & defined_names(package)
+    wide = set(given) | {role for role, entity in roles(package).items() if entity in given}
+    # a clock another table borrows (`order.ordered_at`) is the clock it borrows, and is reached
+    # through each entity and role its chain writes
+    wide |= {
+        clock.name
+        for defn in package.models.values()
+        for clock in defn.clocks
+        if clock.borrowed is not None
+        and (
+            clock.borrowed.steps[-1].name in given
+            or any(step.name in wide for step in clock.borrowed.steps[:-1])
+        )
+    }
+    wide |= _derived_reading_hidden(package, wide)
+    named = frozenset(wide)
+    hidden = set(named)
+    hidden |= {metric for metric, found in _metrics_reading_hidden(package, named).items() if found}
+    return frozenset(hidden)
+
+
+def _derived_reading_hidden(package: LoadedPackage, named: Collection[str]) -> set[str]:
+    """Every `derived:` column whose value reads a hidden column of its own table, directly or
+    through another derived column: a cleaned or bucketed copy of a hidden column shows that
+    column's values. A column is hidden by its bare name, as an attribute of an entity the table
+    lists (`<entity>.<column>`, or the entity itself), or as the key of a hidden entity or role.
+    The derived column is hidden the way the column it reads is: by its bare name when that one
+    is, and as `<entity>.<derived>` for each entity that hides the column it reads."""
+    found: set[str] = set()
+    for defn in package.models.values():
+        if not defn.derived:
+            continue
+        bare, by_entity = _columns_hidden(package, defn, named)
+        reads = {name: set(columns_read(column.value)) for name, column in defn.derived.items()}
+        changed = True
+        while changed:  # a derived column that reads a derived column, until nothing is added
+            changed = False
+            for name, read in reads.items():
+                if name not in bare and read & bare:
+                    bare.add(name)
+                    changed = True
+                for hidden_here in by_entity.values():
+                    if name not in hidden_here and read & hidden_here:
+                        hidden_here.add(name)
+                        changed = True
+        found |= {name for name in reads if name in bare}
+        found |= {
+            f"{entity}.{name}"
+            for entity, hidden_here in by_entity.items()
+            for name in reads
+            if name in hidden_here
+        }
+    return found
+
+
+def _columns_hidden(
+    package: LoadedPackage, defn: Any, named: Collection[str]
+) -> tuple[set[str], dict[str, set[str]]]:
+    """The columns of one table a view hides: by their bare name or as the key of a hidden entity
+    or role, and, for each entity the table lists, as that entity's attributes."""
+    listing = [e.name for e in package.graph.entities.values() if defn.name in _suppliers(e)]
+    # a key column is the key of its entity, by the entity's name or the line's role
+    keyed = {
+        column
+        for key in defn.keys
+        if key.entity in named or (key.role is not None and key.role in named)
+        for column in key.columns
+    }
+    bare: set[str] = {c for c in _own_columns(defn) if c in named} | keyed
+    by_entity: dict[str, set[str]] = {
+        entity: set(_own_columns(defn))
+        if entity in named
+        else {c for c in _own_columns(defn) if f"{entity}.{c}" in named}
+        for entity in listing
+    }
+    return bare, by_entity
+
+
+def _own_columns(defn: Any) -> tuple[str, ...]:
+    """The columns of a table a view can hide by name: its dimensions and its own clocks."""
+    return (*defn.dimensions, *(c.name for c in defn.clocks if c.borrowed is None))
+
+
+def _suppliers(entity: Any) -> set[str]:
+    """The tables that supply an entity's attributes."""
+    return set(entity.attributes.values())
+
+
+def _metrics_reading_hidden(package: LoadedPackage, named: frozenset[str]) -> dict[str, bool]:
+    """Each metric, with whether its own text, or the text of a metric it reads at any depth
+    (through its formula, `where`, `for:` entries), names a hidden name. Every metric's own text
+    is read once and the metrics are walked once, inner metrics first, with no recursion, so a
+    chain of any depth is read in time that grows with its length. A loop through
+    a `for:` entry loads; a metric in one reads what the loop reads."""
+    models = _models_by_metric(package)
+    edges: dict[str, list[str]] = {}
+    own: dict[str, frozenset[str]] = {}
+    for metric, defn in package.metrics.items():
+        written = list(_names_written(defn.tree, defn.for_))
+        edges[metric] = [n for n in written if n in package.metrics]
+        found = any(name in named for name in written) or any(
+            reference_hidden(package, reference, named, models[metric]) is not None
+            for reference in _references(defn.tree, defn.for_)
+        )
+        own[metric] = frozenset({"hidden"}) if found else frozenset()
+    return {metric: bool(found) for metric, found in reached(edges, own).items()}
+
+
+def reached(
+    edges: Mapping[str, Sequence[str]], own: Mapping[str, frozenset[str]]
+) -> dict[str, frozenset[str]]:
+    """For each node of `edges`, `own` of every node it reaches, itself included, joined. Exact on
+    any graph, a loop included; each node and edge is read once, with no recursion: the graph's
+    strongly connected parts (Tarjan), each finished after every part it reaches."""
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    out: dict[str, frozenset[str]] = {}
+    for start in edges:
+        if start in index:
+            continue
+        index[start] = low[start] = len(index)
+        stack.append(start)
+        on_stack.add(start)
+        work: list[tuple[str, int]] = [(start, 0)]
+        while work:
+            node, at = work[-1]
+            if at < len(edges[node]):
+                work[-1] = (node, at + 1)
+                after = edges[node][at]
+                if after not in edges:
+                    continue
+                if after not in index:
+                    index[after] = low[after] = len(index)
+                    stack.append(after)
+                    on_stack.add(after)
+                    work.append((after, 0))
+                elif after in on_stack:
+                    low[node] = min(low[node], index[after])
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[node])
+            if low[node] != index[node]:
+                continue
+            part: list[str] = []
+            while not part or part[-1] != node:
+                part.append(stack.pop())
+                on_stack.discard(part[-1])
+            joined = set().union(*(own[m] for m in part))
+            for m in part:
+                for after in edges[m]:
+                    joined |= out.get(after, frozenset())  # another part, already finished
+            for m in part:
+                out[m] = frozenset(joined)
+    return out
+
+
+# ---------------------------------------------------------------- walking a formula
+def _nodes(node: Any) -> Iterator[Any]:
+    """Every node of a parsed tree, in the order its fields are written."""
+    yield node
+    if isinstance(node, list | tuple):
+        for item in node:
+            yield from _nodes(item)
+    elif is_dataclass(node) and not isinstance(node, type):
+        for f in fields(node):
+            yield from _nodes(getattr(node, f.name))
+
+
+def _names_written(formula: Any, for_entries: Collection[ForEntry] = ()) -> Iterator[str]:
+    """The measures, metrics and entities a formula and its `for` entries name, in order."""
+    for node in _nodes((formula, tuple(for_entries))):
+        if isinstance(node, NameRef):
+            yield node.name
+        elif isinstance(node, Conversion):
+            yield node.base
+            yield node.converted
+            yield node.per
+        elif isinstance(node, ForEntry):
+            yield node.entity
+            yield node.measure
+
+
+def _references(formula: Any, for_entries: Collection[ForEntry] = ()) -> Iterator[Reference]:
+    """Every chain a formula and its `for` entries write: a `per`, an `across`, a reference in a
+    `where`, a composed `count_distinct(...)`, in order."""
+    for node in _nodes((formula, tuple(for_entries))):
+        if isinstance(node, Reference):
+            yield node
+
+
+def _models_read(package: LoadedPackage, formula: Any) -> set[str]:
+    """The tables of the measures a formula reads at any depth: the tables a bare name in it is
+    read against."""
+    formulas = {name: m.tree for name, m in package.metrics.items()}
+    try:
+        read = names_in(formula, formulas)
+    except Exception:  # noqa: BLE001 - a loop between metrics: read the formula's own names
+        read = names_in(formula)
+    return {package.measures[n].model for n in read if n in package.measures}
+
+
+def _models_by_metric(package: LoadedPackage) -> dict[str, frozenset[str]]:
+    """`_models_read` of every metric's own formula at once: the tables of the measures its formula
+    names, joined with those of each metric it names (a loop between formulas never loads)."""
+    edges: dict[str, list[str]] = {}
+    own: dict[str, frozenset[str]] = {}
+    for metric, defn in package.metrics.items():
+        read = names_in(defn.tree)
+        edges[metric] = [n for n in read if n in package.metrics]
+        own[metric] = frozenset(package.measures[n].model for n in read if n in package.measures)
+    return reached(edges, own)
+
+
+# ---------------------------------------------------------------- one reference
+def reference_hidden(
+    package: LoadedPackage,
+    reference: Reference,
+    hidden: Collection[str],
+    models: Collection[str],
+) -> str | None:
+    """The name to report when the reference writes a hidden name in any spelling, as the call
+    wrote it; None when it writes none. `models` are the tables a bare name is read against."""
+    if not hidden:
+        return None
+    text = print_tree(reference)
+    if text in hidden:
+        return text
+    entities = package.graph.entities
+    by_role = roles(package)
+    steps = reference.steps
+    for step in steps:  # the last step too: a chain that ends on an entity reads its key
+        if step.name in hidden and (step.name in entities or step.name in by_role):
+            return text  # the name as the call wrote it
+    # an attribute in a two-part spelling, alone or at the end of a longer chain
+    for before, step in zip(steps, steps[1:], strict=False):
+        entity = before.name if before.name in entities else by_role.get(before.name)
+        if entity is None or entity not in entities:
+            continue
+        supplier = entities[entity].attributes.get(step.name)
+        if supplier is not None and (
+            entity in hidden
+            or f"{entity}.{step.name}" in hidden
+            or f"{before.name}.{step.name}" in hidden
+            or (step.name in hidden and step.name in package.models[supplier].dimensions)
+        ):
+            return text
+    if len(steps) == 1:
+        bare = steps[0].name
+        for listed in entities.values():
+            supplier = listed.attributes.get(bare)
+            if supplier is None or supplier not in models:
+                continue
+            if listed.name in hidden or f"{listed.name}.{bare}" in hidden:
+                return text
+    return None
+
+
+# ---------------------------------------------------------------- a call
+def call_models(package: LoadedPackage, call: ParsedCall) -> set[str]:
+    """The tables of every measure the call reads, at any depth: what a bare name in it may be a
+    column of."""
+    models: set[str] = set()
+    for metric in call.metrics:
+        models |= _models_read(package, metric.formula)
+    for entry in call.for_:
+        models |= _models_read(package, NameRef(entry.measure))
+    return models
+
+
+def written_hidden(
+    package: LoadedPackage,
+    call: ParsedCall,
+    hidden: Collection[str],
+    listed: Collection[str] = (),
+) -> list[str]:
+    """Every hidden name the call wrote, in the order it wrote them, each once: inside
+    its metrics and composed columns, `by`, `where`, `for`, `having` and
+    `time.clock`. A bare name is read against the tables of the call's measures and the
+    ``listed`` tables (a listing's anchor)."""
+    if not hidden:
+        return []
+    models = call_models(package, call) | set(listed)
+    found: dict[str, None] = {}
+
+    def look(node: Any) -> None:
+        for part in _nodes(node):
+            if isinstance(part, NameRef) and part.name in hidden:
+                found.setdefault(part.name)
+            elif isinstance(part, Conversion):
+                for name in (part.base, part.converted, part.per):
+                    if name in hidden:
+                        found.setdefault(name)
+            elif isinstance(part, ForEntry):
+                for name in (part.entity, part.measure):
+                    if name in hidden:
+                        found.setdefault(name)
+            elif isinstance(part, Reference):
+                spelled = reference_hidden(package, part, hidden, models)
+                if spelled is not None:
+                    found.setdefault(spelled)
+
+    columns = {m.name for m in call.metrics if m.composed}
+    for metric in call.metrics:
+        look(metric.formula)
+    for reference in call.by:
+        look(reference)
+    for condition in call.where:
+        look(condition)
+    for entry in call.for_:
+        look(entry)
+    for condition in call.having:
+        # `having` compares result columns; a composed column's own name is the caller's
+        for part in _nodes(condition):
+            if isinstance(part, Reference) and print_tree(part) not in columns:
+                name = reference_hidden(package, part, hidden, models)
+                if name is not None:
+                    found.setdefault(name)
+    if call.time is not None and call.time.clock is not None:
+        # the clock by its own name, looked up as written, whatever node the call's model holds
+        clock = call.time.clock
+        text = print_tree(clock) if isinstance(clock, Reference) else str(clock)
+        if text in hidden:
+            found.setdefault(text)
+        elif isinstance(clock, Reference):
+            look(clock)
+    return list(found)
+
+
+# ---------------------------------------------------------------- the catalog's entries
+def text_hidden(text: str, hidden: Collection[str]) -> bool:
+    """Whether a text the engine wrote (a definition's one line, a fix) names a hidden name as a
+    word or as a step of a chain."""
+    if not hidden:
+        return False
+    for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", text):
+        parts = word.split(".")
+        spelled = {word, *parts, *(".".join(parts[i : i + 2]) for i in range(len(parts) - 1))}
+        if spelled & set(hidden):
+            return True
+    return False
+
+
+def entry_hidden(package: LoadedPackage, name: str, kind: str, hidden: Collection[str]) -> bool:
+    """Whether a catalog entry is a hidden name in any spelling: a bare dimension that is an
+    attribute of a hidden entity, or of an entity whose attribute is hidden, goes with it."""
+    if not hidden:
+        return False
+    if name in hidden:
+        return True
+    if kind in ("attribute", "role"):
+        # a role is listed alone as well, as a call writes it in `by`
+        reference = Reference(tuple(ChainStep(part) for part in name.split(".")))
+        return reference_hidden(package, reference, hidden, ()) is not None
+    if kind == "dimension":
+        for entity in package.graph.entities.values():
+            if name in entity.attributes and (
+                entity.name in hidden or f"{entity.name}.{name}" in hidden
+            ):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- an answered reply
+def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> QueryResult:
+    """An answer with every hidden name the engine wrote left out: hidden names are left
+    out everywhere. The call wrote none,
+    or `permit` would have refused it, so a hidden name in an answer is one the package's route,
+    a definition's own line or a clock brought: a routing entry for a hidden entity, an
+    unmatched count at a hidden step, a definition whose line names one, and a moment read at a
+    hidden clock are left out; a hidden clock's name is null where a field holds one."""
+    if not hidden:
+        return result
+
+    def named(text: str | None) -> bool:
+        return text is not None and text_hidden(text, hidden)
+
+    def clock(text: str | None) -> str | None:
+        return None if named(text) else text
+
+    columns = [
+        c.model_copy(update={"clock": clock(c.clock)}) if isinstance(c, ValueColumn) else c
+        for c in result.columns
+    ]
+    time = result.time
+    if time is not None:
+        measures = [
+            m.model_copy(
+                update={
+                    "clock": clock(m.clock),
+                    "moments": [
+                        o
+                        for o in m.moments
+                        if not (named(o.reads) or named(o.clock) or named(o.text))
+                    ],
+                }
+            )
+            for m in time.measures
+        ]
+        time = time.model_copy(update={"clock": clock(time.clock), "measures": measures})
+    return result.model_copy(
+        update={
+            "columns": columns,
+            "time": time,
+            "for_": [f.model_copy(update={"clock": clock(f.clock)}) for f in result.for_],
+            "unmatched": None
+            if result.unmatched is None
+            else [u for u in result.unmatched if not named(u.step)],
+            "routing": [r for r in result.routing if not named(r.entity)],
+            "definitions_used": [
+                d for d in result.definitions_used if not (named(d.name) or named(d.expr))
+            ],
+        }
+    )
+
+
+def hidden_columns(package: LoadedPackage, hidden: Collection[str]) -> dict[str, set[str]]:
+    """For each warehouse table, by the last part of its name, the columns a view's hidden names
+    stand for: a hidden dimension or clock, every attribute of a hidden entity, and the key of a
+    hidden entity or role on each table that holds it."""
+    found: dict[str, set[str]] = {}
+    for defn in package.models.values():
+        bare, by_entity = _columns_hidden(package, defn, hidden)
+        columns = bare.union(*by_entity.values())
+        if columns:
+            found.setdefault(defn.table.split(".")[-1], set()).update(columns)
+    return found
+
+
+def _reads_hidden(tables: Any, columns: dict[str, set[str]]) -> bool:
+    """Whether a `{table: [columns]}` map names a hidden column of its table."""
+    if not isinstance(tables, dict):
+        return False
+    return any(
+        not columns.get(str(table).split(".")[-1], set()).isdisjoint(read or ())
+        for table, read in tables.items()
+    )
+
+
+def shows_hidden_column(
+    package: LoadedPackage, result: QueryResult, hidden: Collection[str]
+) -> bool:
+    """Whether what a reply says of the warehouse names a column a hidden name stands for. The
+    call wrote no hidden name, but a statement may read one all the same: a snapshot reads its
+    clock with no window, a route passes the key of a hidden entity. The lineage is asked first;
+    each statement's text is read too, so nothing rests on the lineage being whole."""
+    columns = hidden_columns(package, hidden)
+    if not columns:
+        return False
+    if _reads_hidden(result.tables_read, columns):
+        return True
+    if any(_reads_hidden(read, columns) for read in (result.physical_lineage or {}).values()):
+        return True
+    texts = [result.sql or "", *(other.sql or "" for other in result.sql_also or [])]
+    if result.warehouse_error is not None:
+        texts.append(result.warehouse_error.message or "")
+    for text in texts:
+        words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+        if any(table in words and not names.isdisjoint(words) for table, names in columns.items()):
+            return True
+    return False

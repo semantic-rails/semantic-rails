@@ -1,0 +1,5 @@
+table: visits
+keys:
+  visit_id: primary visit
+  customer_id: foreign customer
+  store_id: foreign store

@@ -1,0 +1,12 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: p1_owner_change
+file: p1_owner_change.duckdb
+schema: p1oc
+build: seed.sql
+tables:
+  fees:
+    rows: 14
+    digest: a27a5016eb5fe9a930b53eb3fa3ac796691fc2a3b703ceb2dd7352bea6dd6b0b
+  owners:
+    rows: 2
+    digest: eb1fc58363250f03ebad080a27fbf38d678e6c005df6ddb595849c58b7863566

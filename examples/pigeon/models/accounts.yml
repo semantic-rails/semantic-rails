@@ -1,0 +1,9 @@
+table: accounts
+keys:
+  account_id: primary account
+  owner_user_id: foreign user as owner
+  billing_user_id: foreign user as billing
+clocks: [created_at]
+dimensions: [account_name, plan, region]
+measures:
+  accounts: count()

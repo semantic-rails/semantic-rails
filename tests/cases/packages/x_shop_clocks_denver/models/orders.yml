@@ -1,0 +1,8 @@
+table: orders
+keys:
+  order_id: primary order
+clocks: [ordered_at, order_date, ordered_at_tz]
+measures:
+  orders_by_time: count() by ordered_at
+  orders_by_date: count() by order_date
+  orders_by_instant: count() by ordered_at_tz

@@ -1,0 +1,69 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: shop
+file: shop.duckdb
+schema: shop
+build: seed.sql
+tables:
+  account_days:
+    rows: 21
+    digest: be2aa7bcd565ff80fd05e373cbe6f2d5226307ce324ffa72c6813129e9641290
+  clock_edges:
+    rows: 2
+    digest: ea0279b87816ce9eef4521580573e2079c59dd829080d202fbe053cc56668be2
+  customer_history:
+    rows: 4
+    digest: 50f5bd9f59694ec98e6f290f82b4ded82b668c2106d6b04922b5013ed95ead00
+  dim_date:
+    rows: 731
+    digest: c111108a498ef3b363f9701d763d753fb1df63f2262e65ca84ef002aef787be1
+  dim_fiscal:
+    rows: 731
+    digest: 68b24e1844740d1f738a0944ed16ded7e4c27b20d9b6abcbe70eef07dbd6a6e3
+  order_tags:
+    rows: 7
+    digest: f3695df8d2e48c8a88b8a1e272bb813f4296a88fbe26cd11821af13d2e1ec8e4
+  orders:
+    rows: 11
+    digest: 984506221f2305159baa0a04f89b1bddcb8a36cfc96a6f2ee09f95055aaaaf78
+  orders_monthly:
+    rows: 11
+    digest: 9de4a10c1130cabe523da89f62ccd5855836d4480b273fec914c4a39d421be47
+  people:
+    rows: 7
+    digest: 17ae64b62c06d307d5069cab21276fcb8d6d124ab135e47f2683899b6bbab266
+  refund_loads:
+    rows: 1
+    digest: e1d767b8ab2ba685227f1373dea897edc2a453311a10de0fd1a563fb5a5e1516
+  refunds:
+    rows: 6
+    digest: 4ec2297a7e39662084e2065ca633c2dfeba1b28c66cd4125529b72556abc7884
+  room_bookings:
+    rows: 7
+    digest: d90273379a1d7688726e9e70f4149562d74caaae2322f19b529f042111911d26
+  room_rows:
+    rows: 9
+    digest: 6a06f1c6e2a9bb843f4d24df094c8d962e5fc578d0b6d0dfc0a7f63e496fce72
+  shipment_scans:
+    rows: 10
+    digest: c4841149a5936c22d1b099bbb76395f0dba405e8d64cd671328b3ccb20b07277
+  signups:
+    rows: 7
+    digest: 4cdf548bcf95f94bb7c5162d775f6106a4655dc8b71a03881d18c61fff4803a5
+  stores:
+    rows: 3
+    digest: b5520f575f485c7928012523e975338f72e3b574711a7214e32dfaf35d9abf77
+  tags:
+    rows: 3
+    digest: 226876059467c1a6d9ba24bfa35b58a21da8b8da8c9d20f0d1b3a3916be6e410
+  ticket_audits:
+    rows: 0
+    digest: 65e12360c4f9cc3ebde7383ba05fe1273db03af36c1d23dfe347d78be2698f04
+  ticket_exports:
+    rows: 2
+    digest: 32d127877452a7c7ee31b4ca74c3feb4af91f66507b85d25c74bfcb433d2addb
+  ticket_loads:
+    rows: 3
+    digest: 1cbea848e881cbb8b85ef5862300b6941b4c1cd10f0afacc291dc049c7267608
+  tickets:
+    rows: 4
+    digest: 51be9d9650b998f38c2bb2c0ca365676f4f39c5eecbcc62b387b88307aea2675

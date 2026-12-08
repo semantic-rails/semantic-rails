@@ -1,0 +1,6 @@
+table: tickets
+keys:
+  ticket_id: primary ticket_row
+clocks: [opened_at]
+measures:
+  tickets_by_last_row: count()

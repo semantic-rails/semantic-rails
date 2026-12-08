@@ -1,0 +1,89 @@
+table: edges
+derived:
+  d_abs: abs(n)
+  d_cast_double: cast(n, 'double')
+  d_cast_integer: cast(num_text, 'integer')
+  d_cast_bigint: cast(num_text, 'bigint')
+  d_cast_varchar: cast(n, 'varchar')
+  d_cast_decimal: cast(x, 'decimal(10,2)')
+  d_ceil: ceil(amount)
+  d_ceiling: ceiling(x)
+  d_coalesce: coalesce(n, 0)
+  d_concat: concat(txt, '|', label)
+  d_date_diff: date_diff('day', ts, ts_end)
+  d_date_trunc_day: date_trunc('day', ts)
+  d_date_trunc_week: date_trunc('week', ts)
+  d_date_trunc_month: date_trunc('month', ts)
+  d_date_trunc_quarter: date_trunc('quarter', ts)
+  d_date_trunc_year: date_trunc('year', ts)
+  d_date_add: date_add('month', 1, ts)
+  d_exp: exp(x)
+  d_floor: floor(amount)
+  d_length: length(txt)
+  d_ln: ln(x)
+  d_log: log(x)
+  d_lower: lower(txt)
+  d_upper: upper(txt)
+  d_nullif: nullif(n, 0)
+  d_power: power(x, 2)
+  d_replace: replace(txt, ' ', '_')
+  d_round: round(x)
+  d_round_2: round(amount, 2)
+  d_sqrt: sqrt(x)
+  d_substr: substr(txt, 2, 3)
+  d_substring: substring(txt, 2)
+  d_if_two: if(n > 0, 'positive', 'not positive')
+  d_if_nested: if(n < 0, 'negative', if(n = 0, 'zero', if(n < 10, 'small', 'large')))
+  d_if_blank: if(flag = true, 'flagged', 'not flagged')
+keys:
+  edge_id: primary edge
+clocks: [ts]
+dimensions:
+  - label
+  - d_abs
+  - d_cast_double
+  - d_cast_integer
+  - d_cast_bigint
+  - d_cast_varchar
+  - d_cast_decimal
+  - d_ceil
+  - d_ceiling
+  - d_coalesce
+  - d_concat
+  - d_date_diff
+  - d_date_trunc_day
+  - d_date_trunc_week
+  - d_date_trunc_month
+  - d_date_trunc_quarter
+  - d_date_trunc_year
+  - d_date_add
+  - d_exp
+  - d_floor
+  - d_length
+  - d_ln
+  - d_log
+  - d_lower
+  - d_upper
+  - d_nullif
+  - d_power
+  - d_replace
+  - d_round
+  - d_round_2
+  - d_sqrt
+  - d_substr
+  - d_substring
+  - d_if_two
+  - d_if_nested
+  - d_if_blank
+measures:
+  edges: count()
+  m_sum_abs: sum(abs(n))
+  m_sum_coalesce: sum(coalesce(n, 0))
+  m_sum_round: sum(round(amount, 2))
+  m_sum_power: sum(power(x, 2))
+  m_sum_ln: sum(if(x > 0, ln(x), null))
+  m_sum_log: sum(if(x > 0, log(x), null))
+  m_sum_sqrt: sum(if(x > 0, sqrt(x), null))
+  m_sum_if: sum(if(n > 0, n, 0))
+  m_max_length: max(length(txt))
+  m_max_date_diff: max(date_diff('day', ts, ts_end))

@@ -1,0 +1,6 @@
+table: customers
+keys:
+  customer_id: primary customer
+clocks: [created_at]
+measures:
+  customers: count()

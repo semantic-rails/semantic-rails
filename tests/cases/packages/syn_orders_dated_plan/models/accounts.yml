@@ -1,0 +1,4 @@
+table: accounts
+keys:
+  account_id: primary account
+clocks: [created_at]

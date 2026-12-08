@@ -1,0 +1,8 @@
+table: account_days
+keys:
+  account_id: foreign account
+clocks: [snapshot_day]
+snapshot: {of: account, every: snapshot_day}
+dimensions: [plan]
+measures:
+  seats: last(seats) as count

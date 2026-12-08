@@ -1,14 +1,7 @@
 [project]
-# Distribution, import package, and CLI all use the `semantic-rails` /
-# `semantic_rails` name. (The unrelated PyPI project `semantic-layer` claims
-# the `semantic_layer` import namespace, so we renamed away from it before the
-# first publish. The wheel ships `semantic_rails`; it does not
-# ship a `semantic_layer` rename shim because nothing was ever published
-# under the old names, and installing a `semantic_layer` top-level package
-# would collide with the unrelated project that owns it.)
 name = "semantic-rails"
-version = "0.3.8"
-description = "Agent-first semantic layer for governed analytics over DuckDB, Snowflake, Postgres, BigQuery, Databricks, Athena, ClickHouse, MotherDuck, and DuckLake"
+version = "0.4.0"
+description = "Agent-first semantic layer for governed analytics. Tested on DuckDB, PostgreSQL and ClickHouse; experimental adapters for Snowflake, BigQuery, Databricks, Athena, MotherDuck and DuckLake"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -44,9 +37,12 @@ classifiers = [
   "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
+  "anyio>=4.14.2",
   "duckdb>=1.5.6",
+  "jsonschema>=4.26.0",
   "mcp>=1.30.0,<2",
   "pydantic>=2.13.0",
+  "pyparsing>=3.3.2",
   "pytz>=2026.1.post1",
   "PyYAML>=6.0.3",
   "tzdata>=2026.2",
@@ -60,9 +56,6 @@ Issues = "https://github.com/semantic-rails/semantic-rails/issues"
 Changelog = "https://github.com/semantic-rails/semantic-rails/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-server = [
-  "uvicorn>=0.49.0",
-]
 snowflake = [
   "snowflake-connector-python>=4.6.0,<5",
 ]
@@ -88,15 +81,9 @@ athena = [
 clickhouse = [
   "clickhouse-connect>=1.3.0",
 ]
-# Arrow-key pickers and highlighted previews in the REPL; without it the REPL uses plain prompts.
-repl = [
-  "questionary>=2.1.0",
-  "rich>=14.0.0",
-]
 # MotherDuck and DuckLake ride on the core duckdb dependency — no extra
 # driver needed (DuckLake's extension is fetched by duckdb at ATTACH time).
 all = [
-  "uvicorn>=0.49.0",
   "snowflake-connector-python>=4.6.0,<5",
   "adbc-driver-manager==1.13.0",
   "adbc-driver-postgresql==1.12.0",
@@ -105,13 +92,12 @@ all = [
   "databricks-sql-connector>=4.3.0",
   "pyathena>=3.32.0",
   "clickhouse-connect>=1.3.0",
-  "questionary>=2.1.0",
-  "rich>=14.0.0",
 ]
 
 [project.scripts]
 semantic-rails = "semantic_rails.cli:main"
 semantic-rails-architect-mcp = "semantic_rails.architect_mcp:main"
+semantic-rails-query-mcp = "semantic_rails.query_mcp:main"
 
 [build-system]
 requires = ["setuptools>=82.0.1", "wheel"]
@@ -126,88 +112,29 @@ include = ["semantic_rails", "semantic_rails.*"]
 [tool.setuptools.package-data]
 semantic_rails = ["py.typed", "contracts/*.json", "contracts/fixtures/*.json"]
 
-[tool.setuptools.data-files]
-# Starter + reference templates that `semantic-rails init` reads at runtime;
-# resolved from share/semantic-rails/ by config.resolve_repo_path when installed.
-"share/semantic-rails/configs/examples" = [
-  "configs/examples/semantic_rails_package_starter.yml",
-  "configs/examples/semantic_rails_capabilities_reference.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop" = [
-  "configs/semantic_rails/jaffle_shop/graph.yml",
-  "configs/semantic_rails/jaffle_shop/package.yml",
-  "configs/semantic_rails/jaffle_shop/caveats.yml",
-  "configs/semantic_rails/jaffle_shop/policies.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/examples" = [
-  "configs/semantic_rails/jaffle_shop/examples/*.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/metrics/core" = [
-  "configs/semantic_rails/jaffle_shop/metrics/core/*.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/metrics/extensions" = [
-  "configs/semantic_rails/jaffle_shop/metrics/extensions/*.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/models/core" = [
-  "configs/semantic_rails/jaffle_shop/models/core/*.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/models/extensions" = [
-  "configs/semantic_rails/jaffle_shop/models/extensions/*.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/segments" = [
-  "configs/semantic_rails/jaffle_shop/segments/*.yml",
-]
-"share/semantic-rails/configs/semantic_rails/jaffle_shop/tests" = [
-  "configs/semantic_rails/jaffle_shop/tests/*.yml",
-]
-# NOTE: data/jaffle_shop.duckdb is gitignored — it is seeded from
-# data/jaffle_csv/*.csv + data/seed_jaffle.sql by the runtime on first use,
-# so it is intentionally NOT in the wheel. Including it would break
-# `uv build --wheel` on a clean checkout.
-"share/semantic-rails/data" = [
-  "data/seed_jaffle.sql",
-]
-"share/semantic-rails/data/jaffle_csv" = [
-  "data/jaffle_csv/*.csv",
-]
-
 [dependency-groups]
 dev = [
   "pytest>=9.1.0",
   "pytest-timeout>=2.4.0",
-  "pytest-xdist>=3.8.0",
-  "uvicorn>=0.49.0",
   "ruff>=0.15.17",
   "mypy>=2.1.0",
   "pip-audit>=2.10.1",
-  # Schema-contract tests (tests/semantic_rails/test_query_ir_schema.py)
-  # skip silently when jsonschema is absent — keep it in the dev group so
-  # they always run in CI and local dev environments.
-  "jsonschema>=4.26.0",
-  # REPL terminal journeys and both prompt backends.
-  "pexpect>=4.9.0",
-  "questionary>=2.1.0",
-  "rich>=14.0.0",
-  "pytest-cov>=7.1.0",
 ]
 
-[tool.coverage.run]
-# The merge queue measures the backend suite's line coverage of the engine on the Python 3.14
-# shards, and CI's all-checks job combines them and holds the floor (.github/workflows/ci.yml).
-# CLI subprocesses aren't traced. sys.monitoring keeps the overhead low.
-source = ["semantic_rails"]
-relative_files = true
-core = "sysmon"
-
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+# Test files of one name live in several folders, so they are imported by path.
+addopts = "--strict-markers --import-mode=importlib"
+markers = [
+  "unit: pure and in memory: no warehouse, no file written, no network; guarded and timed",
+  "smoke: the public functions where they read the disk or a warehouse, and the three programs",
+  "cases: questions asked through the public functions and scored against plain SQL",
+]
+unit_budget_seconds = "30.0"
 tmp_path_retention_policy = "failed"
-testpaths = ["tests/semantic_rails"]
 timeout = 300
 faulthandler_timeout = 240
 timeout_method = "thread"
-markers = [
-  "integration: cross-warehouse conformance suite in tests/integration (`make test-integration`)",
-]
 
 [tool.ruff]
 line-length = 100
@@ -221,6 +148,12 @@ extend-exclude = [
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# JSON written with % so its braces stay as they are, and a loop that only counts.
+"tests/smoke/surfaces/*.py" = ["UP031", "B007"]
+# Two conditions kept apart, each with its own reason.
+"tests/cases/caselib/facts.py" = ["SIM102"]
 
 [tool.mypy]
 python_version = "3.11"

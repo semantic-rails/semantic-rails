@@ -20,28 +20,22 @@ fix or disclosure path when the issue affects supported code.
 
 ## Supported Surface
 
-Security reports should focus on the active runtime, package loading, API server, MCP adapters,
-documentation, and demo surfaces shipped in this repository. Experimental notes and archived
-planning documents are not supported runtime guarantees.
+Security reports should focus on the active runtime, package loading, the command line, the MCP
+servers, the documentation and the example packages shipped in this repository. The comparison
+material under `comparisons/` is not a supported runtime surface.
 
 ## Trust Boundaries In The OSS Default
 
-The bundled `HeaderPolicyContextResolver` reads `roles`, `audience`, `environment`, and `tenant`
-from request headers and the request body's `policy_context`. This is safe for local
-single-tenant use where the caller is the operator. It is **not** safe in multi-tenant hosted
-deployments — a caller can self-assert any role.
+Semantic Rails has no HTTP server. The Query and Architect MCP servers serve over stdio only. An
+MCP client starts them as a local process, and they run with the rights of the operating-system
+user who starts them and with the warehouse connection that user's package or configuration
+names. Neither server authenticates its caller or tells one caller from another: anyone who can
+talk to the process can use every tool it serves. A deployment that serves several users must put
+its own authenticated boundary in front and give each user only the connection they may use.
 
-Two consequences for the OSS default:
-
-- **Raw SQL is never returned in error envelopes unless three conditions all hold:**
-  the request sets `debug: true`, the operator sets the env var
-  `SEMANTIC_RAILS_ALLOW_DEBUG_SQL=1`, and the resolved request context carries the `debug`
-  role. The env var exists so that role-based exposure is impossible by default — operators
-  flip it only after replacing the resolver with one bound to authenticated identity.
-- **Hosted deployments MUST replace the resolver** via
-  `semantic_rails.request_context.set_policy_context_resolver(...)` with a resolver that
-  derives those fields from authenticated identity (JWT, mTLS, signed session). The
-  swap is the integration seam; the policy engine and Query IR stay untouched.
+A program that embeds the Python API can limit one caller with `caller_view` (hidden names and
+row conditions); [docs/QUERY_CALL.md](docs/QUERY_CALL.md) states what it holds and the three
+limits of a row condition in 0.4.0. The MCP servers and the command line take no caller view.
 
 ## Probe SQL Surface
 
@@ -50,4 +44,4 @@ Authored `table:` identifiers from package YAML flow into the column-reachabilit
 Each dotted part is validated against a strict SQL-identifier regex
 before any DESCRIBE or `information_schema.columns` lookup runs, and Snowflake probes use
 parameter binds. An adversarial package cannot mutate the probe SQL by authoring a malicious
-identifier; the check returns a structured `WAREHOUSE_TABLE_NOT_FOUND` error instead.
+identifier; the check reports a `columns_exist` failure that names the table's line instead.

@@ -1,0 +1,15 @@
+entities: [account, user, campaign]
+# or, when an entity needs an option, a map:
+# entities:
+#   account: {}
+#   customer_account: {disallowed_names: [caid, cust_acct_id]}
+
+# Real links between entities. Each line: the link, then the model that holds it.
+# Read "each user has one account". Only these are travelled on a caller's behalf.
+links:
+  user -> account: users
+  campaign -> account: campaigns
+
+# Where there is more than one way, the way the business means.
+routes:
+  email_sends -> account: through user      # the sender's account, not the campaign's

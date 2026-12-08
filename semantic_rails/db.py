@@ -1,39 +1,25 @@
-"""Warehouse adapters and the DuckDB seed bootstrap.
+"""Warehouse adapters.
 
-Exposes :class:`WarehouseAdapter` (the pluggable warehouse contract),
-:func:`create_warehouse_adapter` (returns a DuckDB / Snowflake CLI /
-Snowflake native instance based on package config), :class:`Database`
-(the local DuckDB convenience wrapper), and :func:`seed_db` /
-:func:`load_csv_dir_to_duckdb` for the local quickstart's seed pipeline.
-:func:`build_seed_database` builds a seed beside its target and records its
-provenance (see :mod:`semantic_rails.seed_provenance`) for operator inspection.
-Runtime bootstrap never uses provenance to authorize replacing an existing
-file. Adapters are
-the only place that touches a real warehouse driver — the rest of the
-runtime talks to the abstract interface.
+Exposes :class:`WarehouseAdapter` (the warehouse contract an adapter meets),
+:func:`create_warehouse_adapter` (the adapter a package's warehouse names) and
+:class:`Database` (the local DuckDB wrapper). Adapters are the only place that
+touches a real warehouse driver; the rest of the engine talks to the abstract
+interface.
 
-The Snowflake CLI / native adapters and their connection-option
-helpers live in :mod:`semantic_rails.db_parts.snowflake` to keep this
-module under the 500-LOC ceiling. Every name previously exported here
-is still re-exported so external callers do not need to change.
+The Snowflake adapters and their connection-option helpers live in
+:mod:`semantic_rails.db_parts.snowflake`.
 """
 
 from __future__ import annotations
 
-import contextlib
-import hashlib
 import importlib
 import inspect
 import os
-import re
 import sqlite3
-import subprocess  # noqa: F401 — re-exported for tests that monkeypatch semantic_rails.db.subprocess
-import sys
 import threading
-import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .db_parts.base import (
     ConnectionCredentialProvider,
@@ -57,14 +43,14 @@ from .dialects import (
     warehouse_connector,
 )
 from .errors import SemanticLayerError, query_execution_error
-from .schema import PackageMeta
-from .seed_provenance import record_seed_provenance
 from .sql_preparation import (
-    _PARAMETER_TOKEN,
     ParameterValue,
     PreparedQuery,
     checked_bound_values,
 )
+
+if TYPE_CHECKING:
+    from ._connection_adapters import AdapterTarget
 
 __all__ = [
     "Database",
@@ -75,104 +61,13 @@ __all__ = [
     "SnowflakeNativeAdapter",
     "WarehouseAdapter",
     "build_snowflake_cli_command",
-    "build_seed_database",
     "create_duckdb_adapter",
     "create_warehouse_adapter",
-    "load_csv_dir_to_duckdb",
-    "seed_db",
-    "seed_digest",
 ]
-
-
-def temporal_cast_error_value(exc: BaseException) -> str | None:
-    """Read a DuckDB temporal conversion's input for in-process path matching only.
-
-    Never forward driver text: it can also contain SQL and source row values.
-    Other driver errors retain their ordinary redacted execution error.
-    """
-    while isinstance(exc, SemanticLayerError) and exc.__cause__ is not None:
-        exc = exc.__cause__
-    # Only a loaded DuckDB raises its own errors; compiling never imports it.
-    duckdb = sys.modules.get("duckdb")
-    if duckdb is None or not isinstance(exc, duckdb.ConversionException):
-        return None
-    match = re.match(
-        r"Conversion Error: (?:invalid (?:timestamp|date) field format|"
-        r'(?:timestamp|date) field value out of range): "([^"\n]*)"',
-        str(exc),
-    )
-    return match[1] if match else None
 
 
 def _row_to_dict(description: Any, row: Any) -> dict[str, Any]:
     return {col[0]: row[idx] for idx, col in enumerate(description)}
-
-
-_SQL_SCRIPT_TOKEN = re.compile(
-    r"[eE]'|[A-Za-z_\u0080-\U0010ffff][A-Za-z_0-9$\u0080-\U0010ffff]*|"
-    r"(?<![A-Za-z_0-9$\u0080-\U0010ffff])"
-    r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z_0-9\u0080-\U0010ffff]*)?\$|"
-    r"--[^\r\n]*|/\*|['\";]"
-)
-
-
-def _check_script_line_endings(sql: str, source_path: str) -> None:
-    if re.search(r"\r(?!\n)", sql):
-        filename = source_path or "<inline>"
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"SQL script '{filename}' contains a bare carriage return; use LF or CRLF line endings.",
-            details={"reason": "bare_carriage_return_sql_script", "file": filename},
-        )
-
-
-def _split_sql_statements(sql: str, *, source_path: str = "") -> list[str]:
-    """Validate the whole script, then split at unquoted semicolons without rewriting it."""
-    _check_script_line_endings(sql, source_path)
-    statements: list[str] = []
-    start = position = 0
-    has_statement = False
-
-    def refuse() -> None:
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            "Unterminated quote or block comment in SQL script.",
-            details={"reason": "unterminated_sql_script"},
-        )
-
-    while match := _SQL_SCRIPT_TOKEN.search(sql, position):
-        has_statement |= bool(sql[position : match.start()].strip())
-        position = match.end()
-        token = match[0]
-        if token.startswith("--"):
-            continue
-        if token == "/*":
-            depth = 1
-            for delimiter in re.compile(r"/\*|\*/").finditer(sql, position):
-                depth += 1 if delimiter[0] == "/*" else -1
-                if not depth:
-                    position = delimiter.end()
-                    break
-            else:
-                refuse()
-            continue
-        if token == ";":
-            if has_statement:
-                statements.append(sql[start : match.start()])
-            start = position
-            has_statement = False
-            continue
-        if token in {"'", '"', "E'", "e'"} or token.startswith("$"):
-            # Reuse the bind scanner's complete quoted spans, including E-string escapes.
-            quoted = _PARAMETER_TOKEN.match(sql, match.start())
-            if quoted is None or not quoted[0].startswith(token):
-                refuse()
-            assert quoted is not None
-            position = quoted.end()
-        has_statement = True
-    if has_statement or sql[position:].strip():
-        statements.append(sql[start:])
-    return statements
 
 
 @dataclass
@@ -194,35 +89,6 @@ class Database:
     def execute(self, sql: str, params: Iterable[Any] | None = None) -> None:
         cur = self.conn.cursor()
         cur.execute(sql, list(params or []))
-        if hasattr(self.conn, "commit"):
-            self.conn.commit()
-
-    def execute_script(self, sql: str, *, source_path: str = "") -> None:
-        if self.engine == "sqlite":
-            _check_script_line_endings(sql, source_path)
-            self.conn.executescript(sql)
-        else:
-            for number, statement in enumerate(
-                _split_sql_statements(sql, source_path=source_path), start=1
-            ):
-                try:
-                    self.conn.execute(statement)
-                except Exception as exc:
-                    if not source_path:
-                        raise
-                    first_line = statement.strip().splitlines()[0]
-                    raise SemanticLayerError(
-                        "INVALID_CONFIG",
-                        f"SQL seed '{source_path}' failed at statement {number} "
-                        f"({first_line}): {exc}",
-                        details={
-                            "reason": "seed_failed",
-                            "file": source_path,
-                            "statement_number": number,
-                            "statement_first_line": first_line,
-                            "database_message": str(exc),
-                        },
-                    ) from exc
         if hasattr(self.conn, "commit"):
             self.conn.commit()
 
@@ -356,7 +222,7 @@ class DuckDBAdapter(WarehouseAdapter):
 
 
 def create_duckdb_adapter(
-    package: PackageMeta, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
+    package: AdapterTarget, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
 ) -> WarehouseAdapter:
     """Registry entry point for the duckdb warehouse (see dialects.py)."""
     if not db_path:
@@ -365,7 +231,7 @@ def create_duckdb_adapter(
 
 
 def create_warehouse_adapter(
-    package: PackageMeta, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
+    package: AdapterTarget, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
 ) -> WarehouseAdapter:
     """Build the execution adapter for a package's warehouse.
 
@@ -373,7 +239,7 @@ def create_warehouse_adapter(
     names its adapter factory as a ``"module:callable"`` entry point,
     resolved lazily here so optional drivers are only imported for the
     warehouse actually in use. Adding a new warehouse requires no edit
-    to this function — see docs/ADDING_A_DIALECT.md.
+    to this function.
 
     ``confine_to`` reaches only a factory that takes it (DuckDB and DuckLake);
     for any other warehouse it refuses rather than build an unconfined adapter.
@@ -407,166 +273,3 @@ def create_warehouse_adapter(
             )
         return factory(package, db_path=db_path, confine_to=confine_to)
     return factory(package, db_path=db_path)
-
-
-def _remove_quietly(path: str) -> None:
-    with contextlib.suppress(OSError):
-        os.remove(path)
-
-
-def _atomic_seed_target(db_path: str) -> str:
-    # Seed into a sibling temp file, then publish it. Concurrent seeders
-    # (e.g. pytest-xdist workers, parallel CLI runs or threads racing to create
-    # the same default_db) each build a complete file of their own and never
-    # contend for DuckDB's single-writer lock on the shared path.
-    return f"{db_path}.seed.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-
-
-def _duckdb_string_list(values: Iterable[str]) -> str:
-    escaped = [str(value).replace("'", "''") for value in values]
-    return "system.main.list_value(" + ", ".join(f"'{value}'" for value in escaped) + ")"
-
-
-def _build_sql_seed(db: Database, seed_sql_path: str) -> None:
-    with open(seed_sql_path, encoding="utf-8", newline="") as f:
-        db.execute_script(f.read(), source_path=seed_sql_path)
-
-
-def _csv_seed_files(csv_dir: str) -> list[str]:
-    return sorted(name for name in os.listdir(csv_dir) if name.endswith(".csv"))
-
-
-def seed_digest(kind: str, source: str, post_sql: str = "") -> str:
-    """A content hash of the files a seed build reads, to tell when a built database is stale."""
-    paths = [source]
-    if kind == "csv_dir_duckdb":
-        paths = [os.path.join(source, name) for name in _csv_seed_files(source)]
-    digest = hashlib.sha256()
-    # A missing file is left to the build, which reports it with context.
-    for path in (p for p in [*paths, post_sql] if p and os.path.isfile(p)):
-        with open(path, "rb") as f:
-            file_hash = hashlib.file_digest(f, "sha256").digest()
-        digest.update(os.path.basename(path).encode() + b"\0" + file_hash)
-    return digest.hexdigest()
-
-
-def _build_csv_seed(
-    db: Database, csv_dir: str, post_sql_path: str, null_strings: Iterable[str] | None
-) -> None:
-    null_values = list(null_strings or [""])
-    null_clause = f", NULLSTR={_duckdb_string_list(null_values)}" if null_values else ""
-    for filename in _csv_seed_files(csv_dir):
-        table_name = os.path.splitext(filename)[0]
-        src = os.path.join(csv_dir, filename).replace("'", "''")
-        try:
-            db.execute(
-                f"""
-                CREATE OR REPLACE TABLE {table_name} AS
-                SELECT *
-                FROM system.main.read_csv_auto('{src}', HEADER=TRUE{null_clause});
-                """.strip()
-            )
-        except Exception as exc:
-            raise SemanticLayerError(
-                "INVALID_CONFIG",
-                f"CSV seed load failed for file '{filename}' into table '{table_name}': {exc}",
-                details={"csv_dir": csv_dir, "file": filename, "table": table_name},
-            ) from exc
-    if post_sql_path:
-        try:
-            with open(post_sql_path, encoding="utf-8", newline="") as f:
-                db.execute_script(f.read(), source_path=post_sql_path)
-        except SemanticLayerError:
-            raise
-        except Exception as exc:
-            raise SemanticLayerError(
-                "INVALID_CONFIG",
-                f"CSV seed post_sql failed for '{post_sql_path}': {exc}",
-                details={"csv_dir": csv_dir, "post_sql": post_sql_path},
-            ) from exc
-
-
-def build_seed_database(
-    db_path: str,
-    *,
-    kind: str,
-    source: str,
-    post_sql: str = "",
-    null_strings: Iterable[str] | None = None,
-    package_id: str = "",
-) -> str:
-    """Build a seed into a fresh file beside ``db_path`` and return that file's path.
-
-    ``kind`` is ``sql_script`` (``source`` is a SQL file) or ``csv_dir_duckdb``
-    (``source`` is a directory of CSVs, plus optional ``post_sql``). With
-    ``package_id`` the file records that this package's seed built it, and a
-    :func:`seed_digest` of the seed files so the runtime can report it stale. The
-    runtime callers publish it without replacing an existing target via
-    :func:`semantic_rails.seed_provenance.publish_seed_database`; explicit
-    seeding helpers retain their operator-invoked replace behavior.
-    """
-    if kind not in {"sql_script", "csv_dir_duckdb"}:
-        raise SemanticLayerError("INVALID_CONFIG", f"Unsupported seed kind '{kind}'")
-    # Hash before building: a seed edited mid-build then reads as stale, never as current.
-    digest = seed_digest(kind, source, post_sql) if package_id else ""
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    tmp_path = _atomic_seed_target(db_path)
-    _remove_quietly(tmp_path)
-    try:
-        db = Database.connect(tmp_path)
-        try:
-            if kind == "sql_script":
-                _build_sql_seed(db, source)
-            else:
-                _build_csv_seed(db, source, post_sql, null_strings)
-        finally:
-            db.close()
-        if package_id:
-            record_seed_provenance(tmp_path, package_id, digest)
-    except BaseException:
-        _remove_quietly(tmp_path)
-        raise
-    return tmp_path
-
-
-def _build_and_replace(db_path: str, **build: Any) -> None:
-    tmp_path = build_seed_database(db_path, **build)
-    try:
-        # Explicit seeding helpers keep their existing replace semantics; runtime
-        # bootstrap uses publish_seed_database directly, which never overwrites.
-        # A destination WAL may contain committed changes absent from the main
-        # file. Only its owner can safely close/checkpoint it before replacement.
-        if os.path.lexists(f"{db_path}.wal"):
-            raise SemanticLayerError(
-                "INVALID_CONFIG",
-                f"Cannot replace '{db_path}' while its DuckDB WAL exists; "
-                "close and checkpoint the database first",
-                details={"reason": "seed_target_wal_present", "db_path": db_path},
-            )
-        os.replace(tmp_path, db_path)
-    finally:
-        _remove_quietly(tmp_path)
-
-
-def seed_db(db_path: str, seed_sql_path: str, *, package_id: str = "") -> None:
-    """Build from SQL and replace ``db_path`` if no destination WAL exists."""
-    _build_and_replace(db_path, kind="sql_script", source=seed_sql_path, package_id=package_id)
-
-
-def load_csv_dir_to_duckdb(
-    db_path: str,
-    csv_dir: str,
-    post_sql_path: str = "",
-    null_strings: Iterable[str] | None = None,
-    *,
-    package_id: str = "",
-) -> None:
-    """Build from CSVs (plus optional SQL) and replace if no destination WAL exists."""
-    _build_and_replace(
-        db_path,
-        kind="csv_dir_duckdb",
-        source=csv_dir,
-        post_sql=post_sql_path,
-        null_strings=null_strings,
-        package_id=package_id,
-    )

@@ -1,6 +1,5 @@
-.PHONY: install lint format typecheck complexity contracts-check changelog-check clean-transient \
-	release-check packages test-backend test warehouses-up warehouses-down test-integration \
-	test-postgres answers
+.PHONY: install lint format typecheck test test-unit test-duckdb docs-check complexity changelog-check \
+	clean-transient warehouses-up warehouses-down
 
 # The locked dev environment CI installs; --locked fails on a stale uv.lock.
 install:
@@ -19,15 +18,28 @@ format:
 typecheck:
 	uv run mypy semantic_rails
 
+# Every tier. The query tests also run on PostgreSQL and ClickHouse when SR_POSTGRES_HOST or
+# SR_CLICKHOUSE_HOST is set (`make warehouses-up` and .env.example).
+test:
+	uv run pytest
+
+# Tier 1: pure and in memory, a few seconds.
+test-unit:
+	uv run pytest tests/unit
+
+# Tier 2: the public functions on disk and DuckDB, the three programs, the cases, the query tests.
+test-duckdb:
+	uv run pytest tests/smoke tests/cases tests/query
+
+# Every example of README.md, docs/ and examples/, both MCP servers' listings, and the tree.
+docs-check:
+	uv run python tools/check_agent_surfaces.py
+
 # Report-only; never fails. Ruff's McCabe complexity, branch and statement
 # counts at their default thresholds, then every function over 150 lines.
 complexity:
 	uv run ruff check semantic_rails --select C901,PLR0912,PLR0915 --statistics --exit-zero
 	uv run python scripts/dev/function_lengths.py semantic_rails
-
-contracts-check:
-	uv run python scripts/generate_contract_artifacts.py --check
-	uv run python scripts/architect_tool_table.py --check
 
 changelog-check:
 	uv run python scripts/changelog_fragments.py check
@@ -37,38 +49,9 @@ clean-transient:
 	find . -type d -name "__pycache__" -prune -exec rm -rf {} +
 	find . -type d -name "*.egg-info" -prune -exec rm -rf {} +
 
-# Route through uv so the script runs inside the project venv (bare python3
-# cannot import semantic_rails).
-release-check:
-	uv run python scripts/verify_release_readiness.py
-
-packages:
-	uv run semantic-rails packages
-
-# The same suites and parallelism as CI's backend job.
-test-backend:
-	uv run pytest -q tests/semantic_rails -n auto --dist worksteal
-
-test: test-backend release-check
-
-# Local warehouse infra for the cross-dialect conformance suite
-# (tests/integration). Cloud warehouses need creds — see .env.example.
+# Local PostgreSQL and ClickHouse warehouses in Docker, for `make test`; see .env.example.
 warehouses-up:
 	docker compose -f docker-compose.warehouses.yml up -d --wait
 
 warehouses-down:
 	docker compose -f docker-compose.warehouses.yml down -v
-
-# Warehouses without env vars (or unreachable infra) skip; the suite
-# stays green. `source .env` first to enable the cloud targets.
-# Every test here carries the `integration` marker (tests/integration/conftest.py).
-test-integration:
-	uv run pytest -q tests/integration
-
-answers:
-	uv run pytest -q tests/integration/correctness/test_answers.py tests/integration/correctness/test_period_answers.py
-
-# Differential correctness suite (tests/integration/correctness): DuckDB always, plus a
-# throwaway Postgres 16 in Docker (removed afterwards; the Postgres checks skip without Docker).
-test-postgres:
-	tests/integration/correctness/with_postgres.sh uv run --locked --extra postgres pytest -q tests/integration/correctness

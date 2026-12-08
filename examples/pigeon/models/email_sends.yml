@@ -1,0 +1,10 @@
+table: email_sends
+keys:
+  sender_user_id: foreign user
+  campaign_id: foreign campaign
+clocks: [sent_at]
+dimensions: [status]
+measures:
+  emails_sent: count()
+  emails_delivered: count() where status = 'delivered'
+  sending_accounts: count_distinct(account)

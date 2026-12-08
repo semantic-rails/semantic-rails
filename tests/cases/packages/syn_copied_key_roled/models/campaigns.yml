@@ -1,0 +1,4 @@
+table: campaigns
+keys:
+  campaign_id: primary campaign
+  account_id: foreign account

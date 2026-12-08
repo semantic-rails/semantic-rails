@@ -3,8 +3,7 @@
 Every concrete adapter (Snowflake, Postgres, BigQuery, …) resolves
 secrets, normalizes connection options, maps driver rows to dicts, and
 redacts errors the same way. This module is the single home for that
-logic so a new adapter never copy-pastes it; see
-``docs/ADDING_A_DIALECT.md``.
+logic so a new adapter never copy-pastes it.
 
 Conventions enforced here (mirroring the original Snowflake adapter):
 
@@ -82,8 +81,7 @@ def option_or_env(options: dict[str, str], name: str, missing_env: list[str] | N
     A literal option wins; otherwise the companion ``<name>_env``
     variable is resolved through :func:`env_value` (recording unset
     variables in ``missing_env`` when given). This is the canonical
-    non-secret locator convention (host, user, region, project, …) —
-    see ``docs/ADDING_A_DIALECT.md``.
+    non-secret locator convention (host, user, region, project, …).
     """
     value = options.get(name, "")
     if value:

@@ -1,0 +1,3 @@
+table: dim_fiscal
+clocks: [date_day]
+dimensions: [week_start, month_start, quarter_start, year_start]

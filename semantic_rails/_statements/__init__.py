@@ -1,0 +1,140 @@
+"""The statement builder of 0.4.0: every statement one call would run, as trees of the SQL tree.
+
+``build`` reads the loaded package, the routed call, the caller's bound view and the moment taken as
+now. It opens no connection, reads no clock and raises nothing: a shape it cannot build is a
+``Refusal`` (``not_available``, ``unsupported``).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from semantic_rails.dialects import ClickHouseDialect
+from semantic_rails.errors import SemanticLayerError
+from semantic_rails.refusal import Refusal
+from semantic_rails.sql_ast import Statement, StatementSet
+
+from ._answer import (
+    Column,
+    build_answer,
+    build_listing,
+    call_keys,
+    column_summaries,
+    page,
+    rows_total,
+    total,
+)
+from ._context import Ctx, Unsupported
+from ._counts import data_through, unmatched
+from ._equi import equal_joins
+from ._for_counts import for_counts
+from ._no_rows import blank_over_no_rows
+
+if TYPE_CHECKING:
+    from semantic_rails.package_model import LoadedPackage
+    from semantic_rails.routing import RoutedCall
+    from semantic_rails.seam import BoundView
+
+
+def build(
+    package: LoadedPackage, routed: RoutedCall, *, now: dt.datetime, view: BoundView | None
+) -> StatementSet | Refusal:
+    """Every statement the call would run, in the order they run: the page,
+    ``rows_total``, the total, each ``data_through``, the unmatched counts, the counts of the
+    ``for`` entries, the column summaries. A call with no metric (a listing) has the page,
+    ``rows_total`` and the column summaries only.
+    A dry run builds the same set."""
+    try:
+        ctx = Ctx(package, routed, now, view)
+        keys = call_keys(ctx)
+        columns = [Column(metric.name, metric.formula) for metric in ctx.call.metrics]
+        _one_name_each([key.name for key in keys] + [column.name for column in columns])
+        if not ctx.call.metrics and routed.listing is None:  # nothing to count or to list
+            raise Unsupported(None, "the call names no metric and lists nothing")
+        if routed.listing is not None:
+            answer = build_listing(ctx, keys)
+            statements = [page(ctx, answer.tree), rows_total(ctx.fresh(), answer.tree)]
+            unfilled = None
+        else:
+            answer = build_answer(ctx, keys, columns, ordered=True)
+            # With a grain, the pairs that have rows, to count the empty periods; built on the
+            # answer's names, so the two can sit in one statement.
+            unfilled = (
+                None
+                if ctx.grain is None
+                else build_answer(ctx, keys, columns, ordered=False, fill_allowed=False)
+            )
+            statements = [page(ctx, answer.tree), rows_total(ctx.fresh(), answer.tree)]
+            statements += _counts(ctx, columns)
+        statements.append(
+            column_summaries(
+                ctx.fresh(),
+                answer.tree,
+                keys,
+                answer.names,
+                None if unfilled is None else unfilled.tree,
+            )
+        )
+        answer_tree = answer.tree
+        if isinstance(ctx.dialect, ClickHouseDialect):  # joins compare by equality alone
+            # and an aggregate over no rows reads blank there too
+            answer_tree = blank_over_no_rows(equal_joins(answer_tree, ctx.dialect))
+            statements = [
+                replace(s, tree=blank_over_no_rows(equal_joins(s.tree, ctx.dialect)))
+                for s in statements
+            ]
+    except Unsupported as fault:
+        return Refusal("not_available", "unsupported", fault.subject, fault.message)
+    except SemanticLayerError as fault:  # a dialect that cannot write a shape
+        return Refusal("not_available", "unsupported", None, _sentence(str(fault)))
+    except Exception:  # noqa: BLE001 - build_statements raises nothing
+        # Any other fault, a slot's ValueError among them, is this refusal;
+        # its own text is not passed on, so no value or table name can reach a reply. A call of
+        # one metric names it, so the fault can be found.
+        return Refusal("not_available", "unsupported", _one_metric(routed), _CANNOT)
+    return StatementSet(answer_tree, answer.names, tuple(statements))
+
+
+def _counts(ctx: Ctx, columns: list[Column]) -> list[Statement]:
+    """The statements of a grouped call between ``rows_total`` and the column summaries: the
+    total, each ``data_through``, the unmatched counts, the counts of the ``for`` entries."""
+    statements: list[Statement] = []
+    totals = total(ctx.fresh(), columns)
+    if totals is not None:
+        statements.append(totals)
+    statements += data_through(ctx.fresh())
+    statements += unmatched(ctx.fresh())
+    passing = for_counts(ctx.fresh())  # after the unmatched counts
+    if passing is not None:
+        statements.append(passing)
+    return statements
+
+
+def _one_metric(routed: object) -> str | None:
+    """The name of the call's one metric, read without trusting ``routed`` to be a routed call."""
+    call = getattr(routed, "call", None)
+    metrics = getattr(call, "metrics", None)
+    if not isinstance(metrics, tuple | list) or len(metrics) != 1:
+        return None
+    name = getattr(metrics[0], "name", None)
+    return name if isinstance(name, str) else None
+
+
+_CANNOT = "This call cannot be built on this warehouse."
+
+
+def _one_name_each(names: list[str]) -> None:
+    """Every result column has a name of its own: two of one name (a metric or a by entry
+    twice, a composed column named like a group column) cannot both be read back, and a
+    warehouse may compare names ignoring letter case."""
+    seen: set[str] = set()
+    for name in names:
+        if name.lower() in seen:
+            raise Unsupported(name, f"two result columns are named {name}; name each once")
+        seen.add(name.lower())
+
+
+def _sentence(text: str) -> str:
+    return text.split("\n")[0].strip() or _CANNOT

@@ -1,0 +1,8 @@
+table: stores_1
+keys:
+  order_id: primary order
+  store_id: foreign store
+clocks: [ordered_at]
+measures:
+  revenue: sum(amount) as usd
+  order_count: count()

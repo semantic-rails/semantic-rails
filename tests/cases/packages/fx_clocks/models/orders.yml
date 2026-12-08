@@ -1,0 +1,10 @@
+table: orders
+keys:
+  order_id: primary order
+  account_id: foreign account
+clocks: [ordered_at, shipped_at, paid_at]
+dimensions: [status]
+measures:
+  orders: count()
+  paid_orders: count() by paid_at
+  revenue: sum(amount) as usd

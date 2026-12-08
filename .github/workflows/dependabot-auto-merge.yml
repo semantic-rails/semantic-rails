@@ -1,13 +1,21 @@
 name: Dependabot auto-merge
 
-# Grouped patch and minor updates (the python-deps and actions groups in dependabot.yml)
+# TURNED OFF: this workflow runs only when started by hand, and then does nothing, because its one
+# job is switched off (`if: false` below). Auto-merge lets a pull request land as soon as the
+# required checks pass, and no test job is a required check on main yet: until the CI test jobs
+# (and the PostgreSQL and ClickHouse job) are required there, a green pull request says nothing
+# about behaviour, so every Dependabot update waits for a review. To turn it back on, restore
+# the `pull_request` trigger and the job's condition, both kept below.
+#
+# When on: grouped patch and minor updates (the python-deps and actions groups in dependabot.yml)
 # merge themselves: this enables auto-merge, so the pull request enters the merge queue once
 # the required checks pass, and the queue runs the full CI again before it lands. Updates to
 # number-affecting dependencies (DuckDB, Arrow, pandas, date and time-zone parsing, warehouse
 # drivers) are excluded from that group and, like every major update, wait for a review.
 on:
-  pull_request:
-    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+  # pull_request:
+  #   types: [opened, reopened, synchronize]
 
 permissions:
   contents: read
@@ -16,7 +24,8 @@ jobs:
   enable:
     name: Enable auto-merge for grouped patch and minor updates
     # Only Dependabot's own pushes: a person pushing to its branch turns this off.
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    # if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

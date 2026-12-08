@@ -1,0 +1,5 @@
+table: account_plans
+keys:
+  account_id: unique account
+valid: [valid_from, valid_to]
+dimensions: [plan]

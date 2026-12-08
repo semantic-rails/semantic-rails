@@ -1,0 +1,12 @@
+table: requests
+keys:
+  request_id: primary request
+  account_id: foreign account
+clocks: [requested_at]
+dimensions: [endpoint]
+measures:
+  requests: count()
+  latency:
+    is: avg(latency_ms)
+    allow: [avg, max, percentile, previous]
+  latency_free: avg(latency_ms)

@@ -1,0 +1,8 @@
+package: x_tenants_uuid_listed
+warehouse: duckdb
+schema: tenancy
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

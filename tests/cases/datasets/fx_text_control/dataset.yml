@@ -1,0 +1,9 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: fx_text_control
+file: fx_text_control.duckdb
+schema: ctl
+build: seed.sql
+tables:
+  labels:
+    rows: 4
+    digest: 003d0865c14550f5a91e928bbea9f4a08353feaf0bde4d1450a02f0800ce6c71

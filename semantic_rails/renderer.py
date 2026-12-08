@@ -1,13 +1,14 @@
 """SQL AST -> rendered SQL text.
 
 Walks the :mod:`semantic_rails.sql_ast` tree and produces the human-
-readable SQL string returned by ``compile`` and ``query``. Dialect-specific
+readable SQL string that ``query`` returns. Dialect-specific
 function and keyword choices come from :mod:`semantic_rails.dialects` — this
 module owns layout, indentation, identifier quoting, and CTE ordering.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import secrets
 from collections.abc import Iterator
@@ -17,14 +18,16 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .errors import SemanticLayerError
-from .operators import LIKE_ESCAPE
 from .sql_ast import (
+    LIKE_ESCAPE,
+    RenderedStatement,
     SqlAggregateFilter,
     SqlBinary,
     SqlCall,
     SqlCallWithOrder,
     SqlCase,
     SqlCast,
+    SqlCollate,
     SqlCte,
     SqlDatePart,
     SqlExists,
@@ -38,8 +41,10 @@ from .sql_ast import (
     SqlIsNull,
     SqlJsonExtract,
     SqlLike,
+    SqlLikeOf,
     SqlLiteral,
     SqlNamedArg,
+    SqlOrder,
     SqlParameter,
     SqlParameterizedCall,
     SqlQuery,
@@ -142,10 +147,30 @@ _RESERVED_WORDS = {
 }
 
 
+# Set only while ``render_statement`` renders a 0.4.0 statement: a name with an upper-case letter is
+# then quoted where the warehouse folds unquoted names to lower case, so it is read as written.
+# While it is not set, such a name is written unquoted.
+_AS_WRITTEN: ContextVar[bool] = ContextVar("names_as_written", default=False)
+
+
+@functools.lru_cache(maxsize=4096)
+def _plain_name(raw: str) -> bool:
+    """Whether a name may be written without quotes on every warehouse: no reserved word."""
+    return bool(_IDENT_RE.match(raw)) and raw.upper() not in _RESERVED_WORDS
+
+
 def _quote_ident(value: str) -> str:
     raw = str(value)
-    if _IDENT_RE.match(raw) and raw.upper() not in _RESERVED_WORDS:
-        return raw
+    if _plain_name(raw):
+        dialect = _ACTIVE_DIALECT.get()
+        folds = (
+            _AS_WRITTEN.get()
+            and dialect is not None
+            and dialect.folds_unquoted_to_lower
+            and raw != raw.lower()
+        )
+        if not folds:
+            return raw
     return quote_identifier(raw)
 
 
@@ -336,6 +361,18 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         value = fold.format(value)
         pattern = fold.format(_render_string_literal(expr.pattern))
         return f"({value}{negated} LIKE {pattern}{escape})"
+    if isinstance(expr, SqlLikeOf):  # 0.4.0: a text word against a bound value
+        dialect = _ACTIVE_DIALECT.get()
+        escape = (
+            f" ESCAPE {_render_string_literal(LIKE_ESCAPE)}"
+            if dialect is None or dialect.like_escape_clause
+            else ""
+        )
+        fold = dialect.case_fold if dialect is not None else "LOWER({})"
+        negated = " NOT" if expr.negated else ""
+        value = fold.format(render_expr(expr.expr))
+        pattern = fold.format(render_expr(expr.pattern))
+        return f"({value}{negated} LIKE {pattern}{escape})"
     if isinstance(expr, SqlIn):
         operator = "NOT IN" if expr.negated else "IN"
         return (
@@ -369,7 +406,10 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         dialect = _ACTIVE_DIALECT.get()
         if type_name == "BOOLEAN" and is_null_literal(expr.expr) and dialect is not None:
             type_name = dialect.null_boolean_type
-        return f"CAST({render_expr(expr.expr)} AS {type_name})"
+        keyword = "TRY_CAST" if expr.try_cast else "CAST"
+        return f"{keyword}({render_expr(expr.expr)} AS {type_name})"
+    if isinstance(expr, SqlCollate):
+        return f"({render_expr(expr.expr)}) COLLATE {quote_identifier(expr.collation)}"
     if isinstance(expr, SqlWindow):
         over_parts: list[str] = []
         if expr.partition_by:
@@ -495,6 +535,31 @@ def render_select(query: SqlSelect, *, flatten_ctes: bool = True) -> str:
         return "\n".join([*chunks, *_select_clauses(query, bound)])
 
 
+def _order_key(order: SqlOrder) -> str:
+    """One ORDER BY key. A key with a collation sorts under it; one that may not be text
+    (PostgreSQL only) is written as two keys, right for every column type:
+    the key as text when it is text, under the collation, then the key itself."""
+    tail = f" {normalize_sql_sort_direction(order.direction)}" + (
+        " NULLS LAST" if order.nulls_last else ""
+    )
+    key = render_expr(order.expression)
+    if order.enum_as_text:
+        # ClickHouse: an Enum by its text, as every text sorts; any other
+        # type's first key is blank on every row, so the key itself orders it.
+        as_text = f"CASE WHEN position(toTypeName({key}), 'Enum') > 0 THEN toString({key}) END"
+        return as_text + tail + ",\n  " + key + tail
+    if not order.collation:
+        return key + tail
+    collate = f" COLLATE {quote_identifier(order.collation)}"
+    if order.text_known:
+        return key + collate + tail
+    types = ", ".join(f"'{name}'::regtype" for name in ("text", "character varying", "character"))
+    # A column is cast as it stands; any other key in brackets, since :: binds tighter.
+    text = key if isinstance(order.expression, SqlIdentifier) else f"({key})"
+    as_text = f"CASE WHEN pg_typeof({key}) IN ({types}) THEN {text}::text END"
+    return as_text + collate + tail + ",\n  " + key + tail
+
+
 def _select_clauses(query: SqlSelect, bound: list[frozenset[str]]) -> list[str]:
     """``query``'s statement after its WITH: SELECT through LIMIT. A table function's arguments
     read the names bound before it, and an ON predicate those bound through its join."""
@@ -531,14 +596,7 @@ def _select_clauses(query: SqlSelect, bound: list[frozenset[str]]) -> list[str]:
             "QUALIFY\n  " + "\n  AND ".join(_render_conjunct(item) for item in query.qualify)
         )
     if query.order_by:
-        chunks.append(
-            "ORDER BY\n  "
-            + ",\n  ".join(
-                f"{render_expr(order.expression)} {normalize_sql_sort_direction(order.direction)}"
-                + (" NULLS LAST" if order.nulls_last else "")
-                for order in query.order_by
-            )
-        )
+        chunks.append("ORDER BY\n  " + ",\n  ".join(_order_key(order) for order in query.order_by))
     offset = [f"OFFSET {int(query.offset)}"] if query.offset else []
     dialect = _ACTIVE_DIALECT.get()
     if dialect is not None and dialect.offset_before_limit:
@@ -584,18 +642,23 @@ def render_select_for_profile(
         return rendered
 
 
+# A marker of any render: its nonce's 16 hex digits, the slot's index, the nonce again. One pattern
+# for every render, so no render compiles one of its own.
+_MARKER = re.compile(r"__slot_([0-9a-f]{16})__([0-9]+)__slot_\1__")
+
+
 class _Slots:
     """The parameters one render emits: each renders as a marker unique to the render."""
 
     def __init__(self) -> None:
-        self.nonce = f"__slot_{secrets.token_hex(8)}__"
+        self.hex = secrets.token_hex(8)
+        self.nonce = f"__slot_{self.hex}__"
         self.emitted: list[ParameterSlot] = []
 
     def read(self, sql: str) -> tuple[str, tuple[ParameterSlot, ...]]:
         """``sql`` with each marker back to ``?``, and their slots in the order the text holds
         them: the order a driver binds them, whatever the render hoisted or nested."""
-        pattern = f"{self.nonce}([0-9]+){self.nonce}"
-        order = [int(index) for index in re.findall(pattern, sql)]
+        order = [int(m[2]) for m in _MARKER.finditer(sql) if m[1] == self.hex]
         if sorted(order) != list(range(len(self.emitted))):
             # Never run a statement whose binds can't be matched to its placeholders.
             raise SemanticLayerError(
@@ -604,7 +667,8 @@ class _Slots:
                 "statement can't be run.",
                 details={"reason": "row_filter_unsupported_query"},
             )
-        return re.sub(pattern, "?", sql), tuple(self.emitted[index] for index in order)
+        text = _MARKER.sub(lambda m: "?" if m[1] == self.hex else m[0], sql)
+        return text, tuple(self.emitted[index] for index in order)
 
 
 @contextmanager
@@ -625,3 +689,53 @@ def render_with_slots(
     with collecting_slots() as slots:
         sql = render_select_for_profile(query, profile, dialect=dialect)
     return slots.read(sql)
+
+
+# The nine warehouses a 0.4.0 package may name.
+_WAREHOUSES = frozenset(
+    {
+        "duckdb",
+        "snowflake",
+        "postgres",
+        "bigquery",
+        "databricks",
+        "motherduck",
+        "ducklake",
+        "athena",
+        "clickhouse",
+    }
+)
+
+
+@contextmanager
+def names_as_written() -> Iterator[None]:
+    """Render a name with a capital letter in quotes where the warehouse folds an unquoted name
+    to lower case (PostgreSQL), so the table or column read is the one the catalog spells so, as
+    `render_statement` does."""
+    token = _AS_WRITTEN.set(True)
+    try:
+        yield
+    finally:
+        _AS_WRITTEN.reset(token)
+
+
+def render_statement(statement: SqlQuery, warehouse: str) -> RenderedStatement:
+    """One statement's text for ``warehouse``, with its placeholders in text order:
+    the one rendering, with what the warehouse adds to every statement (ClickHouse's
+    ``SETTINGS join_use_nulls = 1``). No value of a caller's condition is in
+    the text; each is a placeholder whose slot is in ``parameters``."""
+    if warehouse not in _WAREHOUSES:
+        raise ValueError(
+            f"{warehouse!r} is not a warehouse; one of {', '.join(sorted(_WAREHOUSES))}"
+        )
+    from .dialects import dialect_for_warehouse
+
+    dialect = dialect_for_warehouse(warehouse)
+    with names_as_written(), collecting_slots() as slots:
+        if isinstance(statement, SqlSelect):
+            sql = render_select_for_profile(statement, None, dialect=dialect)
+        else:
+            with use_dialect(dialect):
+                sql = render_query(statement)
+    text, parameters = slots.read(sql)
+    return RenderedStatement(sql=dialect.prepare_query(text).sql, parameters=parameters)

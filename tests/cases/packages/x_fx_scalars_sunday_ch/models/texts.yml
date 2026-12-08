@@ -1,0 +1,6 @@
+table: texts
+keys:
+  text_id: primary snippet
+dimensions: [body]
+measures:
+  texts: count()

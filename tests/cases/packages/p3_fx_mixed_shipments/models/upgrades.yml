@@ -1,0 +1,7 @@
+table: upgrades
+keys:
+  upgrade_id: primary upgrade
+  customer_id: foreign customer
+clocks: [upgraded_on]
+measures:
+  upgrades: count()

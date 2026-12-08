@@ -1,0 +1,4 @@
+table: weeks
+keys:
+  week_start: primary order_week
+dimensions: [week_label]

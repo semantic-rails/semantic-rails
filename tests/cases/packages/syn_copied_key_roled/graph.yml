@@ -1,0 +1,6 @@
+entities: [account, user, campaign]
+links:
+  user -> account: users
+  campaign -> account: campaigns
+routes:
+  email_sends -> account: through user

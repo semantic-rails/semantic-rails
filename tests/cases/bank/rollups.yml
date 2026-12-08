@@ -1,0 +1,251 @@
+version: 2
+cases:
+- id: rollups.finer_grain_reads_base
+  group: rollups
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue and order count by day in March 2024.
+  assumes:
+  - revenue = sum of orders.amount, dated by ordered_at
+  - order count = count of rows of orders, dated by ordered_at
+  - the rollup table orders_monthly holds revenue and order_count per month of ordered_at and per store_id
+  call:
+    metrics:
+    - revenue
+    - order_count
+    time:
+      from: 2024-03
+      to: 2024-03
+      grain: day
+  expect:
+    verdict: defined
+    sql: |
+      SELECT
+        CAST(date_trunc('day', ordered_at) AS DATE) AS day,
+        sum(amount) AS revenue,
+        count(*) AS order_count
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-03-01 00:00:00' AND ordered_at < TIMESTAMP '2024-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - day
+    - revenue
+    - order_count
+    rows:
+    - - '2024-03-01'
+      - 8
+      - 1
+    - - '2024-03-31'
+      - 4
+      - 1
+    ordered: true
+    result_fields:
+      tables_read["shop.orders"]:
+        $present: true
+      tables_read["shop.orders_monthly"]:
+        $present: false
+- id: rollups.grouping_not_carried_reads_base
+  group: rollups
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue and order count by month and customer, January to August 2024.
+  assumes:
+  - revenue = sum of orders.amount, dated by ordered_at
+  - order count = count of rows of orders, dated by ordered_at
+  - the rollup table orders_monthly holds revenue and order_count per month of ordered_at and per store_id
+  call:
+    metrics:
+    - revenue
+    - order_count
+    by:
+    - customer
+    time:
+      from: 2024-01
+      to: 2024-08
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT
+        CAST(date_trunc('month', ordered_at) AS DATE) AS month,
+        customer_id AS customer,
+        sum(amount) AS revenue,
+        count(*) AS order_count
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-01-01 00:00:00' AND ordered_at < TIMESTAMP '2024-09-01 00:00:00'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - month
+    - customer
+    - revenue
+    - order_count
+    rows:
+    - - '2024-01-01'
+      - 103
+      - 20
+      - 1
+    - - '2024-03-01'
+      - 102
+      - 4
+      - 1
+    - - '2024-03-01'
+      - 104
+      - 8
+      - 1
+    - - '2024-05-01'
+      - 101
+      - 6
+      - 1
+    - - '2024-05-01'
+      - 105
+      - null
+      - 1
+    - - '2024-06-01'
+      - 103
+      - 3
+      - 1
+    - - '2024-07-01'
+      - 106
+      - 9
+      - 1
+    - - '2024-08-01'
+      - 108
+      - 2
+      - 1
+    ordered: true
+    result_fields:
+      tables_read["shop.orders"]:
+        $holds:
+        - customer_id
+      tables_read["shop.orders_monthly"]:
+        $present: false
+- id: rollups.measure_not_stored_reads_base
+  group: rollups
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue and average order amount by month, January to August 2024.
+  assumes:
+  - revenue = sum of orders.amount, dated by ordered_at
+  - order count = count of rows of orders, dated by ordered_at
+  - the rollup table orders_monthly holds revenue and order_count per month of ordered_at and per store_id
+  call:
+    metrics:
+    - revenue
+    - average_order
+    time:
+      from: 2024-01
+      to: 2024-08
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT
+        CAST(date_trunc('month', ordered_at) AS DATE) AS month,
+        sum(amount) AS revenue,
+        avg(amount) AS average_order
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-01-01 00:00:00' AND ordered_at < TIMESTAMP '2024-09-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - revenue
+    - average_order
+    rows:
+    - - '2024-01-01'
+      - 20
+      - 20.0
+    - - '2024-03-01'
+      - 12
+      - 6.0
+    - - '2024-05-01'
+      - 6
+      - 6.0
+    - - '2024-06-01'
+      - 3
+      - 3.0
+    - - '2024-07-01'
+      - 9
+      - 9.0
+    - - '2024-08-01'
+      - 2
+      - 2.0
+    ordered: true
+    result_fields:
+      tables_read["shop.orders"]:
+        $present: true
+      tables_read["shop.orders_monthly"]:
+        $present: false
+- id: rollups.caller_row_condition_reads_base
+  group: rollups
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by month and store, January to August 2024, for a caller who may see only stores in the West region.
+  assumes:
+  - revenue = sum of orders.amount, dated by ordered_at
+  - order count = count of rows of orders, dated by ordered_at
+  - the rollup table orders_monthly holds revenue and order_count per month of ordered_at and per store_id
+  call:
+    metrics:
+    - revenue
+    by:
+    - order.store_id
+    time:
+      from: 2024-01
+      to: 2024-08
+      grain: month
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      SELECT
+        CAST(date_trunc('month', o.ordered_at) AS DATE) AS month,
+        o.store_id AS "order.store_id",
+        sum(o.amount) AS revenue
+      FROM orders AS o
+      JOIN stores AS s ON s.store_id = o.store_id
+      WHERE o.ordered_at >= TIMESTAMP '2024-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-09-01 00:00:00'
+        AND s.region = 'West'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - month
+    - order.store_id
+    - revenue
+    rows:
+    - - '2024-01-01'
+      - a
+      - 20
+    - - '2024-03-01'
+      - a
+      - 4
+    - - '2024-05-01'
+      - a
+      - null
+    - - '2024-08-01'
+      - a
+      - 2
+    ordered: true
+    result_fields:
+      tables_read["shop.orders"]:
+        $present: true
+      tables_read["shop.orders_monthly"]:
+        $present: false
+      tables_read["shop.stores"]:
+        $holds:
+        - region
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported

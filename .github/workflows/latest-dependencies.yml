@@ -1,0 +1,55 @@
+name: Newest dependencies
+
+# Nightly, it resolves this checkout's dependencies to the newest release of each, ignoring
+# uv.lock, and runs the query tests on DuckDB and the docs check (which runs the README's
+# quickstart) on them, so a release that no longer resolves, or that changes an answer, fails
+# here before a user finds it.
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.schedule }}
+  cancel-in-progress: true
+
+jobs:
+  latest-dependencies:
+    name: Newest dependency releases (no lockfile)
+    if: github.event.schedule == '41 5 * * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.17"
+          enable-cache: false
+      - name: Resolve this checkout's dependencies to their newest releases
+        run: |
+          uv sync --group dev --upgrade --resolution highest
+          git diff --unified=0 uv.lock | grep -E '^[-+](name|version) = ' || echo "uv.lock is already at the newest releases"
+      - name: The query tests on DuckDB, on the newest releases
+        run: uv run --no-sync pytest tests/query -q -rfE
+      - name: The docs' examples and the README quickstart, on the newest releases
+        run: uv run --no-sync python tools/check_agent_surfaces.py
+
+  track:
+    # A failed scheduled run opens or updates one issue; the next green run closes it.
+    needs: [latest-dependencies]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    permissions:
+      actions: read
+      issues: write
+    uses: ./.github/workflows/scheduled-run-issue.yml
+    with:
+      title: Nightly check on the newest dependency releases failed
+      failed: ${{ contains(needs.*.result, 'failure') }}

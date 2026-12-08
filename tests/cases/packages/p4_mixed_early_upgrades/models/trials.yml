@@ -1,0 +1,7 @@
+table: trials
+keys:
+  trial_id: primary trial
+  customer_id: foreign customer
+clocks: [started_on]
+measures:
+  trials: count()

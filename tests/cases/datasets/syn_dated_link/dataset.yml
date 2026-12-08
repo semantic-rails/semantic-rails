@@ -1,0 +1,18 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_dated_link
+file: syn_dated_link.duckdb
+schema: syn
+build: seed.sql
+tables:
+  accounts:
+    rows: 3
+    digest: c265036ef8d1f387bb194f1ca5e39b2647144b14b2dafd657449dd94ead414ed
+  emails:
+    rows: 13
+    digest: 1f3b0ccb92a75c72323df5cea0aabbc53ddcb07867fee1afbd84f4b932f1d5df
+  user_account_history:
+    rows: 7
+    digest: 722c3c2fd512cfb9284a5106c390b168be12812c047d0c48e82dbc2634a58b45
+  users:
+    rows: 5
+    digest: 8cc6d51df192a2ff127841637d9ce3f592bdac5557c59358e8c0897b6f6b9126

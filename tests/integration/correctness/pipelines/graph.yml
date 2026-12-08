@@ -1,3 +1,0 @@
-graph:
-  entities:
-    event: {key: [id], model: events}

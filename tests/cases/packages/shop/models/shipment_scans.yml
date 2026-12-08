@@ -1,0 +1,10 @@
+table: shipment_scans
+keys:
+  order_id: foreign order
+clocks: [scanned_at]
+dimensions: [scan_type]
+measures:
+  scan_count: count() as count
+  scan_weight: sum(weight)
+  scanned_orders: count_distinct(order)
+  heaviest_scan: max(weight)

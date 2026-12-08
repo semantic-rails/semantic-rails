@@ -1,0 +1,7 @@
+table: emails
+keys:
+  account_id: foreign account
+clocks: [sent_at]
+measures:
+  emails_sent: count()
+  sending_accounts: count_distinct(account)

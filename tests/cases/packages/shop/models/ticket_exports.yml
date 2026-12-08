@@ -1,0 +1,4 @@
+table: ticket_exports
+keys:
+  run_id: primary ticket_export
+clocks: [through_day]

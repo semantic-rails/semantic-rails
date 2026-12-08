@@ -80,15 +80,14 @@ class WarehouseAdapter(ABC):
           bounded cursor reads, return N, and mark truncation
 
         Per-adapter enforcement is best-effort; backends that don't
-        support a given knob ignore it. The default semantics are
-        documented in `docs/QUERY_API.md` (request "limits" block).
+        support a given knob ignore it.
         """
         raise NotImplementedError
 
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        """Execute a compiled statement, preserving legacy custom adapters.
+        """Execute a compiled statement through `query`, which every adapter defines.
 
         Built-in adapters with SQL compatibility rules override this method to
         send the prepared SQL directly to their driver without rewriting it.

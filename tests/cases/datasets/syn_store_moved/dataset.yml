@@ -1,0 +1,15 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_store_moved
+file: syn_store_moved.duckdb
+schema: syn
+build: seed.sql
+tables:
+  customers:
+    rows: 2
+    digest: c817efb3d2e85b95ef1b93d1078d92dc4661f3c7c061ae43c3c9bce3a90ace10
+  orders5:
+    rows: 2
+    digest: ad6b01410950e291025f02567fac2152a5c1a94ed178afd79517168f921b8728
+  store_regions:
+    rows: 4
+    digest: 82f4863045184f467722fbb4b6f910fb4ee3d0711e7e290aa7ff26b0001dbe3e

@@ -1,0 +1,4 @@
+entities: [customer, order, store]
+links:
+  order -> customer: orders
+  order -> store: orders

@@ -1,0 +1,1167 @@
+version: 2
+cases:
+- id: p3_unknowns.e35_blank_inside_existence_passes_none
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: p3_shop
+  question: Customers (counted on the signup list) none of whose orders is over 5, all time. Customer 105's only order has a blank amount, so it is not an order over 5, and it does not keep the customer out either.
+  assumes:
+  - a customer is a signups row; its orders are the orders rows with its customer_id
+  - (order_count where amount > 5) counts a customer's orders whose amount is over 5; a blank amount does not pass amount > 5
+  - A customer with no order reads 0 (a count) and passes = 0
+  - The call has no window, so the entry is counted over all time
+  call:
+    metrics:
+    - signup_count
+    for:
+    - customer with (order_count where amount > 5) = 0
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count
+      FROM signups AS s
+      WHERE s.customer_id NOT IN (
+        SELECT o.customer_id FROM orders AS o
+        WHERE o.amount > 5 AND o.customer_id IS NOT NULL)
+    columns:
+    - signup_count
+    rows:
+    - - 3
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+      for[0].scope: all_time
+      for[0].passing[0].period: null
+      for[0].passing[0].entities:
+        $from_fact: passing
+        value: 3
+      for[0].of:
+        $from_fact: members
+        value: 7
+    near_misses:
+    - meaning: a blank amount read as possibly over 5, so customer 105 is kept out of "none over 5" (the blank excludes)
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups AS s
+        WHERE s.customer_id NOT IN (
+          SELECT o.customer_id FROM orders AS o
+          WHERE (o.amount > 5 OR o.amount IS NULL) AND o.customer_id IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 2
+  facts:
+  - name: passing
+    fact: Customers of the signup list with no order over 5 (the members less those that fail)
+    sql: |
+      SELECT COUNT(*) AS customers FROM signups
+      WHERE customer_id NOT IN (
+        SELECT customer_id FROM orders WHERE amount > 5 AND customer_id IS NOT NULL)
+    columns:
+    - customers
+    rows:
+    - - 3
+  - name: members
+    fact: customers in the signup list, the member table of customer
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS customers FROM signups
+    columns:
+    - customers
+    rows:
+    - - 7
+- id: p3_unknowns.e35_broken_lookup_inside_existence_untested
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Customers (counted on the signup list) with an order whose store has a blank region, all time. Order 8 (customer 101) has no store, so its store's region cannot be tested; it does not make customer 101 pass.
+  assumes:
+  - an order's store is its store_id; a store's region is the stores row's region; every store row has a region
+  - A for entry's where may read an attribute the counted rows reach
+  - an order whose store chain breaks is not tested by "store.region is null"; it is counted as filter_untested under order_count and never qualifies its customer
+  call:
+    metrics:
+    - signup_count
+    for:
+    - customer with (order_count where store.region is null) > 0
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count
+      FROM signups AS s
+      WHERE s.customer_id IN (
+        SELECT o.customer_id
+        FROM orders AS o JOIN stores AS st ON st.store_id = o.store_id
+        WHERE st.region IS NULL AND o.customer_id IS NOT NULL)
+    columns:
+    - signup_count
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+      for[0].passing[0].entities:
+        $from_fact: passing
+        value: 0
+      for[0].of:
+        $from_fact: members
+        value: 7
+      unmatched[measure=order_count,case=filter_untested].rows:
+        $from_fact: untested
+        value: 1
+    near_misses:
+    - meaning: The order with no store read as a store with a blank region, so customer 101 passes
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups AS s
+        WHERE s.customer_id IN (
+          SELECT o.customer_id
+          FROM orders AS o LEFT JOIN stores AS st ON st.store_id = o.store_id
+          WHERE (st.region IS NULL OR o.store_id IS NULL) AND o.customer_id IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 1
+  facts:
+  - name: passing
+    fact: customers with an order whose store row exists and has a blank region
+    sql: |
+      SELECT COUNT(DISTINCT o.customer_id) AS customers
+      FROM orders AS o JOIN stores AS st ON st.store_id = o.store_id
+      WHERE st.region IS NULL
+    columns:
+    - customers
+    rows:
+    - - 0
+  - name: members
+    fact: customers in the signup list, the member table of customer
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS customers FROM signups
+    columns:
+    - customers
+    rows:
+    - - 7
+  - name: untested
+    fact: orders whose store key is blank or names no store, so the entry's where could not test them
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders
+      WHERE store_id IS NULL OR store_id NOT IN (SELECT store_id FROM stores)
+    columns:
+    - orders
+    rows:
+    - - 1
+- id: p3_unknowns.e36_conversion_blank_key_counts_never_converts
+  group: p3_unknowns
+  kind: query
+  dataset: fx_mixed
+  package: p3_fx_mixed_shipments
+  question: The share of the orders placed January to March 2026 that have a shipment of the same store on or after the order's day and within 7 days. Order 9 has no store and its own shipment has none either; orders 7 and 8 name stores the store list lacks.
+  assumes:
+  - an order is a base event on ordered_on; a shipment is an orders row on shipped_on (shipments, a count by shipped_on)
+  - A base event converts when a shipment of the same store_id falls on or after its day and before its day plus 7 days; the window chooses the base events
+  - a blank store key pairs with nothing, a blank one included; a store key with no store row still pairs on the key the two rows hold
+  call:
+    metrics:
+    - order_shipping: conversion(orders, shipments per store, within 7 days)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: composed
+    sql: |
+      WITH base AS (
+        SELECT order_id, store_id, ordered_on FROM orders
+        WHERE ordered_on >= DATE '2026-01-01' AND ordered_on < DATE '2026-04-01'
+      ),
+      converted AS (
+        SELECT DISTINCT b.order_id
+        FROM base AS b JOIN orders AS c ON c.store_id = b.store_id
+        WHERE c.shipped_on >= b.ordered_on AND c.shipped_on < b.ordered_on + INTERVAL '7 days'
+      )
+      SELECT CAST((SELECT COUNT(*) FROM converted) AS DOUBLE PRECISION) / (SELECT COUNT(*) FROM base) AS order_shipping
+    columns:
+    - order_shipping
+    rows:
+    - - 0.7
+    ordered: true
+    result_fields:
+      columns[name=order_shipping].basis: composed
+      columns[name=order_shipping].type: float
+      composed_columns[name=order_shipping].base_definitions:
+      - orders
+      - shipments
+    near_misses:
+    - meaning: the blank store key paired with the blank store key of its own shipment, so order 9 converts
+      sql: |
+        WITH base AS (
+          SELECT order_id, store_id, ordered_on FROM orders
+          WHERE ordered_on >= DATE '2026-01-01' AND ordered_on < DATE '2026-04-01'
+        ),
+        converted AS (
+          SELECT DISTINCT b.order_id
+          FROM base AS b JOIN orders AS c ON COALESCE(c.store_id, -1) = COALESCE(b.store_id, -1)
+          WHERE c.shipped_on >= b.ordered_on AND c.shipped_on < b.ordered_on + INTERVAL '7 days'
+        )
+        SELECT CAST((SELECT COUNT(*) FROM converted) AS DOUBLE PRECISION) / (SELECT COUNT(*) FROM base) AS order_shipping
+      columns:
+      - order_shipping
+      rows:
+      - - 0.8
+    - meaning: the base event with a blank store key left out of the rate
+      sql: |
+        WITH base AS (
+          SELECT order_id, store_id, ordered_on FROM orders
+          WHERE ordered_on >= DATE '2026-01-01' AND ordered_on < DATE '2026-04-01' AND store_id IS NOT NULL
+        ),
+        converted AS (
+          SELECT DISTINCT b.order_id
+          FROM base AS b JOIN orders AS c ON c.store_id = b.store_id
+          WHERE c.shipped_on >= b.ordered_on AND c.shipped_on < b.ordered_on + INTERVAL '7 days'
+        )
+        SELECT CAST((SELECT COUNT(*) FROM converted) AS DOUBLE PRECISION) / (SELECT COUNT(*) FROM base) AS order_shipping
+      columns:
+      - order_shipping
+      rows:
+      - - 0.777778
+    - meaning: events paired only through the store list, so orders 7 and 8, whose stores have no row, never convert
+      sql: |
+        WITH base AS (
+          SELECT order_id, store_id, ordered_on FROM orders
+          WHERE ordered_on >= DATE '2026-01-01' AND ordered_on < DATE '2026-04-01'
+        ),
+        converted AS (
+          SELECT DISTINCT b.order_id
+          FROM base AS b JOIN orders AS c ON c.store_id = b.store_id
+          JOIN stores AS st ON st.store_id = b.store_id
+          WHERE c.shipped_on >= b.ordered_on AND c.shipped_on < b.ordered_on + INTERVAL '7 days'
+        )
+        SELECT CAST((SELECT COUNT(*) FROM converted) AS DOUBLE PRECISION) / (SELECT COUNT(*) FROM base) AS order_shipping
+      columns:
+      - order_shipping
+      rows:
+      - - 0.5
+- id: p3_unknowns.e37_blank_sum_meets_no_threshold
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders whose revenue is below 5, all time. Order 7 has a row and no amount, so its revenue is blank and it is not below 5.
+  assumes:
+  - an order's revenue is the sum of amount over its orders rows (one row each); order 7's amount is blank
+  - the call has no window, so the entry is counted over all time
+  call:
+    metrics:
+    - order_count
+    for:
+    - order with revenue < 5
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders
+      WHERE order_id IN (
+        SELECT order_id FROM orders GROUP BY order_id HAVING SUM(amount) < 5)
+    columns:
+    - order_count
+    rows:
+    - - 3
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      for[0].passing[0].entities:
+        $from_fact: passing
+        value: 3
+      for[0].of:
+        $from_fact: members
+        value: 11
+    near_misses:
+    - meaning: order 7's blank revenue read as 0, so it passes < 5
+      sql: |
+        SELECT COUNT(*) AS order_count
+        FROM orders
+        WHERE order_id IN (
+          SELECT order_id FROM orders GROUP BY order_id HAVING COALESCE(SUM(amount), 0) < 5)
+      columns:
+      - order_count
+      rows:
+      - - 4
+  facts:
+  - name: passing
+    fact: Orders whose revenue is known and below 5 (the members less those that fail; every order has a row)
+    sql: |
+      SELECT COUNT(*) AS orders FROM (
+        SELECT order_id FROM orders GROUP BY order_id HAVING SUM(amount) < 5) AS t
+    columns:
+    - orders
+    rows:
+    - - 3
+  - name: members
+    fact: orders in the order list, the member table of order
+    sql: |
+      SELECT COUNT(DISTINCT order_id) AS orders FROM orders
+    columns:
+    - orders
+    rows:
+    - - 11
+- id: p3_unknowns.e38_measure_where_no_row_reads_zero_blank_amount_blank
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: p3_shop
+  question: By order, all time, the number of orders beside the revenue and the average amount of store a's orders only. Orders 2, 5, 8, 9 and 10 are not store a; order 7 is store a and has no amount.
+  assumes:
+  - store_a_revenue is sum(amount) where store_id = 'a', and store_a_average avg(amount) where store_id = 'a' (package p3_shop)
+  - an order of another store has no row the two measures count, so its group reads 0 for the sum and blank for the average
+  - order 7 has one row the measures count, whose amount is blank, so both read blank
+  call:
+    metrics:
+    - order_count
+    - store_a_revenue
+    - store_a_average
+    by:
+    - order
+  expect:
+    verdict: defined
+    sql: |
+      SELECT o.order_id AS "order", COUNT(*) AS order_count,
+             CASE WHEN SUM(CASE WHEN o.store_id = 'a' THEN 1 ELSE 0 END) = 0 THEN 0
+                  ELSE SUM(CASE WHEN o.store_id = 'a' THEN o.amount END) END AS store_a_revenue,
+             AVG(CASE WHEN o.store_id = 'a' THEN o.amount END) AS store_a_average
+      FROM orders AS o
+      GROUP BY o.order_id
+      ORDER BY o.order_id
+    columns:
+    - order
+    - order_count
+    - store_a_revenue
+    - store_a_average
+    rows:
+    - - 1
+      - 1
+      - 10
+      - 10.0
+    - - 2
+      - 1
+      - 0
+      - null
+    - - 3
+      - 1
+      - 7
+      - 7.0
+    - - 4
+      - 1
+      - 20
+      - 20.0
+    - - 5
+      - 1
+      - 0
+      - null
+    - - 6
+      - 1
+      - 4
+      - 4.0
+    - - 7
+      - 1
+      - null
+      - null
+    - - 8
+      - 1
+      - 0
+      - null
+    - - 9
+      - 1
+      - 0
+      - null
+    - - 10
+      - 1
+      - 0
+      - null
+    - - 11
+      - 1
+      - 2
+      - 2.0
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=store_a_revenue].type: decimal
+      columns[name=store_a_revenue].total:
+        $from_fact: store_a_total
+        value: 43
+    near_misses:
+    - meaning: an order with no row of store a read as blank (the CASE with no ELSE, unread)
+      sql: |
+        SELECT o.order_id AS "order", COUNT(*) AS order_count,
+               SUM(CASE WHEN o.store_id = 'a' THEN o.amount END) AS store_a_revenue,
+               AVG(CASE WHEN o.store_id = 'a' THEN o.amount END) AS store_a_average
+        FROM orders AS o
+        GROUP BY o.order_id
+        ORDER BY o.order_id
+      columns:
+      - order
+      - order_count
+      - store_a_revenue
+      - store_a_average
+      rows:
+      - - 1
+        - 1
+        - 10
+        - 10.0
+      - - 2
+        - 1
+        - null
+        - null
+      - - 3
+        - 1
+        - 7
+        - 7.0
+      - - 4
+        - 1
+        - 20
+        - 20.0
+      - - 5
+        - 1
+        - null
+        - null
+      - - 6
+        - 1
+        - 4
+        - 4.0
+      - - 7
+        - 1
+        - null
+        - null
+      - - 8
+        - 1
+        - null
+        - null
+      - - 9
+        - 1
+        - null
+        - null
+      - - 10
+        - 1
+        - null
+        - null
+      - - 11
+        - 1
+        - 2
+        - 2.0
+      ordered: true
+    - meaning: order 7's blank amount read as 0, and the average of an order with no row of store a read as 0
+      sql: |
+        SELECT o.order_id AS "order", COUNT(*) AS order_count,
+               COALESCE(SUM(CASE WHEN o.store_id = 'a' THEN o.amount END), 0) AS store_a_revenue,
+               COALESCE(AVG(CASE WHEN o.store_id = 'a' THEN o.amount END), 0) AS store_a_average
+        FROM orders AS o
+        GROUP BY o.order_id
+        ORDER BY o.order_id
+      columns:
+      - order
+      - order_count
+      - store_a_revenue
+      - store_a_average
+      rows:
+      - - 1
+        - 1
+        - 10
+        - 10.0
+      - - 2
+        - 1
+        - 0
+        - 0.0
+      - - 3
+        - 1
+        - 7
+        - 7.0
+      - - 4
+        - 1
+        - 20
+        - 20.0
+      - - 5
+        - 1
+        - 0
+        - 0.0
+      - - 6
+        - 1
+        - 4
+        - 4.0
+      - - 7
+        - 1
+        - 0
+        - 0.0
+      - - 8
+        - 1
+        - 0
+        - 0.0
+      - - 9
+        - 1
+        - 0
+        - 0.0
+      - - 10
+        - 1
+        - 0
+        - 0.0
+      - - 11
+        - 1
+        - 2
+        - 2.0
+      ordered: true
+  facts:
+  - name: store_a_total
+    fact: The revenue of store a's orders over the whole answer (the blank amount adds nothing)
+    sql: |
+      SELECT SUM(amount) AS store_a_revenue FROM orders WHERE store_id = 'a'
+    columns:
+    - store_a_revenue
+    rows:
+    - - 43
+- id: p3_unknowns.e39_child_with_blank_value_is_null_in_for
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: p3_shop
+  question: Customers (counted on the signup list) that have an order with no amount, all time.
+  assumes:
+  - a customer's orders are the orders rows with its customer_id; order 7 (customer 105) is the one order with a blank amount
+  - a customer with no order has no order whose amount is blank
+  call:
+    metrics:
+    - signup_count
+    for:
+    - customer with (order_count where amount is null) > 0
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count
+      FROM signups AS s
+      WHERE s.customer_id IN (
+        SELECT o.customer_id FROM orders AS o
+        WHERE o.amount IS NULL AND o.customer_id IS NOT NULL)
+    columns:
+    - signup_count
+    rows:
+    - - 1
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+      for[0].passing[0].entities:
+        $from_fact: passing
+        value: 1
+      for[0].of:
+        $from_fact: members
+        value: 7
+    near_misses:
+    - meaning: a customer with no order read as one whose order amount is blank, so customer 107 passes too
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups AS s
+        WHERE s.customer_id IN (
+            SELECT o.customer_id FROM orders AS o
+            WHERE o.amount IS NULL AND o.customer_id IS NOT NULL)
+          OR s.customer_id NOT IN (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 2
+    - meaning: is null compared as = null, which nothing meets
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups AS s
+        WHERE s.customer_id IN (
+          SELECT o.customer_id FROM orders AS o
+          WHERE o.amount IS NULL AND o.amount IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 0
+  facts:
+  - name: passing
+    fact: customers with an order whose amount is blank
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS customers FROM orders WHERE amount IS NULL
+    columns:
+    - customers
+    rows:
+    - - 1
+  - name: members
+    fact: customers in the signup list, the member table of customer
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS customers FROM signups
+    columns:
+    - customers
+    rows:
+    - - 7
+- id: p3_unknowns.e40_snapshot_blank_on_closing_day
+  group: p3_unknowns
+  kind: query
+  dataset: p3_snapshot_blank
+  package: p3_snapshot_blank
+  question: The month-end balance by account segment, by month, January to March 2026. Account 2's January and March closing-day rows have no balance; account 3, the one internal account, has no balance on any row.
+  assumes:
+  - balance is last(balance) on a snapshot of account every balance_date; each month's closing day is its last day with a row (January 31, February 28, March 31), and every account has a row on each
+  - a closing-day row with a blank balance adds nothing to the sum across accounts; it is never replaced by an earlier day's value
+  - a group whose closing-day rows are all blank reads blank, not 0
+  call:
+    metrics:
+    - balance
+    by:
+    - account.segment
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH closing AS (
+        SELECT date_trunc('month', balance_date) AS m, MAX(balance_date) AS d
+        FROM balances
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+        GROUP BY 1
+      )
+      SELECT CAST(c.m AS DATE) AS month, a.segment AS "account.segment", SUM(b.balance) AS balance
+      FROM closing AS c
+      JOIN balances AS b ON b.balance_date = c.d
+      LEFT JOIN accounts AS a ON a.account_id = b.account_id
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - month
+    - account.segment
+    - balance
+    rows:
+    - - '2026-01-01'
+      - customer
+      - 100
+    - - '2026-01-01'
+      - internal
+      - null
+    - - '2026-02-01'
+      - customer
+      - 170
+    - - '2026-02-01'
+      - internal
+      - null
+    - - '2026-03-01'
+      - customer
+      - 120
+    - - '2026-03-01'
+      - internal
+      - null
+    ordered: true
+    result_fields:
+      columns[name=account.segment].type: string
+      columns[name=balance].type: decimal
+    near_misses:
+    - meaning: each account's last known balance in the month read in place of a blank closing-day row (the internal group, with none known, drops out)
+      sql: |
+        WITH closing AS (
+          SELECT date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS m, MAX(balance_date) AS d
+          FROM balances
+          WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+          GROUP BY 1
+        ),
+        known AS (
+          SELECT c.m, b.account_id, b.balance,
+                 ROW_NUMBER() OVER (PARTITION BY c.m, b.account_id ORDER BY b.balance_date DESC) AS rn
+          FROM closing AS c
+          JOIN balances AS b ON date_trunc('month', CAST(b.balance_date AS TIMESTAMP)) = c.m
+          WHERE b.balance_date <= c.d AND b.balance IS NOT NULL
+        )
+        SELECT CAST(k.m AS DATE) AS month, a.segment AS "account.segment", SUM(k.balance) AS balance
+        FROM known AS k LEFT JOIN accounts AS a ON a.account_id = k.account_id
+        WHERE k.rn = 1
+        GROUP BY 1, 2
+        ORDER BY 1, 2 NULLS LAST
+      columns:
+      - month
+      - account.segment
+      - balance
+      rows:
+      - - '2026-01-01'
+        - customer
+        - 150
+      - - '2026-02-01'
+        - customer
+        - 170
+      - - '2026-03-01'
+        - customer
+        - 120
+      ordered: true
+    - meaning: a group whose closing-day rows are all blank read as 0
+      sql: |
+        WITH closing AS (
+          SELECT date_trunc('month', CAST(balance_date AS TIMESTAMP)) AS m, MAX(balance_date) AS d
+          FROM balances
+          WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+          GROUP BY 1
+        )
+        SELECT CAST(c.m AS DATE) AS month, a.segment AS "account.segment", COALESCE(SUM(b.balance), 0) AS balance
+        FROM closing AS c
+        JOIN balances AS b ON b.balance_date = c.d
+        LEFT JOIN accounts AS a ON a.account_id = b.account_id
+        GROUP BY 1, 2
+        ORDER BY 1, 2 NULLS LAST
+      columns:
+      - month
+      - account.segment
+      - balance
+      rows:
+      - - '2026-01-01'
+        - customer
+        - 100
+      - - '2026-01-01'
+        - internal
+        - 0
+      - - '2026-02-01'
+        - customer
+        - 170
+      - - '2026-02-01'
+        - internal
+        - 0
+      - - '2026-03-01'
+        - customer
+        - 120
+      - - '2026-03-01'
+        - internal
+        - 0
+      ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      WITH closing AS (
+        SELECT toStartOfMonth(balance_date) AS m, MAX(balance_date) AS d
+        FROM balances
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+        GROUP BY 1
+      )
+      SELECT CAST(c.m AS DATE) AS month, a.segment AS "account.segment", SUM(b.balance) AS balance
+      FROM closing AS c
+      JOIN balances AS b ON b.balance_date = c.d
+      LEFT JOIN accounts AS a ON a.account_id = b.account_id
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+- id: p3_unknowns.e42_previous_after_empty_month_reads_blank
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders by month, November 2023 to April 2024, beside the month before's orders. No order was placed in October 2023, February 2024 or April 2024.
+  assumes:
+  - an order's month is the month of its ordered_at (UTC); the package's fill is none, so February and April 2024 are left out
+  - previous(order_count) reads the month before, also before the window (October 2023); where that month has no row it reads blank, not 0
+  call:
+    metrics:
+    - order_count
+    - orders_before: previous(order_count)
+    time:
+      from: 2023-11
+      to: 2024-04
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH m AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2023-10-01 00:00:00' AND ordered_at < TIMESTAMP '2024-05-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT month, order_count, orders_before FROM (
+        SELECT cur.month AS month, cur.n AS order_count, prev.n AS orders_before
+        FROM m AS cur JOIN m AS prev ON prev.month = CAST(cur.month - INTERVAL '1 month' AS DATE)
+        WHERE cur.month >= DATE '2023-11-01'
+        UNION ALL
+        SELECT cur.month, cur.n, NULL
+        FROM m AS cur
+        WHERE cur.month >= DATE '2023-11-01'
+          AND CAST(cur.month - INTERVAL '1 month' AS DATE) NOT IN (SELECT month FROM m)
+      ) AS t
+      ORDER BY month
+    columns:
+    - month
+    - order_count
+    - orders_before
+    rows:
+    - - '2023-11-01'
+      - 2
+      - null
+    - - '2023-12-01'
+      - 1
+      - 2
+    - - '2024-01-01'
+      - 1
+      - 1
+    - - '2024-03-01'
+      - 2
+      - null
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=orders_before].type: integer
+      columns[name=orders_before].computed_over: earlier_period
+      columns[name=orders_before].total: null
+      time.empty_periods.fill: none
+      time.empty_periods.omitted:
+        $from_fact: empty_months
+        value: 2
+    near_misses:
+    - meaning: The month after a gap compared with 0 and the first month of the data with nothing
+      sql: |
+        WITH m AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2023-10-01 00:00:00' AND ordered_at < TIMESTAMP '2024-05-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT month, order_count, orders_before FROM (
+          SELECT cur.month AS month, cur.n AS order_count, prev.n AS orders_before
+          FROM m AS cur JOIN m AS prev ON prev.month = CAST(cur.month - INTERVAL '1 month' AS DATE)
+          WHERE cur.month >= DATE '2023-11-01'
+          UNION ALL
+          SELECT cur.month, cur.n, CASE WHEN cur.month = (SELECT MIN(month) FROM m) THEN NULL ELSE 0 END
+          FROM m AS cur
+          WHERE cur.month >= DATE '2023-11-01'
+            AND CAST(cur.month - INTERVAL '1 month' AS DATE) NOT IN (SELECT month FROM m)
+        ) AS t
+        ORDER BY month
+      columns:
+      - month
+      - order_count
+      - orders_before
+      rows:
+      - - '2023-11-01'
+        - 2
+        - null
+      - - '2023-12-01'
+        - 1
+        - 2
+      - - '2024-01-01'
+        - 1
+        - 1
+      - - '2024-03-01'
+        - 2
+        - 0
+      ordered: true
+  facts:
+  - name: empty_months
+    fact: months of the window, November 2023 to April 2024, with no order (February and April 2024)
+    sql: |
+      SELECT 6 - COUNT(DISTINCT CAST(date_trunc('month', ordered_at) AS DATE)) AS months
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-05-01 00:00:00'
+    columns:
+    - months
+    rows:
+    - - 2
+- id: p3_unknowns.e44_parent_by_any_child_lookup_blank_group
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Customers (counted on the signup list) by the region of the store of any of their orders, all time. Customer 101 has an order with no store; customer 107 has no order; customer 108 has an order and no signup row.
+  assumes:
+  - a customer's orders are the orders rows with its customer_id; an order's store is its store_id; stores are not dated
+  - a customer lands once in each region its orders reach; an order with no store, and a customer with no order, put the customer in the blank group
+  - an order whose customer is not on the signup list adds no customer
+  call:
+    metrics:
+    - signup_count
+    by:
+    - any(order).store.region
+  expect:
+    verdict: defined
+    sql: |
+      SELECT m.region AS "customer.any(order).store.region", COUNT(DISTINCT s.customer_id) AS signup_count
+      FROM signups AS s
+      LEFT JOIN (
+        SELECT DISTINCT o.customer_id, st.region
+        FROM orders AS o LEFT JOIN stores AS st ON st.store_id = o.store_id
+      ) AS m ON m.customer_id = s.customer_id
+      GROUP BY m.region
+      ORDER BY m.region NULLS LAST
+    columns:
+    - customer.any(order).store.region
+    - signup_count
+    rows:
+    - - East
+      - 4
+    - - West
+      - 4
+    - - null
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=customer.any(order).store.region].type: string
+      columns[name=signup_count].type: integer
+      columns[name=signup_count].total:
+        $from_fact: total
+        value: 7
+      columns[name=signup_count].marks:
+        $holds:
+        - overlapping_groups
+    near_misses:
+    - meaning: the order of customer 108, who is not on the signup list, counted as a customer
+      sql: |
+        SELECT m.region AS "customer.any(order).store.region", COUNT(DISTINCT m.customer_id) AS signup_count
+        FROM (
+          SELECT s.customer_id, NULLIF('', '') AS region FROM signups AS s
+          WHERE s.customer_id NOT IN (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)
+          UNION ALL
+          SELECT o.customer_id, st.region
+          FROM orders AS o LEFT JOIN stores AS st ON st.store_id = o.store_id
+        ) AS m
+        GROUP BY m.region
+        ORDER BY m.region NULLS LAST
+      columns:
+      - customer.any(order).store.region
+      - signup_count
+      rows:
+      - - East
+        - 4
+      - - West
+        - 5
+      - - null
+        - 2
+      ordered: true
+    - meaning: an order with no store dropped (an inner join past any()), so customer 101 is not in the blank group
+      sql: |
+        SELECT m.region AS "customer.any(order).store.region", COUNT(DISTINCT s.customer_id) AS signup_count
+        FROM signups AS s
+        LEFT JOIN (
+          SELECT DISTINCT o.customer_id, st.region
+          FROM orders AS o JOIN stores AS st ON st.store_id = o.store_id
+        ) AS m ON m.customer_id = s.customer_id
+        GROUP BY m.region
+        ORDER BY m.region NULLS LAST
+      columns:
+      - customer.any(order).store.region
+      - signup_count
+      rows:
+      - - East
+        - 4
+      - - West
+        - 4
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: total
+    fact: customers on the signup list, each once (the true total of a column that may not be added up)
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS customers FROM signups
+    columns:
+    - customers
+    rows:
+    - - 7
+- id: p3_unknowns.e46_blank_entity_key_never_picked_up
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, all time, of the stores whose revenue is below 30. Store c has no order (revenue 0, passes); order 8 has no store, and its 6 would be below 30 if it were a store of its own.
+  assumes:
+  - an order's store is its store_id; a store's revenue is the sum of its orders' amount (order 7's blank adds nothing)
+  - A store with no order reads 0 and passes < 30; an order with a blank store key belongs to no store and is never picked up
+  - the call has no window, so the entry is counted over all time
+  call:
+    metrics:
+    - order_count
+    for:
+    - store with revenue < 30
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders
+      WHERE store_id IN (
+        SELECT st.store_id FROM stores AS st
+        WHERE st.store_id NOT IN (
+          SELECT store_id FROM orders WHERE store_id IS NOT NULL
+          GROUP BY store_id HAVING SUM(amount) >= 30))
+    columns:
+    - order_count
+    rows:
+    - - 4
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      for[0].passing[0].entities:
+        $from_fact: passing
+        value: 2
+      for[0].of:
+        $from_fact: members
+        value: 3
+      unmatched[measure=order_count,case=filter_untested].rows:
+        $from_fact: untested
+        value: 1
+    near_misses:
+    - meaning: the order with no store picked up as an entity of its own whose revenue, 6, is below 30
+      sql: |
+        SELECT COUNT(*) AS order_count
+        FROM orders
+        WHERE store_id IS NULL OR store_id IN (
+          SELECT st.store_id FROM stores AS st
+          WHERE st.store_id NOT IN (
+            SELECT store_id FROM orders WHERE store_id IS NOT NULL
+            GROUP BY store_id HAVING SUM(amount) >= 30))
+      columns:
+      - order_count
+      rows:
+      - - 5
+  facts:
+  - name: passing
+    fact: Stores of the store list whose revenue is below 30, no order counting as 0 (the members less those that fail)
+    sql: |
+      SELECT COUNT(*) AS stores FROM stores
+      WHERE store_id NOT IN (
+        SELECT store_id FROM orders WHERE store_id IS NOT NULL
+        GROUP BY store_id HAVING SUM(amount) >= 30)
+    columns:
+    - stores
+    rows:
+    - - 2
+  - name: members
+    fact: stores in the store list, the member table of store
+    sql: |
+      SELECT COUNT(DISTINCT store_id) AS stores FROM stores
+    columns:
+    - stores
+    rows:
+    - - 3
+  - name: untested
+    fact: orders whose store key is blank or names no store, so the for entry could not test them
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders
+      WHERE store_id IS NULL OR store_id NOT IN (SELECT store_id FROM stores)
+    columns:
+    - orders
+    rows:
+    - - 1
+- id: p3_unknowns.e47_statistic_no_rows_passes_no_threshold
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Customers (counted on the signup list) whose average order is below 100, all time. Customer 107 has no order, so no average, and does not pass, though 0 would.
+  assumes:
+  - average_order is avg(amount) over a customer's orders; customer 105's only order has a blank amount, so its average is blank too
+  - A statistic of a customer with no order reads blank; a blank passes no test
+  call:
+    metrics:
+    - signup_count
+    for:
+    - customer with average_order < 100
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count
+      FROM signups
+      WHERE customer_id IN (
+        SELECT customer_id FROM orders WHERE customer_id IS NOT NULL
+        GROUP BY customer_id HAVING AVG(amount) < 100)
+    columns:
+    - signup_count
+    rows:
+    - - 5
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+      for[0].of:
+        $from_fact: members
+        value: 7
+    near_misses:
+    - meaning: the customer with no order read as an average of 0, so it passes
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups
+        WHERE customer_id IN (
+            SELECT customer_id FROM orders WHERE customer_id IS NOT NULL
+            GROUP BY customer_id HAVING AVG(amount) < 100)
+          OR customer_id NOT IN (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 6
+    - meaning: every blank average read as 0 (customer 107 with no order, customer 105 with a blank amount)
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups
+        WHERE customer_id IN (
+            SELECT customer_id FROM orders WHERE customer_id IS NOT NULL
+            GROUP BY customer_id HAVING COALESCE(AVG(amount), 0) < 100)
+          OR customer_id NOT IN (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 7
+  facts:
+  - name: members
+    fact: customers in the signup list, the member table of customer
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS customers FROM signups
+    columns:
+    - customers
+    rows:
+    - - 7
+- id: p3_unknowns.e48_negated_filter_two_links_broken_chain_untested
+  group: p3_unknowns
+  kind: query
+  dataset: shop
+  package: shop
+  question: Shipment scans, all time, whose order's customer did not sign up on the web. One scan has no order and one names order 99, which does not exist.
+  assumes:
+  - a scan's order is its order_id; an order's customer is its customer_id; a customer's channel is the signups row's channel
+  - a != condition keeps a row whose channel is blank; a scan whose chain breaks before the channel could not be tested, is counted as filter_untested and is not in the answer
+  call:
+    metrics:
+    - scan_count
+    where:
+    - order.customer.channel != 'web'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS scan_count
+      FROM shipment_scans AS sc
+      JOIN orders AS o ON o.order_id = sc.order_id
+      JOIN signups AS s ON s.customer_id = o.customer_id
+      WHERE s.channel <> 'web' OR s.channel IS NULL
+    columns:
+    - scan_count
+    rows:
+    - - 2
+    ordered: true
+    result_fields:
+      columns[name=scan_count].type: integer
+      unmatched[measure=scan_count,case=filter_untested].rows:
+        $from_fact: untested
+        value: 2
+    near_misses:
+    - meaning: The scans whose chain breaks kept as "not web"
+      sql: |
+        SELECT COUNT(*) AS scan_count
+        FROM shipment_scans AS sc
+        WHERE sc.order_id IS NULL
+           OR sc.order_id NOT IN (SELECT order_id FROM orders)
+           OR sc.order_id IN (
+             SELECT o.order_id FROM orders AS o JOIN signups AS s ON s.customer_id = o.customer_id
+             WHERE s.channel <> 'web' OR s.channel IS NULL)
+      columns:
+      - scan_count
+      rows:
+      - - 4
+  facts:
+  - name: untested
+    fact: scans whose order key is blank or names no order, or whose order's customer is not on the signup list
+    sql: |
+      SELECT COUNT(*) AS scans
+      FROM shipment_scans AS sc
+      WHERE sc.order_id IS NULL
+         OR sc.order_id NOT IN (SELECT order_id FROM orders)
+         OR sc.order_id IN (
+           SELECT order_id FROM orders
+           WHERE customer_id IS NULL OR customer_id NOT IN (SELECT customer_id FROM signups))
+    columns:
+    - scans
+    rows:
+    - - 2

@@ -1,0 +1,6 @@
+table: tickets
+keys:
+  ticket_id: primary ticket_exported
+clocks: [opened_at]
+measures:
+  exported_tickets: count()

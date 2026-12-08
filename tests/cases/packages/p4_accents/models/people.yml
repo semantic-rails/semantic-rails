@@ -1,0 +1,6 @@
+table: people
+keys:
+  person_id: primary person
+dimensions: [name]
+measures:
+  people: count()

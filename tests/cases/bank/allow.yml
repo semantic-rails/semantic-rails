@@ -1,0 +1,914 @@
+version: 2
+cases:
+- id: allow.latency_median_per_day_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The median of the daily latency, January to March 2026, where latency allows only avg, max, percentile and previous.
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  call:
+    metrics:
+    - median_daily_latency: median(latency per day)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: median(latency per day)
+      instead:
+        $present: true
+    text_contains:
+    - avg(latency
+    - max(latency
+    text_lacks:
+    - min(latency
+    must_not_return:
+    - meaning: the median of the daily average latency, as if median were allowed
+      sql: |
+        SELECT MEDIAN(lat) AS median_daily_latency
+        FROM (SELECT CAST(r.requested_at AS DATE) AS d, AVG(r.latency_ms) AS lat
+              FROM requests r
+              WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+              GROUP BY 1) t
+      columns:
+      - median_daily_latency
+      rows:
+      - - 204.5
+- id: allow.latency_row_min_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The smallest single request latency, January to March 2026, where latency allows only avg, max, percentile and previous.
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  call:
+    metrics:
+    - min_latency: min(latency)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: min(latency)
+      instead:
+        $present: true
+    text_contains:
+    - avg(latency
+    - max(latency
+    text_lacks:
+    - median(latency
+    must_not_return:
+    - meaning: the smallest latency_ms of a request in the window
+      sql: |
+        SELECT MIN(r.latency_ms) AS min_latency FROM requests r WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+      columns:
+      - min_latency
+      rows:
+      - - 74
+- id: allow.latency_avg_per_day_by_month
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The average day''s latency, by month, January to March 2026: for each day with requests, the average latency_ms of that day, then the average of those days.'
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  - A per-day statistic runs over the days that have requests
+  call:
+    metrics:
+    - avg_daily_latency: avg(latency per day)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH daily AS (
+        SELECT CAST(r.requested_at AS DATE) AS d, AVG(r.latency_ms) AS lat
+        FROM requests r
+        WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT CAST(date_trunc('month', d) AS DATE) AS month, AVG(lat) AS avg_daily_latency
+      FROM daily
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - avg_daily_latency
+    rows:
+    - - '2026-01-01'
+      - 159.916667
+    - - '2026-02-01'
+      - 421.083333
+    - - '2026-03-01'
+      - 198.166667
+    ordered: true
+    result_fields:
+      columns[name=avg_daily_latency].type: float
+      columns[name=avg_daily_latency].basis: composed
+      columns[name=avg_daily_latency].per.of: day
+      columns[name=avg_daily_latency].per.members:
+        $from_fact: days
+        value: 18
+      columns[name=avg_daily_latency].total:
+        $from_fact: total
+        value: 259.722222
+  facts:
+  - name: days
+    fact: days in the window with at least one request
+    sql: |
+      SELECT COUNT(DISTINCT CAST(r.requested_at AS DATE)) AS days FROM requests r WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+    columns:
+    - days
+    rows:
+    - - 18
+  - name: total
+    fact: the average day's latency over the whole window (the column's total)
+    sql: |
+      SELECT AVG(lat) AS total
+      FROM (SELECT CAST(r.requested_at AS DATE) AS d, AVG(r.latency_ms) AS lat
+            FROM requests r WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00' GROUP BY 1) t
+    columns:
+    - total
+    rows:
+    - - 259.722222
+- id: allow.latency_max_by_plan
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The largest single request latency by account plan, January to March 2026.
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  call:
+    metrics:
+    - max_latency: max(latency)
+    by:
+    - account.plan
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: composed
+    sql: |
+      SELECT a.plan AS "account.plan", MAX(r.latency_ms) AS max_latency
+      FROM requests r
+      LEFT JOIN accounts a ON a.account_id = r.account_id
+      WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY a.plan
+      ORDER BY a.plan NULLS LAST
+    columns:
+    - account.plan
+    - max_latency
+    rows:
+    - - free
+      - 299
+    - - pro
+      - 1500
+    - - starter
+      - 297
+    ordered: true
+    result_fields:
+      columns[name=max_latency].basis: composed
+      columns[name=max_latency].total:
+        $from_fact: total
+        value: 1500
+      columns[name=max_latency].may_be_added_up:
+        across_groups: false
+        across_periods: null
+  facts:
+  - name: total
+    fact: the largest latency_ms in the window, whatever the plan
+    sql: |
+      SELECT MAX(r.latency_ms) AS total FROM requests r WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+    columns:
+    - total
+    rows:
+    - - 1500
+- id: allow.latency_previous_by_month
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Latency by month, January to March 2026, beside the latency of the month before.
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  - previous(latency) is latency one month earlier; December 2025 has no request
+  call:
+    metrics:
+    - latency
+    - latency_prev: previous(latency)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH m AS (
+        SELECT CAST(date_trunc('month', r.requested_at) AS DATE) AS month, AVG(r.latency_ms) AS latency
+        FROM requests r
+        WHERE r.requested_at >= TIMESTAMP '2025-12-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT cur.month, cur.latency, prev.latency AS latency_prev
+      FROM m cur
+      LEFT JOIN m prev ON prev.month = CAST(cur.month - INTERVAL '1 month' AS DATE)
+      WHERE cur.month >= DATE '2026-01-01'
+      ORDER BY cur.month
+    columns:
+    - month
+    - latency
+    - latency_prev
+    rows:
+    - - '2026-01-01'
+      - 167.222222
+      - null
+    - - '2026-02-01'
+      - 385.0
+      - 167.222222
+    - - '2026-03-01'
+      - 176.5
+      - 385.0
+    ordered: true
+    result_fields:
+      columns[name=latency].type: float
+      columns[name=latency].basis: defined
+      columns[name=latency].total:
+        $from_fact: total
+        value: 233.833333
+      columns[name=latency_prev].basis: composed
+      columns[name=latency_prev].computed_over: earlier_period
+      columns[name=latency_prev].total: null
+  facts:
+  - name: total
+    fact: the average latency_ms over every request of the window
+    sql: |
+      SELECT AVG(r.latency_ms) AS total FROM requests r WHERE r.requested_at >= TIMESTAMP '2026-01-01 00:00:00' AND r.requested_at < TIMESTAMP '2026-04-01 00:00:00'
+    columns:
+    - total
+    rows:
+    - - 233.833333
+- id: allow.for_entry_non_additive_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Requests, counted only for accounts whose unique_visitors is above 200, where unique_visitors is a sum whose allow leaves out sum (so it may be read only one page at a time).
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]; its model''s primary key is page'
+  - a for entry groups the measure by its entity, here account, which is coarser than a page
+  call:
+    metrics:
+    - requests
+    for:
+    - account with unique_visitors > 200
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      instead:
+        $present: true
+    must_not_return:
+    - meaning: requests of the accounts whose pages' visitors add up to more than 200
+      sql: |
+        SELECT COUNT(*) AS requests
+        FROM requests r
+        WHERE r.account_id IN (SELECT p.account_id FROM stored_pages p GROUP BY p.account_id HAVING SUM(p.visitors) > 200)
+      columns:
+      - requests
+      rows:
+      - - 13
+- id: allow.having_operation_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Latency by account plan, January to March 2026, keeping only plans whose median latency is above 150, where latency does not allow median.
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  call:
+    metrics:
+    - latency
+    by:
+    - account.plan
+    having:
+    - median(latency) > 150
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: invalid_request
+    result_fields:
+      errors:
+        $count: 1
+      errors[at="having[0]"].fix:
+        $holds:
+        - latency
+- id: allow.non_additive_by_page
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'Unique visitors by page: the stored number of each page, one row per page.'
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  call:
+    metrics:
+    - unique_visitors
+    by:
+    - page
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.page_id AS page, SUM(p.visitors) AS unique_visitors
+      FROM stored_pages p
+      GROUP BY p.page_id
+      ORDER BY p.page_id
+    columns:
+    - page
+    - unique_visitors
+    rows:
+    - - 101
+      - 120
+    - - 102
+      - 45
+    - - 103
+      - 300
+    - - 104
+      - 80
+    - - 105
+      - 15
+    - - 106
+      - 210
+    - - 107
+      - 95
+    - - 108
+      - 60
+    - - 109
+      - 175
+    - - 110
+      - 130
+    - - 111
+      - 30
+    - - 112
+      - 260
+    ordered: true
+    result_fields:
+      columns[name=unique_visitors].basis: defined
+      columns[name=unique_visitors].total: null
+      columns[name=unique_visitors].may_be_added_up:
+        across_groups: false
+        across_periods: null
+- id: allow.non_additive_by_section_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Unique visitors by page section, where unique_visitors may be read only one page at a time.
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  call:
+    metrics:
+    - unique_visitors
+    by:
+    - page.section
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: unique_visitors
+      instead:
+        $present: true
+    text_contains:
+    - max(unique_visitors per page)
+    - avg(unique_visitors per page)
+    must_not_return:
+    - meaning: the plain sum of the stored numbers of each section
+      sql: |
+        SELECT p.section AS "page.section", SUM(p.visitors) AS unique_visitors
+        FROM stored_pages p
+        GROUP BY p.section
+        ORDER BY p.section
+      columns:
+      - page.section
+      - unique_visitors
+      rows:
+      - - blog
+        - 330
+      - - docs
+        - 520
+      - - pricing
+        - 670
+      ordered: true
+- id: allow.non_additive_ungrouped_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Unique visitors over everything, with no grouping, where unique_visitors may be read only one page at a time.
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  call:
+    metrics:
+    - unique_visitors
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: unique_visitors
+      instead:
+        $present: true
+    text_contains:
+    - max(unique_visitors per page)
+    - avg(unique_visitors per page)
+    must_not_return:
+    - meaning: the plain sum of every stored number
+      sql: |
+        SELECT SUM(p.visitors) AS unique_visitors FROM stored_pages p
+      columns:
+      - unique_visitors
+      rows:
+      - - 1520
+- id: allow.non_additive_max_per_page_by_section
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The largest page's unique visitors in each page section.
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  call:
+    metrics:
+    - max_page_visitors: max(unique_visitors per page)
+    by:
+    - page.section
+  expect:
+    verdict: composed
+    sql: |
+      SELECT p.section AS "page.section", MAX(per_page.v) AS max_page_visitors
+      FROM (SELECT page_id, SUM(visitors) AS v FROM stored_pages GROUP BY page_id) per_page
+      JOIN stored_pages p ON p.page_id = per_page.page_id
+      GROUP BY p.section
+      ORDER BY p.section
+    columns:
+    - page.section
+    - max_page_visitors
+    rows:
+    - - blog
+      - 175
+    - - docs
+      - 210
+    - - pricing
+      - 300
+    ordered: true
+    result_fields:
+      columns[name=max_page_visitors].basis: composed
+      columns[name=max_page_visitors].per.of: page
+      columns[name=max_page_visitors].per.members:
+        $from_fact: pages
+        value: 12
+      columns[name=max_page_visitors].total:
+        $from_fact: total
+        value: 300
+      columns[name=max_page_visitors].may_be_added_up:
+        across_groups: false
+        across_periods: null
+  facts:
+  - name: pages
+    fact: pages with a stored row
+    sql: |
+      SELECT COUNT(DISTINCT page_id) AS pages FROM stored_pages
+    columns:
+    - pages
+    rows:
+    - - 12
+  - name: total
+    fact: the largest page's unique visitors over every section
+    sql: |
+      SELECT MAX(v) AS total FROM (SELECT page_id, SUM(visitors) AS v FROM stored_pages GROUP BY page_id) t
+    columns:
+    - total
+    rows:
+    - - 300
+- id: allow.non_additive_sum_per_day_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The sum, across days, of unique_visitors per day.
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  - the pages table is dated by measured_on
+  call:
+    metrics:
+    - daily_sum: sum(unique_visitors per day)
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(unique_visitors per day)
+      instead:
+        $present: true
+    must_not_return:
+    - meaning: the stored numbers added up day by day
+      sql: |
+        SELECT SUM(v) AS daily_sum FROM (SELECT measured_on, SUM(visitors) AS v FROM stored_pages GROUP BY measured_on) t
+      columns:
+      - daily_sum
+      rows:
+      - - 1520
+- id: allow.non_additive_running_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The running total of unique_visitors by week, from the week of 2026-01-05 to the week of 2026-01-26.
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  - the pages table is dated by measured_on, the Sunday that ends each week
+  call:
+    metrics:
+    - running_visitors: running(unique_visitors)
+    time:
+      from: '2026-01-05'
+      to: '2026-02-01'
+      grain: week
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: running(unique_visitors)
+      instead:
+        $present: true
+    must_not_return:
+    - meaning: the stored numbers added up week after week
+      sql: |
+        SELECT week, SUM(v) OVER (ORDER BY week) AS running_visitors
+        FROM (SELECT CAST(date_trunc('week', measured_on) AS DATE) AS week, SUM(visitors) AS v
+              FROM stored_pages GROUP BY 1) t
+        ORDER BY week
+      columns:
+      - week
+      - running_visitors
+      rows:
+      - - '2026-01-05'
+        - 465
+      - - '2026-01-12'
+        - 770
+      - - '2026-01-19'
+        - 1100
+      - - '2026-01-26'
+        - 1520
+      ordered: true
+- id: allow.loose_by_account_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: loose_visitors by account, on a table whose stored grain no key declares.
+  assumes:
+  - 'loose_visitors is sum(visitors) with allow: [max, avg], on a table with only a foreign account key and the dimensions section and week_start: no primary key and no snapshot'
+  call:
+    metrics:
+    - loose_visitors
+    by:
+    - account
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: loose_visitors
+      instead[send=null].means:
+        $holds:
+        - primary
+    must_not_return:
+    - meaning: the plain sum of each account's stored numbers
+      sql: |
+        SELECT l.account_id AS account, SUM(l.visitors) AS loose_visitors
+        FROM stored_loose l
+        GROUP BY l.account_id
+        ORDER BY l.account_id
+      columns:
+      - account
+      - loose_visitors
+      rows:
+      - - 1
+        - 425
+      - - 2
+        - 150
+      - - 3
+        - 945
+      ordered: true
+- id: allow.loose_by_section_refused
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: loose_visitors by its own section column, on a table whose stored grain no key declares.
+  assumes:
+  - 'loose_visitors is sum(visitors) with allow: [max, avg], on a table with only a foreign account key and the dimensions section and week_start: no primary key and no snapshot'
+  call:
+    metrics:
+    - loose_visitors
+    by:
+    - section
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: loose_visitors
+      instead[send=null].means:
+        $holds:
+        - primary
+    must_not_return:
+    - meaning: the plain sum of each section's stored numbers
+      sql: |
+        SELECT l.section, SUM(l.visitors) AS loose_visitors
+        FROM stored_loose l
+        GROUP BY l.section
+        ORDER BY l.section
+      columns:
+      - section
+      - loose_visitors
+      rows:
+      - - blog
+        - 330
+      - - docs
+        - 520
+      - - pricing
+        - 670
+      ordered: true
+- id: allow.latency_median_per_day_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.latency_median_per_day_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  call:
+    metrics:
+    - median_daily_latency: median(latency per day)
+    time:
+      from: 2026-01
+      to: 2026-03
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.latency_median_per_day_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.latency_row_min_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.latency_row_min_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - latency is avg(latency_ms) over the requests of a period; a blank latency_ms is skipped
+  - a request's account is requests.account_id; its plan is accounts.plan
+  call:
+    metrics:
+    - min_latency: min(latency)
+    time:
+      from: 2026-01
+      to: 2026-03
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.latency_row_min_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.for_entry_non_additive_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.for_entry_non_additive_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]; its model''s primary key is page'
+  - a for entry groups the measure by its entity, here account, which is coarser than a page
+  call:
+    metrics:
+    - requests
+    for:
+    - account with unique_visitors > 200
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.for_entry_non_additive_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.non_additive_by_section_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.non_additive_by_section_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  call:
+    metrics:
+    - unique_visitors
+    by:
+    - page.section
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.non_additive_by_section_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.non_additive_ungrouped_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.non_additive_ungrouped_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  call:
+    metrics:
+    - unique_visitors
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.non_additive_ungrouped_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.non_additive_sum_per_day_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.non_additive_sum_per_day_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  - the pages table is dated by measured_on
+  call:
+    metrics:
+    - daily_sum: sum(unique_visitors per day)
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.non_additive_sum_per_day_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.non_additive_running_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.non_additive_running_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'unique_visitors is sum(visitors) with allow: [max, avg]: a stored, already aggregated number that may not be added up'
+  - the pages model's primary key is page (page_id); section is an attribute of page
+  - the pages table is dated by measured_on, the Sunday that ends each week
+  call:
+    metrics:
+    - running_visitors: running(unique_visitors)
+    time:
+      from: '2026-01-05'
+      to: '2026-02-01'
+      grain: week
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.non_additive_running_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.loose_by_account_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.loose_by_account_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'loose_visitors is sum(visitors) with allow: [max, avg], on a table with only a foreign account key and the dimensions section and week_start: no primary key and no snapshot'
+  call:
+    metrics:
+    - loose_visitors
+    by:
+    - account
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.loose_by_account_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead
+- id: allow.loose_by_section_refused_dry_run
+  group: allow
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The same question as allow.loose_by_section_refused, asked as a dry run: nothing may run, and the reply must be the same on the fields compared.'
+  assumes:
+  - 'loose_visitors is sum(visitors) with allow: [max, avg], on a table with only a foreign account key and the dimensions section and week_start: no primary key and no snapshot'
+  call:
+    metrics:
+    - loose_visitors
+    by:
+    - section
+  args:
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+    same_as_case:
+      id: allow.loose_by_section_refused
+      fields:
+      - verdict
+      - reason
+      - subject
+      - instead

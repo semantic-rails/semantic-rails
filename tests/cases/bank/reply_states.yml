@@ -1,0 +1,186 @@
+version: 2
+cases:
+- id: reply_states.package_timezone_day
+  group: reply_states
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks_denver
+  question: Events by day, 2026-02-10 to 2026-02-11, in the package's time zone, America/Denver.
+  assumes:
+  - an event is one row of events_tz, dated by occurred_at, an instant stored in UTC
+  - days are America/Denver days
+  call:
+    metrics:
+    - events
+    time:
+      from: '2026-02-10'
+      to: '2026-02-11'
+      grain: day
+  expect:
+    verdict: defined
+    sql: |
+      WITH e AS (
+        SELECT (occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Denver' AS local_at
+        FROM events_tz
+      )
+      SELECT CAST(date_trunc('day', local_at) AS DATE) AS day, COUNT(*) AS events
+      FROM e
+      WHERE local_at >= TIMESTAMP '2026-02-10 00:00:00' AND local_at < TIMESTAMP '2026-02-12 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - day
+    - events
+    rows:
+    - - '2026-02-10'
+      - 2
+    ordered: true
+    result_fields:
+      time.timezone: America/Denver
+      columns[name=events].type: integer
+    must_not_return:
+    - meaning: the same events counted by UTC day
+      sql: |
+        SELECT CAST(date_trunc('day', occurred_at) AS DATE) AS day, COUNT(*) AS events
+        FROM events_tz
+        WHERE occurred_at >= TIMESTAMP '2026-02-10 00:00:00' AND occurred_at < TIMESTAMP '2026-02-12 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - day
+      - events
+      rows:
+      - - '2026-02-10'
+        - 1
+      - - '2026-02-11'
+        - 1
+      ordered: true
+- id: reply_states.utc_day
+  group: reply_states
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Events by day, 2026-02-10 to 2026-02-11, in the package's time zone, UTC.
+  assumes:
+  - an event is one row of events_tz, dated by occurred_at, an instant stored in UTC
+  - days are UTC days
+  call:
+    metrics:
+    - events
+    time:
+      from: '2026-02-10'
+      to: '2026-02-11'
+      grain: day
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('day', occurred_at) AS DATE) AS day, COUNT(*) AS events
+      FROM events_tz
+      WHERE occurred_at >= TIMESTAMP '2026-02-10 00:00:00' AND occurred_at < TIMESTAMP '2026-02-12 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - day
+    - events
+    rows:
+    - - '2026-02-10'
+      - 1
+    - - '2026-02-11'
+      - 1
+    ordered: true
+    result_fields:
+      time.timezone: UTC
+- id: reply_states.data_through_two_tables
+  group: reply_states
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by the month they were placed, beside support tickets by the month they were opened, January through March 2026, with now fixed at 2026-07-01 00:00 UTC. Each measure states how far its own data runs, and the reply's top states the earlier of the two.
+  assumes:
+  - an order is one row of orders, dated by ordered_at; a ticket is one row of tickets, dated by opened_at
+  - a measure's data_through is the date of the last value of its clock at or before now
+  - a month with no row of one table reads 0 for that count
+  call:
+    metrics:
+    - orders
+    - tickets
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: ordered_at
+      now: '2026-07-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      WITH o AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      ), t AS (
+        SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+        FROM tickets
+        WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT COALESCE(o.month, t.month) AS month, COALESCE(o.n, 0) AS orders, COALESCE(t.n, 0) AS tickets
+      FROM o FULL OUTER JOIN t ON t.month = o.month
+      ORDER BY 1
+    columns:
+    - month
+    - orders
+    - tickets
+    rows:
+    - - '2026-01-01'
+      - 5
+      - 2
+    - - '2026-02-01'
+      - 4
+      - 2
+    - - '2026-03-01'
+      - 4
+      - 2
+    ordered: true
+    result_fields:
+      time.measures[measure=orders].data_through:
+        $from_fact: orders_through
+        value: '2026-03-30'
+      time.measures[measure=orders].data_through_from: last_row
+      time.measures[measure=tickets].data_through:
+        $from_fact: tickets_through
+        value: '2026-03-20'
+      time.measures[measure=tickets].data_through_from: last_row
+      time.data_through:
+        $from_fact: earliest_through
+        value: '2026-03-20'
+  facts:
+  - name: orders_through
+    fact: the date of the last ordered_at at or before 2026-07-01 00:00 UTC
+    sql: |
+      SELECT CAST(MAX(ordered_at) AS DATE) AS data_through FROM orders
+      WHERE ordered_at <= TIMESTAMP '2026-07-01 00:00:00'
+    columns:
+    - data_through
+    rows:
+    - - '2026-03-30'
+  - name: tickets_through
+    fact: the date of the last opened_at at or before 2026-07-01 00:00 UTC
+    sql: |
+      SELECT CAST(MAX(opened_at) AS DATE) AS data_through FROM tickets
+      WHERE opened_at <= TIMESTAMP '2026-07-01 00:00:00'
+    columns:
+    - data_through
+    rows:
+    - - '2026-03-20'
+  - name: earliest_through
+    fact: the earlier of the two dates above
+    sql: |
+      SELECT LEAST(
+        (SELECT CAST(MAX(ordered_at) AS DATE) FROM orders WHERE ordered_at <= TIMESTAMP '2026-07-01 00:00:00'),
+        (SELECT CAST(MAX(opened_at) AS DATE) FROM tickets WHERE opened_at <= TIMESTAMP '2026-07-01 00:00:00')
+      ) AS data_through
+    columns:
+    - data_through
+    rows:
+    - - '2026-03-20'

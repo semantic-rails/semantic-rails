@@ -1,0 +1,27 @@
+version: 2
+cases:
+- id: connection.data_file_inside_folder_answers
+  group: connection
+  kind: query
+  dataset: fx_text_control
+  package: x_data_inside
+  question: 'How many labels are there, with no connection argument, on the package whose connection: map names the DuckDB file inside its own folder?'
+  assumes:
+  - a label is one row of labels
+  call:
+    metrics:
+    - labels
+  args:
+    connection: none
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS labels FROM labels
+    columns:
+    - labels
+    rows:
+    - - 4
+    ordered: true
+    result_fields:
+      columns[name=labels].type: integer
+      warehouse_error: null

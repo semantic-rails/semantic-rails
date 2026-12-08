@@ -1,0 +1,179 @@
+"""A value column's formula, read as the parts each group computes.
+
+A formula is cut into atoms, the numbers one grouped read gives: a measure over its own rows (with
+any extra row condition and ``for`` a metric adds), a row-level statistic of a measure, a
+``count_distinct`` of a dimension, a ``per`` statistic over members or periods, and a
+``conversion(...)`` read on its base measure's table. Time functions
+and ``share`` are computed after the groups, over the atoms; arithmetic joins them. A metric is
+read through its own formula, its ``where`` and ``for:`` carried to every measure inside it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from semantic_rails.grammar import (
+    Arithmetic,
+    Conversion,
+    DistinctCount,
+    ForEntry,
+    Lit,
+    NameRef,
+    Negative,
+    Reference,
+    Share,
+    Statistic,
+    TimeFunction,
+)
+from semantic_rails.sql_ast import SqlBinary, SqlExpr, SqlLiteral
+
+from ._context import Ctx, Unsupported, divide, literal, written
+
+
+@dataclass(frozen=True)
+class Leaf:
+    """One measure over its own rows: its function, or a row-level statistic of its value."""
+
+    measure: str  # the routed measure's name
+    where: tuple[Any, ...] = ()  # extra row conditions, each a Condition
+    for_: tuple[ForEntry, ...] = ()  # a metric's own for: entries
+    stat: str | None = None  # a row-level statistic of the measure's value
+    p: Decimal | None = None
+    # count_distinct(...) composed in a call: what it counts, as written (a dimension, or an
+    # entity, role or chain whose key is counted)
+    distinct: str | None = None
+
+
+@dataclass(frozen=True)
+class PerStat:
+    """A statistic over members, or over periods of a grain (``per``)."""
+
+    stat: str
+    p: Decimal | None
+    input: Any  # a Formula
+    per: Reference | str
+    where: tuple[Any, ...] = ()
+    for_: tuple[ForEntry, ...] = ()
+
+
+@dataclass(frozen=True)
+class Members:
+    """How many members a ``per`` statistic ran over (``columns[].per.members``)."""
+
+    of: PerStat
+
+
+@dataclass(frozen=True)
+class Calc:
+    """A time function or a share, computed over the groups after they are read."""
+
+    node: TimeFunction | Share
+    where: tuple[Any, ...] = ()
+    for_: tuple[ForEntry, ...] = ()
+
+
+@dataclass(frozen=True)
+class Converted:
+    """``conversion(base, converted per <entity>, within <n> <unit>)``: the share of the base
+    measure's events that have a converted event of the same entity at or after them and before
+    them plus the window."""
+
+    node: Conversion
+    where: tuple[Any, ...] = ()  # extra row conditions on the base events
+    for_: tuple[ForEntry, ...] = ()
+
+
+Atom = Leaf | PerStat | Members | Converted
+
+# What a formula's atoms and calcs read as, in the statement that evaluates it.
+AtomSql = Callable[[Atom], SqlExpr]
+CalcSql = Callable[[Calc], SqlExpr]
+
+
+def _no_calc(calc: Calc) -> SqlExpr:
+    raise Unsupported(None, "a time function or share is not read here")
+
+
+def evaluate(
+    ctx: Ctx,
+    formula: Any,
+    atom: AtomSql,
+    calc: CalcSql = _no_calc,
+    where: tuple[Any, ...] = (),
+    for_: tuple[ForEntry, ...] = (),
+) -> SqlExpr:
+    """The formula as one expression over its atoms' and calcs' values."""
+    if isinstance(formula, Lit):
+        return literal(formula)
+    if isinstance(formula, Negative):
+        return SqlBinary(
+            SqlLiteral(0), "-", evaluate(ctx, formula.operand, atom, calc, where, for_)
+        )
+    if isinstance(formula, Arithmetic):
+        left = evaluate(ctx, formula.left, atom, calc, where, for_)
+        right = evaluate(ctx, formula.right, atom, calc, where, for_)
+        if formula.op == "/":
+            return divide(ctx.dialect, left, right)
+        return SqlBinary(left, formula.op, right)
+    if isinstance(formula, NameRef):
+        extra = where if formula.where is None else (*where, formula.where)
+        metric = ctx.package.metrics.get(formula.name)
+        if metric is not None:
+            return evaluate(ctx, metric.tree, atom, calc, extra, (*for_, *metric.for_))
+        return atom(Leaf(formula.name, extra, for_))
+    if isinstance(formula, DistinctCount):
+        return atom(_distinct(formula, where, for_))
+    if isinstance(formula, Statistic):
+        return atom(_statistic(ctx, formula, where, for_))
+    if isinstance(formula, TimeFunction | Share):
+        return calc(Calc(formula, where, for_))
+    if isinstance(formula, Conversion):
+        for name in (formula.base, formula.converted):
+            if name not in ctx.package.measures:
+                raise Unsupported(name, "a conversion's operands are measures")
+        return atom(Converted(formula, where, for_))
+    raise Unsupported(None, "a part of this formula cannot be read here")
+
+
+def _distinct(formula: DistinctCount, where: tuple[Any, ...], for_: tuple[ForEntry, ...]) -> Leaf:
+    name = written(formula.dimension)
+    return Leaf(f"count_distinct({name})", where, for_, distinct=name)
+
+
+def _statistic(
+    ctx: Ctx, formula: Statistic, where: tuple[Any, ...], for_: tuple[ForEntry, ...]
+) -> Atom:
+    if formula.per is not None:
+        return PerStat(formula.stat, formula.p, formula.input, formula.per, where, for_)
+    inner = formula.input
+    if not isinstance(inner, NameRef) or inner.name not in ctx.package.measures:
+        raise Unsupported(
+            formula.stat, "a statistic with no per is taken over one measure's own rows"
+        )
+    extra = where if inner.where is None else (*where, inner.where)
+    return Leaf(inner.name, extra, for_, stat=formula.stat, p=formula.p)
+
+
+def parts(
+    ctx: Ctx, formula: Any, where: tuple[Any, ...] = (), for_: tuple[ForEntry, ...] = ()
+) -> Iterator[Atom | Calc]:
+    """Every atom and calc the formula reads, each once, inner calcs before the calc around
+    them; the atoms of a calc's input are read too."""
+    found: list[Atom | Calc] = []
+
+    def atom(item: Atom) -> SqlExpr:
+        if item not in found:
+            found.append(item)
+        return SqlLiteral(0)
+
+    def calc(item: Calc) -> SqlExpr:
+        evaluate(ctx, item.node.input, atom, calc, item.where, item.for_)
+        if item not in found:
+            found.append(item)
+        return SqlLiteral(0)
+
+    evaluate(ctx, formula, atom, calc, where, for_)
+    yield from found

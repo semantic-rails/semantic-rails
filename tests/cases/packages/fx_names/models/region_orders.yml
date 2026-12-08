@@ -1,0 +1,11 @@
+table: region_orders
+derived:
+  order_month: '"month"'
+keys:
+  order_id: primary region_order
+  CAID: foreign customer_account
+clocks: [order_month]
+dimensions: [RegionCode]
+measures:
+  region_orders: count()
+  order_amount: sum(amount) as usd

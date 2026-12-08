@@ -1,0 +1,6 @@
+table: emails
+keys:
+  sender_user_id: foreign user
+clocks: [sent_at]
+measures:
+  emails_sent: count()

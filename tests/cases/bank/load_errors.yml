@@ -1,0 +1,49 @@
+version: 2
+cases:
+- id: load_errors.capital_column_in_call
+  group: load_errors
+  kind: query
+  dataset: fx_scalars
+  package: fx_names
+  question: Region orders by the region code of each order, the column written RegionCode with its capital letters, all time.
+  assumes:
+  - a region order is one row of region_orders
+  - the region code is the column RegionCode of region_orders, read as stored
+  call:
+    metrics:
+    - region_orders
+    by:
+    - region_order.RegionCode
+  expect:
+    verdict: defined
+    sql: |
+      SELECT "RegionCode" AS "region_order.RegionCode", COUNT(*) AS region_orders
+      FROM region_orders
+      GROUP BY "RegionCode"
+      ORDER BY "RegionCode" NULLS LAST
+    columns:
+    - region_order.RegionCode
+    - region_orders
+    rows:
+    - - NW
+      - 4
+    - - SE
+      - 3
+    - - SW
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=region_orders].type: integer
+      columns[name=region_order.RegionCode].type: string
+      columns[name=region_orders].total:
+        $from_fact: total
+        value: 8
+  facts:
+  - name: total
+    fact: region orders in the whole table, whatever the region code
+    sql: |
+      SELECT COUNT(*) AS region_orders FROM region_orders
+    columns:
+    - region_orders
+    rows:
+    - - 8

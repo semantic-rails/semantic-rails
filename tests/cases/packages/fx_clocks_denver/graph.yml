@@ -1,0 +1,5 @@
+entities: [account, order, item, ticket, member]
+
+links:
+  order -> account: orders
+  ticket -> account: tickets

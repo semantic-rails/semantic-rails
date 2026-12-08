@@ -1,0 +1,4 @@
+table: ord7
+keys:
+  order_id: primary order
+clocks: [ordered_at]

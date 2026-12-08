@@ -1,0 +1,50 @@
+version: 2
+cases:
+- id: ac_boundary.p7v_values_code_point_order_other_collation
+  group: ac_boundary
+  kind: values
+  dataset: fx_scalars
+  package: fx_scalars
+  question: 'The values of snippet.body that hold the letter f, letter case ignored, with how many snippets hold each, asked on PostgreSQL of fx_scalars'' second database, whose collation is en_US.utf8: does the page come in code-point order?'
+  assumes:
+  - a value's count is the number of snippets that hold it; each body is held by one snippet
+  - Search keeps values whose text contains the word, letter case ignored
+  call:
+    name: snippet.body
+    search: f
+  setup:
+    pg_database: not_c
+  expect:
+    sql: |
+      SELECT t.body AS value, COUNT(*) AS count
+      FROM texts AS t
+      WHERE lower(t.body) LIKE '%f%'
+      GROUP BY t.body
+      ORDER BY t.body
+    columns:
+    - value
+    - count
+    rows:
+    - - 50 off
+      - 1
+    - - 50%_off
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    ordered: true
+    result_fields:
+      name: snippet.body
+      count_of: snippet
+      refusal: null
+      warehouse_error: null
+  sql_by_warehouse:
+    postgres: |
+      SELECT t.body AS value, COUNT(*) AS count
+      FROM texts AS t
+      WHERE lower(t.body) LIKE '%f%'
+      GROUP BY t.body
+      ORDER BY t.body COLLATE "C"
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), bad_call on ClickHouse, so the package does not load there

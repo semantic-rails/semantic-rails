@@ -1,0 +1,4 @@
+table: ticket_audits
+keys:
+  run_id: primary ticket_audit
+clocks: [through_day]

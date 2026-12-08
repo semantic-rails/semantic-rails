@@ -1,0 +1,7 @@
+table: email_sends
+keys:
+  sender_user_id: foreign user
+  campaign_id: foreign campaign
+  account_id: foreign account
+measures:
+  emails_sent: count()

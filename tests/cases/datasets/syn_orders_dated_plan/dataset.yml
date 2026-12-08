@@ -1,0 +1,15 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_orders_dated_plan
+file: syn_orders_dated_plan.duckdb
+schema: syn
+build: seed.sql
+tables:
+  account_plans:
+    rows: 5
+    digest: e73393ff4fab9e9e3048b19252e453de04405db842f3b5da2c7b8e3ef78b5c85
+  accounts:
+    rows: 3
+    digest: 802bf0486eb54d61a94f731a5b28c82779bddcf20a3932c9d4681afb4aaf6e3a
+  orders:
+    rows: 4
+    digest: a7ef0a530c5149b8bd9a127dcf68c19abb22d600836fb977f449f9c8ba319a33

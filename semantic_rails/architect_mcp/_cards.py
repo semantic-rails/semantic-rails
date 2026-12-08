@@ -1,0 +1,367 @@
+"""The Architect's `guide` cards: one start card and seven topic cards.
+
+Docs come in layers through one tool: the start card is at most 1,500 characters and each topic
+card at most 4,000. The cards teach the package files, the one-line grammar, and the keys, links
+and routes. Every YAML example is a whole package file, written as Pigeon
+writes it, so each one loads beside Pigeon's own files; every JSON example is a whole call that
+Pigeon answers. `tools/check_agent_surfaces.py` loads and runs them all.
+
+The topic `keywords` is the page "Keywords and grammar": one line
+of meaning and one example, a whole line of a package file or a call inside a fenced block, for
+each of `per`, `previous`, `rolling`, `ytd` / `qtd` / `mtd`, `share`, `running`, `conversion`,
+`for ... over ...`, `any()` and `allow:`. No example uses a name or a value of any other dataset:
+the names are Pigeon's, or belong to no test data.
+"""
+
+from __future__ import annotations
+
+START = """\
+A package is one folder of YAML files:
+  package.yml        warehouse, schema, connection, time settings
+  graph.yml          entities, the links between them, routes
+  models/<name>.yml  one warehouse table: keys, clocks, dimensions, measures
+  metrics/*.yml      formulas over measures
+No SQL anywhere: every definition is one line of a small grammar.
+
+The loop:
+1. create_project writes package.yml and graph.yml (from_dbt: also lists the dbt models).
+2. list_tables, then profile_table on each table: rows, unique columns, short value lists, date \
+ranges, whether it is a snapshot.
+3. write_files with whole files. The reply lists every finding: file, line, problem, fix.
+4. check tests what the files claim against the rows: keys unique, links without orphans, \
+routes that agree, snapshot grain and gaps.
+5. query asks a question as the Query server will answer it; dry_run shows the SQL.
+
+project is the package folder, relative to the workspace.
+Topics: guide("files"), guide("models"), guide("graph"), guide("metrics"), guide("keywords") \
+(every keyword with an example), guide("check"), guide("query")."""
+
+FILES = """\
+package.yml takes these keys and no other:
+
+```yaml
+# package.yml
+package: pigeon
+warehouse: duckdb
+schema: pigeon
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none
+```
+
+- warehouse: duckdb, snowflake, postgres, bigquery, databricks, motherduck, ducklake, athena or \
+clickhouse.
+- schema: where a table: with no dots is read; it may be catalog.schema.
+- connection: the options that are not secret. A secret is never a value: name the environment \
+variable that holds it, password_env: PG_PASSWORD. DuckDB takes path, relative to the package \
+folder. PostgreSQL takes host, host_env, hostaddr, port, database, user, user_env, password_env, \
+password_file, sslmode, connect_timeout_seconds and read_timeout_seconds; database has no _env \
+form (database_env is unknown_key). A host that is not a socket folder needs user or user_env.
+- timezone (default UTC) and week_start (monday or sunday) set days, weeks and "now".
+- fill.empty_periods: none or zero, for periods with no rows; a call may ask for the other.
+- fill.snapshot_gaps: none or carry_forward, for a snapshot member with no row on a closing day.
+
+```yaml
+# package.yml
+package: pigeon
+warehouse: postgres
+schema: pigeon
+connection:
+  host_env: PIGEON_PG_HOST
+  database: pigeon
+  user_env: PIGEON_PG_USER
+  password_env: PIGEON_PG_PASSWORD
+```
+
+Any other file in the folder is the error file_not_read: no policies.yml, segments, examples or \
+caveats.yml. A tests/ folder is noted and not read. The revision is a hash of the definitions; \
+comments, formatting and connection do not change it."""
+
+MODELS = """\
+A model file describes one table. Its name is the file's name.
+
+```yaml
+# models/accounts.yml
+table: accounts
+keys:
+  account_id: primary account
+  owner_user_id: foreign user as owner
+  billing_user_id: foreign user as billing
+clocks: [created_at]
+dimensions: [account_name, plan, region]
+measures:
+  accounts: count()
+```
+
+```yaml
+# models/email_sends.yml
+table: email_sends
+keys:
+  sender_user_id: foreign user
+  campaign_id: foreign campaign
+clocks: [sent_at]
+dimensions: [status]
+measures:
+  emails_sent: count()
+  emails_delivered: count() where status = 'delivered'
+  sending_accounts: count_distinct(account)
+```
+
+keys: `<column>: <kind> <entity>[ as <role>]`. primary: one row per member, the entity's member \
+list (one table per entity). unique: at most one row per member. foreign: any number. A role names \
+a second key of one entity (owner, billing). Several columns: `currency + rate_date: primary rate`.
+
+clocks: the time columns. With more than one, a measure pins its own: `count() by paid_at`.
+dimensions: the columns a call may split or filter by. A column keeps the warehouse's spelling.
+
+A measure line: count(), count_distinct(<entity or dimension>), sum(x), avg(x), min(x), max(x), \
+median(x), percentile(x, 0.9); then optional `where <condition>`, `by <clock>`, `as <unit>` \
+(usd, percent, ratio, count, number), in that order. x is a column, a number, or +, -, *, / and \
+calls such as coalesce(a, 0), if(cond, a, b), cast(x, 'double').
+
+The long form: `is: <line>` with description, internal: true (a helper no call may \
+name) and allow: [...] (narrows the operations; leaving out sum makes it not additive).
+
+```yaml
+# models/credit_balances_daily.yml
+table: credit_balances_daily
+keys:
+  account_id: foreign account
+clocks: [balance_date]
+snapshot: {of: account, every: balance_date}
+measures:
+  credit_balance: last(balance_usd) as usd
+```
+
+snapshot: one row per member per date. Its measures are last(col), first(col) or \
+count_distinct(...); a sum or avg of a balance is an error. valid: [valid_from, valid_to] marks \
+versioned rows.
+
+Look at the sampled text values of dimensions as well as keys for a prefix or other noise (such \
+as EU-), and clean them with a derived: column.
+
+derived: names a cleaned column, one line each, that a key line, a dimension or a measure may \
+use as a column of the table:
+
+```yaml
+# models/accounts.yml
+table: accounts
+derived:
+  region_code: if(region starts_with 'EU-', substr(region, 4), region)
+  signup_month: date_trunc('month', created_at)
+keys:
+  account_id: primary account
+  owner_user_id: foreign user as owner
+  billing_user_id: foreign user as billing
+clocks: [created_at]
+dimensions: [account_name, plan, region, region_code, signup_month]
+measures:
+  accounts: count()
+```
+
+A key column whose values carry a prefix the member table lacks is cleaned the same way, then \
+keyed by its derived name:
+
+```yaml
+# models/invoices.yml
+table: invoices
+derived:
+  account_key: if(account_ref starts_with 'ACC-', substr(account_ref, 5), account_ref)
+keys:
+  account_key: foreign account
+clocks: [issued_at]
+measures:
+  invoices: count()
+```"""
+
+GRAPH = """\
+graph.yml names the entities, the links between them, and the routes.
+
+```yaml
+# graph.yml
+entities: [account, user, campaign]
+links:
+  user -> account: users
+  campaign -> account: campaigns
+routes:
+  email_sends -> account: through user
+```
+
+- entities: a list, or a map for an option: `customer_account: {disallowed_names: [caid]}`.
+- `a -> b: t` reads "each a has one b", held in model t: t holds a as primary or unique and b as \
+foreign (many to one) or unique (one to one). Only links are travelled for a caller. The long form \
+is `model: t` with description.
+- `a <-> b: t` is a bridge: t holds foreign keys of both; it is read only by any() in a call's by.
+- A table reaches an entity by its own key, or along links from the many side to the one side. \
+When a model reaches one entity by two ways, a route line names the one the business means: \
+`email_sends -> account: through user`. A role is chosen with `as`: `accounts -> user: as owner`.
+- A metric whose reading has two ways and no route does not load (route_needed); the error names \
+the lines to choose from. check's route_divergence shows how often the two ways disagree."""
+
+METRICS = """\
+A metric is a formula over measures and other metrics, one line or a long form. A file in \
+metrics/ holds only metrics, with no header.
+
+```yaml
+# metrics/emails.yml
+delivery_rate: emails_delivered / emails_sent as percent
+```
+
+```yaml
+# metrics/balances.yml
+avg_account_balance: avg(credit_balance per account)
+avg_daily_balance:
+  is: avg(credit_balance per day)
+  description: The average day's total credit balance across all accounts.
+```
+
+- Names in a formula are measures or metrics, never columns.
+- as percent is a label for display; the value stays a fraction (0.5, not 50).
+- `m where <condition>` adds a row condition to one measure.
+- Statistics: sum, avg, min, max, median of a measure, per an entity, a role or a grain (day, \
+week, month, quarter, year): avg(credit_balance per account). percentile(m per account, 0.9).
+- Time: ytd(m), qtd(m), mtd(m), previous(m), previous(m, 1 year), running(m), \
+rolling(m, 7 days), share(m), share(m across <by column>).
+- conversion(base, converted per <entity>, within 7 days): both event counts on tables with a \
+primary key.
+- Long form keys: is, description, internal, for: [account with sms_sent > 1 over window].
+- Which operations a measure allows follows from its function (a count may be summed over time; \
+a snapshot may not); catalog lists them as allows. A refusal names the allowed form."""
+
+CHECK = """\
+check tests what the files claim against today's rows. Each item points at the line that makes \
+the claim; fail means numbers can be wrong, warn means a reply will count the rows apart.
+
+- columns_exist: every table and column the files name exists (and no derived name shadows one).
+- key_types: each key column has the type of its entity's primary key column.
+- key_unique: a primary or unique key has one row per key; fail with up to 3 repeated keys.
+- link_orphans and key_orphans: keys that the member table lacks (orphans) and blank keys; \
+key_orphans shows orphan values beside member key values, so a prefix such as ACC- shows.
+- route_divergence: when a model reaches an entity two ways, how many rows land on different \
+members; warn when they disagree and no route picks one.
+- snapshot_grain: one row per member per date. snapshot_gaps: members missing between their first \
+and last date, and on each month's closing day.
+- valid_overlaps: two versions of one key valid at once.
+
+Parameters: only (check names), models (model names), full (read whole tables above max_rows), \
+counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness is then not \
+measured. Without a connection in package.yml only the file checks run.
+
+Read profile_table first: its short value lists and smallest and largest text values show a key \
+mismatch before the line is written. Then write the key line, then check it."""
+
+QUERY = """\
+query sends one call, as the Query server takes it:
+
+```json
+{"metrics": ["emails_sent", {"per_account": "emails_sent / sending_accounts"}],
+ "by": ["account.plan"],
+ "where": ["status = 'delivered'"],
+ "for": ["account with sms_sent > 1 over window"],
+ "having": ["emails_sent > 100"],
+ "time": {"from": "2026-01", "to": "2026-06", "grain": "month"},
+ "order": ["emails_sent desc"], "limit": 50, "offset": 0, "dry_run": false}
+```
+
+- metrics: names, or {"new_name": "formula"} to compose one. A formula may name a new_name \
+given earlier in the list, read as if written out; a new_name is never a measure's or metric's name.
+- metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
+keys); where, order, limit and offset apply; time, having, for and any() need a metric, and so \
+do entries two tables could each list.
+- by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
+picks the way (campaign.account.plan), a role (owner.country), any(user).country.
+- where: row conditions; for: entity filters by a measure; having: conditions on result columns.
+- time: from and to are periods, both included (2026, 2026-Q1, 2026-06, 2026-06-30); grain day \
+to year; clock; fill none or zero; now.
+- dry_run: true returns the SQL and the verdict, and runs nothing.
+- include, beside the call: ["definitions", "lineage", "sql"] adds those sections to the text.
+
+A listing, and a ratio built on a column composed before it:
+
+```json
+{"by": ["account.plan", "user.country"], "where": ["account.plan = 'pro'"]}
+```
+
+```json
+{"metrics": ["emails_sent", {"bounced": "emails_sent where status = 'bounced'"},
+             {"bounce_rate": "bounced / emails_sent"}],
+ "by": ["account.plan"], "order": ["bounce_rate desc"]}
+```
+
+The reply's verdict: defined, composed, not_available (with the reason and what to send \
+instead), more_than_one_meaning (the readings to choose from), invalid_request (each fault, \
+where, and the fix), failed (the warehouse's own error, with the SQL)."""
+
+KEYWORDS = """\
+Keywords and grammar
+
+Each keyword: what it means, then an example as a file or a call writes it. Pigeon's measures.
+
+```yaml
+# metrics/keywords.yml
+busiest_day: max(emails_sent per day)
+emails_last_month: previous(emails_sent)
+emails_week: rolling(emails_sent, 7 days)
+emails_ytd: ytd(emails_sent)
+plan_share: share(emails_sent across account.plan)
+emails_to_date: running(emails_sent)
+account_to_user: conversion(accounts, users per account, within 7 days)
+texters_emails:
+  is: emails_sent
+  for: [account with sms_sent > 1 over window]
+```
+
+- per: what a statistic (sum, avg, min, max, median, percentile) runs over: an entity, a role or \
+a grain. busiest_day is the most emails sent on one day.
+- previous: the value one period of the call's grain earlier; previous(m, 1 year) a year earlier.
+- rolling: the sum over the trailing n units (day to year), ending with each period.
+- ytd / qtd / mtd: the running total within each year, quarter or month.
+- share: the fraction of the total across the call's groups; across one column, within the others.
+- running: the running total from the window's first day; add over all time to start at the \
+first row.
+- conversion: the fraction of base events followed, within the time given, by a converted event \
+of the same member of the per entity.
+- for ... over: keep the members whose measure passes the test; over window, over all time or \
+over a period sets where that measure is counted.
+
+A call groups by an attribute of any one of many members with any():
+
+```json
+{"metrics": ["accounts"], "by": ["any(user).country"]}
+```
+
+- any(): group by an attribute reached through the many side; an account counts once in each \
+country one of its users holds.
+
+A measure's long form narrows its operations with allow:
+
+```yaml
+# models/sms_sends.yml
+table: sms_sends
+keys:
+  account_id: foreign account
+clocks: [sent_at]
+dimensions: [segments]
+measures:
+  sms_sent: count()
+  sms_cost:
+    is: sum(cost_usd) as usd
+    allow: [sum, avg, previous]
+```
+
+- allow: the operations kept, from sum, avg, min, max, median, percentile, previous, ytd, qtd, \
+mtd, running, rolling, share, conversion; it never adds one the class refuses.
+
+Every refusal names the form that is allowed instead."""
+
+TOPICS: dict[str, str] = {
+    "files": FILES,
+    "models": MODELS,
+    "graph": GRAPH,
+    "metrics": METRICS,
+    "keywords": KEYWORDS,
+    "check": CHECK,
+    "query": QUERY,
+}

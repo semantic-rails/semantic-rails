@@ -22,7 +22,6 @@ import contextlib
 import os
 from typing import Any
 
-from ..config import repo_root
 from ..dialects import DUCKLAKE_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
 from ..sql_identifiers import quote_identifier
@@ -35,6 +34,12 @@ from .common import (
 )
 from .duckdb_confinement import confine_duckdb, confinement_directory, require_inside
 from .duckdb_setup import configure_duckdb_connection, connect_duckdb
+
+
+def _package_parent() -> str:
+    """The folder above the package: where a relative DuckLake path is resolved."""
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir))
+
 
 # Alias under which the lake catalog is ATTACHed on the in-memory host.
 # Invisible to compiled SQL: the adapter immediately USEs it, so table
@@ -111,9 +116,11 @@ class DuckLakeAdapter(DuckDbApiAdapter):
         if not value:
             return ""
         if self._confine_to:
-            return require_inside(self._confine_to, value, option=option, relative_to=repo_root())
+            return require_inside(
+                self._confine_to, value, option=option, relative_to=_package_parent()
+            )
         if not os.path.isabs(value):
-            value = os.path.join(repo_root(), value)
+            value = os.path.join(_package_parent(), value)
         return os.path.abspath(value)
 
     def _resolve_paths(self) -> tuple[str, str]:

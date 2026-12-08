@@ -1,0 +1,11 @@
+table: people
+keys:
+  person_id: primary person
+  room_id: foreign room
+clocks: [started_on]
+dimensions: [title]
+measures:
+  headcount: count() as count
+  salary: sum(salary)
+  average_salary: avg(salary)
+  titles: count_distinct(title)

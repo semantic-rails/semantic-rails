@@ -1,0 +1,4 @@
+table: events_tz
+clocks: [occurred_at]
+measures:
+  events: count()

@@ -1,0 +1,5 @@
+table: store_regions
+keys:
+  store_id: unique store
+valid: [valid_from, valid_to]
+dimensions: [region]

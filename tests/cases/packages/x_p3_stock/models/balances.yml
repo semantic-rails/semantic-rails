@@ -1,0 +1,8 @@
+table: balances
+keys:
+  customer_id: foreign customer
+clocks: [balance_date]
+snapshot: {of: customer, every: balance_date}
+measures:
+  balance: last(balance)
+  customers_with_balance: count_distinct(customer)

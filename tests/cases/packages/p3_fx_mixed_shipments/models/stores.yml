@@ -1,0 +1,6 @@
+table: stores
+keys:
+  store_id: primary store
+dimensions: [store_name]
+measures:
+  stores: count()

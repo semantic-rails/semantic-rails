@@ -1,0 +1,4 @@
+table: room_rows
+keys:
+  room_id: primary room
+dimensions: [building]

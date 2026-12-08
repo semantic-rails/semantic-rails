@@ -1,0 +1,979 @@
+"""The answer statement and the statements over it: the page, ``rows_total``, the column summaries
+and the ungrouped total.
+
+The answer selects only the result columns: the period when the call has a grain, then each ``by``
+entry as written, then each value column. It is ordered by
+the caller's order, then by every grouping column ascending, each key with NULLS LAST and, on
+PostgreSQL, a text key with ``COLLATE "C"``; it has no LIMIT or OFFSET.
+With no time function, no fill and one table, the grouped SELECT is the answer itself.
+
+Time functions and ``share`` are computed over the grouped values: running sums by window, an
+earlier period by a join on the period moved forward, a rolling sum by adding each period to the
+periods it trails. A function that reads earlier periods widens the read back, and the answer keeps
+the call's window. ``"fill": "zero"`` crosses the window's periods, up to the earliest
+``data_through``, with the groups seen, and reads 0 for counts and sums there.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Literal
+
+from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
+from semantic_rails.grammar import (
+    Arithmetic,
+    CallNode,
+    Lit,
+    NameRef,
+    Negative,
+    Reference,
+    Share,
+    Statistic,
+    TimeFunction,
+)
+from semantic_rails.routing import Reading, RoutedMeasure
+from semantic_rails.sql_ast import (
+    SqlBinary,
+    SqlCall,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCast,
+    SqlCte,
+    SqlExpr,
+    SqlField,
+    SqlIdentifier,
+    SqlIsNull,
+    SqlJoin,
+    SqlLiteral,
+    SqlOrder,
+    SqlOrderTerm,
+    SqlSelect,
+    SqlSetQuery,
+    SqlTableRef,
+    SqlWindow,
+    Statement,
+    boolean_chain,
+)
+
+from ._context import (
+    Ctx,
+    Unsupported,
+    Window,
+    divide,
+    period_start,
+    reading_for,
+    shift,
+    whole_periods,
+    whole_valued,
+    written,
+)
+from ._counts import through_period
+from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts
+from ._frame import Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
+from ._lower import condition
+from ._source import _own_table, conditions_on
+
+if TYPE_CHECKING:
+    from semantic_rails.seam import TableCondition
+
+_FIRST_ROW = "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+_GRAIN_NEEDED = {"previous", "rolling", "ytd", "qtd", "mtd", "running"}
+_TO_DATE = {"ytd": "year", "qtd": "quarter", "mtd": "month"}
+
+
+@dataclass(frozen=True)
+class Column:
+    """One value column: its name and formula."""
+
+    name: str
+    formula: Any
+
+
+@dataclass(frozen=True)
+class Answer:
+    tree: SqlSelect
+    names: tuple[str, ...]
+
+
+def call_keys(ctx: Ctx) -> tuple[Key, ...]:
+    """The grouping columns in reply order: the period, then every ``by`` entry as written."""
+    keys: list[Key] = []
+    if ctx.grain is not None:
+        keys.append(Key(ctx.grain, "period", grain=ctx.grain))
+    for reference in ctx.call.by:
+        keys.append(_by_key(ctx, reference))
+    return tuple(keys)
+
+
+def _by_key(ctx: Ctx, reference: Reference) -> Key:
+    text = written(reference)
+    listed = () if ctx.routed.listing is None else (ctx.routed.listing,)
+    for measure in (*ctx.routed.measures, *listed):
+        reading = reading_for(measure, text, ("by",))
+        if reading is not None and reading.place == "by":
+            return Key(reading.name, "by", text, text=_text_kind(ctx, reading))
+    raise Unsupported(text, f"no measure of the call is grouped by {text}")
+
+
+# The calls whose value is a number or a date, and those whose value is text.
+_NOT_TEXT_CALLS = {
+    "abs", "ceil", "ceiling", "floor", "exp", "ln", "sqrt", "log", "round", "power", "length",
+    "date_diff", "date_trunc", "date_add",
+}  # fmt: skip
+_TEXT_CALLS = {"concat", "lower", "upper", "trim", "replace", "substr", "substring"}
+
+
+def _text_kind(ctx: Ctx, reading: Reading) -> Literal["text", "unknown"] | None:
+    """What is known of a grouping column's type without column types:
+    a derived column the engine computes is known text or known not text; a plain column, a key
+    or an attribute above all, is not known."""
+    if reading.reads == "clock":
+        return None
+    derived = ctx.model(reading.supplier).derived.get(reading.columns[0])
+    return "unknown" if derived is None else _value_kind(derived.value)
+
+
+def _value_kind(value: Any) -> Literal["text", "unknown"] | None:
+    if isinstance(value, Lit):
+        return "text" if value.kind == "text" else None
+    if isinstance(value, Arithmetic | Negative):
+        return None
+    if isinstance(value, CallNode):
+        if value.name == "cast":
+            target = value.args[1]
+            return "text" if isinstance(target, Lit) and target.value == "varchar" else None
+        if value.name in _NOT_TEXT_CALLS:
+            return None
+        if value.name in _TEXT_CALLS:
+            return "text"
+    return "unknown"
+
+
+def build_answer(
+    ctx: Ctx,
+    keys: tuple[Key, ...],
+    columns: list[Column],
+    *,
+    ordered: bool,
+    members: bool = False,
+    fill_allowed: bool = True,
+) -> Answer:
+    """The answer statement for the given grouping columns and value columns; with
+    ``fill_allowed`` false, the rows that have rows only, whatever the call's fill."""
+    grain = next((k.grain for k in keys if k.kind == "period"), None)
+    window = ctx.call_window()
+    calcs = [p for c in columns for p in parts(ctx, c.formula) if isinstance(p, Calc)]
+    atoms = _atoms(ctx, columns, members)
+    for calc in calcs:
+        _check_calc(ctx, calc, grain, keys)
+    read_window = _widened(ctx, window, grain, calcs)
+    shape = Shape(keys, read_window, grain, ctx.call.for_)
+    frame = grouped(ctx, shape, atoms)
+    fill = grain is not None and fill_allowed and _fill(ctx)
+    names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
+    extra = _member_fields(ctx, columns) if members else []
+    if not calcs and not fill and read_window == window:
+        values = [evaluate(ctx, c.formula, lambda atom: frame.atoms[atom]) for c in columns]
+        values += [frame.atoms[Members(stat)] for stat, _ in extra]
+        fields = _fields(keys, columns, frame.keys, values, extra)
+        by_name = dict(zip(names, frame.keys + values, strict=False))
+        having = [_having(ctx, item, by_name) for item in ctx.call.having] if ordered else []
+        order = _order(ctx, keys, frame.keys, by_name) if ordered else []
+        tree = frame.select(fields, having=having, order_by=order)
+        if not keys:
+            tree = replace(tree, group_by=[])
+        return Answer(tree, names + tuple(f"{n}#members" for _, n in extra))
+    ctes, layer = materialize(ctx, frame, "grouped")
+    if fill:
+        assert grain is not None
+        fill_ctes, layer = _filled(ctx, layer, keys, grain, read_window)
+        ctes += fill_ctes
+    calc_names: dict[Calc, SqlExpr] = {}
+    for calc in calcs:
+        if calc in calc_names:
+            continue
+        calc_ctes, layer, value = _calc_layer(ctx, layer, keys, calc, calc_names, window)
+        ctes += calc_ctes
+        calc_names[calc] = value
+    values = [
+        evaluate(ctx, c.formula, lambda atom: layer.atoms[atom], lambda calc: calc_names[calc])
+        for c in columns
+    ]
+    values += [layer.atoms[Members(stat)] for stat, _ in extra]
+    fields = _fields(keys, columns, layer.keys, values, extra)
+    by_name = dict(zip(names, layer.keys + values, strict=False))
+    where: list[SqlExpr] = []
+    if read_window != window and grain is not None and window.start is not None:
+        start = ctx.bucket(grain, ctx.day_literal(window.start))
+        where.append(SqlBinary(layer.keys[0], ">=", start))
+    if ordered:
+        where += [_having(ctx, item, by_name) for item in ctx.call.having]
+    order = _order(ctx, keys, layer.keys, by_name) if ordered else []
+    tree = SqlSelect(
+        select=fields,
+        from_table=SqlTableRef(layer.name, layer.name),
+        where=where,
+        order_by=order,
+        ctes=ctes,
+    )
+    return Answer(tree, names + tuple(f"{n}#members" for _, n in extra))
+
+
+def build_listing(ctx: Ctx, keys: tuple[Key, ...]) -> Answer:
+    """The answer of a call with no metric: the distinct groups of its ``by`` over the anchor's
+    rows, read as a grouped answer reads them (the same keys, lookups, ``where`` and caller's
+    view). The ``SELECT DISTINCT`` is a CTE; the answer reads its columns and orders them, each
+    key with blanks last, so an order key need not be one of the distinct columns."""
+    lead = ctx.routed.listing
+    if lead is None:
+        raise Unsupported(None, "the call lists nothing")
+    if _borrowed_and_unread(ctx, lead):
+        lead = replace(lead, clock=None, clock_set_by=None)
+    reader = Reader(ctx, Shape(keys, ctx.call_window(), None, ()), lead)
+    reader.prepare(())
+    names = tuple(key.name for key in keys)
+    fields = [SqlField(expr, name) for expr, name in zip(reader.keys, names, strict=True)]
+    distinct = reader.source.select(fields, distinct=True)
+    listed = ctx.name("listed")
+    columns: list[SqlExpr] = [SqlIdentifier([listed, name]) for name in names]
+    order = _order(ctx, keys, columns, dict(zip(names, columns, strict=True)))
+    tree = SqlSelect(
+        select=[SqlField(column, name) for column, name in zip(columns, names, strict=True)],
+        from_table=SqlTableRef(listed, listed),
+        order_by=order,
+        ctes=[*distinct.ctes, SqlCte(listed, replace(distinct, ctes=[]))],
+    )
+    return Answer(tree, names)
+
+
+def _borrowed_and_unread(ctx: Ctx, lead: RoutedMeasure) -> bool:
+    """A listing's clock is borrowed from another table and nothing it reads is dated by it: the
+    listing then reads its rows without the clock, so the lending table is not joined for a clock
+    no column reads. Not when a caller's condition on the anchor is tested through a dated
+    table: that test reads at the clock. The reply is unchanged: it names the clock when the
+    listing reads a dated table (as of now), unless the caller's view hides the clock, and no
+    clock when it reads none."""
+    if lead.clock is None or any(read.moment != "now" for read in lead.moments):
+        return False
+    if any(_view_reads_dated(ctx, bound) for bound in conditions_on(ctx, lead.model)):
+        return False
+    return any(
+        clock.name == lead.clock and clock.borrowed is not None
+        for clock in ctx.model(lead.model).clocks
+    )
+
+
+def _view_reads_dated(ctx: Ctx, bound: TableCondition) -> bool:
+    """Whether a caller's condition is tested through a dated table: a step of its way, or the
+    table that lists its entity's members when the test looks that table up (not when the way
+    ends on that table's own row, which is read as it stands)."""
+    hops = bound.way.hops
+    if any(hop.dated for hop in hops):
+        return True
+    own = _own_table(ctx, bound.entity)
+    if own is None or ctx.model(own).valid is None:
+        return False
+    return own != hops[-1].model or any(hop.kind == "any" for hop in hops)
+
+
+def _atoms(ctx: Ctx, columns: list[Column], members: bool) -> list[Atom]:
+    found: list[Atom] = []
+    for column in columns:
+        for part in parts(ctx, column.formula):
+            if isinstance(part, Calc) or part in found:
+                continue
+            found.append(part)
+    if members:
+        found += [Members(stat) for stat, _ in _member_fields(ctx, columns)]
+    return found
+
+
+def _member_fields(ctx: Ctx, columns: list[Column]) -> list[tuple[PerStat, str]]:
+    """A per statistic's column and the statistic, for its count of members in the total; a
+    metric is read through its own formula, as ``parts`` reads it."""
+    found = []
+    for column in columns:
+        formula = column.formula
+        where: tuple[Any, ...] = ()
+        for_: tuple[Any, ...] = ()
+        while isinstance(formula, NameRef) and formula.name in ctx.package.metrics:
+            metric = ctx.package.metrics[formula.name]
+            where = where if formula.where is None else (*where, formula.where)
+            for_ = (*for_, *metric.for_)
+            formula = metric.tree
+        if isinstance(formula, Statistic) and formula.per is not None:
+            stat = PerStat(formula.stat, formula.p, formula.input, formula.per, where, for_)
+            found.append((stat, column.name))
+    return found
+
+
+def _fields(
+    keys: tuple[Key, ...],
+    columns: list[Column],
+    key_exprs: list[SqlExpr],
+    values: list[SqlExpr],
+    extra: list[tuple[PerStat, str]],
+) -> list[SqlField]:
+    fields = [SqlField(expr, key.name) for key, expr in zip(keys, key_exprs, strict=True)]
+    names = [c.name for c in columns] + [f"{name}#members" for _, name in extra]
+    return fields + [SqlField(v, n) for v, n in zip(values, names, strict=True)]
+
+
+def _fill(ctx: Ctx) -> bool:
+    time = ctx.call.time
+    asked = time.fill if time is not None else None
+    return (asked or ctx.package.empty_periods) == "zero"
+
+
+def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
+    def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
+        name = written(reference)
+        if name not in by_name:
+            raise Unsupported(name, f"having reads a result column; {name} is not one")
+        return by_name[name], False
+
+    return condition(ctx, node, resolve, None)
+
+
+def _order(
+    ctx: Ctx, keys: tuple[Key, ...], key_exprs: list[SqlExpr], by_name: dict[str, SqlExpr]
+) -> list[SqlOrder]:
+    """The caller's order, then every grouping column not yet ordered, ascending; blanks last."""
+    postgres = ctx.package.warehouse == "postgres"
+    kinds = {key.name: key.text for key in keys}
+
+    def ordered(expr: SqlExpr, direction: str, kind: str | None) -> SqlOrder:
+        """On PostgreSQL a key that is or may be text sorts by code point;
+        one whose type is not known renders as two keys, right for every column type."""
+        if kind is not None and ctx.package.warehouse == "clickhouse" and kind != "text":
+            # an Enum sorts by its text there, as every text does
+            return SqlOrder(expr, direction, True, enum_as_text=True)
+        if not postgres or kind is None:
+            return SqlOrder(expr, direction, True)
+        return SqlOrder(expr, direction, True, "C", text_known=kind == "text")
+
+    # A group column is named by its long form; the form the call wrote in by is taken too
+    # (``any(user).country`` for ``account.any(user).country``).
+    written_as = {k.reference: k.name for k in keys if k.reference and k.reference not in by_name}
+    order: list[SqlOrder] = []
+    done: set[str] = set()
+    for entry in ctx.call.order:
+        column = written_as.get(entry.column, entry.column)
+        if column not in by_name:
+            raise Unsupported(entry.column, f"order names a result column; {entry.column} is not")
+        direction = "DESC" if entry.descending else "ASC"
+        order.append(ordered(by_name[column], direction, kinds.get(column)))
+        done.add(column)
+    for key, expr in zip(keys, key_exprs, strict=True):
+        if key.name in done:
+            continue
+        order.append(ordered(expr, "ASC", key.text))
+    return order
+
+
+# ---------------------------------------------------------------- time functions and share
+def _check_calc(ctx: Ctx, calc: Calc, grain: str | None, keys: tuple[Key, ...]) -> None:
+    node = calc.node
+    if isinstance(node, Share):
+        if node.across is not None:
+            name = written(node.across)
+            if not any(k.kind == "by" and name in {k.name, k.reference} for k in keys):
+                raise Unsupported(name, f"share across {name} needs {name} in by")
+        return
+    if grain is None:
+        raise Unsupported(node.function, f"{node.function}() needs a grain in the call")
+    if node.function in {"previous", "rolling"}:
+        unit = node.unit or grain
+        if whole_periods(unit, node.count or 1, grain) is None:
+            raise Unsupported(node.function, f"{node.function}() in {unit}s at {grain} grain")
+
+
+def _widened(ctx: Ctx, window: Window, grain: str | None, calcs: list[Calc]) -> Window:
+    """The window read, moved back far enough for every time function's earlier periods; a
+    time function inside another reads back from where the outer one reads (``previous(ytd(m))``
+    needs the year to date of the period before the window)."""
+    if window.start is None or grain is None:
+        return window
+    starts = [_reads_from(ctx, calc, window.start, grain) for calc in calcs]
+    if any(start is None for start in starts):
+        return Window(None, window.end)
+    return Window(min([window.start, *(s for s in starts if s is not None)]), window.end)
+
+
+def _reads_from(ctx: Ctx, calc: Calc, start: dt.date, grain: str) -> dt.date | None:
+    """The first day a calc reads when its first answered period starts on ``start``."""
+    node = calc.node
+    if not isinstance(node, TimeFunction):
+        return start
+    if node.function in {"previous", "rolling"}:
+        start = shift(node.unit or grain, -(node.count or 1), start)
+    elif node.function in _TO_DATE:
+        start = period_start(_TO_DATE[node.function], start, ctx.package.week_start)
+    elif node.function == "running" and node.over_all_time:
+        return None
+    earliest: dt.date | None = start
+    for inner in parts(ctx, node.input, calc.where, calc.for_):
+        if isinstance(inner, Calc):
+            found = _reads_from(ctx, inner, start, grain)
+            if found is None:
+                return None
+            earliest = min(earliest, found) if earliest is not None else found
+    return earliest
+
+
+def _calc_layer(
+    ctx: Ctx,
+    layer: Relation,
+    keys: tuple[Key, ...],
+    calc: Calc,
+    done: dict[Calc, SqlExpr],
+    window: Window,
+) -> tuple[list[SqlCte], Relation, SqlExpr]:
+    """A CTE that adds one time function's or share's value to every row of ``layer``."""
+    node = calc.node
+
+    def value_over(relation: Relation) -> SqlExpr:
+        return evaluate(
+            ctx,
+            node.input,
+            lambda atom: relation.atoms[atom],
+            lambda inner: _moved(done[inner], layer, relation),
+            calc.where,
+            calc.for_,
+        )
+
+    groups = layer.keys[1:] if keys and keys[0].kind == "period" else layer.keys
+    period = layer.keys[0] if keys and keys[0].kind == "period" else None
+    ctes: list[SqlCte] = []
+    joins: list[SqlJoin] = []
+    if isinstance(node, Share):
+        partition = [] if period is None else [period]
+        if node.across is not None:
+            across = written(node.across)
+            partition += [
+                expr
+                for key, expr in zip(keys, layer.keys, strict=True)
+                if key.kind == "by" and across not in {key.name, key.reference}
+            ]
+        value = value_over(layer)
+        computed = divide(ctx.dialect, value, SqlWindow(SqlCall("SUM", [value]), partition))
+    elif node.function in {"running", "ytd", "qtd", "mtd"}:
+        assert period is not None
+        value = value_over(layer)
+        partition = list(groups)
+        if node.function in _TO_DATE:
+            partition.append(ctx.dialect.period_start(_TO_DATE[node.function], period))
+        elif not node.over_all_time and window.start is not None:
+            start = ctx.bucket(keys[0].grain or "day", ctx.day_literal(window.start))
+            value = SqlCase([SqlCaseWhen(SqlBinary(period, ">=", start), value)])
+        computed = SqlWindow(SqlCall("SUM", [value]), partition, [SqlOrderTerm(period)], _FIRST_ROW)
+        if whole_valued(ctx, node.input):  # an integer on every warehouse
+            computed = ctx.dialect.whole_sum(computed)
+    else:
+        assert period is not None and keys[0].grain is not None
+        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, value_over(layer))
+        ctes.append(moved_cte)
+        tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
+        tests += [
+            ctx.dialect.null_safe_eq(SqlIdentifier([moved, f"k{i}"]), key)
+            for i, key in enumerate(layer.keys[1:], start=1)
+        ]
+        joins.append(SqlJoin("LEFT", SqlTableRef(moved, moved), boolean_chain("AND", tests)))
+        computed = SqlIdentifier([moved, "v"])
+    name = ctx.name("calc")
+    fields = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys)]
+    order = list(layer.atoms)
+    fields += [SqlField(layer.atoms[a], f"a{j}") for j, a in enumerate(order)]
+    carried = [c for c in done if c != calc]
+    fields += [SqlField(_moved(done[c], layer, layer), f"c{i}") for i, c in enumerate(carried)]
+    fields.append(SqlField(computed, f"c{len(carried)}"))
+    query = SqlSelect(select=fields, from_table=SqlTableRef(layer.name, layer.name), joins=joins)
+    ctes.append(SqlCte(name, query))
+    relation = Relation(
+        name,
+        [SqlIdentifier([name, f"k{i}"]) for i in range(len(layer.keys))],
+        {a: SqlIdentifier([name, f"a{j}"]) for j, a in enumerate(order)},
+        layer.additive,
+        layer.summed,
+    )
+    for i, c in enumerate(carried):
+        done[c] = SqlIdentifier([name, f"c{i}"])
+    return ctes, relation, SqlIdentifier([name, f"c{len(carried)}"])
+
+
+def _moved(expr: SqlExpr, layer: Relation, relation: Relation) -> SqlExpr:
+    """A calc column of ``layer``, read from ``relation`` (the same layer under another name)."""
+    if isinstance(expr, SqlIdentifier) and expr.parts[0] == layer.name:
+        return SqlIdentifier([relation.name, *expr.parts[1:]])
+    return expr
+
+
+_MOST_ROLLING_PERIODS = 1_000
+
+
+def _moved_rows(
+    ctx: Ctx, layer: Relation, grain: str, node: TimeFunction, value: SqlExpr
+) -> tuple[SqlCte, str]:
+    """Each row's value carried forward to the period that reads it: one period ``n`` units on
+    for ``previous``; the ``n`` units' periods summed for ``rolling``."""
+    unit = node.unit or grain
+    count = node.count or 1
+    groups = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys) if i > 0]
+    period = layer.keys[0]
+    name = ctx.name(node.function)
+    if node.function == "previous":
+        moved = ctx.dialect.date_add(unit, SqlLiteral(count), period)
+        query = SqlSelect(
+            select=[SqlField(moved, "k0"), *groups, SqlField(value, "v")],
+            from_table=SqlTableRef(layer.name, layer.name),
+        )
+        return SqlCte(name, query), name
+    periods = whole_periods(unit, count, grain) or 1
+    if periods > _MOST_ROLLING_PERIODS:
+        # Each period of the span is one stacked read of the grouped rows; past this many the
+        # statement is too large to run, so it is refused rather than sent.
+        raise Unsupported(
+            node.function,
+            f"rolling() spans {periods} periods of the grain; at most "
+            f"{_MOST_ROLLING_PERIODS} can be summed",
+        )
+    branches = [
+        SqlSelect(
+            select=[
+                SqlField(ctx.dialect.date_add(grain, SqlLiteral(step), period), "k0"),
+                *groups,
+                SqlField(value, "v"),
+            ],
+            from_table=SqlTableRef(layer.name, layer.name),
+        )
+        for step in range(periods)
+    ]
+    spread = ctx.name("rolling_rows")
+    keys = [SqlIdentifier([spread, f"k{i}"]) for i in range(len(layer.keys))]
+    rolled: SqlExpr = SqlCall("SUM", [SqlIdentifier([spread, "v"])])
+    if whole_valued(ctx, node.input):  # an integer on every warehouse
+        rolled = ctx.dialect.whole_sum(rolled)
+    query = SqlSelect(
+        select=[SqlField(k, f"k{i}") for i, k in enumerate(keys)] + [SqlField(rolled, "v")],
+        from_table=SqlTableRef(spread, spread),
+        group_by=list(keys),
+        ctes=[SqlCte(spread, SqlSetQuery("UNION ALL", branches))],
+    )
+    return SqlCte(name, query), name
+
+
+# ---------------------------------------------------------------- fill
+def _filled(
+    ctx: Ctx, layer: Relation, keys: tuple[Key, ...], grain: str, window: Window
+) -> tuple[list[SqlCte], Relation]:
+    """Every period of the window up to the earliest data_through, crossed with the groups seen,
+    each count and sum 0 where the group has no rows."""
+    periods = ctx.name("periods")
+    through_ctes, through = through_period(ctx, grain)
+    spine_ctes, spine = _spine(ctx, layer, grain, window, through)
+    spine_query = SqlSelect(
+        select=[SqlField(SqlIdentifier([periods, "k0"]), "k0")],
+        from_table=SqlTableRef(periods, periods),
+        joins=[SqlJoin("CROSS", SqlTableRef(through, through))],
+        where=[SqlBinary(SqlIdentifier([periods, "k0"]), "<=", SqlIdentifier([through, "p"]))],
+    )
+    seen = SqlSelect(
+        select=[SqlField(layer.keys[0], "k0")], from_table=SqlTableRef(layer.name, layer.name)
+    )
+    every = ctx.name("every_period")
+    every_rows = ctx.name(every + "_rows")
+    every_query = SqlSelect(
+        select=[SqlField(SqlIdentifier([every_rows, "k0"]), "k0")],
+        from_table=SqlTableRef(every_rows, every_rows),
+        distinct=True,
+        ctes=[SqlCte(every_rows, SqlSetQuery("UNION ALL", [spine_query, seen]))],
+    )
+    ctes = [*through_ctes, *spine_ctes, SqlCte(periods, spine), SqlCte(every, every_query)]
+    joins = []
+    group_keys: list[SqlExpr] = []
+    if len(layer.keys) > 1:
+        groups = ctx.name("groups")
+        ctes.append(
+            SqlCte(
+                groups,
+                SqlSelect(
+                    select=[SqlField(k, f"k{i}") for i, k in enumerate(layer.keys) if i > 0],
+                    from_table=SqlTableRef(layer.name, layer.name),
+                    distinct=True,
+                ),
+            )
+        )
+        joins.append(SqlJoin("CROSS", SqlTableRef(groups, groups)))
+        group_keys = [SqlIdentifier([groups, f"k{i}"]) for i in range(1, len(layer.keys))]
+    tests = [SqlBinary(layer.keys[0], "=", SqlIdentifier([every, "k0"]))]
+    tests += [
+        ctx.dialect.null_safe_eq(key, group)
+        for key, group in zip(layer.keys[1:], group_keys, strict=True)
+    ]
+    joins.append(SqlJoin("LEFT", SqlTableRef(layer.name, layer.name), boolean_chain("AND", tests)))
+    joins.append(SqlJoin("CROSS", SqlTableRef(through, through)))
+    # A (group, period) pair after data_through's period is shown only when it has rows, never
+    # as 0.
+    kept = SqlBinary(
+        SqlBinary(SqlIdentifier([every, "k0"]), "<=", SqlIdentifier([through, "p"])),
+        "OR",
+        SqlBinary(layer.keys[0], "IS NOT", SqlLiteral(None)),
+    )
+    name = ctx.name("filled")
+    order = list(layer.atoms)
+    fields = [SqlField(SqlIdentifier([every, "k0"]), "k0")]
+    fields += [SqlField(g, f"k{i}") for i, g in enumerate(group_keys, start=1)]
+    # A period the spine added (no row of the layer) reads 0 for a count and a sum that may be
+    # added up; a period with rows keeps its own value, a blank sum blank.
+    added = SqlIsNull(layer.keys[0])
+    for j, atom in enumerate(order):
+        value = layer.atoms[atom]
+        if atom in layer.summed:
+            value = zero_where_no_row(value, added)
+        elif layer.additive.get(atom, False):
+            value = SqlCall("COALESCE", [value, SqlLiteral(0)])
+        fields.append(SqlField(value, f"a{j}"))
+    query = SqlSelect(
+        select=fields, from_table=SqlTableRef(every, every), joins=joins, where=[kept]
+    )
+    ctes.append(SqlCte(name, query))
+    relation = Relation(
+        name,
+        [SqlIdentifier([name, f"k{i}"]) for i in range(len(layer.keys))],
+        {a: SqlIdentifier([name, f"a{j}"]) for j, a in enumerate(order)},
+        layer.additive,
+        layer.summed,
+    )
+    return ctes, relation
+
+
+# A period is a whole number of grains after the first. The offsets are written as digits crossed
+# with each other: enough for every period from 0001-01-01 to 9999-12-31 (3,652,059 days, 521,723
+# weeks, 119,988 months, 39,996 quarters, 9,999 years).
+_OFFSET_DIGITS = {"day": 7, "week": 6, "month": 6, "quarter": 5, "year": 4}
+# The fewest days a period of each grain has: an offset whose periods would hold more days than lie
+# between the first period and data_through's is never turned into a date, so no date past
+# data_through is computed (on ClickHouse such a date would wrap round to 1970).
+_FEWEST_DAYS = {"day": 1, "week": 7, "month": 28, "quarter": 90, "year": 365}
+# A window of at most this many periods has them written out; a longer one is written as offsets.
+_WRITTEN_PERIODS = 1000
+
+
+def _spine(
+    ctx: Ctx, layer: Relation, grain: str, window: Window, through: str
+) -> tuple[list[SqlCte], SqlSetQuery | SqlSelect]:
+    """The periods a fill may show, as ``k0``. With both ends of a window, each period of the
+    window, written out, when there are at most ``_WRITTEN_PERIODS``. Otherwise from the window's
+    first period, or with no start from the first period that has a row, each period up to the
+    window's last and up to the period of data_through (``through``), written as offsets from the
+    first: a window to 9999-12-31 is filled to
+    data_through like one with no end."""
+    written = ctx.periods(grain, window, _WRITTEN_PERIODS)
+    if written is not None:
+        return [], SqlSetQuery(
+            "UNION ALL",
+            [
+                SqlSelect(select=[SqlField(ctx.bucket(grain, ctx.day_literal(day)), "k0")])
+                for day in written
+            ],
+        )
+    first = ctx.name("first_period")
+    if window.start is not None:
+        start: SqlExpr = ctx.bucket(grain, ctx.day_literal(window.start))
+        first_query = SqlSelect(select=[SqlField(start, "p")])
+    else:
+        lowest = SqlCall("MIN", [layer.keys[0]])
+        first_query = SqlSelect(
+            select=[SqlField(lowest, "p")], from_table=SqlTableRef(layer.name, layer.name)
+        )
+    digits = ctx.name("digits")
+    digit_rows = SqlSetQuery(
+        "UNION ALL", [SqlSelect(select=[SqlField(SqlLiteral(n), "n")]) for n in range(10)]
+    )
+    places = [ctx.name("digit") for _ in range(_OFFSET_DIGITS[grain])]
+    begin, end = SqlIdentifier([first, "p"]), SqlIdentifier([through, "p"])
+    span = ctx.dialect.date_diff("day", begin, end)
+    fewest = _FEWEST_DAYS[grain]
+    offset: SqlExpr = SqlIdentifier([places[0], "n"])
+    # Each digit is held to the span on its own, so only the offsets the span needs are made.
+    small = [
+        SqlBinary(
+            SqlBinary(SqlIdentifier([place, "n"]), "*", SqlLiteral(10**power * fewest)), "<=", span
+        )
+        for power, place in enumerate(places)
+    ]
+    for power, place in enumerate(places[1:], start=1):
+        weighted = SqlBinary(SqlIdentifier([place, "n"]), "*", SqlLiteral(10**power))
+        offset = SqlBinary(offset, "+", weighted)
+    within = SqlBinary(SqlBinary(offset, "*", SqlLiteral(fewest)), "<=", span)
+    kept = ctx.name("kept_offsets")
+    kept_query = SqlSelect(
+        select=[SqlField(offset, "n"), SqlField(begin, "p")],
+        from_table=SqlTableRef(first, first),
+        joins=[
+            SqlJoin("CROSS", SqlTableRef(through, through)),
+            *[SqlJoin("CROSS", SqlTableRef(digits, place)) for place in places],
+        ],
+        where=[SqlBinary(begin, "IS NOT", SqlLiteral(None)), *small, within],
+    )
+    period = ctx.dialect.date_add(grain, SqlIdentifier([kept, "n"]), SqlIdentifier([kept, "p"]))
+    where: list[SqlExpr] = []
+    # data_through is never after now, so a window that ends after today bounds nothing more (and
+    # a far end such as 9999-12-31 is past what some warehouses' timestamps hold).
+    if window.end is not None and window.end < ctx.now_local().date():
+        last = ctx.bucket(grain, ctx.day_literal(window.end))
+        where.append(SqlBinary(period, "<=", last))
+    spine = SqlSelect(
+        select=[SqlField(period, "k0")], from_table=SqlTableRef(kept, kept), where=where
+    )
+    ctes = [SqlCte(first, first_query), SqlCte(digits, digit_rows), SqlCte(kept, kept_query)]
+    return ctes, spine
+
+
+# ---------------------------------------------------------------- statements over the answer
+def page(ctx: Ctx, answer: SqlSelect) -> Statement:
+    """The page: the answer with the call's limit and offset."""
+    return Statement(
+        frozenset({"answer", "page"}),
+        replace(answer, limit=ctx.call.limit, offset=ctx.call.offset),
+    )
+
+
+def _over(ctx: Ctx, answer: SqlSelect) -> tuple[str, SqlCte]:
+    name = ctx.name("answer")
+    return name, SqlCte(name, replace(answer, order_by=[]))
+
+
+def rows_total(ctx: Ctx, answer: SqlSelect) -> Statement:
+    """How many rows the whole answer has, after having."""
+    name, cte = _over(ctx, answer)
+    query = SqlSelect(
+        select=[SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "rows_total")],
+        from_table=SqlTableRef(name, name),
+        ctes=[cte],
+    )
+    return Statement(frozenset({"rows_total"}), query)
+
+
+def column_summaries(
+    ctx: Ctx,
+    answer: SqlSelect,
+    keys: tuple[Key, ...],
+    names: tuple[str, ...],
+    unfilled: SqlSelect | None = None,
+) -> Statement:
+    """A short profile of every column over all the answer's rows: for the
+    i-th column, ``c<i>_values`` (different values of a group or time column), ``c<i>_min``,
+    ``c<i>_max``, on a value column ``c<i>_median``, and on a group or value column
+    ``c<i>_type``, the warehouse's name of its type, so a column whose every value is blank, or
+    an answer with no row, still has one (DuckDB, PostgreSQL and ClickHouse
+    name it, other warehouses leave it out; see ``_with_types``).
+
+    With a grain, ``unfilled`` is the answer with no fill and no ``having`` (it is built
+    unordered, and only the ordered answer applies ``having``): the (group, period) pairs that
+    have rows. Its pairs counted per period (``e_period``, ``e_rows``) and its different groups
+    (``e_groups``) are read beside the summaries, one row per period, so the reply can count the
+    empty periods of exactly the range it counts over."""
+    name, cte = _over(ctx, answer)
+    fields: list[SqlField] = []
+    for i, column in enumerate(names):
+        value = SqlIdentifier([name, column])
+
+        def some(summary: SqlExpr, value: SqlExpr = value) -> SqlExpr:
+            # Blank over no values on every warehouse: ClickHouse reads 0 and nan otherwise.
+            known = SqlBinary(SqlCall("COUNT", [value]), ">", SqlLiteral(0))
+            return SqlCase([SqlCaseWhen(known, summary)])
+
+        least, greatest = SqlCall("MIN", [value]), SqlCall("MAX", [value])
+        if i < len(keys):
+            fields.append(SqlField(SqlCall("COUNT", [value], distinct=True), f"c{i}_values"))
+            if keys[i].kind != "period":  # a group column may be a boolean, which not every
+                # warehouse takes a MIN or a MAX of (PostgreSQL)
+                least, greatest = ctx.dialect.least(value), ctx.dialect.greatest(value)
+        fields.append(SqlField(some(least), f"c{i}_min"))
+        fields.append(SqlField(some(greatest), f"c{i}_max"))
+        if i >= len(keys):
+            # A value column may hold dates, times or text (min(..), max(..)): read as a
+            # number or blank, so the summary never fails the call.
+            median = ctx.dialect.median(ctx.dialect.number_or_blank(value))
+            fields.append(SqlField(some(median), f"c{i}_median"))
+    typed = [i for i in range(len(names)) if i >= len(keys) or keys[i].kind != "period"]
+    query = _with_types(ctx, fields, name, cte, [(i, names[i]) for i in typed])
+    if unfilled is not None:
+        query = _with_pairs(ctx, query, unfilled, keys, name)
+    return Statement(frozenset({"column_summaries"}), query)
+
+
+def _with_types(
+    ctx: Ctx, fields: list[SqlField], name: str, cte: SqlCte, typed: list[tuple[int, str]]
+) -> SqlSelect:
+    """The summaries over the answer, with ``c<i>_type`` for each column of ``typed``: the
+    warehouse's own name of the column's type, read from the column and not from its values, so
+    a column has a type when the answer has no row or every value is blank.
+
+    DuckDB and PostgreSQL name the type of a blank of the column: one row (``SELECT 1``) left
+    joined to the answer on a condition that never holds. ClickHouse names the type of the
+    column's minimum, which keeps the column's type over no rows. Other warehouses send no type
+    column."""
+    table = SqlTableRef(name, name)
+    if isinstance(ctx.dialect, ClickHouseDialect):
+        fields = fields + [
+            SqlField(
+                SqlCall("toTypeName", [SqlCall("MIN", [SqlIdentifier([name, column])])]),
+                f"c{i}_type",
+            )
+            for i, column in typed
+        ]
+        return SqlSelect(select=fields, from_table=table, ctes=[cte])
+    if not typed or not isinstance(ctx.dialect, DuckDbDialect | PostgresDialect):
+        return SqlSelect(select=fields, from_table=table, ctes=[cte])
+    summary = ctx.name("summary")
+    one = ctx.name("one_row")
+    types = ctx.name("column_types")
+    blank = ctx.name("blank")
+    type_fields = [
+        SqlField(
+            SqlCast(SqlCall("PG_TYPEOF", [SqlIdentifier([blank, column])]), "VARCHAR"),
+            f"c{i}_type",
+        )
+        for i, column in typed
+    ]
+    never = SqlBinary(SqlLiteral(1), "=", SqlLiteral(0))
+    type_query = SqlSelect(
+        select=type_fields,
+        from_table=SqlTableRef(one, one),
+        joins=[SqlJoin("LEFT", SqlTableRef(name, blank), never)],
+    )
+    out = [SqlField(SqlIdentifier([summary, f.alias]), f.alias) for f in fields]
+    out += [SqlField(SqlIdentifier([types, f.alias]), f.alias) for f in type_fields]
+    return SqlSelect(
+        select=out,
+        from_table=SqlTableRef(summary, summary),
+        joins=[SqlJoin("CROSS", SqlTableRef(types, types))],
+        ctes=[
+            cte,
+            SqlCte(summary, SqlSelect(select=fields, from_table=table)),
+            SqlCte(one, SqlSelect(select=[SqlField(SqlLiteral(1), "one")])),
+            SqlCte(types, type_query),
+        ],
+    )
+
+
+def _with_pairs(
+    ctx: Ctx, summaries: SqlSelect, unfilled: SqlSelect, keys: tuple[Key, ...], answer: str
+) -> SqlSelect:
+    """The summaries beside the counts of the unfilled answer: one row per period that has
+    pairs, ``e_period`` and ``e_rows`` (its pairs), and one more row with a blank period and 0,
+    so there is a row whatever the answer holds; every row carries the summaries,
+    ``e_groups`` (the different combinations of the group columns; 1 with none, when there is a
+    row) and ``e_filled``, the filled rows the answer shows: its rows, after ``having``, whose
+    (group, period) pair has no rows. The summaries' own CTEs, the
+    answer among them, are read at the top, so the answer is read where both use it."""
+    rows = ctx.name("unfilled")
+    groups = ctx.name("unfilled_groups")
+    groups_n = ctx.name(groups + "_n")
+    counts = ctx.name("pairs")
+    summary = ctx.name("summaries")
+    filled = ctx.name("filled_shown")
+    group_fields = [
+        SqlField(SqlIdentifier([rows, key.name]), f"g{i}")
+        for i, key in enumerate(keys)
+        if key.kind != "period"
+    ] or [SqlField(SqlLiteral(1), "g0")]
+    distinct = SqlSelect(select=group_fields, from_table=SqlTableRef(rows, rows), distinct=True)
+    period = next(key.name for key in keys if key.kind == "period")
+    first = SqlIdentifier([rows, period])
+    per_period = SqlSelect(
+        select=[
+            SqlField(first, "e_period"),
+            SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "e_rows"),
+        ],
+        from_table=SqlTableRef(rows, rows),
+        group_by=[first],
+    )
+    none = SqlSelect(
+        select=[
+            SqlField(ctx.dialect.timestamp_cast(SqlLiteral(None)), "e_period"),
+            SqlField(SqlLiteral(0), "e_rows"),
+        ]
+    )
+    group_count = SqlSelect(
+        select=[SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "e_groups")],
+        from_table=SqlTableRef(groups, groups),
+    )
+    same_pair = [
+        SqlBinary(SqlIdentifier([answer, key.name]), "=", SqlIdentifier([rows, key.name]))
+        if key.kind == "period"
+        else ctx.dialect.null_safe_eq(
+            SqlIdentifier([answer, key.name]), SqlIdentifier([rows, key.name])
+        )
+        for key in keys
+    ]
+    shown = SqlSelect(
+        select=[SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "e_filled")],
+        from_table=SqlTableRef(answer, answer),
+        joins=[SqlJoin("LEFT", SqlTableRef(rows, rows), boolean_chain("AND", same_pair))],
+        where=[SqlBinary(SqlIdentifier([rows, period]), "IS", SqlLiteral(None))],
+    )
+    fields = [SqlField(SqlIdentifier([summary, f.alias]), f.alias) for f in summaries.select]
+    fields += [
+        SqlField(SqlIdentifier([counts, "e_period"]), "e_period"),
+        SqlField(SqlIdentifier([counts, "e_rows"]), "e_rows"),
+        SqlField(SqlIdentifier([groups_n, "e_groups"]), "e_groups"),
+        SqlField(SqlIdentifier([filled, "e_filled"]), "e_filled"),
+    ]
+    return SqlSelect(
+        select=fields,
+        from_table=SqlTableRef(summary, summary),
+        joins=[
+            SqlJoin("CROSS", SqlTableRef(counts, counts)),
+            SqlJoin("CROSS", SqlTableRef(groups_n, groups_n)),
+            SqlJoin("CROSS", SqlTableRef(filled, filled)),
+        ],
+        ctes=[
+            *summaries.ctes,
+            SqlCte(summary, replace(summaries, ctes=[])),
+            SqlCte(rows, unfilled),
+            SqlCte(groups, distinct),
+            SqlCte(counts, SqlSetQuery("UNION ALL", [per_period, none])),
+            SqlCte(groups_n, group_count),
+            SqlCte(filled, shown),
+        ],
+    )
+
+
+def totalled(ctx: Ctx, columns: list[Column]) -> list[Column]:
+    """The value columns that have a total: not one that needs a grain, not a share, and not
+    one that reads a non-additive ``sum(col)`` over its rows anywhere in its formula, bare or in
+    arithmetic, since an ungrouped total is the rollup its rule refuses."""
+    kept = []
+    for column in columns:
+        found = list(parts(ctx, column.formula))
+        calcs = [p for p in found if isinstance(p, Calc)]
+        if any(isinstance(c.node, Share) or c.node.function in _GRAIN_NEEDED for c in calcs):
+            continue
+        if any(_not_rolled_up(ctx, p) for p in found):
+            continue
+        kept.append(column)
+    return kept
+
+
+def _not_rolled_up(ctx: Ctx, atom: Any) -> bool:
+    """Whether an atom is a measure's own ``sum`` over its rows that its rule keeps from being
+    added up past the stored rows."""
+    if not isinstance(atom, Leaf) or atom.stat is not None or atom.distinct is not None:
+        return False
+    definition = ctx.package.measures.get(atom.measure)
+    if definition is None:
+        return False
+    return definition.tree.function == "sum" and "sum" not in definition.governance.allows
+
+
+def total(ctx: Ctx, columns: list[Column]) -> Statement | None:
+    """One ungrouped statement: the call with by, grain, having, order and limit removed."""
+    kept = totalled(ctx, columns)
+    if not kept:
+        return None
+    built = build_answer(ctx, (), kept, ordered=False, members=True)
+    return Statement(frozenset({"total"}), built.tree, tuple(c.name for c in kept))

@@ -1,0 +1,9 @@
+table: clock_edges
+keys:
+  id: primary clock_edge
+clocks: [source_day, source_time]
+measures:
+  day_population: count() by source_day
+  time_population: count() by source_time
+  day_amount: sum(amount) by source_day
+  time_amount: sum(amount) by source_time

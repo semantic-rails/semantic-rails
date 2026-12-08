@@ -1,0 +1,6 @@
+table: orders5
+keys:
+  order_id: primary order
+  customer_id: foreign customer
+  store_id: foreign store
+clocks: [ordered_at]

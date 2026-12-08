@@ -1344,7 +1344,7 @@ def semantic_rails_frozen_version_note() -> str:
 def frozen_model_claims(
     slice_ids: dict[str, list[str]], layers_payload: list[dict[str, Any]]
 ) -> list[str]:
-    """The lead claims: what each layer answered with the model it uses for q01-q16 unchanged."""
+    """The main claims: what each layer answered with the model it uses for q01-q16 unchanged."""
     variants = slice_ids.get(FROZEN, [])
     if not variants:
         return []

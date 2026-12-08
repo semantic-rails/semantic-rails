@@ -1,0 +1,28 @@
+entities:
+  - order
+  - customer
+  - store
+  - refund
+  - tag
+  - room
+  - person
+  - account
+  - clock_edge
+  - ticket
+  - ticket_row
+  - ticket_feed
+  - ticket_audited
+  - ticket_exported
+  - ticket_load
+  - ticket_audit
+  - ticket_export
+  - refund_load
+  - refund_loaded
+  - refund_audited
+
+links:
+  order -> customer: orders
+  order -> store: orders
+  refund -> order: refunds
+  person -> room: people
+  order <-> tag: order_tags

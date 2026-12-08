@@ -1,0 +1,7 @@
+table: tickets
+keys:
+  ticket_id: primary ticket
+  account_id: foreign account
+clocks: [opened_at]
+measures:
+  tickets: count()

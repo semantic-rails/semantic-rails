@@ -1,0 +1,3 @@
+entities: [user, account]
+links:
+  user -> account: user_account_history

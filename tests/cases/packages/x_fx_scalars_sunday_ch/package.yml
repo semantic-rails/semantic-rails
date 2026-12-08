@@ -1,0 +1,8 @@
+package: fx_scalars_sunday
+warehouse: duckdb
+schema: fx
+timezone: UTC
+week_start: sunday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

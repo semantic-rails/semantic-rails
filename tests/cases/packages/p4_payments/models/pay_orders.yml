@@ -1,0 +1,5 @@
+table: pay_orders
+keys:
+  order_id: primary order
+measures:
+  orders: count()

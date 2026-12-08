@@ -1,0 +1,30 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: fx_clocks
+file: fx_clocks.duckdb
+schema: fx
+build: seed.sql
+tables:
+  account_plans:
+    rows: 5
+    digest: 95e48f89d8cdaf8640a52ced56a45eac4206ed46e3034218d4b218732c907f8e
+  accounts:
+    rows: 4
+    digest: 19090dea0dd70803e3226fa50ee55a0c2d4600a29c981a4a0a2fdd0bfc245be5
+  events_tz:
+    rows: 2
+    digest: 89c05d299476b9d7ea3564002ae1b88c88b7ab78bd3498322b5fc30c8afb0aa1
+  item_returns:
+    rows: 3
+    digest: 226c62bde3d1d442f85d2b91689249dfebf6bdc5869f272dc1e20535f1173fb0
+  members:
+    rows: 6
+    digest: 4a8eb2bfed7408963538b35a84829d41f1912ed658edc2a9f2ca25a50b51ab43
+  order_items:
+    rows: 16
+    digest: 6d718f8f439e7ca2e3eb10ac9a01b4e943e4d6c185c54a10c4cc43b3e4dfbe42
+  orders:
+    rows: 13
+    digest: 172dd6fec70cfef95bd07dc48dfb9bbdbd799c9df0e830ae32b3171bc8964f42
+  tickets:
+    rows: 6
+    digest: d9d48ec606644db96de05aed78ab5c88cd680b2e79cfe17df54e07651acf6f77

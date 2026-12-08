@@ -1,0 +1,278 @@
+"""Lowering the grammar's row values and conditions to expressions of the SQL tree (a derived
+column is written as its expression).
+
+A condition keeps the grammar's meaning of blanks: ``not``, ``!=`` and ``not in`` keep the rows
+whose value is blank (``not`` over ``<``, ``<=``, ``>`` or ``>=`` too, so it is the flipped
+comparison or blank), and the text words compare literally, ignoring letter case
+(``sql_ast.build_filter_condition``). A caller's value is never written into the text: a
+``Parameter`` is a placeholder.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Callable
+from typing import Any
+
+from semantic_rails.grammar import (
+    And,
+    Arithmetic,
+    CallNode,
+    Comparison,
+    If,
+    InList,
+    IsNull,
+    Lit,
+    Negative,
+    Not,
+    Or,
+    Parameter,
+    Reference,
+    TextMatch,
+)
+from semantic_rails.sql_ast import (
+    LIKE_ESCAPE,
+    SqlBinary,
+    SqlCall,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCast,
+    SqlExpr,
+    SqlIn,
+    SqlIsNull,
+    SqlLikeOf,
+    SqlLiteral,
+    boolean_chain,
+    build_filter_condition,
+)
+
+from ._context import Ctx, Unsupported, divide, literal, period_of, written
+
+# The column a name of a row value reads, given the name.
+Column = Callable[[str], SqlExpr]
+# A reference of a condition: its expression, and whether it is a clock (read as a moment).
+Resolve = Callable[[Reference], tuple[SqlExpr, bool]]
+# A caller's parameter by name: one placeholder per slot, and whether the value is a list (a single
+# value is one placeholder; a list is one placeholder per item, matched with in).
+Param = Callable[[str], tuple[tuple[SqlExpr, ...], bool]]
+
+
+# A caller's condition compares with its parameters only: a value written in it would be written
+# into the SQL text, where no value may go. The seam never passes one; the builder refuses it too,
+# naming no part of the condition.
+def _value_in_text() -> Unsupported:
+    return Unsupported(None, "the caller's view cannot be applied to this call")
+
+
+_WORDS = {"=": "is", "!=": "not", "<": "lt", "<=": "lte", ">": "gt", ">=": "gte"}
+_FLIP = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+_ORDER = {"<", "<=", ">", ">="}
+
+
+def _is_null(value: Any) -> bool:
+    return isinstance(value, Lit) and value.kind == "null"
+
+
+def row_value(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
+    """A row value of the grammar over one table's columns."""
+    if isinstance(value, Reference):
+        if len(value.steps) != 1:
+            raise Unsupported(written(value), "a row value reads its own table's columns only")
+        return column(value.steps[0].name)
+    if isinstance(value, Lit):
+        return literal(value)
+    if isinstance(value, Negative):
+        return SqlBinary(SqlLiteral(0), "-", row_value(ctx, value.operand, column))
+    if isinstance(value, Arithmetic):
+        left = row_value(ctx, value.left, column)
+        right = row_value(ctx, value.right, column)
+        if value.op == "/":
+            return divide(ctx.dialect, left, right)
+        return SqlBinary(left, value.op, right)
+    if isinstance(value, If):
+        test = condition(ctx, value.condition, _columns_only(column), None)
+        return SqlCase(
+            [SqlCaseWhen(test, row_value(ctx, value.then, column))],
+            row_value(ctx, value.otherwise, column),
+        )
+    if isinstance(value, CallNode):
+        return _call(ctx, value, column)
+    raise Unsupported(None, "a part of this row value cannot be read here")
+
+
+def _columns_only(column: Column) -> Resolve:
+    def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
+        if len(reference.steps) != 1:
+            raise Unsupported(written(reference), "a row value reads its own table's columns only")
+        return column(reference.steps[0].name), False
+
+    return resolve
+
+
+def _word(value: Any) -> str:
+    if not (isinstance(value, Lit) and value.kind == "text"):
+        raise Unsupported(None, "a call's unit, grain or type is a word in quotes")
+    return str(value.value)
+
+
+def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
+    dialect = ctx.dialect
+    name = node.name
+    if name == "date_trunc":  # a date, since every grain is a day or coarser
+        moment = ctx.local(row_value(ctx, node.args[1], column))
+        return SqlCast(ctx.bucket(_word(node.args[0]), moment), dialect.date_type_name)
+    if name == "date_add":
+        amount = row_value(ctx, node.args[1], column)
+        return dialect.date_add(_word(node.args[0]), amount, row_value(ctx, node.args[2], column))
+    if name == "date_diff":
+        start = row_value(ctx, node.args[1], column)
+        end = row_value(ctx, node.args[2], column)
+        return dialect.scalar_call("DATE_DIFF", [SqlLiteral(_word(node.args[0])), start, end])
+    if name == "cast":
+        value = row_value(ctx, node.args[0], column)
+        return dialect.scalar_call("CAST", [value, SqlLiteral(_word(node.args[1]))])
+    args = [row_value(ctx, arg, column) for arg in node.args]
+    if name == "log":  # the logarithm to base 10 on every dialect
+        ln = dialect.scalar_call("LN", args)
+        return SqlBinary(ln, "/", dialect.scalar_call("LN", [SqlLiteral(10)]))
+    return dialect.scalar_call(name.upper(), args)
+
+
+def condition(ctx: Ctx, node: Any, resolve: Resolve, param: Param | None) -> SqlExpr:
+    """A condition of the grammar. ``not`` is pushed inward, so each comparison keeps the
+    blank rows its own negated word keeps."""
+    return _condition(ctx, node, resolve, param, negated=False)
+
+
+def _condition(
+    ctx: Ctx, node: Any, resolve: Resolve, param: Param | None, negated: bool
+) -> SqlExpr:
+    if isinstance(node, Not):
+        return _condition(ctx, node.arg, resolve, param, not negated)
+    if isinstance(node, And | Or):
+        op = (
+            ("AND" if isinstance(node, And) else "OR")
+            if not negated
+            else ("OR" if isinstance(node, And) else "AND")
+        )
+        parts = [_condition(ctx, arg, resolve, param, negated) for arg in node.args]
+        return boolean_chain(op, parts)
+    if isinstance(node, IsNull):
+        expr, _ = resolve(node.name)
+        return build_filter_condition(expr, "missing", node.negated == negated)
+    if isinstance(node, InList):
+        if param is not None and not all(isinstance(v, Parameter) for v in node.values):
+            raise _value_in_text()
+        expr, temporal = resolve(node.name)
+        keep = node.negated != negated
+        if any(isinstance(v, Parameter) for v in node.values):
+            values = [item for v in node.values for item in _values(v, param, temporal)]
+            listed = SqlIn(expr, values, negated=keep)
+            return SqlBinary(listed, "OR", SqlIsNull(expr)) if keep else listed
+        plain = [_plain(v) for v in node.values]
+        return build_filter_condition(expr, "not" if keep else "is", plain, temporal=temporal)
+    if isinstance(node, TextMatch):
+        if param is not None and not isinstance(node.text, Parameter):
+            raise _value_in_text()
+        expr, _ = resolve(node.name)
+        word = f"not_{node.word}" if negated else node.word
+        if isinstance(node.text, Parameter):
+            return _text_word(node.word, negated, expr, node.text, param)
+        return build_filter_condition(expr, word, node.text)
+    if isinstance(node, Comparison):
+        if param is not None and not isinstance(node.value, Parameter) and not _is_null(node.value):
+            raise _value_in_text()
+        op = _FLIP[node.op] if negated else node.op
+        expr, temporal = resolve(node.name)
+        test = _comparison(ctx, expr, op, node.value, temporal, param)
+        if negated and node.op in _ORDER and not _is_null(node.value):
+            # `not (x > 1)` keeps the rows whose x is blank, as `not` does.
+            return SqlBinary(test, "OR", SqlIsNull(expr))
+        return test
+    raise Unsupported(None, "a part of this condition cannot be read here")
+
+
+def _text_word(
+    word: str, negated: bool, expr: SqlExpr, value: Parameter, param: Param | None
+) -> SqlExpr:
+    """A text word against a caller's parameter: the
+    same case-insensitive literal match as a text in quotes, its pattern built where the
+    statement runs from the bound value, with `%`, `_` and the escape escaped in it, so the
+    value is never in the SQL text. `not` keeps the blank rows, as it does for a text in quotes."""
+    places, listed = _parameter(value, param)
+    if listed:  # check_view refuses a list beside a text word first
+        raise Unsupported(f":{value.name}", "a text word compares with one text")
+    (place,) = places
+    escaped: SqlExpr = place
+    for special in (LIKE_ESCAPE, "%", "_"):
+        escaped = SqlCall(
+            "REPLACE", [escaped, SqlLiteral(special), SqlLiteral(LIKE_ESCAPE + special)]
+        )
+    parts: list[SqlExpr] = [escaped]
+    if word != "starts_with":
+        parts.insert(0, SqlLiteral("%"))
+    if word != "ends_with":
+        parts.append(SqlLiteral("%"))
+    like = SqlLikeOf(expr, SqlCall("CONCAT", parts), negated)
+    return SqlBinary(like, "OR", SqlIsNull(expr)) if negated else like
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Lit):
+        return literal(value).value
+    raise Unsupported(None, "a list holds literals")
+
+
+def _parameter(value: Parameter, param: Param | None) -> tuple[tuple[SqlExpr, ...], bool]:
+    if param is None:
+        raise Unsupported(f":{value.name}", "a parameter is read only in a caller's condition")
+    return param(value.name)
+
+
+def _values(value: Any, param: Param | None, temporal: bool) -> tuple[SqlExpr, ...]:
+    if isinstance(value, Parameter):
+        return _parameter(value, param)[0]
+    sql = literal(value)
+    return (SqlLiteral(sql.value, temporal=temporal or sql.temporal),)
+
+
+def _comparison(
+    ctx: Ctx, expr: SqlExpr, op: str, value: Any, temporal: bool, param: Param | None
+) -> SqlExpr:
+    if isinstance(value, Parameter):
+        places, listed = _parameter(value, param)
+        if listed:  # a list is matched with in
+            if op not in {"=", "!="}:
+                raise Unsupported(f":{value.name}", "a list of values is compared with = or !=")
+            found = SqlIn(expr, list(places), negated=op == "!=")
+            return SqlBinary(found, "OR", SqlIsNull(expr)) if op == "!=" else found
+        (right,) = places
+        if op == "!=":
+            return SqlBinary(SqlBinary(expr, "<>", right), "OR", SqlIsNull(expr))
+        return SqlBinary(expr, op, right)
+    if _is_null(value):
+        return build_filter_condition(expr, "missing", op == "=")
+    if temporal and isinstance(value, Lit) and isinstance(value.value, str):
+        period = period_of(value.value)
+        if period is not None:
+            return _on_period(ctx, expr, op, period.first_day, period.last_day)
+    test = build_filter_condition(expr, _WORDS[op], literal(value).value, temporal=temporal)
+    if op in _ORDER and not temporal and isinstance(value, Lit) and value.kind == "text":
+        # a text compares by code point on every warehouse, as it sorts
+        return ctx.dialect.text_order(test, expr, op, str(value.value))
+    return test
+
+
+def _on_period(ctx: Ctx, clock: SqlExpr, op: str, first: dt.date, last: dt.date) -> SqlExpr:
+    """A clock compared with a period: every moment of the period is equal to it."""
+    start = ctx.day_literal(first)
+    if op == "=":
+        before_after = ctx.from_day_after(clock, "<", last)
+        return SqlBinary(SqlBinary(clock, ">=", start), "AND", before_after)
+    if op == "!=":
+        from_after = ctx.from_day_after(clock, ">=", last)
+        outside = SqlBinary(SqlBinary(clock, "<", start), "OR", from_after)
+        return SqlBinary(outside, "OR", SqlIsNull(clock))
+    if op in ("<=", ">"):
+        return ctx.from_day_after(clock, "<" if op == "<=" else ">=", last)
+    return SqlBinary(clock, op, start)

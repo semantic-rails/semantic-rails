@@ -1,0 +1,7 @@
+table: room_bookings
+keys:
+  room_id: foreign room
+dimensions: [booker]
+measures:
+  bookings: count() as count
+  bookers: count_distinct(booker)

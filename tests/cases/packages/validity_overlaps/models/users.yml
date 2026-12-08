@@ -1,0 +1,3 @@
+table: users
+keys:
+  user_id: primary user

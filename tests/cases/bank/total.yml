@@ -1,0 +1,56 @@
+version: 2
+cases:
+- id: total.non_additive_at_stored_grain
+  group: total
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The stored unique visitors of each page, one stored row per page.
+  assumes:
+  - a page is one row of stored_pages, keyed by page_id
+  - unique visitors is the stored number of the page's row, which may not be added up across pages
+  call:
+    metrics:
+    - unique_visitors
+    by:
+    - page
+  expect:
+    verdict: defined
+    sql: |
+      SELECT page_id AS page, SUM(visitors) AS unique_visitors
+      FROM stored_pages
+      GROUP BY page_id
+      ORDER BY page_id
+    columns:
+    - page
+    - unique_visitors
+    rows:
+    - - 101
+      - 120
+    - - 102
+      - 45
+    - - 103
+      - 300
+    - - 104
+      - 80
+    - - 105
+      - 15
+    - - 106
+      - 210
+    - - 107
+      - 95
+    - - 108
+      - 60
+    - - 109
+      - 175
+    - - 110
+      - 130
+    - - 111
+      - 30
+    - - 112
+      - 260
+    ordered: true
+    result_fields:
+      columns[name=unique_visitors].total:
+        $present: false
+      null_reasons: {}

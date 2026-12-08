@@ -1,0 +1,1239 @@
+version: 2
+cases:
+- id: p4_alias_dialect.e50_filtered_sibling_keeps_running_history
+  group: p4_alias_dialect
+  kind: query
+  dataset: shop
+  package: shop
+  question: Month by month, November and December 2023, the running revenue over all time beside the revenue of the orders placed from December 1, 2023 on, keeping the months whose running revenue is at least 22.
+  assumes:
+  - revenue is the sum of orders.amount, dated by ordered_at in UTC
+  - the row condition of the second column cuts that column alone; the running total beside it keeps every order before it
+  - having reads the running total by the name the call gave it, after counting
+  call:
+    metrics:
+    - history: running(revenue over all time)
+    - recent: revenue where ordered_at >= '2023-12-01'
+    having:
+    - history >= 22
+    time:
+      from: 2023-11
+      to: 2023-12
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH monthly AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month,
+               SUM(amount) AS revenue,
+               SUM(CASE WHEN ordered_at >= TIMESTAMP '2023-12-01 00:00:00' THEN amount END) AS recent
+        FROM orders
+        GROUP BY 1
+      ), running AS (
+        SELECT month, SUM(revenue) OVER (ORDER BY month ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS history, recent
+        FROM monthly
+      )
+      SELECT month, history, recent
+      FROM running
+      WHERE month >= DATE '2023-11-01' AND month <= DATE '2023-12-01' AND history >= 22
+      ORDER BY month
+    columns:
+    - month
+    - history
+    - recent
+    rows:
+    - - '2023-12-01'
+      - 22
+      - 7
+    ordered: true
+    result_fields:
+      columns[name=history].computed_over: all_time
+      columns[name=recent].type: decimal
+    near_misses:
+    - meaning: the row condition dropped, so December's recent revenue reads the running 22 instead of its own 7
+      sql: |
+        SELECT DATE '2023-12-01' AS month, SUM(amount) AS history, SUM(amount) AS recent
+        FROM orders WHERE ordered_at < TIMESTAMP '2024-01-01 00:00:00'
+      columns:
+      - month
+      - history
+      - recent
+      rows:
+      - - '2023-12-01'
+        - 22
+        - 22
+- id: p4_alias_dialect.e52_two_conversions_differ_by_converted_filter
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_mixed
+  package: p4_mixed_early_upgrades
+  question: ''
+  assumes:
+  - early_upgrades is upgrades with the row condition upgraded_on before 2026-02-01; the two columns differ only by it
+  - An upgrade counts wherever it falls
+  call:
+    metrics:
+    - to_any: conversion(trials, upgrades per customer, within 60 days)
+    - to_early: conversion(trials, early_upgrades per customer, within 60 days)
+    time:
+      from: 2026-01
+      to: 2026-02
+      grain: month
+      now: '2026-06-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      WITH base AS (
+        SELECT t.trial_id, t.started_on - (CAST(EXTRACT(DAY FROM t.started_on) AS INTEGER) - 1) AS month,
+               MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on >= t.started_on AND u.upgraded_on < t.started_on + 60
+                        THEN 1 ELSE 0 END) AS to_any,
+               MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on < DATE '2026-02-01'
+                         AND u.upgraded_on >= t.started_on AND u.upgraded_on < t.started_on + 60
+                        THEN 1 ELSE 0 END) AS to_early
+        FROM trials AS t
+        LEFT JOIN upgrades AS u ON u.customer_id = t.customer_id
+        WHERE t.started_on >= DATE '2026-01-01' AND t.started_on < DATE '2026-03-01'
+        GROUP BY t.trial_id, t.started_on - (CAST(EXTRACT(DAY FROM t.started_on) AS INTEGER) - 1)
+      )
+      SELECT month, CAST(SUM(to_any) AS DOUBLE PRECISION) / COUNT(*) AS to_any,
+             CAST(SUM(to_early) AS DOUBLE PRECISION) / COUNT(*) AS to_early
+      FROM base
+      GROUP BY month
+      ORDER BY month
+    columns:
+    - month
+    - to_any
+    - to_early
+    rows:
+    - - '2026-01-01'
+      - 0.75
+      - 0.25
+    - - '2026-02-01'
+      - 0.0
+      - 0.0
+    ordered: true
+    result_fields:
+      columns[name=to_any].type: float
+      columns[name=to_early].type: float
+      composed_columns[name=to_any].base_definitions:
+      - trials
+      - upgrades
+      composed_columns[name=to_early].base_definitions:
+      - trials
+      - early_upgrades
+    near_misses:
+    - meaning: both columns read the unfiltered conversion (the two merged under one key)
+      sql: |
+        WITH base AS (
+          SELECT t.trial_id, t.started_on - (CAST(EXTRACT(DAY FROM t.started_on) AS INTEGER) - 1) AS month,
+                 MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on >= t.started_on AND u.upgraded_on < t.started_on + 60
+                          THEN 1 ELSE 0 END) AS conv
+          FROM trials AS t
+          LEFT JOIN upgrades AS u ON u.customer_id = t.customer_id
+          WHERE t.started_on >= DATE '2026-01-01' AND t.started_on < DATE '2026-03-01'
+          GROUP BY t.trial_id, t.started_on - (CAST(EXTRACT(DAY FROM t.started_on) AS INTEGER) - 1)
+        )
+        SELECT month, CAST(SUM(conv) AS DOUBLE PRECISION) / COUNT(*) AS to_any, CAST(SUM(conv) AS DOUBLE PRECISION) / COUNT(*) AS to_early
+        FROM base GROUP BY month ORDER BY month
+      columns:
+      - month
+      - to_any
+      - to_early
+      rows:
+      - - '2026-01-01'
+        - 0.75
+        - 0.75
+      - - '2026-02-01'
+        - 0.0
+        - 0.0
+      ordered: true
+    - meaning: both columns read the filtered conversion
+      sql: |
+        WITH base AS (
+          SELECT t.trial_id, t.started_on - (CAST(EXTRACT(DAY FROM t.started_on) AS INTEGER) - 1) AS month,
+                 MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on < DATE '2026-02-01'
+                           AND u.upgraded_on >= t.started_on AND u.upgraded_on < t.started_on + 60
+                          THEN 1 ELSE 0 END) AS conv
+          FROM trials AS t
+          LEFT JOIN upgrades AS u ON u.customer_id = t.customer_id
+          WHERE t.started_on >= DATE '2026-01-01' AND t.started_on < DATE '2026-03-01'
+          GROUP BY t.trial_id, t.started_on - (CAST(EXTRACT(DAY FROM t.started_on) AS INTEGER) - 1)
+        )
+        SELECT month, CAST(SUM(conv) AS DOUBLE PRECISION) / COUNT(*) AS to_any, CAST(SUM(conv) AS DOUBLE PRECISION) / COUNT(*) AS to_early
+        FROM base GROUP BY month ORDER BY month
+      columns:
+      - month
+      - to_any
+      - to_early
+      rows:
+      - - '2026-01-01'
+        - 0.25
+        - 0.25
+      - - '2026-02-01'
+        - 0.0
+        - 0.0
+      ordered: true
+- id: p4_alias_dialect.e56_tables_named_like_aliases
+  group: p4_alias_dialect
+  kind: query
+  dataset: p4_port
+  package: p4_alias_tables
+  question: Revenue and orders by the store's region, by month, January to March 2026, where the orders are kept in a table named stores_1 and the stores in a table named orders_1.
+  assumes:
+  - the orders model reads the table stores_1 and the stores model the table orders_1, each named like the alias the engine gives the other's model
+  - an order whose store_id is blank is a group of its own, blank, shown last
+  call:
+    metrics:
+    - revenue
+    - order_count
+    by:
+    - store.region
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS month, s.region AS "store.region",
+             SUM(o.amount) AS revenue, COUNT(*) AS order_count
+      FROM stores_1 AS o
+      LEFT JOIN orders_1 AS s ON s.store_id = o.store_id
+      WHERE o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - month
+    - store.region
+    - revenue
+    - order_count
+    rows:
+    - - '2026-01-01'
+      - East
+      - 25
+      - 2
+    - - '2026-02-01'
+      - West
+      - 27
+      - 2
+    - - '2026-03-01'
+      - West
+      - 4.5
+      - 1
+    - - '2026-03-01'
+      - null
+      - 3
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=store.region].type: string
+      columns[name=revenue].type: decimal
+      columns[name=order_count].type: integer
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS month, s.region AS "store.region",
+             SUM(o.amount) AS revenue, COUNT(*) AS order_count
+      FROM stores_1 AS o
+      LEFT JOIN orders_1 AS s ON s.store_id = o.store_id
+      WHERE o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+      SETTINGS join_use_nulls = 1
+- id: p4_alias_dialect.e56_tables_named_like_aliases_under_view
+  group: p4_alias_dialect
+  kind: query
+  dataset: p4_port
+  package: p4_alias_tables
+  question: The same revenue and orders by region and month, for a caller who may see only stores in the West region.
+  assumes:
+  - the orders model reads the table stores_1 and the stores model the table orders_1, each named like the alias the engine gives the other's model
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  call:
+    metrics:
+    - revenue
+    - order_count
+    by:
+    - store.region
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS month, s.region AS "store.region",
+             SUM(o.amount) AS revenue, COUNT(*) AS order_count
+      FROM stores_1 AS o
+      JOIN orders_1 AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West'
+        AND o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - month
+    - store.region
+    - revenue
+    - order_count
+    rows:
+    - - '2026-02-01'
+      - West
+      - 27
+      - 2
+    - - '2026-03-01'
+      - West
+      - 4.5
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=order_count].type: integer
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+    near_misses:
+    - meaning: every store's orders, as if no view were passed
+      sql: |
+        SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS month,
+               CASE WHEN s.store_id = o.store_id THEN s.region END AS "store.region",
+               SUM(o.amount) AS revenue, COUNT(*) AS order_count
+        FROM stores_1 AS o
+        LEFT JOIN orders_1 AS s ON s.store_id = o.store_id
+        WHERE o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1, 2
+        ORDER BY 1, 2 NULLS LAST
+      columns:
+      - month
+      - store.region
+      - revenue
+      - order_count
+      rows:
+      - - '2026-01-01'
+        - East
+        - 25
+        - 2
+      - - '2026-02-01'
+        - West
+        - 27
+        - 2
+      - - '2026-03-01'
+        - West
+        - 4.5
+        - 1
+      - - '2026-03-01'
+        - null
+        - 3
+        - 1
+      ordered: true
+    - meaning: the West's orders, and the order with no store kept under a blank region
+      sql: |
+        SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS month,
+               CASE WHEN s.store_id = o.store_id THEN s.region END AS "store.region",
+               SUM(o.amount) AS revenue, COUNT(*) AS order_count
+        FROM stores_1 AS o
+        LEFT JOIN orders_1 AS s ON s.store_id = o.store_id
+        WHERE (s.region = 'West' OR o.store_id IS NULL)
+          AND o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1, 2
+        ORDER BY 1, 2 NULLS LAST
+      columns:
+      - month
+      - store.region
+      - revenue
+      - order_count
+      rows:
+      - - '2026-02-01'
+        - West
+        - 27
+        - 2
+      - - '2026-03-01'
+        - West
+        - 4.5
+        - 1
+      - - '2026-03-01'
+        - null
+        - 3
+        - 1
+      ordered: true
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p4_alias_dialect.e60_session_zone_not_package_zone
+  group: p4_alias_dialect
+  kind: query
+  dataset: shop
+  package: x_shop_clocks_denver
+  question: Orders per day by their plain order time and by its zone-carrying copy, November 2023 to August 2024, in a package whose time zone is America/Denver, asked through a warehouse session whose own time zone is Asia/Tokyo.
+  assumes:
+  - an order is one row of orders; ordered_at is a plain timestamp read as UTC, ordered_at_tz the same instant with its zone
+  - a day is the calendar day in America/Denver, whatever time zone the warehouse session was opened in
+  call:
+    metrics:
+    - orders_by_time
+    - orders_by_instant
+    time:
+      from: '2023-11-01'
+      to: '2024-08-31'
+      grain: day
+  setup:
+    env:
+      TZ: Asia/Tokyo
+      PGTZ: Asia/Tokyo
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(o.ordered_at_tz AT TIME ZONE 'America/Denver' AS DATE) AS "day",
+             COUNT(*) AS orders_by_time, COUNT(*) AS orders_by_instant
+      FROM orders AS o
+      WHERE CAST(o.ordered_at_tz AT TIME ZONE 'America/Denver' AS DATE) >= DATE '2023-11-01'
+        AND CAST(o.ordered_at_tz AT TIME ZONE 'America/Denver' AS DATE) <= DATE '2024-08-31'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - day
+    - orders_by_time
+    - orders_by_instant
+    rows:
+    - - '2023-11-03'
+      - 1
+      - 1
+    - - '2023-11-20'
+      - 1
+      - 1
+    - - '2023-11-30'
+      - 1
+      - 1
+    - - '2024-01-15'
+      - 1
+      - 1
+    - - '2024-02-29'
+      - 1
+      - 1
+    - - '2024-03-31'
+      - 1
+      - 1
+    - - '2024-05-06'
+      - 1
+      - 1
+    - - '2024-05-20'
+      - 1
+      - 1
+    - - '2024-06-30'
+      - 2
+      - 2
+    - - '2024-07-31'
+      - 1
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=day].type: date
+      columns[name=orders_by_time].type: integer
+      columns[name=orders_by_instant].type: integer
+      time.timezone: America/Denver
+    near_misses:
+    - meaning: the days of the warehouse session's zone, Asia/Tokyo (UTC+9, no daylight saving), read in place of the package's
+      sql: |
+        SELECT CAST(o.ordered_at + INTERVAL '9 hour' AS DATE) AS "day",
+               COUNT(*) AS orders_by_time, COUNT(*) AS orders_by_instant
+        FROM orders AS o
+        WHERE CAST(o.ordered_at + INTERVAL '9 hour' AS DATE) >= DATE '2023-11-01'
+          AND CAST(o.ordered_at + INTERVAL '9 hour' AS DATE) <= DATE '2024-08-31'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - day
+      - orders_by_time
+      - orders_by_instant
+      rows:
+      - - '2023-11-03'
+        - 1
+        - 1
+      - - '2023-11-21'
+        - 1
+        - 1
+      - - '2023-12-01'
+        - 1
+        - 1
+      - - '2024-01-15'
+        - 1
+        - 1
+      - - '2024-03-01'
+        - 1
+        - 1
+      - - '2024-04-01'
+        - 1
+        - 1
+      - - '2024-05-06'
+        - 1
+        - 1
+      - - '2024-05-20'
+        - 1
+        - 1
+      - - '2024-06-30'
+        - 1
+        - 1
+      - - '2024-07-01'
+        - 1
+        - 1
+      - - '2024-08-01'
+        - 1
+        - 1
+      ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toDate(toTimeZone(o.ordered_at_tz, 'America/Denver')) AS "day",
+             COUNT(*) AS orders_by_time, COUNT(*) AS orders_by_instant
+      FROM orders AS o
+      WHERE toDate(toTimeZone(o.ordered_at_tz, 'America/Denver')) >= toDate('2023-11-01')
+        AND toDate(toTimeZone(o.ordered_at_tz, 'America/Denver')) <= toDate('2024-08-31')
+      GROUP BY 1
+      ORDER BY 1
+- id: p4_alias_dialect.e61_date_text_against_timestamp_clock
+  group: p4_alias_dialect
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders placed on or after March 31, 2024, with no window.
+  assumes:
+  - ordered_at is a plain timestamp, read as UTC in a package whose zone is UTC
+  - the date is read as its first instant, so an order at 23:00 on March 31 is counted
+  call:
+    metrics:
+    - order_count
+    where:
+    - ordered_at >= '2024-03-31'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count FROM orders WHERE ordered_at >= TIMESTAMP '2024-03-31 00:00:00'
+    columns:
+    - order_count
+    rows:
+    - - 6
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+    must_not_return:
+    - meaning: every order, the condition dropped
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders
+      columns:
+      - order_count
+      rows:
+      - - 11
+    near_misses:
+    - meaning: the date read as the day's end, so the order at 23:00 on March 31 is left out
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders WHERE ordered_at >= TIMESTAMP '2024-04-01 00:00:00'
+      columns:
+      - order_count
+      rows:
+      - - 5
+- id: p4_alias_dialect.e61_date_text_against_computed_time
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_scalars
+  package: p4_scalars_date_units
+  question: Edges whose ts moved one day later is on or after February 1, 2026, with no window.
+  assumes:
+  - an edge is one row of edges; d_next_day is date_add('day', 1, ts), a timestamp; a blank ts gives a blank, which no comparison keeps
+  - the date is read as its first instant, so edge 8 (ts 23:59:59 on January 31, one day later 23:59:59 on February 1) is counted
+  call:
+    metrics:
+    - edges
+    where:
+    - d_next_day >= '2026-02-01'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE ts + INTERVAL '1 day' >= TIMESTAMP '2026-02-01 00:00:00'
+    columns:
+    - edges
+    rows:
+    - - 7
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+    must_not_return:
+    - meaning: every edge, the condition dropped
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges
+      columns:
+      - edges
+      rows:
+      - - 12
+    near_misses:
+    - meaning: the date read as the day's end, so edge 8, one day later at 23:59:59 on February 1, is left out
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges WHERE ts + INTERVAL '1 day' >= TIMESTAMP '2026-02-02 00:00:00'
+      columns:
+      - edges
+      rows:
+      - - 6
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT COUNT(*) AS edges FROM edges WHERE addDays(ts, 1) >= toDateTime64('2026-02-01 00:00:00', 6, 'UTC')
+- id: p4_alias_dialect.e68_percentile_beside_previous_and_rolling
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: By month, January to March 2026, the 90th percentile of the daily average latency, beside the month before's average latency and the requests of the three months ending with the month.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped
+  - the percentile is continuous, over the days of the month with a request
+  - previous reads the month before even before the window; December 2025 has no row, so January's reads blank
+  - the rolling sum reads the months before the window; there are none with rows
+  - each month is one row
+  call:
+    metrics:
+    - p90_daily: percentile(latency_free per day, 0.9)
+    - latency_before: previous(latency_free)
+    - requests_3m: rolling(requests, 3 months)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH daily AS (
+        SELECT CAST(requested_at AS DATE) AS "day", AVG(latency_ms) AS latency
+        FROM requests
+        GROUP BY 1
+      ), p AS (
+        SELECT CAST(date_trunc('month', "day") AS DATE) AS month,
+               percentile_cont(0.9) WITHIN GROUP (ORDER BY latency) AS p90_daily
+        FROM daily
+        GROUP BY 1
+      ), m AS (
+        SELECT CAST(date_trunc('month', requested_at) AS DATE) AS month, AVG(latency_ms) AS latency, COUNT(*) AS n
+        FROM requests
+        GROUP BY 1
+      )
+      SELECT p.month, p.p90_daily, prev.latency AS latency_before,
+             (SELECT SUM(w.n) FROM m AS w WHERE w.month >= CAST(p.month - INTERVAL '2 months' AS DATE) AND w.month <= p.month) AS requests_3m
+      FROM p
+      LEFT JOIN m AS prev ON prev.month = CAST(p.month - INTERVAL '1 month' AS DATE)
+      WHERE p.month >= DATE '2026-01-01' AND p.month <= DATE '2026-03-01'
+      ORDER BY p.month
+    columns:
+    - month
+    - p90_daily
+    - latency_before
+    - requests_3m
+    rows:
+    - - '2026-01-01'
+      - 262.0
+      - null
+      - 9
+    - - '2026-02-01'
+      - 899.0
+      - 167.222222
+      - 17
+    - - '2026-03-01'
+      - 278.5
+      - 385.0
+      - 25
+    ordered: true
+    result_fields:
+      columns[name=latency_before].computed_over: earlier_period
+      columns[name=requests_3m].type: integer
+    near_misses:
+    - meaning: the requests of the month alone in place of the three months ending with it
+      sql: |
+        SELECT * FROM (
+          SELECT DATE '2026-01-01' AS month, 262.0 AS p90_daily, NULL AS latency_before, 9 AS requests_3m
+          UNION ALL SELECT DATE '2026-02-01', 899.0, 167.222222, 8
+          UNION ALL SELECT DATE '2026-03-01', 278.5, 385.0, 8
+        ) AS v
+        ORDER BY 1
+      columns:
+      - month
+      - p90_daily
+      - latency_before
+      - requests_3m
+      rows:
+      - - '2026-01-01'
+        - 262
+        - null
+        - 9
+      - - '2026-02-01'
+        - 899
+        - 167.222222
+        - 8
+      - - '2026-03-01'
+        - 278.5
+        - 385
+        - 8
+      ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      WITH daily AS (
+        SELECT toDate(requested_at) AS d, AVG(latency_ms) AS latency
+        FROM requests
+        GROUP BY d
+      ), p AS (
+        SELECT toStartOfMonth(d) AS month, quantileExactInclusive(0.9)(latency) AS p90_daily
+        FROM daily
+        GROUP BY month
+      ), m AS (
+        SELECT toStartOfMonth(requested_at) AS month, AVG(latency_ms) AS latency, COUNT(*) AS n
+        FROM requests
+        GROUP BY month
+      )
+      SELECT p.month AS month, p.p90_daily AS p90_daily,
+             prev.latency AS latency_before,
+             r.requests_3m AS requests_3m
+      FROM p
+      LEFT JOIN m AS prev ON prev.month = addMonths(p.month, -1)
+      LEFT JOIN (
+        SELECT c.month AS month, SUM(w.n) AS requests_3m
+        FROM m AS c CROSS JOIN m AS w
+        WHERE w.month >= addMonths(c.month, -2) AND w.month <= c.month
+        GROUP BY c.month
+      ) AS r ON r.month = p.month
+      WHERE p.month >= toDate('2026-01-01') AND p.month <= toDate('2026-03-01')
+      ORDER BY month
+      SETTINGS join_use_nulls = 1
+- id: p4_alias_dialect.e72_accented_capital_folds
+  group: p4_alias_dialect
+  kind: query
+  dataset: p4_port
+  package: p4_accents
+  question: The people whose name starts with the capital letter É, by name.
+  assumes:
+  - a text word ignores letter case on both sides, so É in the text and é or É in the column are one letter
+  - Émile, émile and ÉMILE start with it; Emile (a plain E) and Zoé do not
+  call:
+    metrics:
+    - people
+    by:
+    - name
+    where:
+    - name starts_with 'É'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT name, COUNT(*) AS people
+      FROM people
+      WHERE name LIKE 'é%' OR name LIKE 'É%'
+      GROUP BY name
+      ORDER BY name
+    columns:
+    - name
+    - people
+    rows:
+    - - ÉMILE
+      - 1
+    - - Émile
+      - 1
+    - - émile
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=name].type: string
+      columns[name=people].type: integer
+    near_misses:
+    - meaning: the letter matched in its own case only (a fold that leaves accented letters as they are, as lower() does in a PostgreSQL database whose character type is C, or no fold at all)
+      sql: |
+        SELECT name, COUNT(*) AS people
+        FROM people
+        WHERE name LIKE 'É%'
+        GROUP BY name
+        ORDER BY name
+      columns:
+      - name
+      - people
+      rows:
+      - - ÉMILE
+        - 1
+      - - Émile
+        - 1
+      ordered: true
+    - meaning: the column folded to lower case and the text not, so no name starts with the capital
+      sql: |
+        SELECT name, COUNT(*) AS people
+        FROM people
+        WHERE LOWER(name) LIKE 'É%'
+        GROUP BY name
+        ORDER BY name
+      columns:
+      - name
+      - people
+      rows: []
+      ordered: true
+- id: p4_alias_dialect.e73_conversion_by_base_lookup_blank_group
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_mixed
+  package: fx_mixed
+  question: By the name of the order's store, the share of the orders placed January to March 2026 whose customer upgraded within 30 days of the order, with now fixed at June 1, 2026.
+  assumes:
+  - an order converts when the same customer has an upgrade on or after the order's day and before that day plus 30 days; the earliest such upgrade is the match, and an order counts once
+  - the store's name is looked up from the order's store; an order whose store has no name, whose store has no row (stores 8 and 9) or that names no store falls in one blank group, and every such order still counts
+  call:
+    metrics:
+    - order_upgrade: conversion(orders, upgrades per customer, within 30 days)
+    by:
+    - store.store_name
+    time:
+      from: 2026-01
+      to: 2026-03
+      now: '2026-06-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      WITH base AS (
+        SELECT o.order_id, s.store_name AS store_name,
+             MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on >= o.ordered_on AND u.upgraded_on < o.ordered_on + 30
+                    THEN 1 ELSE 0 END) AS converted
+        FROM orders AS o
+        LEFT JOIN stores AS s ON s.store_id = o.store_id
+        LEFT JOIN upgrades AS u ON u.customer_id = o.customer_id
+        WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on < DATE '2026-04-01'
+        GROUP BY o.order_id, s.store_name
+      )
+      SELECT store_name AS "store.store_name", CAST(SUM(converted) AS DOUBLE PRECISION) / COUNT(*) AS order_upgrade
+      FROM base
+      GROUP BY store_name
+      ORDER BY store_name NULLS LAST
+    columns:
+    - store.store_name
+    - order_upgrade
+    rows:
+    - - East Pier
+      - 0.0
+    - - North Mall
+      - 0.0
+    - - South Plaza
+      - 0.0
+    - - null
+      - 0.6
+    ordered: true
+    result_fields:
+      columns[name=order_upgrade].type: float
+    near_misses:
+    - meaning: the store looked up with an inner join, so the orders whose store has no row or that name none are dropped and the blank group holds only store 3's two orders
+      sql: |
+        WITH base AS (
+          SELECT o.order_id, s.store_name AS store_name,
+                 MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on >= o.ordered_on AND u.upgraded_on < o.ordered_on + 30
+                          THEN 1 ELSE 0 END) AS converted
+          FROM orders AS o
+          JOIN stores AS s ON s.store_id = o.store_id
+          LEFT JOIN upgrades AS u ON u.customer_id = o.customer_id
+          WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on < DATE '2026-04-01'
+          GROUP BY o.order_id, s.store_name
+        )
+        SELECT store_name AS "store.store_name", CAST(SUM(converted) AS DOUBLE PRECISION) / COUNT(*) AS order_upgrade
+        FROM base
+        GROUP BY store_name
+        ORDER BY store_name NULLS LAST
+      columns:
+      - store.store_name
+      - order_upgrade
+      rows:
+      - - East Pier
+        - 0.0
+      - - North Mall
+        - 0.0
+      - - South Plaza
+        - 0.0
+      - - null
+        - 0.5
+      ordered: true
+    - meaning: ClickHouse's default outer join, which reads a missing store's name as the empty text, so the orders of stores 8 and 9 and the one with no store form a group of their own under ''
+      sql: |
+        WITH base AS (
+          SELECT o.order_id, CASE WHEN o.store_id IN (SELECT st.store_id FROM stores AS st) THEN s.store_name ELSE '' END AS store_name,
+                 MAX(CASE WHEN u.upgrade_id IS NOT NULL AND u.upgraded_on >= o.ordered_on AND u.upgraded_on < o.ordered_on + 30
+                          THEN 1 ELSE 0 END) AS converted
+          FROM orders AS o
+          LEFT JOIN stores AS s ON s.store_id = o.store_id
+          LEFT JOIN upgrades AS u ON u.customer_id = o.customer_id
+          WHERE o.ordered_on >= DATE '2026-01-01' AND o.ordered_on < DATE '2026-04-01'
+          GROUP BY o.order_id, CASE WHEN o.store_id IN (SELECT st.store_id FROM stores AS st) THEN s.store_name ELSE '' END
+        )
+        SELECT store_name AS "store.store_name", CAST(SUM(converted) AS DOUBLE PRECISION) / COUNT(*) AS order_upgrade
+        FROM base
+        GROUP BY store_name
+        ORDER BY store_name NULLS LAST
+      columns:
+      - store.store_name
+      - order_upgrade
+      rows:
+      - - ''
+        - 0.666667
+      - - East Pier
+        - 0.0
+      - - North Mall
+        - 0.0
+      - - South Plaza
+        - 0.0
+      - - null
+        - 0.5
+      ordered: true
+- id: p4_alias_dialect.e82_month_and_hour_boundaries
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_scalars
+  package: p4_scalars_date_units
+  question: Edges by the months and by the hours between ts and ts_end, each counted as the boundaries crossed.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - date_diff('month', a, b) counts the month boundaries crossed from a to b, and date_diff('hour', a, b) the hour boundaries, in the package's time zone (UTC), as scalars.date_diff counts days
+  - a blank ts or ts_end gives a blank, its own group, shown last
+  call:
+    metrics:
+    - edges
+    by:
+    - d_month_diff
+    - d_hour_diff
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST((EXTRACT(YEAR FROM ts_end) - EXTRACT(YEAR FROM ts)) * 12 + EXTRACT(MONTH FROM ts_end) - EXTRACT(MONTH FROM ts) AS BIGINT) AS d_month_diff,
+             CAST((CAST(ts_end AS DATE) - CAST(ts AS DATE)) * 24 + EXTRACT(HOUR FROM ts_end) - EXTRACT(HOUR FROM ts) AS BIGINT) AS d_hour_diff,
+             COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1, 2
+      ORDER BY 1 NULLS LAST, 2 NULLS LAST
+    columns:
+    - d_month_diff
+    - d_hour_diff
+    - edges
+    rows:
+    - - 0
+      - 12
+      - 1
+    - - 0
+      - 24
+      - 3
+    - - 0
+      - 48
+      - 1
+    - - 0
+      - 168
+      - 2
+    - - 1
+      - 1
+      - 2
+    - - 1
+      - 744
+      - 1
+    - - 12
+      - 8760
+      - 1
+    - - null
+      - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+    near_misses:
+    - meaning: whole months and whole hours elapsed in place of boundaries crossed, so edges 8 (23:59:59 on January 31 to 00:00:01 on February 1) and 10 (23:59:59 on December 31 to midnight) read 0 months and 0 hours; written as the values that reading gives, since ClickHouse reads no portable form of it
+      sql: |
+        SELECT * FROM (
+          SELECT 0 AS d_month_diff, 0 AS d_hour_diff, 2 AS edges
+          UNION ALL SELECT 0, 12, 1
+          UNION ALL SELECT 0, 24, 3
+          UNION ALL SELECT 0, 48, 1
+          UNION ALL SELECT 0, 168, 2
+          UNION ALL SELECT 1, 744, 1
+          UNION ALL SELECT 12, 8760, 1
+          UNION ALL SELECT NULL, NULL, 1
+        ) AS v
+        ORDER BY 1 NULLS LAST, 2 NULLS LAST
+      columns:
+      - d_month_diff
+      - d_hour_diff
+      - edges
+      rows:
+      - - 0
+        - 0
+        - 2
+      - - 0
+        - 12
+        - 1
+      - - 0
+        - 24
+        - 3
+      - - 0
+        - 48
+        - 1
+      - - 0
+        - 168
+        - 2
+      - - 1
+        - 744
+        - 1
+      - - 12
+        - 8760
+        - 1
+      - - null
+        - null
+        - 1
+      ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST((toYear(ts_end) - toYear(ts)) * 12 + toMonth(ts_end) - toMonth(ts) AS Nullable(Int64)) AS d_month_diff,
+             CAST((toDate(ts_end) - toDate(ts)) * 24 + toHour(ts_end) - toHour(ts) AS Nullable(Int64)) AS d_hour_diff,
+             COUNT(*) AS edges
+      FROM edges
+      GROUP BY d_month_diff, d_hour_diff
+      ORDER BY d_month_diff ASC NULLS LAST, d_hour_diff ASC NULLS LAST
+- id: p4_alias_dialect.e82_years_before_1970
+  group: p4_alias_dialect
+  kind: query
+  dataset: p4_port
+  package: p4_spans
+  question: Spans by the years between their start and their end, counted as the year boundaries crossed, for spans that begin or end before 1970.
+  assumes:
+  - a span is one row of spans; 1950-01-01 to 2024-01-01 crosses 74 year boundaries, the reverse -74, and 23:00 on December 31, 1969 to 01:00 on January 1, 1970 one
+  call:
+    metrics:
+    - spans
+    by:
+    - d_year_diff
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(EXTRACT(YEAR FROM ends_at) - EXTRACT(YEAR FROM starts_at) AS BIGINT) AS d_year_diff, COUNT(*) AS spans
+      FROM spans
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_year_diff
+    - spans
+    rows:
+    - - -74
+      - 1
+    - - 1
+      - 1
+    - - 74
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=spans].type: integer
+    near_misses:
+    - meaning: each moment before 1970 clamped to 1970-01-01 00:00:00, as ClickHouse's DateTime does
+      sql: |
+        SELECT CAST(EXTRACT(YEAR FROM GREATEST(ends_at, TIMESTAMP '1970-01-01 00:00:00')) - EXTRACT(YEAR FROM GREATEST(starts_at, TIMESTAMP '1970-01-01 00:00:00')) AS BIGINT) AS d_year_diff,
+               COUNT(*) AS spans
+        FROM spans
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_year_diff
+      - spans
+      rows:
+      - - -54
+        - 1
+      - - 0
+        - 1
+      - - 54
+        - 1
+      ordered: true
+- id: p4_alias_dialect.e90_equal_rows_under_child_filter
+  group: p4_alias_dialect
+  kind: query
+  dataset: p4_port
+  package: p4_payments
+  question: The payments, and how many payment rows, of the orders that hold at least one beverage item.
+  assumes:
+  - a payment is one row of payments, which has no key of its own; order 1's two payments of 5.00 are two rows and both count
+  - an order passes when it has at least one item whose product_type is beverage (orders 1 and 3)
+  call:
+    metrics:
+    - paid
+    - payment_rows
+    for:
+    - order with (items where product_type = 'beverage') > 0
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(p.amount) AS paid, COUNT(*) AS payment_rows
+      FROM payments AS p
+      WHERE p.order_id IN (SELECT i.order_id FROM pay_items AS i WHERE i.product_type = 'beverage')
+    columns:
+    - paid
+    - payment_rows
+    rows:
+    - - 14
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=paid].type: decimal
+      columns[name=payment_rows].type: integer
+    near_misses:
+    - meaning: rows that share every value merged into one (a leaf read one row per key), so order 1 pays 5.00 once
+      sql: |
+        SELECT SUM(amount) AS paid, COUNT(*) AS payment_rows
+        FROM (SELECT DISTINCT p.order_id, p.amount FROM payments AS p
+              WHERE p.order_id IN (SELECT i.order_id FROM pay_items AS i WHERE i.product_type = 'beverage')) AS d
+      columns:
+      - paid
+      - payment_rows
+      rows:
+      - - 9
+        - 2
+    - meaning: each payment repeated once for each beverage item of its order, the test joined in place of tested
+      sql: |
+        SELECT SUM(p.amount) AS paid, COUNT(*) AS payment_rows
+        FROM payments AS p JOIN pay_items AS i ON i.order_id = p.order_id
+        WHERE i.product_type = 'beverage'
+      columns:
+      - paid
+      - payment_rows
+      rows:
+      - - 18
+        - 4
+- id: p4_alias_dialect.e92_null_test_on_derived_null
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_scalars
+  package: p4_scalars_date_units
+  question: Edges whose nullif(n, 0) is blank, that is whose n is 0 or blank.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts
+  - nullif(n, 0) is blank where n is 0 and where n is blank
+  call:
+    metrics:
+    - edges
+    where:
+    - d_nullif is null
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE n IS NULL OR n = 0
+    columns:
+    - edges
+    rows:
+    - - 2
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+    must_not_return:
+    - meaning: every edge, the condition dropped
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges
+      columns:
+      - edges
+      rows:
+      - - 12
+    near_misses:
+    - meaning: only the edges whose n is 0, the blank read as a value that is not null (ClickHouse's typed default)
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges WHERE n = 0
+      columns:
+      - edges
+      rows:
+      - - 1
+    - meaning: only the edges whose n is blank, the null made by nullif left untested
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges WHERE n IS NULL
+      columns:
+      - edges
+      rows:
+      - - 1
+- id: p4_alias_dialect.e94_text_ending_in_backslash
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_scalars
+  package: p4_scalars_date_units
+  question: Texts whose body contains a followed by a backslash, by body; the searched text ends in the backslash.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: a backslash is a character, not an escape, and the text a\ is two characters'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - only text 3, 'a\b', holds a followed by a backslash
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains 'a\'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('a\' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - a\b
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    must_not_return:
+    - meaning: every text with a body, the condition dropped or read as matching anything
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE body IS NOT NULL
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - 50%_off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE position(lower(body), 'a\\') > 0
+      GROUP BY body
+      ORDER BY body ASC NULLS LAST
+- id: p4_alias_dialect.e97_letter_folded_differently_refused
+  group: p4_alias_dialect
+  kind: query
+  dataset: fx_scalars
+  package: p4_scalars_date_units
+  question: The texts whose body contains x, the Coptic capital letter alfa, and y.
+  assumes: []
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains 'xⲀy'
+  expect:
+    verdict: invalid_request
+    result_fields:
+      errors[0].at: where[0]
+      errors[0].fix:
+        $present: true
+      rows:
+        $present: false

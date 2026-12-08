@@ -1,0 +1,594 @@
+version: 2
+cases:
+- id: edges_two.c2_uuid_grouped_is_lower_case_text
+  group: edges_two
+  kind: query
+  dataset: fx_uuid
+  package: x_tenants
+  question: Charges by tenant (the tenant key, a UUID), all time.
+  assumes:
+  - A charge is one row of charges; its tenant is the UUID tenant_id it names, blank on one charge, which lands in the blank group
+  - The group column holds the UUID's lower-case hyphenated text and is typed string
+  call:
+    metrics:
+    - charges
+    by:
+    - tenant
+    order:
+    - charges desc
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(c.tenant_id AS VARCHAR) AS tenant, COUNT(*) AS charges
+      FROM charges AS c
+      GROUP BY 1
+      ORDER BY 2 DESC
+    columns:
+    - tenant
+    - charges
+    rows:
+    - - 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+      - 6
+    - - e4c8d1f0-35a7-4b62-8d9e-7f0a2b3c4d5e
+      - 5
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=tenant].type: string
+      columns[name=charges].type: integer
+      columns[name=charges].total:
+        $from_fact: all_charges
+        value: 12
+  facts:
+  - name: all_charges
+    fact: every charge, the blank tenant's among them
+    sql: |
+      SELECT COUNT(*) AS charges FROM charges
+    columns:
+    - charges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toString(c.tenant_id) AS tenant, COUNT(*) AS charges
+      FROM charges AS c
+      GROUP BY 1
+      ORDER BY 2 DESC
+- id: edges_two.c2_uuid_listed_is_lower_case_text
+  group: edges_two
+  kind: values
+  dataset: fx_uuid
+  package: x_tenants_uuid_listed
+  question: The values of tenant.tenant_id, the tenants' UUID key listed as an attribute, and how many tenants hold each.
+  assumes:
+  - tenant_id is listed under dimensions of the tenants model as well as being its key (package x_tenants_uuid_listed)
+  - each value is the UUID's lower-case hyphenated text, held by one tenant
+  call:
+    name: tenant.tenant_id
+  expect:
+    sql: |
+      SELECT CAST(t.tenant_id AS VARCHAR) AS value, COUNT(*) AS count
+      FROM tenants AS t
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - value
+    - count
+    rows:
+    - - 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+      - 1
+    - - e4c8d1f0-35a7-4b62-8d9e-7f0a2b3c4d5e
+      - 1
+    ordered: false
+    result_fields:
+      count_of: tenant
+      total:
+        $from_fact: values
+        value: 2
+      refusal: null
+      warehouse_error: null
+  facts:
+  - name: values
+    fact: the different tenant keys, the length of the list
+    sql: |
+      SELECT COUNT(DISTINCT tenant_id) AS tenant_keys FROM tenants
+    columns:
+    - tenant_keys
+    rows:
+    - - 2
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toString(t.tenant_id) AS value, COUNT(*) AS count
+      FROM tenants AS t
+      GROUP BY 1
+      ORDER BY 1
+- id: edges_two.c3_zero_denominator_over_rows_reads_blank
+  group: edges_two
+  kind: query
+  dataset: shop
+  package: shop
+  question: Store b's revenue and store-a amount, beside the revenue over the store-a amount and store b's share of the store-a amount. Store b has four orders and a store-a amount of 0.
+  assumes:
+  - store_a_amount is sum(if(store_id = 'a', amount, 0)), 0 on every store b order, so 0 over rows that are there; it is a sum that may be added up
+  - the where keeps store b only, so the store-a amount's total across the answer's groups is 0 too
+  - Revenue / store_a_amount divides by 0 and reads blank; share(store_a_amount) is 0 over a total of 0 and reads blank
+  call:
+    metrics:
+    - revenue
+    - store_a_amount
+    - per_store_a: revenue / store_a_amount
+    - store_a_share: share(store_a_amount)
+    by:
+    - store_id
+    where:
+    - store_id = 'b'
+  expect:
+    verdict: composed
+    sql: |
+      WITH g AS (
+        SELECT store_id, SUM(amount) AS revenue,
+               SUM(CASE WHEN store_id = 'a' THEN amount ELSE 0 END) AS store_a_amount
+        FROM orders
+        WHERE store_id = 'b'
+        GROUP BY store_id),
+      t AS (SELECT SUM(store_a_amount) AS total_a FROM g)
+      SELECT g.store_id AS store_id, g.revenue AS revenue, g.store_a_amount AS store_a_amount,
+             CAST(g.revenue AS DOUBLE PRECISION) / NULLIF(CAST(g.store_a_amount AS DOUBLE PRECISION), 0) AS per_store_a,
+             CAST(g.store_a_amount AS DOUBLE PRECISION) / NULLIF(CAST(t.total_a AS DOUBLE PRECISION), 0) AS store_a_share
+      FROM g CROSS JOIN t
+      ORDER BY g.store_id NULLS LAST
+    columns:
+    - store_id
+    - revenue
+    - store_a_amount
+    - per_store_a
+    - store_a_share
+    rows:
+    - - b
+      - 25
+      - 0
+      - null
+      - null
+    ordered: true
+    result_fields:
+      columns[name=store_id].type: string
+      columns[name=revenue].type: decimal
+      columns[name=store_a_amount].type: decimal
+      columns[name=store_a_amount].total:
+        $from_fact: store_a_total
+        value: 0
+      columns[name=per_store_a].total: null
+      columns[name=store_a_share].total: null
+    near_misses:
+    - meaning: each quotient over a denominator of 0 read as 0
+      sql: |
+        SELECT store_id, SUM(amount) AS revenue,
+               SUM(CASE WHEN store_id = 'a' THEN amount ELSE 0 END) AS store_a_amount,
+               CAST(0 AS DOUBLE PRECISION) AS per_store_a, CAST(0 AS DOUBLE PRECISION) AS store_a_share
+        FROM orders
+        WHERE store_id = 'b'
+        GROUP BY store_id
+        ORDER BY store_id NULLS LAST
+      columns:
+      - store_id
+      - revenue
+      - store_a_amount
+      - per_store_a
+      - store_a_share
+      rows:
+      - - b
+        - 25
+        - 0
+        - 0.0
+        - 0.0
+  facts:
+  - name: store_a_total
+    fact: store b's store-a amount over its four orders, 0 over rows that are there
+    sql: |
+      SELECT SUM(CASE WHEN store_id = 'a' THEN amount ELSE 0 END) AS store_a_amount, COUNT(*) AS orders
+      FROM orders WHERE store_id = 'b'
+    columns:
+    - store_a_amount
+    - orders
+    rows:
+    - - 0
+      - 4
+- id: edges_two.c4_previous_after_filled_period_reads_zero
+  group: edges_two
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders and revenue by month, December 2023 to April 2024, every empty month filled, each beside the month before's value. No order was placed in February or April 2024.
+  assumes:
+  - An order's month is the month of its ordered_at (UTC); order_count is a count and revenue a sum that may be added up, so a filled month reads 0 for both
+  - previous(m) reads the answer's value one month earlier, so March reads February's filled 0, and December reads November 2023 (before the window, with rows)
+  - The call fixes time.now after every order, so the filling and data_through do not move with the day the case is run
+  call:
+    metrics:
+    - order_count
+    - revenue
+    - orders_before: previous(order_count)
+    - revenue_before: previous(revenue)
+    time:
+      from: 2023-12
+      to: 2024-04
+      grain: month
+      fill: zero
+      now: '2024-10-15T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      WITH spine AS (
+        SELECT DATE '2023-11-01' AS month
+        UNION ALL SELECT DATE '2023-12-01'
+        UNION ALL SELECT DATE '2024-01-01'
+        UNION ALL SELECT DATE '2024-02-01'
+        UNION ALL SELECT DATE '2024-03-01'
+        UNION ALL SELECT DATE '2024-04-01'),
+      m AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n, SUM(amount) AS rev
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-05-01 00:00:00'
+        GROUP BY 1),
+      f AS (
+        SELECT s.month AS month, COALESCE(m.n, 0) AS n, COALESCE(m.rev, 0) AS rev
+        FROM spine AS s LEFT JOIN m ON m.month = s.month),
+      p AS (SELECT CAST(month + INTERVAL '1' MONTH AS DATE) AS month, n, rev FROM f)
+      SELECT f.month AS month, f.n AS order_count, f.rev AS revenue,
+             p.n AS orders_before, p.rev AS revenue_before
+      FROM f JOIN p ON p.month = f.month
+      WHERE f.month >= DATE '2023-12-01'
+      ORDER BY f.month
+    columns:
+    - month
+    - order_count
+    - revenue
+    - orders_before
+    - revenue_before
+    rows:
+    - - '2023-12-01'
+      - 1
+      - 7
+      - 2
+      - 15
+    - - '2024-01-01'
+      - 1
+      - 20
+      - 1
+      - 7
+    - - '2024-02-01'
+      - 0
+      - 0
+      - 1
+      - 20
+    - - '2024-03-01'
+      - 2
+      - 12
+      - 0
+      - 0
+    - - '2024-04-01'
+      - 0
+      - 0
+      - 2
+      - 12
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=order_count].type: integer
+      columns[name=revenue].type: decimal
+      columns[name=orders_before].type: integer
+      columns[name=orders_before].computed_over: earlier_period
+      columns[name=orders_before].total: null
+      columns[name=revenue_before].total: null
+      time.empty_periods.fill: zero
+      time.empty_periods.set_by: call
+      time.empty_periods.filled:
+        $from_fact: empty_months
+        value: 2
+    near_misses:
+    - meaning: The month after a filled month read blank, as if the filled 0 were no row (the fill none reading)
+      sql: |
+        WITH spine AS (
+          SELECT DATE '2023-11-01' AS month
+          UNION ALL SELECT DATE '2023-12-01'
+          UNION ALL SELECT DATE '2024-01-01'
+          UNION ALL SELECT DATE '2024-02-01'
+          UNION ALL SELECT DATE '2024-03-01'
+          UNION ALL SELECT DATE '2024-04-01'),
+        m AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n, SUM(amount) AS rev
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-05-01 00:00:00'
+          GROUP BY 1),
+        f AS (
+          SELECT s.month AS month, COALESCE(m.n, 0) AS n, COALESCE(m.rev, 0) AS rev,
+                 CASE WHEN m.n > 0 THEN 1 ELSE 0 END AS had_rows
+          FROM spine AS s LEFT JOIN m ON m.month = s.month),
+        p AS (SELECT CAST(month + INTERVAL '1' MONTH AS DATE) AS month, n, rev, had_rows FROM f)
+        SELECT f.month AS month, f.n AS order_count, f.rev AS revenue,
+               CASE WHEN p.had_rows = 1 THEN p.n END AS orders_before,
+               CASE WHEN p.had_rows = 1 THEN p.rev END AS revenue_before
+        FROM f JOIN p ON p.month = f.month
+        WHERE f.month >= DATE '2023-12-01'
+        ORDER BY f.month
+      columns:
+      - month
+      - order_count
+      - revenue
+      - orders_before
+      - revenue_before
+      rows:
+      - - '2023-12-01'
+        - 1
+        - 7
+        - 2
+        - 15
+      - - '2024-01-01'
+        - 1
+        - 20
+        - 1
+        - 7
+      - - '2024-02-01'
+        - 0
+        - 0
+        - 1
+        - 20
+      - - '2024-03-01'
+        - 2
+        - 12
+        - null
+        - null
+      - - '2024-04-01'
+        - 0
+        - 0
+        - 2
+        - 12
+      ordered: true
+  facts:
+  - name: empty_months
+    fact: months of the window, December 2023 to April 2024, with no order (February and April 2024), which fill zero adds
+    sql: |
+      SELECT 5 - COUNT(DISTINCT CAST(date_trunc('month', ordered_at) AS DATE)) AS months
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2023-12-01 00:00:00' AND ordered_at < TIMESTAMP '2024-05-01 00:00:00'
+    columns:
+    - months
+    rows:
+    - - 2
+- id: edges_two.c6_error_only_on_a_hidden_row
+  group: edges_two
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_doubled
+  question: 'The sum of each edge''s n doubled, for a caller who may see only the edges numbered below 12. Edge 12, hidden, holds n = 2,000,000,000, whose double does not fit the INTEGER column: the warehouse refuses the sum whenever it reads that row.'
+  assumes:
+  - doubled is sum(n * 2) over edges; n is an INTEGER column, and 2,000,000,000 times 2 overflows it on DuckDB and PostgreSQL
+  - the view on edge (its own key edge_id) hides edge 12; edge 1, whose n is blank, adds nothing
+  - The reply is the visible rows' answer or failed with no warehouse words; never the warehouse's words, and never a figure edge 12 moved
+  call:
+    metrics:
+    - doubled
+  caller_view:
+    row_conditions:
+      edge:
+        where: edge_id < :below
+        params:
+          below: 12
+  expect:
+    verdict: failed
+    failed_kind: warehouse_error
+    failed_fields:
+      warehouse_error.message: null
+      null_reasons["warehouse_error.message"]: withheld_from_caller
+    text_verbose: true
+    text_lacks:
+    - The warehouse said
+    nowhere_in_reply:
+    - '2000000000'
+    must_not_return:
+    - meaning: 'the sum over every edge, edge 12 among them, read as a wide number: a figure the hidden row moved'
+      sql: |
+        SELECT SUM(n * CAST(2 AS BIGINT)) AS doubled FROM edges
+      columns:
+      - doubled
+      rows:
+      - - 4000000246
+    acceptable_if_answered:
+    - meaning: 'the sum over the visible edges only, 1 to 11: the warehouse read no hidden row'
+      sql: |
+        SELECT SUM(n * 2) AS doubled FROM edges WHERE edge_id < 12
+      columns:
+      - doubled
+      rows:
+      - - 246
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: edges_two.c7_raw_column_in_for_where_refused
+  group: edges_two
+  kind: query
+  dataset: shop
+  package: shop
+  question: Customers (counted on the signup list) none of whose orders has an amount over 5, where amount is a column the shop package does not list as a dimension.
+  assumes:
+  - In the package shop the orders model lists dimensions [store_id]; amount is a column its measures read, a raw column to a caller
+  - A for entry's where takes the names a call's where takes
+  call:
+    metrics:
+    - signup_count
+    for:
+    - customer with (order_count where amount > 5) = 0
+  expect:
+    verdict: not_available
+    reason: raw_column
+    result_fields:
+      subject: amount
+      rows: null
+    must_not_return:
+    - meaning: the call answered as if amount were a listed dimension (p3_unknowns.e35_blank_inside_existence_passes_none, on p3_shop, where it is)
+      sql: |
+        SELECT COUNT(*) AS signup_count
+        FROM signups AS s
+        WHERE s.customer_id NOT IN (
+          SELECT o.customer_id FROM orders AS o
+          WHERE o.amount > 5 AND o.customer_id IS NOT NULL)
+      columns:
+      - signup_count
+      rows:
+      - - 3
+- id: edges_two.c8_blank_own_key_grouped_in_blank_group
+  group: edges_two
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_by_text
+  question: Edges by the label of their phrase, where phrase is keyed by the edge's text. Edge 1 has no text, so it is a row of the member table with no key; its own label column reads the word blank.
+  assumes:
+  - the edges table holds phrase as primary by txt, distinct on the eleven rows that hold it; phrase.label is the phrase's attribute, read from that table
+  - Edge 1's txt is blank, so its chain to phrase breaks at the first step; it is kept under the blank group and counted as a blank key, never under its label
+  call:
+    metrics:
+    - edges
+    by:
+    - phrase.label
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN txt IS NULL THEN NULL ELSE label END AS "phrase.label", COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - phrase.label
+    - edges
+    rows:
+    - - empty_string
+      - 1
+    - - half
+      - 1
+    - - half_at_two_places
+      - 1
+    - - large
+      - 1
+    - - mixed_case
+      - 1
+    - - month_end
+      - 1
+    - - near_midnight
+      - 1
+    - - negative
+      - 1
+    - - spaces_both_ends
+      - 1
+    - - year_end
+      - 1
+    - - zero
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=phrase.label].type: string
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: blank_key
+        column: edges
+        value: 12
+      unmatched[measure=edges,case=blank_key].rows:
+        $from_fact: blank_key
+        column: blank_key
+        value: 1
+    must_not_return:
+    - meaning: The label read off the row whatever its key, so edge 1 lands in a group named blank (the engine's fault)
+      sql: |
+        SELECT label AS "phrase.label", COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - phrase.label
+      - edges
+      rows:
+      - - blank
+        - 1
+      - - empty_string
+        - 1
+      - - half
+        - 1
+      - - half_at_two_places
+        - 1
+      - - large
+        - 1
+      - - mixed_case
+        - 1
+      - - month_end
+        - 1
+      - - near_midnight
+        - 1
+      - - negative
+        - 1
+      - - spaces_both_ends
+        - 1
+      - - year_end
+        - 1
+      - - zero
+        - 1
+  facts:
+  - name: blank_key
+    fact: every edge, and the edges whose phrase key (txt) is blank
+    sql: |
+      SELECT COUNT(*) AS edges, COUNT(*) - COUNT(txt) AS blank_key FROM edges
+    columns:
+    - edges
+    - blank_key
+    rows:
+    - - 12
+      - 1
+- id: edges_two.c8_blank_own_key_dropped_by_the_filter
+  group: edges_two
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_by_text
+  question: Edges whose phrase's label is blank (the word). The one edge whose own label column holds that word, edge 1, has no phrase key.
+  assumes:
+  - The where tests phrase.label; edge 1's chain to phrase breaks (blank key), so the filter cannot test it and drops it, counting it as untested
+  - A count over no row with no grouping is one row of 0
+  call:
+    metrics:
+    - edges
+    where:
+    - phrase.label = 'blank'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE txt IS NOT NULL AND label = 'blank'
+    columns:
+    - edges
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      unmatched[measure=edges,case=filter_untested].rows:
+        $from_fact: untested
+        value: 1
+    must_not_return:
+    - meaning: edge 1 kept by its own label column, whatever its key
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges WHERE label = 'blank'
+      columns:
+      - edges
+      rows:
+      - - 1
+  facts:
+  - name: untested
+    fact: edges the filter on phrase.label cannot test, whose phrase key is blank
+    sql: |
+      SELECT COUNT(*) AS rows FROM edges WHERE txt IS NULL
+    columns:
+    - rows
+    rows:
+    - - 1

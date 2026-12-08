@@ -1,0 +1,7 @@
+table: signups
+keys:
+  customer_id: primary customer
+clocks: [signed_up_at]
+dimensions: [channel, name]
+measures:
+  signup_count: count()

@@ -1,0 +1,9 @@
+table: members
+derived:
+  signup_month: date_trunc('month', created_at)
+keys:
+  member_id: primary member
+clocks: [created_at]
+dimensions: [signup_month]
+measures:
+  members: count()

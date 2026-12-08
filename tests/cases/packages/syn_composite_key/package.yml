@@ -1,0 +1,8 @@
+package: syn_composite_key
+warehouse: duckdb
+schema: syn
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

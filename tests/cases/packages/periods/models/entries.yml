@@ -1,0 +1,10 @@
+table: time_entries
+keys:
+  entry_id: primary entry
+  consultant_id: foreign consultant
+clocks: [work_at]
+dimensions: [consultant_id]
+measures:
+  hours:
+    is: sum(hours) as number
+    description: Hours worked

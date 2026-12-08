@@ -6,6 +6,19 @@ name: Publish to PyPI
 # GitHub Release with the complete public contract bundle and SHA256SUMS.
 # No job rebuilds release artifacts.
 #
+# The checks are `scripts/release_checks.py`: the tag, the version and the
+# changelog agree; the built wheel and sdist hold what a release holds, and the
+# wheel, installed alone, answers a question on DuckDB from Python and from the
+# command line and passes a caller's type check; PyPI's bytes are the checked
+# bytes, and the release installed from PyPI passes the same checks.
+#
+# A run that follows an upload is safe. PyPI never replaces a file, and a second
+# build of the sdist is not byte-for-byte the first. So the build job first
+# takes from PyPI each file of this version it already holds and builds only
+# what is missing; the same checks run on those bytes; the upload skips the
+# files PyPI holds; and no GitHub Release is created unless PyPI's bytes are the
+# checked ones.
+#
 # Release tags are immutable, and a re-run reuses the workflow file of the
 # original run. If a tag-push run fails for a workflow reason, publish the same
 # tag with this workflow from main: `gh workflow run publish.yml -f tag=vX.Y.Z`.
@@ -45,20 +58,14 @@ concurrency:
 
 jobs:
   suite:
-    name: Test suite (py${{ matrix.python-version }}, shard ${{ matrix.shard }})
+    name: Test suite (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
-        # 3.12, and 3.13, which the merge queue leaves out: with the merge queue's 3.11,
-        # 3.12 and 3.14 every supported Python passes the suite before a release uploads.
+        # 3.12, and 3.13, which the merge queue leaves out.
         python-version: ["3.12", "3.13"]
-        shard: [0, 1, 2, 3]
-    env:
-      # The full suite outgrew one job's time limit; shard it the way ci.yml does.
-      SR_SHARD_COUNT: "4"
-      SR_SHARD_INDEX: ${{ matrix.shard }}
     steps:
       - name: Refuse a dispatch unless the tag is a final release tag on main
         if: github.event_name == 'workflow_dispatch'
@@ -91,7 +98,12 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --locked
-      - run: uv run pytest -q tests/semantic_rails -n auto --dist worksteal
+      - name: The tag, the version and the changelog agree
+        run: uv run --no-sync python scripts/release_checks.py tag --tag "${RELEASE_TAG}"
+      - name: Tier 1, the unit tests
+        run: uv run --no-sync pytest tests/unit -q -rfE
+      - name: Tier 2, the smoke tests, the cases and the query tests on DuckDB
+        run: uv run --no-sync pytest tests/smoke tests/cases tests/query -q -rfE
 
   test:
     name: Build and test release
@@ -111,17 +123,22 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --locked
-      - run: uv run python scripts/generate_contract_artifacts.py --check
-      - run: uv run python scripts/benchmark_plan.py --gate --output dist/agentic-governance-scorecard.json --markdown-output dist/agentic-governance-scorecard.md
-      - run: uv run semantic-rails check --package jaffle_shop --artifact dist/jaffle_shop.semantic-rails.tar.gz
-      - run: SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) uv build --out-dir dist
-      - run: uv run python scripts/verify_package_distribution.py --dist-dir dist --no-build
-      - run: uv run python scripts/verify_release_readiness.py --tag "${RELEASE_TAG}"
+      - name: Take from PyPI the files of this version it already holds
+        run: uv run --no-sync python scripts/release_checks.py fetch --version "${RELEASE_TAG#v}" --dist-dir dist
+      - name: Build the files PyPI does not hold
+        run: |
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) uv build --out-dir built
+          for file in built/semantic_rails-*; do
+            [[ -e "dist/${file##*/}" ]] || cp "${file}" dist/
+          done
+      - name: Check the distribution, then install and use the wheel alone
+        run: uv run --no-sync python scripts/release_checks.py dist --dist-dir dist
       - name: Assemble checksummed release bundle
         run: |
           mkdir -p release-assets/python release-assets/github
           cp dist/semantic_rails-*.whl dist/semantic_rails-*.tar.gz release-assets/python/
-          cp release-assets/python/* schemas/*.json release-assets/github/
+          cp release-assets/python/* schemas/*.json \
+            semantic_rails/contracts/metric_portability.v2.json release-assets/github/
           (
             cd release-assets/github
             sha256sum semantic_rails-* *.json > SHA256SUMS
@@ -151,6 +168,9 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: release-assets/python/
+          # A run that follows an upload: the files PyPI holds are the ones in
+          # this bundle (the build job took them from PyPI), so they are skipped.
+          skip-existing: true
 
   post-publish:
     name: Verify published bytes and installed smoke
@@ -171,12 +191,8 @@ jobs:
       - name: Verify release-bundle checksums
         working-directory: release-assets/github
         run: sha256sum --check SHA256SUMS
-      - name: Match PyPI digests and smoke the published wheel
-        run: |
-          version="${RELEASE_TAG#v}"
-          python scripts/verify_published_release.py \
-            --version "$version" \
-            --dist-dir release-assets/python
+      - name: Match PyPI's digests, then install and use the published release
+        run: python scripts/release_checks.py published --version "${RELEASE_TAG#v}" --dist-dir release-assets/python
 
   release:
     name: Create checksummed GitHub Release

@@ -1,0 +1,7 @@
+table: refunds
+keys:
+  refund_id: primary refund
+dimensions: [refund_type]
+measures:
+  refund_count: count()
+  goods_blank_refunds: count() where goods_amount is null

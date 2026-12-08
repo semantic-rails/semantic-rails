@@ -1,0 +1,7 @@
+table: edges
+keys:
+  edge_id: primary edge
+clocks: [ts]
+dimensions: [label, flag]
+measures:
+  edges: count()

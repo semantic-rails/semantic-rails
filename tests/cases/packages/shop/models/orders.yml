@@ -1,0 +1,31 @@
+table: orders
+keys:
+  order_id: primary order
+  customer_id: foreign customer
+  store_id: foreign store
+clocks: [ordered_at, closed_at]
+dimensions: [store_id]
+measures:
+  window_order_count: count()
+  closed_orders: count() by closed_at
+  revenue: sum(amount) by ordered_at as usd
+  order_count: count() by ordered_at
+  buying_customers: count_distinct(customer) by ordered_at
+  store_a_amount: sum(if(store_id = 'a', amount, 0)) by ordered_at
+  gross_revenue: sum(amount * if(store_id = 'a', 1.1, 1.2)) by ordered_at as usd
+  store_a_orders: count() where store_id = 'a' by ordered_at
+  store_b_orders: count() where store_id = 'b' by ordered_at
+  average_order: avg(amount) by ordered_at as usd
+  average_days_to_close: avg(date_diff('day', ordered_at, closed_at)) by ordered_at
+  smallest_order: min(amount) by ordered_at as usd
+  largest_order: max(amount) by ordered_at as usd
+  large_order_count: count() where amount >= 10 by ordered_at
+  huge_order_count: count() where amount >= 1000 by ordered_at
+rollups:
+  orders_monthly:
+    grain: month
+    clock: ordered_at
+    date: month_start
+    keys: [store_id]
+    dimensions: [store_id]
+    measures: {revenue: revenue, order_count: order_count}

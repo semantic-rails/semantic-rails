@@ -1,0 +1,852 @@
+version: 2
+cases:
+- id: clocks.unpinned_no_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by month, January through March 2026, with no clock named, on a table that has three clocks.
+  assumes:
+  - an order is one row of orders
+  - orders has three clocks, ordered_at, shipped_at and paid_at, and the measure orders pins none
+  call:
+    metrics:
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: more_than_one_meaning
+    options:
+    - meaning: orders dated by ordered_at, the day each order was placed
+      send:
+        time:
+          clock: ordered_at
+      sql: |
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS orders
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      rows:
+      - - '2026-01-01'
+        - 5
+      - - '2026-02-01'
+        - 4
+      - - '2026-03-01'
+        - 4
+      ordered: true
+    - meaning: orders dated by shipped_at, the day each order was shipped
+      send:
+        time:
+          clock: shipped_at
+      sql: |
+        SELECT CAST(date_trunc('month', shipped_at) AS DATE) AS month, COUNT(*) AS orders
+        FROM orders
+        WHERE shipped_at >= TIMESTAMP '2026-01-01 00:00:00' AND shipped_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      rows:
+      - - '2026-01-01'
+        - 2
+      - - '2026-02-01'
+        - 4
+      - - '2026-03-01'
+        - 3
+      ordered: true
+    - meaning: orders dated by paid_at, the day each order was paid
+      send:
+        time:
+          clock: paid_at
+      sql: |
+        SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS orders
+        FROM orders
+        WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      rows:
+      - - '2026-01-01'
+        - 3
+      - - '2026-02-01'
+        - 3
+      - - '2026-03-01'
+        - 4
+      ordered: true
+    result_fields:
+      rows: null
+      options:
+        $count: 3
+      sql: null
+- id: clocks.orders_by_ordered_at
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by the month they were placed, January through March 2026.
+  assumes:
+  - an order is one row of orders
+  - placed means ordered_at
+  call:
+    metrics:
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: ordered_at
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS orders
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - orders
+    rows:
+    - - '2026-01-01'
+      - 5
+    - - '2026-02-01'
+      - 4
+    - - '2026-03-01'
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=orders].type: integer
+      columns[name=orders].clock: ordered_at
+      time.clock: ordered_at
+      time.measures[measure=orders].clock: ordered_at
+      time.measures[measure=orders].clock_set_by: call
+    text_contains:
+    - orders dated by ordered_at
+- id: clocks.orders_by_shipped_at
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by the month they were shipped, January through March 2026. Orders never shipped are left out and counted.
+  assumes:
+  - an order is one row of orders
+  - shipped means shipped_at; an order with no shipped_at was not shipped
+  call:
+    metrics:
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: shipped_at
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', shipped_at) AS DATE) AS month, COUNT(*) AS orders
+      FROM orders
+      WHERE shipped_at >= TIMESTAMP '2026-01-01 00:00:00' AND shipped_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - orders
+    rows:
+    - - '2026-01-01'
+      - 2
+    - - '2026-02-01'
+      - 4
+    - - '2026-03-01'
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=orders].type: integer
+      columns[name=orders].clock: shipped_at
+      time.measures[measure=orders].clock: shipped_at
+      time.measures[measure=orders].clock_set_by: call
+      unmatched[measure=orders,step=shipped_at,case=blank_clock].rows:
+        $from_fact: blank_shipped_at
+        value: 3
+  facts:
+  - name: blank_shipped_at
+    fact: orders with no shipped_at, left out of any window dated by shipped_at
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders WHERE shipped_at IS NULL
+    columns:
+    - orders
+    rows:
+    - - 3
+- id: clocks.orders_by_paid_at
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by the month they were paid, January through March 2026.
+  assumes:
+  - an order is one row of orders
+  - paid means paid_at; an order with no paid_at was not paid
+  call:
+    metrics:
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: paid_at
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS orders
+      FROM orders
+      WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - orders
+    rows:
+    - - '2026-01-01'
+      - 3
+    - - '2026-02-01'
+      - 3
+    - - '2026-03-01'
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=orders].type: integer
+      columns[name=orders].clock: paid_at
+      time.measures[measure=orders].clock: paid_at
+      time.measures[measure=orders].clock_set_by: call
+- id: clocks.paid_orders_pinned
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Paid orders by the month they were paid, January through March 2026, with no clock named in the call.
+  assumes:
+  - a paid order is one row of orders, dated by paid_at; an order with no paid_at is not counted in any month
+  call:
+    metrics:
+    - paid_orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS paid_orders
+      FROM orders
+      WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - paid_orders
+    rows:
+    - - '2026-01-01'
+      - 3
+    - - '2026-02-01'
+      - 3
+    - - '2026-03-01'
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=paid_orders].type: integer
+      columns[name=paid_orders].clock: paid_at
+      time.clock: null
+      time.measures[measure=paid_orders].clock: paid_at
+      time.measures[measure=paid_orders].clock_set_by: measure_pin
+- id: clocks.paid_orders_same_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Paid orders by the month they were paid, January through March 2026, with the call naming paid_at, the clock the measure already pins.
+  assumes:
+  - a paid order is one row of orders, dated by paid_at
+  call:
+    metrics:
+    - paid_orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: paid_at
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS paid_orders
+      FROM orders
+      WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - paid_orders
+    rows:
+    - - '2026-01-01'
+      - 3
+    - - '2026-02-01'
+      - 3
+    - - '2026-03-01'
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=paid_orders].type: integer
+      columns[name=paid_orders].clock: paid_at
+      time.measures[measure=paid_orders].clock: paid_at
+- id: clocks.one_clock_needs_none
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Support tickets by the month they were opened, January through March 2026.
+  assumes:
+  - a ticket is one row of tickets, dated by opened_at, the table's one clock
+  call:
+    metrics:
+    - tickets
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS tickets
+      FROM tickets
+      WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - tickets
+    rows:
+    - - '2026-01-01'
+      - 2
+    - - '2026-02-01'
+      - 2
+    - - '2026-03-01'
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=tickets].type: integer
+      columns[name=tickets].clock: opened_at
+      time.measures[measure=tickets].clock: opened_at
+      time.measures[measure=tickets].clock_set_by: only_clock
+- id: clocks.side_by_side_pinned_and_one_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Paid orders by the month they were paid, beside support tickets by the month they were opened, January through March 2026.
+  assumes:
+  - a paid order is one row of orders, dated by paid_at
+  - a ticket is one row of tickets, dated by opened_at
+  - a month with no row of one table reads 0 for that count
+  call:
+    metrics:
+    - paid_orders
+    - tickets
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH p AS (
+        SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS n
+        FROM orders
+        WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      ), t AS (
+        SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+        FROM tickets
+        WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT COALESCE(p.month, t.month) AS month,
+             COALESCE(p.n, 0) AS paid_orders,
+             COALESCE(t.n, 0) AS tickets
+      FROM p FULL OUTER JOIN t ON t.month = p.month
+      ORDER BY 1
+    columns:
+    - month
+    - paid_orders
+    - tickets
+    rows:
+    - - '2026-01-01'
+      - 3
+      - 2
+    - - '2026-02-01'
+      - 3
+      - 2
+    - - '2026-03-01'
+      - 4
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=paid_orders].clock: paid_at
+      columns[name=tickets].clock: opened_at
+      time.measures[measure=paid_orders].clock: paid_at
+      time.measures[measure=paid_orders].clock_set_by: measure_pin
+      time.measures[measure=tickets].clock: opened_at
+      time.measures[measure=tickets].clock_set_by: only_clock
+      columns[name=paid_orders].type: integer
+      columns[name=tickets].type: integer
+    text_contains:
+    - paid_orders dated by paid_at
+    - tickets dated by opened_at
+- id: clocks.side_by_side_call_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by the month they were shipped, beside support tickets by the month they were opened, January through March 2026.
+  assumes:
+  - an order is one row of orders, dated here by shipped_at; an order with no shipped_at is in no month
+  - a ticket is one row of tickets, dated by opened_at
+  - a month with no row of one table reads 0 for that count
+  call:
+    metrics:
+    - orders
+    - tickets
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: shipped_at
+  expect:
+    verdict: defined
+    sql: |
+      WITH o AS (
+        SELECT CAST(date_trunc('month', shipped_at) AS DATE) AS month, COUNT(*) AS n
+        FROM orders
+        WHERE shipped_at >= TIMESTAMP '2026-01-01 00:00:00' AND shipped_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      ), t AS (
+        SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+        FROM tickets
+        WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT COALESCE(o.month, t.month) AS month,
+             COALESCE(o.n, 0) AS orders,
+             COALESCE(t.n, 0) AS tickets
+      FROM o FULL OUTER JOIN t ON t.month = o.month
+      ORDER BY 1
+    columns:
+    - month
+    - orders
+    - tickets
+    rows:
+    - - '2026-01-01'
+      - 2
+      - 2
+    - - '2026-02-01'
+      - 4
+      - 2
+    - - '2026-03-01'
+      - 3
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=orders].clock: shipped_at
+      columns[name=tickets].clock: opened_at
+      time.measures[measure=orders].clock_set_by: call
+      time.measures[measure=tickets].clock: opened_at
+      time.measures[measure=tickets].clock_set_by: only_clock
+    must_not_return:
+    - meaning: orders dated by ordered_at, as if the call's clock were ignored
+      sql: |
+        WITH o AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        ), t AS (
+          SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+          FROM tickets
+          WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT COALESCE(o.month, t.month) AS month, COALESCE(o.n, 0) AS orders, COALESCE(t.n, 0) AS tickets
+        FROM o FULL OUTER JOIN t ON t.month = o.month
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      - tickets
+      rows:
+      - - '2026-01-01'
+        - 5
+        - 2
+      - - '2026-02-01'
+        - 4
+        - 2
+      - - '2026-03-01'
+        - 4
+        - 2
+      ordered: true
+- id: clocks.side_by_side_unpinned_no_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by month beside support tickets by month, January through March 2026, with no clock named.
+  assumes:
+  - orders has three clocks and the measure orders pins none; tickets has one clock
+  call:
+    metrics:
+    - orders
+    - tickets
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: more_than_one_meaning
+    options:
+    - meaning: orders dated by ordered_at, tickets by opened_at
+      send:
+        time:
+          clock: ordered_at
+      sql: |
+        WITH o AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        ), t AS (
+          SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+          FROM tickets
+          WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT COALESCE(o.month, t.month) AS month, COALESCE(o.n, 0) AS orders, COALESCE(t.n, 0) AS tickets
+        FROM o FULL OUTER JOIN t ON t.month = o.month
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      - tickets
+      rows:
+      - - '2026-01-01'
+        - 5
+        - 2
+      - - '2026-02-01'
+        - 4
+        - 2
+      - - '2026-03-01'
+        - 4
+        - 2
+      ordered: true
+    - meaning: orders dated by shipped_at, tickets by opened_at
+      send:
+        time:
+          clock: shipped_at
+      sql: |
+        WITH o AS (
+          SELECT CAST(date_trunc('month', shipped_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE shipped_at >= TIMESTAMP '2026-01-01 00:00:00' AND shipped_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        ), t AS (
+          SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+          FROM tickets
+          WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT COALESCE(o.month, t.month) AS month, COALESCE(o.n, 0) AS orders, COALESCE(t.n, 0) AS tickets
+        FROM o FULL OUTER JOIN t ON t.month = o.month
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      - tickets
+      rows:
+      - - '2026-01-01'
+        - 2
+        - 2
+      - - '2026-02-01'
+        - 4
+        - 2
+      - - '2026-03-01'
+        - 3
+        - 2
+      ordered: true
+    - meaning: orders dated by paid_at, tickets by opened_at
+      send:
+        time:
+          clock: paid_at
+      sql: |
+        WITH o AS (
+          SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        ), t AS (
+          SELECT CAST(date_trunc('month', opened_at) AS DATE) AS month, COUNT(*) AS n
+          FROM tickets
+          WHERE opened_at >= TIMESTAMP '2026-01-01 00:00:00' AND opened_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT COALESCE(o.month, t.month) AS month, COALESCE(o.n, 0) AS orders, COALESCE(t.n, 0) AS tickets
+        FROM o FULL OUTER JOIN t ON t.month = o.month
+        ORDER BY 1
+      columns:
+      - month
+      - orders
+      - tickets
+      rows:
+      - - '2026-01-01'
+        - 3
+        - 2
+      - - '2026-02-01'
+        - 3
+        - 2
+      - - '2026-03-01'
+        - 4
+        - 2
+      ordered: true
+    result_fields:
+      rows: null
+      options:
+        $count: 3
+- id: clocks.borrowed_clock_runs
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Order lines by the month their order was placed, January through March 2026. A line whose order is not loaded has no date, is left out and is counted.
+  assumes:
+  - an order line is one row of order_items; it has no time of its own and is dated by its order's ordered_at
+  - a line whose order_id has no row in orders has no date
+  call:
+    metrics:
+    - items
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS month, COUNT(*) AS items
+      FROM order_items AS i
+      JOIN orders AS o ON o.order_id = i.order_id
+      WHERE o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - items
+    rows:
+    - - '2026-01-01'
+      - 7
+    - - '2026-02-01'
+      - 4
+    - - '2026-03-01'
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=items].type: integer
+      time.measures[measure=items].clock: order.ordered_at
+      time.measures[measure=items].clock_set_by: only_clock
+      unmatched[measure=items,step=order.ordered_at,case=blank_clock].rows:
+        $from_fact: items_without_order
+        value: 1
+    text_contains:
+    - items dated by order.ordered_at
+  facts:
+  - name: items_without_order
+    fact: order lines whose order has no row, so whose borrowed clock is blank
+    sql: |
+      SELECT COUNT(*) AS items
+      FROM order_items AS i
+      WHERE NOT EXISTS (SELECT 1 FROM orders AS o WHERE o.order_id = i.order_id)
+    columns:
+    - items
+    rows:
+    - - 1
+- id: clocks.unknown_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Orders by month, January through March 2026, dated by opened_at, a clock the orders table does not have.
+  assumes:
+  - orders lists ordered_at, shipped_at and paid_at; opened_at is a clock of tickets only
+  call:
+    metrics:
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: opened_at
+  expect:
+    verdict: invalid_request
+    result_fields:
+      rows: null
+      errors[at=time.clock].fix:
+        $holds:
+        - ordered_at
+        - shipped_at
+        - paid_at
+- id: clocks.pinned_with_other_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Paid orders by the month they were placed, January through March 2026. The measure pins paid_at; the call names ordered_at.
+  assumes:
+  - paid_orders is pinned to paid_at by the package author
+  - paid_orders counts every row of orders (count(), no row condition); the pin only dates it, so dated by another clock it would count every order, paid or not
+  call:
+    metrics:
+    - paid_orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: ordered_at
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      rows: null
+      instead:
+        $count: 1
+      instead[0].send:
+        $present: true
+    must_not_return:
+    - meaning: every order counted by ordered_at, the clock the call named over the pin
+      sql: |
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS paid_orders
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - paid_orders
+      rows:
+      - - '2026-01-01'
+        - 5
+      - - '2026-02-01'
+        - 4
+      - - '2026-03-01'
+        - 4
+      ordered: true
+    - meaning: paid orders counted by paid_at, the call's clock silently ignored
+      sql: |
+        SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS paid_orders
+        FROM orders
+        WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - paid_orders
+      rows:
+      - - '2026-01-01'
+        - 3
+      - - '2026-02-01'
+        - 3
+      - - '2026-03-01'
+        - 4
+      ordered: true
+- id: clocks.pinned_and_unpinned_one_clock
+  group: clocks
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Paid orders and orders side by side by month, January through March 2026, with the call naming ordered_at. paid_orders pins paid_at; orders pins nothing and needs ordered_at.
+  assumes:
+  - paid_orders is pinned to paid_at; orders is unpinned on a table of three clocks
+  - paid_orders and orders both count every row of orders (count(), no row condition); they differ only in their clock
+  call:
+    metrics:
+    - paid_orders
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: ordered_at
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      rows: null
+      instead:
+        $count: 2
+      instead[0].send:
+        $present: true
+      instead[1].send:
+        $present: true
+    must_not_return:
+    - meaning: each measure on its own clock, paid_orders by paid_at and orders by ordered_at, in one reply
+      sql: |
+        WITH p AS (
+          SELECT CAST(date_trunc('month', paid_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE paid_at >= TIMESTAMP '2026-01-01 00:00:00' AND paid_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        ), o AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS n
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT COALESCE(p.month, o.month) AS month, COALESCE(p.n, 0) AS paid_orders, COALESCE(o.n, 0) AS orders
+        FROM p FULL OUTER JOIN o ON o.month = p.month
+        ORDER BY 1
+      columns:
+      - month
+      - paid_orders
+      - orders
+      rows:
+      - - '2026-01-01'
+        - 3
+        - 5
+      - - '2026-02-01'
+        - 3
+        - 4
+      - - '2026-03-01'
+        - 4
+        - 4
+      ordered: true
+    - meaning: both measures on ordered_at, the pin overridden, so paid_orders counts every order by ordered_at
+      sql: |
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, COUNT(*) AS paid_orders, COUNT(*) AS orders
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - paid_orders
+      - orders
+      rows:
+      - - '2026-01-01'
+        - 5
+        - 5
+      - - '2026-02-01'
+        - 4
+        - 4
+      - - '2026-03-01'
+        - 4
+        - 4
+      ordered: true

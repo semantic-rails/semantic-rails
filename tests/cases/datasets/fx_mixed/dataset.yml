@@ -1,0 +1,48 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: fx_mixed
+file: fx_mixed.duckdb
+schema: p3
+build: seed.sql
+tables:
+  balances:
+    rows: 4
+    digest: 4b291a8e409eeb576ff793e1525a09c6f919528a6a23265b61ce5c7acc17dc4f
+  bins:
+    rows: 6
+    digest: a96e733b2f24ffe064e8af9c8b6fcd1d487a7143f3a2cb99b7a116d7aa5ca301
+  customers:
+    rows: 5
+    digest: 728770ea83581beda1cdf3fd6819f9a87252acef037d5bc8ee4b780222cad9ae
+  deliveries:
+    rows: 5
+    digest: ff475c35f419693f027a5f54344e648c30992e67e0147a21ca75d08d7cdd1d9e
+  orders:
+    rows: 10
+    digest: facd0045fc869031899f491c275a2cfa58736683ef3d8a8b57c656d1c45c5612
+  picks:
+    rows: 8
+    digest: 4fface0e3dabcdd353b40b7e7c0826f65bc565fdd91baffef92df07a68e6e67b
+  shelves:
+    rows: 3
+    digest: 09143e8cac39614b649262de9386a91f3a6204ab29ed8f04756707b5ccd57ec7
+  stock_levels:
+    rows: 11
+    digest: 4fba04dac9fc22ee011ad390eedd73fa13cffbd3921fc7cb4472979520d9a3bd
+  store_regions:
+    rows: 5
+    digest: 03a19c3c1f5ecb1c116c16da0d9f78cae691c59e7dc843c87eb366beebfed212
+  stores:
+    rows: 4
+    digest: 359520e63cab37a5845ad627693e55af73eb7425159f1f80a84c5fb68d334435
+  trials:
+    rows: 5
+    digest: fda1a89f34b9ec7478f823d283f746acff1c726bfa7a0e2d69966edc8f67b17a
+  upgrades:
+    rows: 5
+    digest: 8ebc02c53ff6d2fe5b8e88477f46a14e7d367bb7d4742649bde1162d96442786
+  visits:
+    rows: 6
+    digest: 3605035cf8d9768d96010390bebf41783ba5b79fb2f2eac63b672e3731c1848a
+  weeks:
+    rows: 7
+    digest: 8de718e1f6b22cdf3356948a73d8b894bcea43a728e0ebd5f66575b959209f40

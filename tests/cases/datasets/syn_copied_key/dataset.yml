@@ -1,0 +1,18 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_copied_key
+file: syn_copied_key.duckdb
+schema: syn
+build: seed.sql
+tables:
+  accounts:
+    rows: 3
+    digest: c265036ef8d1f387bb194f1ca5e39b2647144b14b2dafd657449dd94ead414ed
+  campaigns:
+    rows: 2
+    digest: dcfe7bd7aa489f72c153fbce07c0c7a058e722a798a88a277c192dafb5785eb1
+  email_sends:
+    rows: 6
+    digest: adb3f38db4a5865f9df3bfde8bc5efd657c33f30e5d703abff71e4a5d3a42c62
+  users:
+    rows: 3
+    digest: f0e34ab82f870ffec55574b48ce0386fb16c749401e84a788d709eb89dc09ca2

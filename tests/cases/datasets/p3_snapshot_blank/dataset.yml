@@ -1,0 +1,12 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: p3_snapshot_blank
+file: p3_snapshot_blank.duckdb
+schema: p3sb
+build: seed.sql
+tables:
+  accounts:
+    rows: 3
+    digest: 73538f8a0d805390e116f5f1cdba0631c675e35ef3e7ac2ebd4594dfda5e9d07
+  balances:
+    rows: 12
+    digest: 0437576955529b7fac4f6949854e34ca37b5c1bfcd6c6e4ca8b9a7b178e19fc9

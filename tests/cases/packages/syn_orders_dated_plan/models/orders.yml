@@ -1,0 +1,6 @@
+table: orders
+keys:
+  account_id: foreign account
+clocks: [ordered_at]
+measures:
+  revenue: sum(amount)

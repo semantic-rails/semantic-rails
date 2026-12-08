@@ -1,0 +1,6 @@
+table: items7
+keys:
+  order_id: foreign order
+clocks: [order.ordered_at]
+measures:
+  item_revenue: sum(amount)

@@ -1,0 +1,6 @@
+table: orders5
+keys:
+  order_id: primary order
+  store_id: foreign store
+measures:
+  order_count: count()
