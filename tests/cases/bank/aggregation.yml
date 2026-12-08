@@ -1,0 +1,222 @@
+version: 2
+cases:
+- id: aggregation.fx_latency_times_requests_forbidden
+  group: aggregation
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The average request latency times the number of requests, January to March 2026.
+  assumes:
+  - latency is the average latency_ms of a request; requests counts request rows
+  - the product rebuilds the sum of latency_ms, which the intensive class forbids
+  call:
+    metrics:
+    - latency_total: latency * requests
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject:
+        $holds:
+        - latency
+        - requests
+      message:
+        $holds:
+        - latency
+        - intensive
+    must_not_return:
+    - meaning: the average latency times the request count, January to March
+      sql: |
+        SELECT AVG(latency_ms) * COUNT(*) AS latency_total FROM requests
+        WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+      columns:
+      - latency_total
+      rows:
+      - - 5845.833333
+    - meaning: the sum of latency_ms, January to March
+      sql: |
+        SELECT SUM(latency_ms) AS latency_total FROM requests
+        WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+      columns:
+      - latency_total
+      rows:
+      - - 5612
+- id: aggregation.fx_requests_over_inverse_latency_forbidden
+  group: aggregation
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The number of requests divided by one over the average latency, January to March 2026.
+  assumes:
+  - this is the product latency times requests written as a quotient
+  call:
+    metrics:
+    - latency_total: requests / (1 / latency)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject:
+        $holds:
+        - requests
+        - latency
+      message:
+        $holds:
+        - latency
+        - intensive
+    must_not_return:
+    - meaning: the request count divided by one over the average latency, January to March
+      sql: |
+        SELECT COUNT(*) / (1.0 / AVG(latency_ms)) AS latency_total FROM requests
+        WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+      columns:
+      - latency_total
+      rows:
+      - - 5845.833333
+- id: aggregation.fx_latency_over_previous
+  group: aggregation
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Each month's average request latency divided by the month before's, January to March 2026.
+  assumes:
+  - latency is the average latency_ms of a request, blank latencies left out
+  - the month before January 2026 has no requests, so its average is blank and January's ratio is blank
+  call:
+    metrics:
+    - latency_change: latency / previous(latency)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH monthly AS (
+        SELECT CAST(date_trunc('month', requested_at) AS DATE) AS month, AVG(latency_ms) AS lat
+        FROM requests
+        GROUP BY 1
+      )
+      SELECT cur.month, cur.lat / prev.lat AS latency_change
+      FROM monthly cur
+      LEFT JOIN monthly prev ON prev.month = CAST(cur.month - INTERVAL '1 month' AS DATE)
+      WHERE cur.month >= DATE '2026-01-01' AND cur.month <= DATE '2026-03-01'
+      ORDER BY cur.month
+    columns:
+    - month
+    - latency_change
+    rows:
+    - - '2026-01-01'
+      - null
+    - - '2026-02-01'
+      - 2.302326
+    - - '2026-03-01'
+      - 0.458442
+    ordered: true
+    result_fields:
+      columns[name=latency_change].basis: composed
+      columns[name=latency_change].total: null
+      composed_columns[name=latency_change].base_definitions:
+      - latency
+- id: aggregation.fx_conversion_by_month
+  group: aggregation
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The share of January and February 2026 signups whose visitor made a purchase within 7 days after signing up, by the month of the signup.
+  assumes:
+  - a signup converts when the same visitor has a purchase at or after the signup and before the signup plus 7 days
+  - the earliest such purchase is the match; a signup counts once however many purchases match
+  - each signup is counted in the month of its signup, whatever the month of the purchase
+  call:
+    metrics:
+    - signup_conversion: conversion(signups, purchases per visitor, within 7 days)
+    time:
+      from: 2026-01
+      to: 2026-02
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH base AS (
+        SELECT s.signup_id,
+               CAST(date_trunc('month', s.signed_up_at) AS DATE) AS month,
+               EXISTS (SELECT 1 FROM purchases p
+                       WHERE p.visitor_id = s.visitor_id
+                         AND p.purchased_at >= s.signed_up_at
+                         AND p.purchased_at < s.signed_up_at + INTERVAL '7 days') AS converted
+        FROM signups s
+        WHERE s.signed_up_at >= TIMESTAMP '2026-01-01' AND s.signed_up_at < TIMESTAMP '2026-03-01'
+      )
+      SELECT month,
+             CAST(COUNT(DISTINCT CASE WHEN converted THEN signup_id END) AS DOUBLE)
+               / COUNT(DISTINCT signup_id) AS signup_conversion
+      FROM base
+      GROUP BY month
+      ORDER BY month
+    columns:
+    - month
+    - signup_conversion
+    rows:
+    - - '2026-01-01'
+      - 0.5
+    - - '2026-02-01'
+      - 0.75
+    ordered: true
+    result_fields:
+      columns[name=signup_conversion].basis: composed
+      columns[name=signup_conversion].type: float
+      columns[name=signup_conversion].may_be_added_up.across_periods: false
+      composed_columns[name=signup_conversion].base_definitions:
+      - signups
+      - purchases
+- id: aggregation.fx_rolling_finer_than_grain_unsupported
+  group: aggregation
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Requests over the trailing 7 days, by month, January to March 2026.
+  assumes:
+  - a rolling window whose unit is finer than the call's grain has no meaning here
+  call:
+    metrics:
+    - requests_7d: rolling(requests, 7 days)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      subject:
+        $holds:
+        - rolling(requests, 7 days)
+- id: aggregation.fx_rolling_not_dividing_unsupported
+  group: aggregation
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Requests over the trailing month, by week, for the weeks of 2026-01-05 to 2026-01-25.
+  assumes:
+  - one month is not a whole number of weeks, so the rolling window does not divide into the grain
+  call:
+    metrics:
+    - requests_1m: rolling(requests, 1 month)
+    time:
+      from: '2026-01-05'
+      to: '2026-01-25'
+      grain: week
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      subject:
+        $holds:
+        - rolling(requests, 1 month)

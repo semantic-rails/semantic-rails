@@ -1,0 +1,5 @@
+table: acc
+keys:
+  account_id: primary account
+measures:
+  accounts: count()

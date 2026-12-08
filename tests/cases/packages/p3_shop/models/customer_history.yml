@@ -1,0 +1,5 @@
+table: customer_history
+keys:
+  customer_id: unique customer
+valid: [valid_from, valid_to]
+dimensions: [customer_id]

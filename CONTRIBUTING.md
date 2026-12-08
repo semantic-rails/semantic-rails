@@ -48,12 +48,18 @@ repository.
 
 ## Tests
 
-`tests/query/` holds the public tests of the query call, each on a small package and tables of its
-own. Run them with `uv run pytest tests/query`: they run on DuckDB, and also on PostgreSQL and
-ClickHouse when `SR_POSTGRES_HOST` or `SR_CLICKHOUSE_HOST` is set (`.env.example` names the
-variables; `make warehouses-up` starts both in Docker), and skip a warehouse whose host is unset.
-A change to what a call answers or refuses comes with a test there. Further unit and end-to-end
-suites of the engine are kept outside this repository for now.
+`uv run pytest` runs everything under `tests/`; each folder is a tier and can be run alone.
+
+| Folder | What it holds | Needs |
+|---|---|---|
+| `tests/unit/` | One folder per part of the engine (grammar, loader, router, SQL tree, seam, result, API). Pure and in memory: `tests/conftest.py` fails a unit test that opens a warehouse, writes a file, opens a socket or sleeps, and fails the run when the unit tests together go over `unit_budget_seconds` (`pyproject.toml`) | nothing |
+| `tests/smoke/` | The public functions where they read the disk or a warehouse, the command line and the two MCP servers over stdio, on the example package and the data `examples/pigeon_data.py` writes | DuckDB |
+| `tests/cases/` | Questions asked through the public functions, each scored against an answer worked out in plain SQL. `bank/` holds the cases, `packages/` the packages they load, `datasets/` one SQL seed per data set; a seed is run into a DuckDB file before the first case, and its tables are checked against the row digests in its `dataset.yml` | DuckDB |
+| `tests/query/` | The query call on small packages and tables of their own. They run on DuckDB, and also on PostgreSQL and ClickHouse when `SR_POSTGRES_HOST` or `SR_CLICKHOUSE_HOST` is set (`.env.example` names the variables; `make warehouses-up` starts both in Docker), and skip a warehouse whose host is unset | DuckDB |
+
+A change to what a call answers or refuses comes with a test: a unit test where one part decides
+it, a test in `tests/query/` where it takes a warehouse to show. A new case goes in `tests/cases/bank/`
+with its answer written from the data in plain SQL, never copied from what the engine returns.
 
 ## Validation
 
@@ -64,7 +70,7 @@ uv sync --group dev --all-extras --locked
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy semantic_rails
-uv run pytest tests/query
+uv run pytest
 uv run python tools/check_agent_surfaces.py
 uv run python scripts/changelog_fragments.py check
 ```

@@ -1,0 +1,362 @@
+version: 2
+cases:
+- id: text_words.contains_percent
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Texts whose body contains a percent sign, by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - only text 1, '50%_off', holds a percent sign
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains '%'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('%' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50%_off
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    near_misses:
+    - meaning: '% read as a pattern, so every text is kept'
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE LOWER(body) LIKE '%%%'
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - 50%_off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: text_words.contains_underscore
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Texts whose body contains an underscore, by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - texts 1 ('50%_off') and 6 ('snake_case') hold an underscore
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains '_'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('_' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50%_off
+      - 1
+    - - snake_case
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    near_misses:
+    - meaning: _ read as a pattern for any one character, so every text is kept
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE LOWER(body) LIKE '%_%'
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - 50%_off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: text_words.contains_backslash
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Texts whose body contains a backslash, by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - only text 3, 'a\b', holds a backslash
+  - The grammar has no escape inside a quoted text
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains '\'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('\' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - a\b
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: text_words.contains_letter_case
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Texts whose body contains 'free shipping' (written in lower case), by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - texts 4 ('Free Shipping') and 5 ('FREE SHIPPING') differ from the searched text only in letter case, and both are kept
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains 'free shipping'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION(LOWER('free shipping') IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    near_misses:
+    - meaning: 'letter case kept: no body holds lower-case ''free shipping'''
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE POSITION('free shipping' IN body) > 0
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows: []
+      ordered: true
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: text_words.ends_with_letter_case
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Texts whose body ends with 'OFF' (written in upper case), by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - texts 1 ('50%_off') and 2 ('50 off') end with off in another letter case, and both are kept
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body ends_with 'OFF'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE RIGHT(LOWER(body), LENGTH('OFF')) = LOWER('OFF')
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50 off
+      - 1
+    - - 50%_off
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: text_words.not_contains_keeps_blank
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Texts whose body does not contain 'off', by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - a text word ignores letter case
+  - Not with a text word keeps the rows whose value is blank, as not does everywhere
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - not body contains 'off'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE body IS NULL OR NOT (POSITION(LOWER('off') IN LOWER(body)) > 0)
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    - - a\b
+      - 1
+    - - ab
+      - 1
+    - - snake_case
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+      columns[name=texts].total:
+        $from_fact: split
+        column: not_word_and_blank
+        value: 6
+    near_misses:
+    - meaning: 'the blank body dropped, as a SQL NOT on a blank gives: the word and its not form then add up to the whole less the blank rows'
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE NOT (POSITION(LOWER('off') IN LOWER(body)) > 0)
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  facts:
+  - name: split
+    fact: 'texts whose body contains off in any letter case, those whose body does not, those whose body is blank, and all texts: the not form keeps the second and third'
+    sql: |
+      SELECT COUNT(*) FILTER (WHERE POSITION('off' IN LOWER(body)) > 0) AS word,
+             COUNT(*) FILTER (WHERE POSITION('off' IN LOWER(body)) = 0) AS not_word,
+             COUNT(*) FILTER (WHERE body IS NULL) AS blank,
+             COUNT(*) FILTER (WHERE body IS NULL OR POSITION('off' IN LOWER(body)) = 0) AS not_word_and_blank,
+             COUNT(*) AS all_texts
+      FROM texts
+    columns:
+    - word
+    - not_word
+    - blank
+    - not_word_and_blank
+    - all_texts
+    rows:
+    - - 2
+      - 5
+      - 1
+      - 6
+      - 8
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there

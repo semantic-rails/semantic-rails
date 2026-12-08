@@ -1,0 +1,6 @@
+table: edges
+keys:
+  txt: primary phrase
+dimensions: [label]
+measures:
+  edges: count()

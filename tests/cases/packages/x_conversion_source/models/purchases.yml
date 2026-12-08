@@ -1,0 +1,10 @@
+table: purchases
+derived:
+  source: if(visitor_id = 'v01', 'web', 'app')
+keys:
+  purchase_id: primary purchase
+  visitor_id: foreign visitor
+clocks: [purchased_at]
+dimensions: [source]
+measures:
+  purchases: count()

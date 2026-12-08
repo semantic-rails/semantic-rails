@@ -1,0 +1,4 @@
+table: tags
+keys:
+  tag_id: primary tag
+dimensions: [name, grp]

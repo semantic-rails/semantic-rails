@@ -1,0 +1,7 @@
+table: charges
+keys:
+  tenant_id: foreign tenant
+clocks: [charged_on]
+measures:
+  charges: count()
+  charged: sum(amount) as usd

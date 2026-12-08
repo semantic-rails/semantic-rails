@@ -1,0 +1,7 @@
+table: signups
+keys:
+  signup_id: primary signup
+  visitor_id: foreign visitor
+clocks: [signed_up_at]
+measures:
+  signups: count()

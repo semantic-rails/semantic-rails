@@ -1,0 +1,27 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: p4_port
+file: p4_port.duckdb
+schema: p4
+build: seed.sql
+tables:
+  orders_1:
+    rows: 3
+    digest: 1953d4617d4a941e580622887832251357c81961bb9d28511ca2a5a632f494c4
+  pay_items:
+    rows: 5
+    digest: 063c6e6ecf6422abb91e84c8b658b29c7afab9116ee25b3d9f2ab612445b0f58
+  pay_orders:
+    rows: 3
+    digest: 10f729eb704008bd7681addf98c496d937b9f513ce619d385ffa93acc8192b98
+  payments:
+    rows: 4
+    digest: 4de809de1f7a882e018188478ca586f911de809b97e4bce640a12fe47baac0a2
+  people:
+    rows: 6
+    digest: 554b778c370982d7d05c591405308349c381edaed6a314ef0685a6cc45c2bf6b
+  spans:
+    rows: 3
+    digest: a0b7e039490536f7f356333dc6bc89d46130e87f690d134a88ce75bf8aacbde5
+  stores_1:
+    rows: 6
+    digest: cd3396e49eda39398ee3394345aee4ed910d7fd96ba39122df0aea8e486fb92e

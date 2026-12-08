@@ -1,0 +1,11 @@
+table: refunds
+keys:
+  refund_id: primary refund
+  order_id: foreign order
+clocks: [order.ordered_at]
+dimensions: [refund_type]
+measures:
+  refund_count: count()
+  goods_refunded: sum(goods_amount) as usd
+  shipping_refunded: sum(shipping_amount) as usd
+  tax_refunded: sum(tax_amount) as usd

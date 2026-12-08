@@ -1,0 +1,4 @@
+table: shelves
+keys:
+  site_id + aisle_id: primary shelf
+dimensions: [label]

@@ -1,0 +1,8 @@
+package: fx_pass3
+warehouse: duckdb
+schema: p3
+timezone: UTC
+week_start: sunday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

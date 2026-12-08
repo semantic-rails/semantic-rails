@@ -122,6 +122,15 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+# Test files of one name live in several folders, so they are imported by path.
+addopts = "--strict-markers --import-mode=importlib"
+markers = [
+  "unit: pure and in memory: no warehouse, no file written, no network; guarded and timed",
+  "smoke: the public functions where they read the disk or a warehouse, and the three programs",
+  "cases: questions asked through the public functions and scored against plain SQL",
+]
+unit_budget_seconds = "30.0"
 tmp_path_retention_policy = "failed"
 timeout = 300
 faulthandler_timeout = 240
@@ -139,6 +148,12 @@ extend-exclude = [
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# JSON written with % so its braces stay as they are, and a loop that only counts.
+"tests/smoke/surfaces/*.py" = ["UP031", "B007"]
+# Two conditions kept apart, each with its own reason.
+"tests/cases/caselib/facts.py" = ["SIM102"]
 
 [tool.mypy]
 python_version = "3.11"

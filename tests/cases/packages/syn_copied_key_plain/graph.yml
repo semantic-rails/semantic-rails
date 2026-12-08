@@ -1,0 +1,4 @@
+entities: [account, user, campaign]
+links:
+  user -> account: users
+  campaign -> account: campaigns

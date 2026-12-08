@@ -1,6 +1,6 @@
 """semantic_rails.seam: the seam between a caller's view and the engine.
 
-The five entry functions:
+The six entry functions:
 
 - `check_view`: the checks on a view that need the package, one `CallError` per fault, the same
   on every warehouse: a hidden name the package does not define among them, so a view never
@@ -13,6 +13,8 @@ The five entry functions:
   `shared: true` and the view accepts shared.
 - `permit`: on the parsed call, a hidden name the call wrote (in any spelling, a metric hidden by
   what it reads among them), then the fail-closed rule over every table the call counts or lists.
+- `permit_clocks`: on the routed call, a measure of a call that asks by time whose clock, the
+  one the router chose and the call never wrote, is hidden.
 - `bind_view`: once `permit` has passed, every model the call reads that reaches a filtered
   entity, each with that entity's condition and the slots of its parameters; the
   models read with no condition; the entities applied. A row condition on a warehouse whose
@@ -46,6 +48,7 @@ from semantic_rails.grammar import (
     Lit,
     NameRef,
     Parameter,
+    Period,
     Reference,
     TextMatch,
     names_in,
@@ -475,6 +478,42 @@ def _judged(
     return None
 
 
+def permit_clocks(
+    package: LoadedPackage, routed: RoutedCall, view: CallerView
+) -> NotPermitted | None:
+    """None when no measure of a call that asks by time is dated by a hidden clock; otherwise
+    the one `NotPermitted`. A call with a window or a grain reads each measure's rows by the
+    clock the router chose for it: its table's only clock, the one its line pins, or one another
+    table lends it (`order.ordered_at`). The call wrote no clock, so `permit` saw none; when that
+    clock is hidden the rows would be cut and grouped by it and the reply would say how far its
+    data runs. Such a call is `hidden_name`, naming what the call wrote that the clock dates and
+    never the clock. With no window, no grain and no `for` entry over a period of its own the
+    clock decides nothing, and the call goes on."""
+    time = routed.call.time
+    by_time = time is not None and not (
+        time.start is None and time.end is None and time.grain is None
+    )
+    # a `for` entry over a period of its own reads its measure's clock too
+    if not by_time and not any(isinstance(entry.scope, Period) for entry in routed.call.for_):
+        return None
+    hidden = _hidden.hidden_names(package, view)
+    if not hidden:
+        return None
+    dated = {m.model for m in _routed_reads(routed) if m.clock is not None and m.clock in hidden}
+    if not dated:
+        return None
+    names = list(
+        dict.fromkeys(name for name, model in _counted(package, routed.call) if model in dated)
+    ) or [m.name for m in routed.measures if m.model in dated]
+    return NotPermitted(
+        cause="hidden_name", entity=None, names=names, fix=_BY_TIME_FIX.format(", ".join(names))
+    )
+
+
+# The fix of a call by time whose measure a hidden clock dates; its message is told apart by it.
+_BY_TIME_FIX = "Ask for {} without time."
+
+
 def _hidden_rows(call: ParsedCall, names: list[str]) -> NotPermitted:
     """The rows the call counts or lists reach a hidden entity: `hidden_name`, naming what the
     call wrote; a listing's own words when the names are its by entries."""
@@ -657,6 +696,8 @@ def not_permitted_message(found: NotPermitted) -> str:
     joined = ", ".join(found.names)
     if found.cause == "hidden_name" and found.fix == _LISTING_HIDDEN_FIX:
         return f"A listing by {joined} is not available to you."
+    if found.cause == "hidden_name" and found.fix == _BY_TIME_FIX.format(joined):
+        return f"{joined} is not available to you by time."
     if found.cause == "hidden_name":
         return f"{joined} is not available to you."
     if found.cause == "cannot_reach":

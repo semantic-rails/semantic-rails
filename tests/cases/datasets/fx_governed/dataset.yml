@@ -1,0 +1,27 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: fx_governed
+file: fx_governed.duckdb
+schema: fx
+build: seed.sql
+tables:
+  accounts:
+    rows: 4
+    digest: 9031adf528080cc1041193277a314168194fcc9795b2b27ddc607da929c4ad10
+  purchases:
+    rows: 10
+    digest: 93db73ac3ac8a22e629186b00d3dca8ee3896573445e645f97c859e4b1a0f419
+  requests:
+    rows: 25
+    digest: e76833f4dc3872c38689e9d3fc0cdddc5c4b920b8225426914df1fe114009182
+  signups:
+    rows: 12
+    digest: 5e5ce84e884e9eb6159d97723ac38fac2110a807acdaf9369d10d9b6810cd62f
+  stored_loose:
+    rows: 12
+    digest: a4be38b3c023656031a3cbf705761e3898d38495b01e8dbe1066ecedfb1d61f6
+  stored_pages:
+    rows: 12
+    digest: a4be38b3c023656031a3cbf705761e3898d38495b01e8dbe1066ecedfb1d61f6
+  stored_weekly:
+    rows: 12
+    digest: a4be38b3c023656031a3cbf705761e3898d38495b01e8dbe1066ecedfb1d61f6

@@ -1,0 +1,6 @@
+table: shelf
+keys:
+  store_id + aisle_id: primary shelf
+dimensions: [label]
+measures:
+  shelves: count()

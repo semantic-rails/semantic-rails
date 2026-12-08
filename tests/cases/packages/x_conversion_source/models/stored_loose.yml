@@ -1,0 +1,8 @@
+table: stored_loose
+keys:
+  account_id: foreign account
+dimensions: [section, week_start]
+measures:
+  loose_visitors:
+    is: sum(visitors)
+    allow: [max, avg]

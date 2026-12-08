@@ -1,0 +1,8 @@
+package: periods
+warehouse: duckdb
+schema: periods
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

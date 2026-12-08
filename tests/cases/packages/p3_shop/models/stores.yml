@@ -1,0 +1,4 @@
+table: stores
+keys:
+  store_id: primary store
+dimensions: [name, region]

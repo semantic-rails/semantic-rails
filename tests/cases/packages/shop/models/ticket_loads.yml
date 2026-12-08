@@ -1,0 +1,4 @@
+table: ticket_loads
+keys:
+  run_id: primary ticket_load
+clocks: [through_day]

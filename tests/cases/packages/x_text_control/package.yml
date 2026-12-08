@@ -1,0 +1,8 @@
+package: x_text_control
+warehouse: duckdb
+schema: ctl
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

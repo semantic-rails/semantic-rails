@@ -1,0 +1,8 @@
+table: spans
+derived:
+  d_year_diff: date_diff('year', starts_at, ends_at)
+keys:
+  span_id: primary span
+dimensions: [d_year_diff]
+measures:
+  spans: count()

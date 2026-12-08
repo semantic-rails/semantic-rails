@@ -1,0 +1,756 @@
+version: 2
+cases:
+- id: p5_fail_closed.data_through_is_the_callers_last_visible_row
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by month, June to September 2024, with empty months shown as 0, for a regional manager who may see only stores in the East region, with now fixed at October 15, 2024. The East's last order is July 1, 2024; a West order on August 1 is the table's last.
+  assumes:
+  - A caller's view on store (region East) sees a store when its own row has region East; an order is visible when the store it names is visible, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount, dated by ordered_at in UTC
+  - data_through is the day of the last visible ordered_at at or before now, read through the caller's row condition
+  - Under fill zero an empty month on or before the month of data_through is shown as 0, and a month after data_through is left out and counted in omitted
+  call:
+    metrics:
+    - revenue
+    time:
+      from: 2024-06
+      to: 2024-09
+      grain: month
+      fill: zero
+      now: '2024-10-15T00:00:00Z'
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: East
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_orders AS (
+        SELECT o.* FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'East'
+      ), edge AS (
+        SELECT CAST(MAX(ordered_at) AS DATE) AS d FROM visible_orders WHERE ordered_at <= TIMESTAMP '2024-10-15 00:00:00'
+      ), months AS (
+        SELECT DATE '2024-06-01' AS m UNION ALL SELECT DATE '2024-07-01'
+        UNION ALL SELECT DATE '2024-08-01' UNION ALL SELECT DATE '2024-09-01'
+      ), monthly AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS m, SUM(amount) AS revenue
+        FROM visible_orders
+        WHERE ordered_at >= TIMESTAMP '2024-06-01 00:00:00' AND ordered_at < TIMESTAMP '2024-10-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT months.m AS "month", COALESCE(monthly.revenue, 0) AS revenue
+      FROM months CROSS JOIN edge LEFT JOIN monthly ON monthly.m = months.m
+      WHERE months.m <= edge.d
+      ORDER BY 1
+    columns:
+    - month
+    - revenue
+    rows:
+    - - '2024-06-01'
+      - 3
+    - - '2024-07-01'
+      - 9
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      time.data_through:
+        $from_fact: visible_data_through
+        value: '2024-07-01'
+      time.measures[measure=revenue].data_through:
+        $from_fact: visible_data_through
+        value: '2024-07-01'
+      time.measures[measure=revenue].data_through_from: last_row
+      time.now: '2024-10-15T00:00:00Z'
+      time.empty_periods.fill: zero
+      time.empty_periods.filled: 0
+      time.empty_periods.omitted:
+        $from_fact: months_after_visible_data_through
+        value: 2
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: data_through read over every store's orders (2024-08-01, the hidden West order), so August is shown as 0 where the East manager's data ends in July
+      sql: |
+        WITH visible_orders AS (
+          SELECT o.* FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'East'
+        ), months AS (
+          SELECT DATE '2024-06-01' AS m UNION ALL SELECT DATE '2024-07-01' UNION ALL SELECT DATE '2024-08-01'
+        ), monthly AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS m, SUM(amount) AS revenue
+          FROM visible_orders GROUP BY 1
+        )
+        SELECT months.m AS "month", COALESCE(monthly.revenue, 0) AS revenue
+        FROM months LEFT JOIN monthly ON monthly.m = months.m
+        ORDER BY 1
+      columns:
+      - month
+      - revenue
+      rows:
+      - - '2024-06-01'
+        - 3
+      - - '2024-07-01'
+        - 9
+      - - '2024-08-01'
+        - 0
+      ordered: true
+    - meaning: every order, as if no view were passed (June 3, July 9, August 2)
+      sql: |
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS "month", SUM(amount) AS revenue
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2024-06-01 00:00:00' AND ordered_at < TIMESTAMP '2024-10-01 00:00:00'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - revenue
+      rows:
+      - - '2024-06-01'
+        - 3
+      - - '2024-07-01'
+        - 9
+      - - '2024-08-01'
+        - 2
+      ordered: true
+  facts:
+  - name: visible_data_through
+    fact: the day of the East's last order at or before now (2024-10-15)
+    sql: |
+      SELECT CAST(MAX(o.ordered_at) AS DATE) AS data_through
+      FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'East' AND o.ordered_at <= TIMESTAMP '2024-10-15 00:00:00'
+    columns:
+    - data_through
+    rows:
+    - - '2024-07-01'
+  - name: every_store_data_through
+    fact: the day of the last order of any store at or before now, which a view-blind data_through would give (never the answer here)
+    sql: |
+      SELECT CAST(MAX(ordered_at) AS DATE) AS data_through FROM orders WHERE ordered_at <= TIMESTAMP '2024-10-15 00:00:00'
+    columns:
+    - data_through
+    rows:
+    - - '2024-08-01'
+  - name: months_after_visible_data_through
+    fact: months of the window (June to September 2024) that start after the East's data_through, left out under fill zero
+    sql: |
+      WITH months AS (
+        SELECT DATE '2024-06-01' AS m UNION ALL SELECT DATE '2024-07-01'
+        UNION ALL SELECT DATE '2024-08-01' UNION ALL SELECT DATE '2024-09-01'
+      ), edge AS (
+        SELECT CAST(MAX(o.ordered_at) AS DATE) AS d FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'East' AND o.ordered_at <= TIMESTAMP '2024-10-15 00:00:00'
+      )
+      SELECT COUNT(*) AS months FROM months CROSS JOIN edge WHERE months.m > edge.d
+    columns:
+    - months
+    rows:
+    - - 2
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.previous_month_read_through_the_view
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue each month, December 2023 and January 2024, beside the revenue of the month before, for a regional manager who may see only stores in the West region. November 2023, the month before the window, holds an East order.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; an order is visible when the store it names is visible
+  - revenue = the sum of orders.amount, dated by ordered_at in UTC
+  - previous(m) is m one month earlier, read even when that month is before the window, and it is read through the same view
+  call:
+    metrics:
+    - revenue
+    - month_before: previous(revenue)
+    time:
+      from: 2023-12
+      to: 2024-01
+      grain: month
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: composed
+    sql: |
+      WITH visible_orders AS (
+        SELECT o.* FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      ), m AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS "month", SUM(amount) AS revenue
+        FROM visible_orders
+        WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-02-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT cur."month" AS "month", cur.revenue AS revenue, prev.revenue AS month_before
+      FROM m AS cur
+      LEFT JOIN m AS prev ON prev."month" = CAST(cur."month" - INTERVAL '1 month' AS DATE)
+      WHERE cur."month" >= DATE '2023-12-01'
+      ORDER BY 1
+    columns:
+    - month
+    - revenue
+    - month_before
+    rows:
+    - - '2023-12-01'
+      - 7
+      - 10
+    - - '2024-01-01'
+      - 20
+      - 7
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=month_before].type: decimal
+      columns[name=month_before].basis: composed
+      columns[name=month_before].computed_over: earlier_period
+      columns[name=month_before].total: null
+      composed_columns[name=month_before].expr: previous(revenue)
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: the month before read over every store's orders (November 2023 15, Oak's 5 included), the months themselves through the view
+      sql: |
+        WITH m AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS "month", SUM(amount) AS revenue
+          FROM orders
+          WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-02-01 00:00:00'
+          GROUP BY 1
+        )
+        SELECT cur."month" AS "month", cur.revenue AS revenue, prev.revenue AS month_before
+        FROM m AS cur
+        LEFT JOIN m AS prev ON prev."month" = CAST(cur."month" - INTERVAL '1 month' AS DATE)
+        WHERE cur."month" >= DATE '2023-12-01'
+        ORDER BY 1
+      columns:
+      - month
+      - revenue
+      - month_before
+      rows:
+      - - '2023-12-01'
+        - 7
+        - 15
+      - - '2024-01-01'
+        - 20
+        - 7
+      ordered: true
+  facts:
+  - name: west_november
+    fact: the West's revenue of November 2023, the month before the window (order 1)
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND o.ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND o.ordered_at < TIMESTAMP '2023-12-01 00:00:00'
+    columns:
+    - revenue
+    rows:
+    - - 10
+  - name: every_store_november
+    fact: every store's revenue of November 2023 (orders 1 and 2)
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+      WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2023-12-01 00:00:00'
+    columns:
+    - revenue
+    rows:
+    - - 15
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.ratio_metric_both_leaves_through_the_view
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: Average order value (revenue over orders), all time, for a regional manager who may see only stores in the West region.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; an order is visible when the store it names is visible
+  - average_order_value is the shop metric revenue / order_count; revenue = the sum of orders.amount (order 7 has no amount and adds nothing), order_count = the number of orders
+  - both leaves of the ratio are read through the view
+  call:
+    metrics:
+    - average_order_value
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(SUM(o.amount) AS DOUBLE PRECISION) / COUNT(*) AS average_order_value
+      FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West'
+    columns:
+    - average_order_value
+    rows:
+    - - 7.166667
+    ordered: true
+    result_fields:
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: every order, as if no view were passed (74 over 11)
+      sql: |
+        SELECT CAST(SUM(amount) AS DOUBLE PRECISION) / COUNT(*) AS average_order_value FROM orders
+      columns:
+      - average_order_value
+      rows:
+      - - 6.727273
+    - meaning: the visible revenue over every order (43 over 11), the denominator read without the view
+      sql: |
+        SELECT CAST((SELECT SUM(o.amount) FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West') AS DOUBLE PRECISION)
+               / (SELECT COUNT(*) FROM orders) AS average_order_value
+      columns:
+      - average_order_value
+      rows:
+      - - 3.909091
+    - meaning: every order's revenue over the visible orders (74 over 6), the numerator read without the view
+      sql: |
+        SELECT CAST((SELECT SUM(amount) FROM orders) AS DOUBLE PRECISION)
+               / (SELECT COUNT(*) FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West') AS average_order_value
+      columns:
+      - average_order_value
+      rows:
+      - - 12.333333
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.where_on_a_hidden_store_finds_nothing
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue at the store named Oak, all time, for a regional manager who may see only stores in the West region. Oak is an East store.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; Oak's row has region East, so for this caller there is no store named Oak
+  - The call's where only narrows the visible rows; an ungrouped sum that reads no row reads 0
+  call:
+    metrics:
+    - revenue
+    where:
+    - store.name = 'Oak'
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COALESCE(SUM(o.amount), 0) AS revenue
+      FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND s.name = 'Oak'
+    columns:
+    - revenue
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: Oak's revenue as a caller with no view reads it (orders 2, 5, 9 and 10), the hidden store's rows
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.name = 'Oak'
+      columns:
+      - revenue
+      rows:
+      - - 25
+  facts:
+  - name: visible_orders_at_oak
+    fact: 'orders of a West store named Oak: none'
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND s.name = 'Oak'
+    columns:
+    - orders
+    rows:
+    - - 0
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.hidden_row_sharing_a_visible_key_moves_nothing
+  group: p5_fail_closed
+  kind: query
+  dataset: syn_store_moved
+  package: p5_store_regions_plain
+  question: Orders by the store's region, all time, for a caller who may see only store rows in region north, where store 10 has three rows of its own key (east, north, south) and store 20 one (north).
+  assumes:
+  - store_regions is the store's own table, read with no valid line; a store row is visible when its own region is north
+  - An order is visible when the store it names has a visible row; its store.region is read from the visible store rows only
+  - an order is one row of orders5
+  call:
+    metrics:
+    - order_count
+    by:
+    - store.region
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: north
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT * FROM store_regions WHERE region = 'north'),
+      visible_orders AS (SELECT * FROM orders5 WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT s.region AS "store.region", COUNT(*) AS order_count
+      FROM visible_orders AS o LEFT JOIN visible_stores AS s ON s.store_id = o.store_id
+      GROUP BY s.region
+      ORDER BY s.region NULLS LAST
+    columns:
+    - store.region
+    - order_count
+    rows:
+    - - north
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=store.region].type: string
+      columns[name=order_count].type: integer
+      columns[name=order_count].total:
+        $from_fact: visible_orders
+        value: 2
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: the visible orders labelled through every store row, the hidden east and south rows of store 10 included (east 1, north 2, south 1)
+      sql: |
+        WITH visible_orders AS (SELECT * FROM orders5 WHERE store_id IN (SELECT store_id FROM store_regions WHERE region = 'north'))
+        SELECT s.region AS "store.region", COUNT(*) AS order_count
+        FROM visible_orders AS o LEFT JOIN store_regions AS s ON s.store_id = o.store_id
+        GROUP BY s.region
+        ORDER BY s.region NULLS LAST
+      columns:
+      - store.region
+      - order_count
+      rows:
+      - - east
+        - 1
+      - - north
+        - 2
+      - - south
+        - 1
+      ordered: true
+  facts:
+  - name: visible_orders
+    fact: orders whose store has a row in region north (both)
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders5 WHERE store_id IN (SELECT store_id FROM store_regions WHERE region = 'north')
+    columns:
+    - orders
+    rows:
+    - - 2
+  - name: rows_of_store_10
+    fact: rows of store 10 in store_regions, and how many of them are in region north
+    sql: |
+      SELECT COUNT(*) AS store_rows, SUM(CASE WHEN region = 'north' THEN 1 ELSE 0 END) AS north_rows FROM store_regions WHERE store_id = 10
+    columns:
+    - store_rows
+    - north_rows
+    rows:
+    - - 3
+      - 1
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.injection_text_as_a_value_matches_nothing
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many orders are there, all time, for a caller whose view's region parameter is the text West' OR '1' = '1, a value no store row holds?
+  assumes:
+  - A parameter value is data, bound apart from the SQL text, and compared with region as a whole; no store has that region, so no store and no order is visible
+  - An ungrouped count that reads no row reads 0
+  call:
+    metrics:
+    - order_count
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West' OR '1' = '1
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West'' OR ''1'' = ''1'
+    columns:
+    - order_count
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    nowhere_in_reply:
+    - West' OR '1' = '1
+    near_misses:
+    - meaning: the value pasted into the SQL text, which makes every store visible (the 10 orders that name a store)
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'West' OR '1' = '1'
+      columns:
+      - order_count
+      rows:
+      - - 10
+    - meaning: The West's orders, as if only the text before the quote were read
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      columns:
+      - order_count
+      rows:
+      - - 6
+  facts:
+  - name: stores_with_that_region
+    fact: store rows whose region is the whole text of the parameter (none)
+    sql: |
+      SELECT COUNT(*) AS stores FROM stores WHERE region = 'West'' OR ''1'' = ''1'
+    columns:
+    - stores
+    rows:
+    - - 0
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.limit_picks_among_visible_rows
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by store name, all time, smallest first, one row only, for a manager who may see the stores of the West and East regions. The order with no store is visible to nobody with a condition on store.
+  assumes:
+  - A caller's view on store (regions West and East) sees a store when its own row has one of the two regions; an order is visible when the store it names is visible, so order 8 (no store) is not
+  - revenue = the sum of orders.amount
+  - The call's order comes first, the grouping column after it; limit 1 is the first row of the whole answer, and rows_total counts the whole answer's visible rows
+  call:
+    metrics:
+    - revenue
+    by:
+    - store.name
+    order:
+    - revenue asc
+    limit: 1
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region:
+          - West
+          - East
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT * FROM stores WHERE region IN ('West', 'East')),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT s.name AS "store.name", SUM(o.amount) AS revenue
+      FROM visible_orders AS o LEFT JOIN visible_stores AS s ON s.store_id = o.store_id
+      GROUP BY s.name
+      ORDER BY revenue ASC, s.name ASC NULLS LAST
+      LIMIT 1
+    columns:
+    - store.name
+    - revenue
+    rows:
+    - - Oak
+      - 25
+    ordered: true
+    result_fields:
+      columns[name=store.name].type: string
+      columns[name=revenue].type: decimal
+      rows_total:
+        $from_fact: visible_groups
+        value: 2
+      limit: 1
+      offset: 0
+      next_offset: 1
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: The first row of the answer over every order, the blank store of order 8, which no caller with a condition on store may see
+      sql: |
+        SELECT s.name AS "store.name", SUM(o.amount) AS revenue
+        FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+        GROUP BY s.name
+        ORDER BY revenue ASC, s.name ASC NULLS LAST
+        LIMIT 1
+      columns:
+      - store.name
+      - revenue
+      rows:
+      - - null
+        - 6
+      ordered: true
+  facts:
+  - name: visible_groups
+    fact: store names that hold a visible order (Elm and Oak)
+    sql: |
+      SELECT COUNT(DISTINCT s.name) AS groups FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region IN ('West', 'East')
+    columns:
+    - groups
+    rows:
+    - - 2
+  - name: every_group
+    fact: groups of the answer over every order (Elm, Oak and the blank store), which rows_total must not count
+    sql: |
+      SELECT COUNT(*) AS groups FROM (SELECT s.name FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id GROUP BY s.name) AS g
+    columns:
+    - groups
+    rows:
+    - - 3
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: p5_fail_closed.running_total_history_through_the_view
+  group: p5_fail_closed
+  kind: query
+  dataset: shop
+  package: shop
+  question: The running total of revenue over all time, shown for December 2023, for a regional manager who may see only stores in the West region. Before 2024 the shop holds one East order.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; an order is visible when the store it names is visible
+  - revenue = the sum of orders.amount, dated by ordered_at in UTC
+  - running(m over all time) starts at the first row the caller may see, before the window, and is read through the same view
+  call:
+    metrics:
+    - history: running(revenue over all time)
+    time:
+      from: 2023-12
+      to: 2023-12
+      grain: month
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: composed
+    sql: |
+      WITH visible_orders AS (
+        SELECT o.* FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      ), monthly AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS "month", SUM(amount) AS revenue
+        FROM visible_orders GROUP BY 1
+      ), running AS (
+        SELECT "month", SUM(revenue) OVER (ORDER BY "month") AS history FROM monthly
+      )
+      SELECT "month", history FROM running
+      WHERE "month" = DATE '2023-12-01'
+      ORDER BY 1
+    columns:
+    - month
+    - history
+    rows:
+    - - '2023-12-01'
+      - 17
+    ordered: true
+    result_fields:
+      columns[name=history].type: decimal
+      columns[name=history].basis: composed
+      columns[name=history].computed_over: all_time
+      columns[name=history].total: null
+      composed_columns[name=history].expr: running(revenue over all time)
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: the running total over every store's orders before 2024 (22, Oak's November order included)
+      sql: |
+        SELECT DATE '2023-12-01' AS "month", SUM(amount) AS history FROM orders WHERE ordered_at < TIMESTAMP '2024-01-01 00:00:00'
+      columns:
+      - month
+      - history
+      rows:
+      - - '2023-12-01'
+        - 22
+      ordered: true
+    - meaning: The window's own month alone through the view, the history before the window dropped
+      sql: |
+        SELECT DATE '2023-12-01' AS "month", SUM(o.amount) AS history FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'West' AND o.ordered_at >= TIMESTAMP '2023-12-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-01-01 00:00:00'
+      columns:
+      - month
+      - history
+      rows:
+      - - '2023-12-01'
+        - 7
+      ordered: true
+  facts:
+  - name: west_before_2024
+    fact: the West's revenue of every order before 2024 (orders 1 and 3)
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND o.ordered_at < TIMESTAMP '2024-01-01 00:00:00'
+    columns:
+    - revenue
+    rows:
+    - - 17
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null

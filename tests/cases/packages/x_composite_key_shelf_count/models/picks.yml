@@ -1,0 +1,5 @@
+table: picks
+keys:
+  aisle_id + store_id: foreign shelf
+measures:
+  quantity: sum(qty)

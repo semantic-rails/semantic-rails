@@ -1,0 +1,7 @@
+table: refunds
+keys:
+  refund_id: primary refund_loaded
+  order_id: foreign order
+clocks: [order.ordered_at]
+measures:
+  loaded_refunds: count()

@@ -1,0 +1,4 @@
+table: owners
+keys:
+  owner_id: primary owner
+dimensions: [region]

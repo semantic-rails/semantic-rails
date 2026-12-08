@@ -1,0 +1,8 @@
+table: fees
+keys:
+  account_id: foreign account
+  owner_id: foreign owner
+clocks: [fee_date]
+snapshot: {of: account, every: fee_date}
+measures:
+  fee: last(fee)

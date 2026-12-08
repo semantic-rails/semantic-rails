@@ -1,0 +1,7 @@
+table: refunds
+keys:
+  refund_id: primary refund_audited
+  order_id: foreign order
+clocks: [order.ordered_at]
+measures:
+  audited_refunds: count()

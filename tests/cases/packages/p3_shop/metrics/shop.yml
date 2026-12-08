@@ -1,0 +1,5 @@
+order_revenue_median: median(revenue per order) as usd
+average_order_value: revenue / order_count as usd
+signup_to_order_7d: conversion(signup_count, order_count per customer, within 7 days) as percent
+long_tickets: tickets_opened where minutes > 480 as count
+long_ticket_share: long_tickets / tickets_opened as number

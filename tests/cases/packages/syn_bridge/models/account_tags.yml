@@ -1,0 +1,4 @@
+table: account_tags
+keys:
+  account_id: foreign account
+  tag_id: foreign tag

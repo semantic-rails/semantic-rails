@@ -35,6 +35,8 @@ dist/
 # Local databases
 data/*.duckdb
 examples/**/*.duckdb
+tests/smoke/_data/
+tests/cases/datasets/**/*.duckdb
 data/*.sqlite
 *.log
 

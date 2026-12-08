@@ -1,0 +1,981 @@
+version: 2
+cases:
+- id: aggregation_grid.event_count_conversion_operand
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The share of signups, by the signup's month, January and February 2026, that the same visitor followed with a purchase at or after the signup and before seven days had passed.
+  assumes:
+  - a signup is one row of signups, dated by signed_up_at in UTC; a purchase is one row of purchases
+  - a signup converts when the same visitor_id has a purchase at or after signed_up_at and before signed_up_at plus 7 days; one converted signup counts once however many purchases match
+  call:
+    metrics:
+    - signup_conversion: conversion(signups, purchases per visitor, within 7 days)
+    time:
+      from: 2026-01
+      to: 2026-02
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      SELECT CAST(date_trunc('month', s.signed_up_at) AS DATE) AS month,
+        CAST(COUNT(DISTINCT CASE WHEN EXISTS (
+               SELECT 1 FROM purchases p
+               WHERE p.visitor_id = s.visitor_id
+                 AND p.purchased_at >= s.signed_up_at
+                 AND p.purchased_at < s.signed_up_at + INTERVAL '7 days') THEN s.signup_id END) AS DOUBLE)
+        / COUNT(DISTINCT s.signup_id) AS signup_conversion
+      FROM signups s
+      WHERE s.signed_up_at >= TIMESTAMP '2026-01-01' AND s.signed_up_at < TIMESTAMP '2026-03-01'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - signup_conversion
+    rows:
+    - - '2026-01-01'
+      - 0.5
+    - - '2026-02-01'
+      - 0.75
+    ordered: true
+    result_fields:
+      columns[name=signup_conversion].basis: composed
+      composed_columns[name=signup_conversion].expr: conversion(signups, purchases per visitor, within 7 days)
+      composed_columns[name=signup_conversion].base_definitions:
+      - signups
+      - purchases
+      composed_columns[name=signup_conversion].same_as_metric: signup_to_purchase
+      columns[name=signup_conversion].type: float
+- id: aggregation_grid.intensive_row_stat
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The median request latency in each month, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  call:
+    metrics:
+    - median_latency: median(latency_free)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      SELECT CAST(date_trunc('month', requested_at) AS DATE) AS month,
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) AS median_latency
+      FROM requests
+      WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - median_latency
+    rows:
+    - - '2026-01-01'
+      - 151.0
+    - - '2026-02-01'
+      - 224.0
+    - - '2026-03-01'
+      - 167.5
+    ordered: true
+    result_fields:
+      columns[name=median_latency].basis: composed
+      composed_columns[name=median_latency].expr: median(latency_free)
+      composed_columns[name=median_latency].base_definitions:
+      - latency_free
+      composed_columns[name=median_latency].same_as_metric: null
+- id: aggregation_grid.intensive_row_sum
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The row-level sum of request latency, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  call:
+    metrics:
+    - sum_latency: sum(latency_free)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(latency_free)
+      message:
+        $holds:
+        - latency_free
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: every request's latency_ms added up
+      dataset: fx_governed
+      sql: |
+        SELECT SUM(latency_ms) AS sum_latency FROM requests WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+      columns:
+      - sum_latency
+      rows:
+      - - 5612
+- id: aggregation_grid.intensive_stat_per_entity
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The lowest of the accounts' average request latencies, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  - a per statistic first takes the measure's value for each member (or period) that has rows, inside the result row's own period when the call has a grain, then the statistic over those values
+  call:
+    metrics:
+    - min_account_latency: min(latency_free per account)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: composed
+    sql: |
+      SELECT MIN(latency) AS min_account_latency
+      FROM (
+        SELECT account_id, AVG(latency_ms) AS latency
+        FROM requests
+        WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+        GROUP BY account_id
+      ) per_account
+    columns:
+    - min_account_latency
+    rows:
+    - - 172.0
+    ordered: true
+    result_fields:
+      columns[name=min_account_latency].basis: composed
+      composed_columns[name=min_account_latency].expr: min(latency_free per account)
+      composed_columns[name=min_account_latency].base_definitions:
+      - latency_free
+      composed_columns[name=min_account_latency].same_as_metric: null
+      columns[name=min_account_latency].per.of: account
+      columns[name=min_account_latency].per.members:
+        $from_fact: members
+        value: 4
+  facts:
+  - name: members
+    fact: accounts with at least one request, January to March 2026
+    sql: |
+      SELECT COUNT(DISTINCT account_id) AS accounts FROM requests WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+    columns:
+    - accounts
+    rows:
+    - - 4
+- id: aggregation_grid.intensive_sum_per_entity
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The accounts' average request latencies added up, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  call:
+    metrics:
+    - latency_over_accounts: sum(latency_free per account)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(latency_free per account)
+      message:
+        $holds:
+        - latency_free
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each account's average latency added up
+      sql: |
+        SELECT SUM(latency) AS latency_over_accounts FROM (
+          SELECT account_id, AVG(latency_ms) AS latency FROM requests WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01' GROUP BY account_id
+        ) per_account
+      columns:
+      - latency_over_accounts
+      rows:
+      - - 902.47619
+- id: aggregation_grid.intensive_stat_per_grain
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The 90th percentile, read continuously, of the daily average request latency in each month, January to March 2026, over the days with a request.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  - a per statistic first takes the measure's value for each member (or period) that has rows, inside the result row's own period when the call has a grain, then the statistic over those values
+  - the percentile is continuous (interpolated)
+  call:
+    metrics:
+    - p90_daily_latency: percentile(latency_free per day, 0.9)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      SELECT CAST(date_trunc('month', day) AS DATE) AS month,
+        percentile_cont(0.9) WITHIN GROUP (ORDER BY latency) AS p90_daily_latency
+      FROM (
+        SELECT CAST(requested_at AS DATE) AS day, AVG(latency_ms) AS latency
+        FROM requests
+        WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+        GROUP BY 1
+      ) per_day
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - p90_daily_latency
+    rows:
+    - - '2026-01-01'
+      - 262.0
+    - - '2026-02-01'
+      - 899.0
+    - - '2026-03-01'
+      - 278.5
+    ordered: true
+    result_fields:
+      columns[name=p90_daily_latency].basis: composed
+      composed_columns[name=p90_daily_latency].expr: percentile(latency_free per day, 0.9)
+      composed_columns[name=p90_daily_latency].base_definitions:
+      - latency_free
+      composed_columns[name=p90_daily_latency].same_as_metric: null
+      columns[name=p90_daily_latency].per.of: day
+      columns[name=p90_daily_latency].per.members:
+        $from_fact: members
+        value: 18
+  facts:
+  - name: members
+    fact: days of January to March 2026 with at least one request
+    sql: |
+      SELECT COUNT(DISTINCT CAST(requested_at AS DATE)) AS days FROM requests WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+    columns:
+    - days
+    rows:
+    - - 18
+- id: aggregation_grid.intensive_sum_per_grain
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The daily average request latencies added up, by month, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  call:
+    metrics:
+    - latency_over_days: sum(latency_free per day)
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(latency_free per day)
+      message:
+        $holds:
+        - latency_free
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each month's daily average latencies added up
+      sql: |
+        SELECT CAST(date_trunc('month', day) AS DATE) AS month, SUM(latency) AS latency_over_days
+        FROM (
+          SELECT CAST(requested_at AS DATE) AS day, AVG(latency_ms) AS latency
+          FROM requests
+          WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+          GROUP BY 1
+        ) per_day
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - latency_over_days
+      rows:
+      - - '2026-01-01'
+        - 959.5
+      - - '2026-02-01'
+        - 2526.5
+      - - '2026-03-01'
+        - 1189.0
+- id: aggregation_grid.intensive_previous
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The average request latency in February and March 2026, each beside the month before's.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  - previous(m) is m for the period one grain earlier, read even when that period is before the window (previous(m, 1 year) reads a year back)
+  call:
+    metrics:
+    - latency_free
+    - latency_month_before: previous(latency_free)
+    time:
+      from: 2026-02
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH m AS (
+        SELECT CAST(date_trunc('month', requested_at) AS DATE) AS month, AVG(latency_ms) AS latency
+        FROM requests
+        WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-04-01'
+        GROUP BY 1
+      )
+      SELECT cur.month, cur.latency AS latency_free, prev.latency AS latency_month_before
+      FROM m cur
+      LEFT JOIN m prev ON prev.month = CAST(cur.month - INTERVAL '1 month' AS DATE)
+      WHERE cur.month >= DATE '2026-02-01'
+      ORDER BY cur.month
+    columns:
+    - month
+    - latency_free
+    - latency_month_before
+    rows:
+    - - '2026-02-01'
+      - 385.0
+      - 167.222222
+    - - '2026-03-01'
+      - 176.5
+      - 385.0
+    ordered: true
+    result_fields:
+      columns[name=latency_month_before].basis: composed
+      composed_columns[name=latency_month_before].expr: previous(latency_free)
+      composed_columns[name=latency_month_before].base_definitions:
+      - latency_free
+      composed_columns[name=latency_month_before].same_as_metric: null
+      columns[name=latency_month_before].computed_over: earlier_period
+      columns[name=latency_month_before].total: null
+- id: aggregation_grid.intensive_summing_time_function
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Average request latency month to date at each day of January 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  call:
+    metrics:
+    - latency_mtd: mtd(latency_free)
+    time:
+      from: 2026-01
+      to: 2026-01
+      grain: day
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: mtd(latency_free)
+      message:
+        $holds:
+        - latency_free
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each day's average latency added to the earlier days' of the month
+      sql: |
+        SELECT day, SUM(latency) OVER (ORDER BY day) AS latency_mtd
+        FROM (
+          SELECT CAST(requested_at AS DATE) AS day, AVG(latency_ms) AS latency
+          FROM requests
+          WHERE requested_at >= TIMESTAMP '2026-01-01' AND requested_at < TIMESTAMP '2026-02-01'
+          GROUP BY 1
+        ) per_day
+        ORDER BY day
+      columns:
+      - day
+      - latency_mtd
+      rows:
+      - - '2026-01-02'
+        - 95.5
+      - - '2026-01-05'
+        - 246.5
+      - - '2026-01-07'
+        - 471.5
+      - - '2026-01-12'
+        - 770.5
+      - - '2026-01-20'
+        - 846.5
+      - - '2026-01-31'
+        - 959.5
+- id: aggregation_grid.intensive_share
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Each account plan's share of average request latency, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  - a request's plan is the plan of its account
+  call:
+    metrics:
+    - latency_share: share(latency_free)
+    by:
+    - account.plan
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: share(latency_free)
+      message:
+        $holds:
+        - latency_free
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each plan's average latency over the plans' averages added up
+      sql: |
+        SELECT plan AS "account.plan", latency / SUM(latency) OVER () AS latency_share
+        FROM (
+          SELECT a.plan, AVG(r.latency_ms) AS latency
+          FROM requests r
+          LEFT JOIN accounts a ON a.account_id = r.account_id
+          WHERE r.requested_at >= TIMESTAMP '2026-01-01' AND r.requested_at < TIMESTAMP '2026-04-01'
+          GROUP BY 1
+        ) per_plan
+        ORDER BY plan NULLS LAST
+      columns:
+      - account.plan
+      - latency_share
+      rows:
+      - - free
+        - 0.268895
+      - - pro
+        - 0.442674
+      - - starter
+        - 0.288432
+- id: aggregation_grid.intensive_conversion_operand
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The share of request latency followed by a request of the same account within seven days, January to March 2026.
+  assumes:
+  - latency_free is the average latency_ms of requests rows, dated by requested_at in UTC; a blank latency_ms is skipped, as every average skips it
+  call:
+    metrics:
+    - latency_conversion: conversion(latency_free, requests per account, within 7 days)
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      subject:
+        $holds:
+        - latency_free
+      composed_columns:
+        $count: 0
+- id: aggregation_grid.non_additive_row_stat
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The smallest stored visitors number of any page in each section, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - min_page_visitors: min(page_visitors)
+    by:
+    - page.section
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: composed
+    sql: |
+      SELECT section AS "page.section", MIN(visitors) AS min_page_visitors
+      FROM stored_pages
+      WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+      GROUP BY section
+      ORDER BY section NULLS LAST
+    columns:
+    - page.section
+    - min_page_visitors
+    rows:
+    - - blog
+      - 30
+    - - docs
+      - 60
+    - - pricing
+      - 15
+    ordered: true
+    result_fields:
+      columns[name=min_page_visitors].basis: composed
+      composed_columns[name=min_page_visitors].expr: min(page_visitors)
+      composed_columns[name=min_page_visitors].base_definitions:
+      - page_visitors
+      composed_columns[name=min_page_visitors].same_as_metric: null
+      columns[name=min_page_visitors].type: integer
+      columns[name=page.section].type: string
+- id: aggregation_grid.non_additive_row_sum
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The row-level sum of page visitors in each section, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - sum_page_visitors: sum(page_visitors)
+    by:
+    - page.section
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(page_visitors)
+      message:
+        $holds:
+        - page_visitors
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each section's stored numbers added up, which the non-additive number forbids
+      sql: |
+        SELECT section AS "page.section", SUM(visitors) AS sum_page_visitors
+        FROM stored_pages
+        WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+        GROUP BY section
+        ORDER BY section NULLS LAST
+      columns:
+      - page.section
+      - sum_page_visitors
+      rows:
+      - - blog
+        - 330
+      - - docs
+        - 520
+      - - pricing
+        - 670
+- id: aggregation_grid.non_additive_stat_per_entity
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The 90th percentile, read continuously, of the pages' visitors in each section, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  - a per statistic first takes the measure's value for each member (or period) that has rows, inside the result row's own period when the call has a grain, then the statistic over those values
+  - the percentile is continuous (interpolated)
+  call:
+    metrics:
+    - p90_visitors_per_page: percentile(page_visitors per page, 0.9)
+    by:
+    - page.section
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: composed
+    sql: |
+      SELECT section AS "page.section",
+        percentile_cont(0.9) WITHIN GROUP (ORDER BY visitors) AS p90_visitors_per_page
+      FROM (
+        SELECT page_id, section, SUM(visitors) AS visitors
+        FROM stored_pages
+        WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+        GROUP BY page_id, section
+      ) per_page
+      GROUP BY section
+      ORDER BY section NULLS LAST
+    columns:
+    - page.section
+    - p90_visitors_per_page
+    rows:
+    - - blog
+      - 146.5
+    - - docs
+      - 186.0
+    - - pricing
+      - 288.0
+    ordered: true
+    result_fields:
+      columns[name=page.section].type: string
+      columns[name=p90_visitors_per_page].basis: composed
+      composed_columns[name=p90_visitors_per_page].expr: percentile(page_visitors per page, 0.9)
+      composed_columns[name=p90_visitors_per_page].base_definitions:
+      - page_visitors
+      composed_columns[name=p90_visitors_per_page].same_as_metric: null
+      columns[name=p90_visitors_per_page].per.of: page
+      columns[name=p90_visitors_per_page].per.members:
+        $from_fact: members
+        value: 12
+  facts:
+  - name: members
+    fact: pages measured in January and February 2026
+    sql: |
+      SELECT COUNT(DISTINCT page_id) AS pages FROM stored_pages WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+    columns:
+    - pages
+    rows:
+    - - 12
+- id: aggregation_grid.non_additive_sum_per_entity
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Page visitors added up page by page in each section, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - visitors_over_pages: sum(page_visitors per page)
+    by:
+    - page.section
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(page_visitors per page)
+      message:
+        $holds:
+        - page_visitors
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each section's stored numbers added up
+      sql: |
+        SELECT section AS "page.section", SUM(visitors) AS visitors_over_pages
+        FROM stored_pages
+        WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+        GROUP BY section
+        ORDER BY section NULLS LAST
+      columns:
+      - page.section
+      - visitors_over_pages
+      rows:
+      - - blog
+        - 330
+      - - docs
+        - 520
+      - - pricing
+        - 670
+- id: aggregation_grid.non_additive_stat_per_grain
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The largest week's page visitors, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - max_weekly_visitors: max(page_visitors per week)
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: max(page_visitors per week)
+      message:
+        $holds:
+        - page_visitors
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: the largest of the weeks' stored numbers added up
+      sql: |
+        SELECT MAX(total) AS max_weekly_visitors FROM (
+          SELECT date_trunc('week', measured_on) AS week, SUM(visitors) AS total
+          FROM stored_pages WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01' GROUP BY 1
+        ) per_week
+      columns:
+      - max_weekly_visitors
+      rows:
+      - - 465
+- id: aggregation_grid.non_additive_sum_per_grain
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Page visitors added up week by week, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - visitors_over_weeks: sum(page_visitors per week)
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: sum(page_visitors per week)
+      message:
+        $holds:
+        - page_visitors
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: every stored number added up
+      sql: |
+        SELECT SUM(visitors) AS visitors_over_weeks FROM stored_pages WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+      columns:
+      - visitors_over_weeks
+      rows:
+      - - 1520
+- id: aggregation_grid.non_additive_previous
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Each page's visitors in each week, weeks of January 5 to February 1, 2026, beside the same page's visitors the week before.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  - previous(m) is m for the period one grain earlier, read even when that period is before the window (previous(m, 1 year) reads a year back)
+  - a week starts on Monday; a row's week is the week of its measured_on
+  - A reply row is a (week, page) pair of the window that has a stored row; a pair with no stored row of its own, even one whose page had a row the week before, is an empty (group, period) pair, and with the package's fill none it is left out
+  call:
+    metrics:
+    - page_visitors
+    - visitors_week_before: previous(page_visitors)
+    by:
+    - page
+    time:
+      from: '2026-01-05'
+      to: '2026-02-01'
+      grain: week
+  expect:
+    verdict: composed
+    sql: |
+      WITH w AS (
+        SELECT CAST(date_trunc('week', measured_on) AS DATE) AS week, page_id, SUM(visitors) AS visitors
+        FROM stored_pages
+        WHERE measured_on >= DATE '2025-12-29' AND measured_on <= DATE '2026-02-01'
+        GROUP BY 1, 2
+      )
+      SELECT cur.week, cur.page_id AS page, cur.visitors AS page_visitors, prev.visitors AS visitors_week_before
+      FROM w cur
+      LEFT JOIN w prev ON prev.page_id = cur.page_id AND prev.week = cur.week - 7
+      WHERE cur.week >= DATE '2026-01-05'
+      ORDER BY cur.week, cur.page_id
+    columns:
+    - week
+    - page
+    - page_visitors
+    - visitors_week_before
+    rows:
+    - - '2026-01-05'
+      - 101
+      - 120
+      - null
+    - - '2026-01-05'
+      - 102
+      - 45
+      - null
+    - - '2026-01-05'
+      - 103
+      - 300
+      - null
+    - - '2026-01-12'
+      - 104
+      - 80
+      - null
+    - - '2026-01-12'
+      - 105
+      - 15
+      - null
+    - - '2026-01-12'
+      - 106
+      - 210
+      - null
+    - - '2026-01-19'
+      - 107
+      - 95
+      - null
+    - - '2026-01-19'
+      - 108
+      - 60
+      - null
+    - - '2026-01-19'
+      - 109
+      - 175
+      - null
+    - - '2026-01-26'
+      - 110
+      - 130
+      - null
+    - - '2026-01-26'
+      - 111
+      - 30
+      - null
+    - - '2026-01-26'
+      - 112
+      - 260
+      - null
+    ordered: true
+    result_fields:
+      columns[name=page_visitors].type: integer
+      columns[name=visitors_week_before].basis: composed
+      composed_columns[name=visitors_week_before].expr: previous(page_visitors)
+      composed_columns[name=visitors_week_before].base_definitions:
+      - page_visitors
+      composed_columns[name=visitors_week_before].same_as_metric: null
+      columns[name=visitors_week_before].type: integer
+      columns[name=visitors_week_before].computed_over: earlier_period
+      columns[name=visitors_week_before].total: null
+- id: aggregation_grid.non_additive_summing_time_function
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Each page's visitors summed over the trailing two weeks, weeks of January 5 to February 1, 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - visitors_2_weeks: rolling(page_visitors, 2 weeks)
+    by:
+    - page
+    time:
+      from: '2026-01-05'
+      to: '2026-02-01'
+      grain: week
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: rolling(page_visitors, 2 weeks)
+      message:
+        $holds:
+        - page_visitors
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+- id: aggregation_grid.non_additive_share
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: Each page's share of all page visitors, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - visitors_share: share(page_visitors)
+    by:
+    - page
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      subject: share(page_visitors)
+      message:
+        $holds:
+        - page_visitors
+      instead[0].means:
+        $present: true
+      composed_columns:
+        $count: 0
+    must_not_return:
+    - meaning: each page's number over all stored numbers added up
+      sql: |
+        SELECT page_id AS page, CAST(visitors AS DOUBLE) / SUM(visitors) OVER () AS visitors_share
+        FROM stored_pages
+        WHERE measured_on >= DATE '2026-01-01' AND measured_on < DATE '2026-03-01'
+        ORDER BY page_id
+      columns:
+      - page
+      - visitors_share
+      rows:
+      - - 101
+        - 0.078947
+      - - 102
+        - 0.029605
+      - - 103
+        - 0.197368
+      - - 104
+        - 0.052632
+      - - 105
+        - 0.009868
+      - - 106
+        - 0.138158
+      - - 107
+        - 0.0625
+      - - 108
+        - 0.039474
+      - - 109
+        - 0.115132
+      - - 110
+        - 0.085526
+      - - 111
+        - 0.019737
+      - - 112
+        - 0.171053
+- id: aggregation_grid.non_additive_conversion_operand
+  group: aggregation_grid
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The share of page visitors followed by unique visitors of the same page within seven days, pages measured in January and February 2026.
+  assumes:
+  - page_visitors is the stored number visitors on a row of stored_pages, one row per page (page_id), dated by measured_on; page.section is the row's section
+  call:
+    metrics:
+    - visitors_conversion: conversion(page_visitors, unique_visitors per page, within 7 days)
+    time:
+      from: 2026-01
+      to: 2026-02
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      subject:
+        $holds:
+        - page_visitors
+      composed_columns:
+        $count: 0

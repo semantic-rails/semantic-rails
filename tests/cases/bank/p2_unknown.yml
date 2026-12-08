@@ -1,0 +1,1209 @@
+version: 2
+cases:
+- id: p2_unknown.e20_all_blank_group_statistics_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, the average, the smallest and the largest order amount, by the order's store, in May 2024, where store a's only order that month (order 7) has no amount.
+  assumes:
+  - an order is one row of orders, dated by ordered_at; its store is its own store_id
+  - average_order, smallest_order and largest_order are avg, min and max of amount over the group's rows; a blank amount is skipped
+  - order 8 has no store and stands in the blank group
+  call:
+    metrics:
+    - order_count
+    - average_order
+    - smallest_order
+    - largest_order
+    by:
+    - store_id
+    time:
+      from: 2024-05
+      to: 2024-05
+  expect:
+    verdict: defined
+    sql: |
+      SELECT store_id, COUNT(*) AS order_count, AVG(amount) AS average_order,
+        MIN(amount) AS smallest_order, MAX(amount) AS largest_order
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-05-01 00:00:00' AND ordered_at < TIMESTAMP '2024-06-01 00:00:00'
+      GROUP BY store_id
+      ORDER BY store_id NULLS LAST
+    columns:
+    - store_id
+    - order_count
+    - average_order
+    - smallest_order
+    - largest_order
+    rows:
+    - - a
+      - 1
+      - null
+      - null
+      - null
+    - - null
+      - 1
+      - 6.0
+      - 6
+      - 6
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=store_id].type: string
+    near_misses:
+    - meaning: the group whose every amount is blank read as 0 for the average, the smallest and the largest
+      sql: |
+        SELECT store_id, COUNT(*) AS order_count, COALESCE(AVG(amount), 0) AS average_order,
+          COALESCE(MIN(amount), 0) AS smallest_order, COALESCE(MAX(amount), 0) AS largest_order
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2024-05-01 00:00:00' AND ordered_at < TIMESTAMP '2024-06-01 00:00:00'
+        GROUP BY store_id
+        ORDER BY store_id NULLS LAST
+      columns:
+      - store_id
+      - order_count
+      - average_order
+      - smallest_order
+      - largest_order
+      rows:
+      - - a
+        - 1
+        - 0.0
+        - 0
+        - 0
+      - - null
+        - 1
+        - 6.0
+        - 6
+        - 6
+- id: p2_unknown.e20_tax_refunded_every_value_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Refunds and tax refunded, all time, with no grouping, where no refund has a tax amount.
+  assumes:
+  - a refund is one row of refunds; tax refunded is the sum of tax_amount
+  - all six refunds have a blank tax_amount
+  call:
+    metrics:
+    - refund_count
+    - tax_refunded
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS refund_count, SUM(tax_amount) AS tax_refunded FROM refunds
+    columns:
+    - refund_count
+    - tax_refunded
+    rows:
+    - - 6
+      - null
+    ordered: true
+    result_fields:
+      columns[name=refund_count].type: integer
+      columns[name=tax_refunded].type: decimal
+      columns[name=tax_refunded].total: null
+    near_misses:
+    - meaning: the sum of six blank values read as 0
+      sql: |
+        SELECT COUNT(*) AS refund_count, COALESCE(SUM(tax_amount), 0) AS tax_refunded FROM refunds
+      columns:
+      - refund_count
+      - tax_refunded
+      rows:
+      - - 6
+        - 0
+- id: p2_unknown.e21_row_expression_over_blank_amount
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Gross revenue (amount times 1.1 at store a, else 1.2) by the order's store, May 2024, where store a's only order that month has no amount.
+  assumes:
+  - gross_revenue is sum(amount * if(store_id = 'a', 1.1, 1.2)) over orders, dated by ordered_at
+  - order 8 has no store, so its if() condition is blank and takes the else, 1.2
+  call:
+    metrics:
+    - gross_revenue
+    by:
+    - store_id
+    time:
+      from: 2024-05
+      to: 2024-05
+  expect:
+    verdict: defined
+    sql: |
+      SELECT store_id, SUM(amount * CASE WHEN store_id = 'a' THEN 1.1 ELSE 1.2 END) AS gross_revenue
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-05-01 00:00:00' AND ordered_at < TIMESTAMP '2024-06-01 00:00:00'
+      GROUP BY store_id
+      ORDER BY store_id NULLS LAST
+    columns:
+    - store_id
+    - gross_revenue
+    rows:
+    - - a
+      - null
+    - - null
+      - 7.2
+    ordered: true
+    result_fields:
+      columns[name=store_id].type: string
+    near_misses:
+    - meaning: the blank amount's row expression read as 0, so store a reads 0
+      sql: |
+        SELECT store_id, SUM(COALESCE(amount, 0) * CASE WHEN store_id = 'a' THEN 1.1 ELSE 1.2 END) AS gross_revenue
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2024-05-01 00:00:00' AND ordered_at < TIMESTAMP '2024-06-01 00:00:00'
+        GROUP BY store_id
+        ORDER BY store_id NULLS LAST
+      columns:
+      - store_id
+      - gross_revenue
+      rows:
+      - - a
+        - 0
+      - - null
+        - 7.2
+- id: p2_unknown.e22_not_equal_looked_up_keeps_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders and revenue by the customer's signup channel, where the channel is not web.
+  assumes:
+  - an order reaches its customer by its own customer_id; the customer's channel is a column of signups, the customer's own table
+  - customer 105 has a signups row with a blank channel (order 7); customer 108 has no signups row (order 11), a broken way
+  call:
+    metrics:
+    - order_count
+    - revenue
+    by:
+    - customer.channel
+    where:
+    - customer.channel != 'web'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT c.channel AS "customer.channel", COUNT(*) AS order_count, SUM(o.amount) AS revenue
+      FROM orders AS o
+      JOIN signups AS c ON c.customer_id = o.customer_id
+      WHERE c.channel <> 'web' OR c.channel IS NULL
+      GROUP BY c.channel
+      ORDER BY c.channel NULLS LAST
+    columns:
+    - customer.channel
+    - order_count
+    - revenue
+    rows:
+    - - store
+      - 3
+      - 17
+    - - null
+      - 1
+      - null
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=revenue].type: decimal
+      columns[name=customer.channel].type: string
+      unmatched[measure=order_count,case=filter_untested].rows:
+        $from_fact: untested
+        value: 1
+    near_misses:
+    - meaning: the blank channel dropped, as a bare SQL <> drops it
+      sql: |
+        SELECT c.channel AS "customer.channel", COUNT(*) AS order_count, SUM(o.amount) AS revenue
+        FROM orders AS o
+        JOIN signups AS c ON c.customer_id = o.customer_id
+        WHERE c.channel <> 'web'
+        GROUP BY c.channel
+        ORDER BY c.channel NULLS LAST
+      columns:
+      - customer.channel
+      - order_count
+      - revenue
+      rows:
+      - - store
+        - 3
+        - 17
+    - meaning: the order whose customer has no signups row kept in the blank group, as a left join read with IS DISTINCT FROM keeps it
+      sql: |
+        SELECT channel AS "customer.channel", COUNT(*) AS order_count, SUM(amount) AS revenue
+        FROM (
+          SELECT c.channel AS channel, o.amount AS amount
+          FROM orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+          UNION ALL
+          SELECT NULLIF('', '') AS channel, o.amount AS amount
+          FROM orders AS o WHERE o.customer_id NOT IN (SELECT customer_id FROM signups)
+        ) AS t
+        WHERE channel <> 'web' OR channel IS NULL
+        GROUP BY channel
+        ORDER BY channel NULLS LAST
+      columns:
+      - customer.channel
+      - order_count
+      - revenue
+      rows:
+      - - store
+        - 3
+        - 17
+      - - null
+        - 2
+        - 2
+  facts:
+  - name: untested
+    fact: orders whose customer has no signups row, which the filter on the channel cannot test
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders WHERE customer_id NOT IN (SELECT customer_id FROM signups)
+    columns:
+    - orders
+    rows:
+    - - 1
+- id: p2_unknown.e23_blank_ratio_fails_having
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Days, November 2023 to August 2024, whose average order value (revenue over orders) is below 5.
+  assumes:
+  - average_order_value is revenue / order_count; on 2024-05-06 the day's only order has no amount, so its ratio is blank
+  call:
+    metrics:
+    - average_order_value
+    time:
+      from: 2023-11
+      to: 2024-08
+      grain: day
+    having:
+    - average_order_value < 5
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('day', ordered_at) AS DATE) AS day,
+        SUM(amount) / CAST(COUNT(*) AS DOUBLE PRECISION) AS average_order_value
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-09-01 00:00:00'
+      GROUP BY 1
+      HAVING SUM(amount) / CAST(COUNT(*) AS DOUBLE PRECISION) < 5
+      ORDER BY 1
+    columns:
+    - day
+    - average_order_value
+    rows:
+    - - '2024-03-31'
+      - 4.0
+    - - '2024-06-30'
+      - 3.0
+    - - '2024-08-01'
+      - 2.0
+    ordered: true
+    near_misses:
+    - meaning: the blank ratio of 2024-05-06 let through the threshold
+      sql: |
+        SELECT CAST(date_trunc('day', ordered_at) AS DATE) AS day,
+          SUM(amount) / CAST(COUNT(*) AS DOUBLE PRECISION) AS average_order_value
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND ordered_at < TIMESTAMP '2024-09-01 00:00:00'
+        GROUP BY 1
+        HAVING SUM(amount) / CAST(COUNT(*) AS DOUBLE PRECISION) < 5 OR SUM(amount) IS NULL
+        ORDER BY 1
+      columns:
+      - day
+      - average_order_value
+      rows:
+      - - '2024-03-31'
+        - 4.0
+      - - '2024-05-06'
+        - null
+      - - '2024-06-30'
+        - 3.0
+      - - '2024-08-01'
+        - 2.0
+- id: p2_unknown.e23_ratio_over_no_rows_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Average order value in the quiet week of April 29 to May 5, 2024, which has no orders.
+  assumes:
+  - average_order_value is revenue / order_count; no order is dated April 29 to May 5, 2024
+  call:
+    metrics:
+    - average_order_value
+    time:
+      from: '2024-04-29'
+      to: '2024-05-05'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(amount) / CAST(NULLIF(COUNT(*), 0) AS DOUBLE PRECISION) AS average_order_value
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-04-29 00:00:00' AND ordered_at < TIMESTAMP '2024-05-06 00:00:00'
+    columns:
+    - average_order_value
+    rows:
+    - - null
+    ordered: true
+    result_fields:
+      columns[name=average_order_value].total: null
+    near_misses:
+    - meaning: the ratio of no rows read as 0
+      sql: |
+        SELECT COALESCE(SUM(amount), 0) / CAST(GREATEST(COUNT(*), 1) AS DOUBLE PRECISION) AS average_order_value
+        FROM orders
+        WHERE ordered_at >= TIMESTAMP '2024-04-29 00:00:00' AND ordered_at < TIMESTAMP '2024-05-06 00:00:00'
+      columns:
+      - average_order_value
+      rows:
+      - - 0.0
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT SUM(toFloat64(amount)) / NULLIF(COUNT(*), 0) AS average_order_value
+      FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-04-29 00:00:00' AND ordered_at < TIMESTAMP '2024-05-06 00:00:00'
+- id: p2_unknown.e24_for_not_equal_blank_aggregate_passes_none
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, all time, of orders whose tax refunded is not 0, where no refund has a tax amount.
+  assumes:
+  - an order's tax refunded is the sum of tax_amount over its refunds; orders 2, 4, 6 and 7 have refunds, every one with a blank tax_amount, so their tax refunded is blank
+  - An order with no refund reads 0, and 0 is not != 0
+  call:
+    metrics:
+    - order_count
+    for:
+    - order with tax_refunded != 0
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count FROM orders
+      WHERE order_id IN (SELECT order_id FROM refunds GROUP BY order_id HAVING SUM(tax_amount) <> 0)
+    columns:
+    - order_count
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      for[0].passing:
+        $count: 1
+      for[0].passing[0].period: null
+      for[0].passing[0].entities:
+        $from_fact: passing
+        value: 0
+    near_misses:
+    - meaning: a blank per-order tax total taken as passing the negated test
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders
+        WHERE order_id IN (SELECT order_id FROM refunds GROUP BY order_id
+                           HAVING SUM(tax_amount) <> 0 OR SUM(tax_amount) IS NULL)
+      columns:
+      - order_count
+      rows:
+      - - 4
+  facts:
+  - name: passing
+    fact: orders whose tax refunded is known and not 0
+    sql: |
+      SELECT COUNT(*) AS orders FROM (SELECT order_id FROM refunds GROUP BY order_id HAVING SUM(tax_amount) <> 0) AS t
+    columns:
+    - orders
+    rows:
+    - - 0
+- id: p2_unknown.e24_threshold_never_met_by_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, and orders of at least 10, all time, where order 7 has no amount.
+  assumes:
+  - large_order_count is count() where amount >= 10 over orders; orders 1 and 4 meet it
+  call:
+    metrics:
+    - order_count
+    - large_order_count
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count, COUNT(CASE WHEN amount >= 10 THEN 1 END) AS large_order_count FROM orders
+    columns:
+    - order_count
+    - large_order_count
+    rows:
+    - - 11
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=large_order_count].type: integer
+    near_misses:
+    - meaning: the order with no amount counted as meeting the threshold
+      sql: |
+        SELECT COUNT(*) AS order_count, COUNT(CASE WHEN amount >= 10 OR amount IS NULL THEN 1 END) AS large_order_count
+        FROM orders
+      columns:
+      - order_count
+      - large_order_count
+      rows:
+      - - 11
+        - 3
+- id: p2_unknown.e25_median_per_order_skips_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: The median of per-order revenue by the order's store, all time, where order 7 has no amount and order 8 no store.
+  assumes:
+  - order_revenue_median is median(revenue per order); each order's revenue is the sum of its amount
+  - order 7's revenue is blank, and the median of a store's orders skips it; order 8's store is blank and is its own group
+  call:
+    metrics:
+    - order_revenue_median
+    by:
+    - store_id
+  expect:
+    verdict: defined
+    sql: |
+      WITH per AS (
+        SELECT store_id, order_id, CAST(SUM(amount) AS DOUBLE PRECISION) AS v
+        FROM orders GROUP BY store_id, order_id
+      ),
+      ranked AS (
+        SELECT store_id, v,
+          ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY v) AS rn,
+          COUNT(*) OVER (PARTITION BY store_id) AS n
+        FROM per WHERE v IS NOT NULL
+      )
+      SELECT store_id, AVG(v) AS order_revenue_median
+      FROM ranked
+      WHERE rn = FLOOR((n + 1) / 2.0) OR rn = CEIL((n + 1) / 2.0)
+      GROUP BY store_id
+      ORDER BY store_id NULLS LAST
+    columns:
+    - store_id
+    - order_revenue_median
+    rows:
+    - - a
+      - 7.0
+    - - b
+      - 6.5
+    - - null
+      - 6.0
+    ordered: true
+    result_fields:
+      columns[name=store_id].type: string
+    near_misses:
+    - meaning: the order with no amount read as 0 and counted among store a's orders
+      sql: |
+        WITH per AS (
+          SELECT store_id, order_id, CAST(COALESCE(SUM(amount), 0) AS DOUBLE PRECISION) AS v
+          FROM orders GROUP BY store_id, order_id
+        ),
+        ranked AS (
+          SELECT store_id, v,
+            ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY v) AS rn,
+            COUNT(*) OVER (PARTITION BY store_id) AS n
+          FROM per
+        )
+        SELECT store_id, AVG(v) AS order_revenue_median
+        FROM ranked
+        WHERE rn = FLOOR((n + 1) / 2.0) OR rn = CEIL((n + 1) / 2.0)
+        GROUP BY store_id
+        ORDER BY store_id NULLS LAST
+      columns:
+      - store_id
+      - order_revenue_median
+      rows:
+      - - a
+        - 5.5
+      - - b
+        - 6.5
+      - - null
+        - 6.0
+  sql_by_warehouse:
+    clickhouse: |
+      WITH per AS (
+        SELECT store_id, order_id, toFloat64(SUM(amount)) AS v
+        FROM orders GROUP BY store_id, order_id
+      ),
+      ranked AS (
+        SELECT store_id, v,
+          ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY v) AS rn,
+          COUNT(*) OVER (PARTITION BY store_id) AS n
+        FROM per WHERE v IS NOT NULL
+      )
+      SELECT store_id, AVG(v) AS order_revenue_median
+      FROM ranked
+      WHERE rn = FLOOR((n + 1) / 2.0) OR rn = CEIL((n + 1) / 2.0)
+      GROUP BY store_id
+      ORDER BY store_id NULLS LAST
+- id: p2_unknown.e26_null_in_a_comparison_refused
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue where the store equals null and where the store is greater than null.
+  assumes:
+  - null is a word of the grammar and no literal, so neither condition can be read
+  call:
+    metrics:
+    - revenue
+    where:
+    - store_id = null
+    - store_id > null
+  expect:
+    verdict: invalid_request
+    result_fields:
+      errors:
+        $count: 2
+      errors[at="where[0]"].fix:
+        $present: true
+      errors[at="where[1]"].fix:
+        $present: true
+      rows: null
+- id: p2_unknown.e27_share_of_unknown_total_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Refunds and each refund type's share of tax refunded, where no refund has a tax amount.
+  assumes:
+  - tax refunded is the sum of tax_amount; every tax_amount is blank, so each type's tax and the total are blank
+  call:
+    metrics:
+    - refund_count
+    - tax_share: share(tax_refunded)
+    by:
+    - refund_type
+  expect:
+    verdict: composed
+    sql: |
+      WITH g AS (SELECT refund_type, COUNT(*) AS refund_count, SUM(tax_amount) AS tax FROM refunds GROUP BY refund_type),
+      tot AS (SELECT SUM(tax_amount) AS tax FROM refunds)
+      SELECT g.refund_type, g.refund_count,
+        CAST(g.tax AS DOUBLE PRECISION) / CAST(tot.tax AS DOUBLE PRECISION) AS tax_share
+      FROM g CROSS JOIN tot
+      ORDER BY g.refund_type NULLS LAST
+    columns:
+    - refund_type
+    - refund_count
+    - tax_share
+    rows:
+    - - goods
+      - 4
+      - null
+    - - shipping
+      - 2
+      - null
+    ordered: true
+    result_fields:
+      columns[name=refund_count].type: integer
+      columns[name=refund_type].type: string
+      columns[name=tax_share].total: null
+    near_misses:
+    - meaning: the share of a blank total read as 0
+      sql: |
+        SELECT refund_type, COUNT(*) AS refund_count, CAST(0 AS DOUBLE PRECISION) AS tax_share
+        FROM refunds GROUP BY refund_type
+        ORDER BY refund_type NULLS LAST
+      columns:
+      - refund_type
+      - refund_count
+      - tax_share
+      rows:
+      - - goods
+        - 4
+        - 0.0
+      - - shipping
+        - 2
+        - 0.0
+  sql_by_warehouse:
+    clickhouse: |
+      WITH g AS (SELECT refund_type, COUNT(*) AS refund_count, SUM(tax_amount) AS tax FROM refunds GROUP BY refund_type),
+      tot AS (SELECT SUM(tax_amount) AS tax FROM refunds)
+      SELECT g.refund_type AS refund_type, g.refund_count AS refund_count,
+        toFloat64(g.tax) / toFloat64(tot.tax) AS tax_share
+      FROM g CROSS JOIN tot
+      ORDER BY g.refund_type NULLS LAST
+- id: p2_unknown.e28_is_not_null_own_column
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, all time, whose store is known.
+  assumes:
+  - store_id is a dimension of orders, the counted table; order 8 has no store
+  call:
+    metrics:
+    - order_count
+    where:
+    - store_id is not null
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count FROM orders WHERE store_id IS NOT NULL
+    columns:
+    - order_count
+    rows:
+    - - 10
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+    near_misses:
+    - meaning: the order with a blank store kept, on the wrong side of the test
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders
+      columns:
+      - order_count
+      rows:
+      - - 11
+- id: p2_unknown.e28_is_not_null_looked_up
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, all time, whose customer's signup channel is known.
+  assumes:
+  - an order reaches its customer by its own customer_id; the channel is a column of signups
+  - customer 105's channel is blank (order 7); customer 108 has no signups row (order 11), a broken way
+  call:
+    metrics:
+    - order_count
+    where:
+    - customer.channel is not null
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+      WHERE c.channel IS NOT NULL
+    columns:
+    - order_count
+    rows:
+    - - 9
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      unmatched[measure=order_count,case=filter_untested].rows:
+        $from_fact: untested
+        value: 1
+    near_misses:
+    - meaning: the order whose customer's channel is blank kept, on the wrong side of the test
+      sql: |
+        SELECT COUNT(*) AS order_count
+        FROM orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+      columns:
+      - order_count
+      rows:
+      - - 10
+  facts:
+  - name: untested
+    fact: orders whose customer has no signups row, which the filter on the channel cannot test
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders WHERE customer_id NOT IN (SELECT customer_id FROM signups)
+    columns:
+    - orders
+    rows:
+    - - 1
+- id: p2_unknown.e28_measure_condition_is_null
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: p2_shop_refund_blanks
+  question: Refunds, and refunds whose goods amount is blank, all time.
+  assumes:
+  - goods_blank_refunds is count() where goods_amount is null over refunds; refunds 2 and 6 are shipping refunds with no goods amount
+  call:
+    metrics:
+    - refund_count
+    - goods_blank_refunds
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS refund_count,
+        COUNT(CASE WHEN goods_amount IS NULL THEN 1 END) AS goods_blank_refunds
+      FROM refunds
+    columns:
+    - refund_count
+    - goods_blank_refunds
+    rows:
+    - - 6
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=refund_count].type: integer
+      columns[name=goods_blank_refunds].type: integer
+    near_misses:
+    - meaning: the test for blank read as a comparison with a blank value, which no row meets
+      sql: |
+        SELECT COUNT(*) AS refund_count, 0 AS goods_blank_refunds FROM refunds
+      columns:
+      - refund_count
+      - goods_blank_refunds
+      rows:
+      - - 6
+        - 0
+    - meaning: the measure's where dropped
+      sql: |
+        SELECT COUNT(*) AS refund_count, COUNT(*) AS goods_blank_refunds FROM refunds
+      columns:
+      - refund_count
+      - goods_blank_refunds
+      rows:
+      - - 6
+        - 6
+- id: p2_unknown.e29_average_date_diff_blank_endpoint
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Average days to close, all time, of orders with no store, where the one such order has no close time.
+  assumes:
+  - average_days_to_close is avg(date_diff('day', ordered_at, closed_at)) over orders
+  - order 8 is the only order with a blank store_id, and its closed_at is blank
+  call:
+    metrics:
+    - average_days_to_close
+    where:
+    - store_id is null
+  expect:
+    verdict: defined
+    sql: |
+      SELECT AVG(CAST(closed_at AS DATE) - CAST(ordered_at AS DATE)) AS average_days_to_close
+      FROM orders WHERE store_id IS NULL
+    columns:
+    - average_days_to_close
+    rows:
+    - - null
+    ordered: true
+    result_fields:
+      columns[name=average_days_to_close].total: null
+    near_misses:
+    - meaning: the blank day count of the one order read as 0
+      sql: |
+        SELECT SUM(CASE WHEN closed_at IS NULL THEN 0 END) * 1.0 / COUNT(*) AS average_days_to_close
+        FROM orders WHERE store_id IS NULL
+      columns:
+      - average_days_to_close
+      rows:
+      - - 0.0
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT AVG(dateDiff('day', toDate(ordered_at), toDate(closed_at))) AS average_days_to_close
+      FROM orders WHERE store_id IS NULL
+- id: p2_unknown.e30_not_equal_key_keeps_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders and revenue, all time, of orders whose store is not b, where order 8 has no store.
+  assumes:
+  - store is the store entity's key, read from orders.store_id (the order's own key, no other table read)
+  - order 8's store key is blank; the filter tests the key itself, so the row is tested and != keeps it
+  call:
+    metrics:
+    - order_count
+    - revenue
+    where:
+    - store != 'b'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count, SUM(amount) AS revenue
+      FROM orders WHERE store_id <> 'b' OR store_id IS NULL
+    columns:
+    - order_count
+    - revenue
+    rows:
+    - - 7
+      - 49
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=revenue].type: decimal
+    near_misses:
+    - meaning: the order with a blank store key dropped, as a bare SQL <> drops it
+      sql: |
+        SELECT COUNT(*) AS order_count, SUM(amount) AS revenue FROM orders WHERE store_id <> 'b'
+      columns:
+      - order_count
+      - revenue
+      rows:
+      - - 6
+        - 43
+- id: p2_unknown.e31_rolling_over_blank_amounts_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue and its trailing three-day sum by the order's store and day, May 2024, where store a's only order in May (order 7, May 6) has no amount and none of its orders falls on May 4 or 5.
+  assumes:
+  - revenue is the sum of amount over orders, dated by ordered_at
+  - the trailing sum of a day reads that day and the two before it
+  call:
+    metrics:
+    - revenue
+    - trailing: rolling(revenue, 3 days)
+    by:
+    - store_id
+    time:
+      from: '2024-05-01'
+      to: '2024-05-31'
+      grain: day
+  expect:
+    verdict: composed
+    sql: |
+      WITH d AS (
+        SELECT CAST(date_trunc('day', ordered_at) AS DATE) AS day, store_id, SUM(amount) AS revenue
+        FROM orders GROUP BY 1, 2
+      )
+      SELECT a.day, a.store_id, a.revenue, SUM(b.revenue) AS trailing
+      FROM d AS a CROSS JOIN d AS b
+      WHERE a.day >= DATE '2024-05-01' AND a.day <= DATE '2024-05-31'
+        AND (b.store_id = a.store_id OR (b.store_id IS NULL AND a.store_id IS NULL))
+        AND b.day >= a.day - 2 AND b.day <= a.day
+      GROUP BY a.day, a.store_id, a.revenue
+      ORDER BY a.day, a.store_id NULLS LAST
+    columns:
+    - day
+    - store_id
+    - revenue
+    - trailing
+    rows:
+    - - '2024-05-06'
+      - a
+      - null
+      - null
+    - - '2024-05-20'
+      - null
+      - 6
+      - 6
+    ordered: true
+    result_fields:
+      columns[name=store_id].type: string
+      columns[name=revenue].type: decimal
+    near_misses:
+    - meaning: the trailing days with no rows and the blank day added up as 0
+      sql: |
+        WITH d AS (
+          SELECT CAST(date_trunc('day', ordered_at) AS DATE) AS day, store_id, SUM(amount) AS revenue
+          FROM orders GROUP BY 1, 2
+        )
+        SELECT a.day, a.store_id, a.revenue, SUM(COALESCE(b.revenue, 0)) AS trailing
+        FROM d AS a CROSS JOIN d AS b
+        WHERE a.day >= DATE '2024-05-01' AND a.day <= DATE '2024-05-31'
+          AND (b.store_id = a.store_id OR (b.store_id IS NULL AND a.store_id IS NULL))
+          AND b.day >= a.day - 2 AND b.day <= a.day
+        GROUP BY a.day, a.store_id, a.revenue
+        ORDER BY a.day, a.store_id NULLS LAST
+      columns:
+      - day
+      - store_id
+      - revenue
+      - trailing
+      rows:
+      - - '2024-05-06'
+        - a
+        - null
+        - 0
+      - - '2024-05-20'
+        - null
+        - 6
+        - 6
+- id: p2_unknown.e32_having_is_null_on_rolling
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: The store-days of May 2024 whose trailing three-day revenue is unknown.
+  assumes:
+  - as p2_unknown.e31_rolling_over_blank_amounts_blank; having keeps the rows whose trailing column is blank
+  call:
+    metrics:
+    - revenue
+    - trailing: rolling(revenue, 3 days)
+    by:
+    - store_id
+    time:
+      from: '2024-05-01'
+      to: '2024-05-31'
+      grain: day
+    having:
+    - trailing is null
+  expect:
+    verdict: composed
+    sql: |
+      WITH d AS (
+        SELECT CAST(date_trunc('day', ordered_at) AS DATE) AS day, store_id, SUM(amount) AS revenue
+        FROM orders GROUP BY 1, 2
+      )
+      SELECT a.day, a.store_id, a.revenue, SUM(b.revenue) AS trailing
+      FROM d AS a CROSS JOIN d AS b
+      WHERE a.day >= DATE '2024-05-01' AND a.day <= DATE '2024-05-31'
+        AND (b.store_id = a.store_id OR (b.store_id IS NULL AND a.store_id IS NULL))
+        AND b.day >= a.day - 2 AND b.day <= a.day
+      GROUP BY a.day, a.store_id, a.revenue
+      HAVING SUM(b.revenue) IS NULL
+      ORDER BY a.day, a.store_id NULLS LAST
+    columns:
+    - day
+    - store_id
+    - revenue
+    - trailing
+    rows:
+    - - '2024-05-06'
+      - a
+      - null
+      - null
+    ordered: true
+    result_fields:
+      columns[name=store_id].type: string
+    near_misses:
+    - meaning: the having test ignored, every store-day kept
+      sql: |
+        WITH d AS (
+          SELECT CAST(date_trunc('day', ordered_at) AS DATE) AS day, store_id, SUM(amount) AS revenue
+          FROM orders GROUP BY 1, 2
+        )
+        SELECT a.day, a.store_id, a.revenue, SUM(b.revenue) AS trailing
+        FROM d AS a CROSS JOIN d AS b
+        WHERE a.day >= DATE '2024-05-01' AND a.day <= DATE '2024-05-31'
+          AND (b.store_id = a.store_id OR (b.store_id IS NULL AND a.store_id IS NULL))
+          AND b.day >= a.day - 2 AND b.day <= a.day
+        GROUP BY a.day, a.store_id, a.revenue
+        ORDER BY a.day, a.store_id NULLS LAST
+      columns:
+      - day
+      - store_id
+      - revenue
+      - trailing
+      rows:
+      - - '2024-05-06'
+        - a
+        - null
+        - null
+      - - '2024-05-20'
+        - null
+        - 6
+        - 6
+- id: p2_unknown.e33_ratio_over_previous_after_empty_month
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue and revenue over the month before, by month, January to April 2024, where February 2024 has no orders.
+  assumes:
+  - revenue is the sum of amount over orders, dated by ordered_at; January's month before is December 2023 (revenue 7)
+  call:
+    metrics:
+    - revenue
+    - growth: revenue / previous(revenue)
+    time:
+      from: 2024-01
+      to: 2024-04
+      grain: month
+  expect:
+    verdict: composed
+    sql: |
+      WITH m AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, SUM(amount) AS revenue
+        FROM orders GROUP BY 1
+      )
+      SELECT a.month, a.revenue,
+        CAST(a.revenue AS DOUBLE PRECISION)
+          / CAST(MAX(CASE WHEN EXTRACT(YEAR FROM b.month) * 12 + EXTRACT(MONTH FROM b.month)
+                             = EXTRACT(YEAR FROM a.month) * 12 + EXTRACT(MONTH FROM a.month) - 1
+                          THEN b.revenue END) AS DOUBLE PRECISION) AS growth
+      FROM m AS a CROSS JOIN m AS b
+      WHERE a.month >= DATE '2024-01-01' AND a.month <= DATE '2024-04-01'
+      GROUP BY a.month, a.revenue
+      ORDER BY a.month
+    columns:
+    - month
+    - revenue
+    - growth
+    rows:
+    - - '2024-01-01'
+      - 20
+      - 2.857143
+    - - '2024-03-01'
+      - 12
+      - null
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=growth].total: null
+    near_misses:
+    - meaning: each month compared with the last earlier month that has rows, so March is read over January across the empty February
+      sql: |
+        WITH m AS (
+          SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, SUM(amount) AS revenue
+          FROM orders GROUP BY 1
+        ),
+        p AS (
+          SELECT a.month AS month, MAX(b.month) AS prev
+          FROM m AS a CROSS JOIN m AS b
+          WHERE b.month < a.month
+          GROUP BY a.month
+        )
+        SELECT a.month AS month, a.revenue AS revenue, CAST(a.revenue AS DOUBLE PRECISION) / CAST(c.revenue AS DOUBLE PRECISION) AS growth
+        FROM m AS a JOIN p ON p.month = a.month JOIN m AS c ON c.month = p.prev
+        WHERE a.month >= DATE '2024-01-01' AND a.month <= DATE '2024-04-01'
+        ORDER BY a.month
+      columns:
+      - month
+      - revenue
+      - growth
+      rows:
+      - - '2024-01-01'
+        - 20
+        - 2.857143
+      - - '2024-03-01'
+        - 12
+        - 0.6
+  sql_by_warehouse:
+    clickhouse: |
+      WITH m AS (
+        SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS month, SUM(amount) AS revenue
+        FROM orders GROUP BY 1
+      )
+      SELECT a.month AS month, a.revenue AS revenue,
+        toFloat64(a.revenue)
+          / toFloat64(MAX(CASE WHEN EXTRACT(YEAR FROM b.month) * 12 + EXTRACT(MONTH FROM b.month)
+                                 = EXTRACT(YEAR FROM a.month) * 12 + EXTRACT(MONTH FROM a.month) - 1
+                              THEN b.revenue END)) AS growth
+      FROM m AS a CROSS JOIN m AS b
+      WHERE a.month >= DATE '2024-01-01' AND a.month <= DATE '2024-04-01'
+      GROUP BY a.month, a.revenue
+      ORDER BY a.month
+- id: p2_unknown.e117_not_equal_and_not_own_keep_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Customers who signed up, whose channel is not web and not store, written with != and with not.
+  assumes:
+  - a customer is one row of signups; channel is a dimension of signups (its own column); customer 105's channel is blank
+  call:
+    metrics:
+    - signup_count
+    where:
+    - channel != 'web'
+    - not channel = 'store'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count FROM signups
+      WHERE (channel <> 'web' OR channel IS NULL) AND (channel <> 'store' OR channel IS NULL)
+    columns:
+    - signup_count
+    rows:
+    - - 1
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+    near_misses:
+    - meaning: the blank channel dropped by either negation, as bare SQL <> and NOT drop it
+      sql: |
+        SELECT COUNT(*) AS signup_count FROM signups WHERE channel <> 'web' AND NOT channel = 'store'
+      columns:
+      - signup_count
+      rows:
+      - - 0
+- id: p2_unknown.e117_not_in_own_keeps_blank
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Customers who signed up, whose channel is in neither web nor store.
+  assumes:
+  - a customer is one row of signups; customer 105's channel is blank, every other is web or store
+  call:
+    metrics:
+    - signup_count
+    where:
+    - channel not in ('web', 'store')
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count FROM signups
+      WHERE channel NOT IN ('web', 'store') OR channel IS NULL
+    columns:
+    - signup_count
+    rows:
+    - - 1
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+    near_misses:
+    - meaning: the blank channel dropped, as a bare SQL NOT IN drops it
+      sql: |
+        SELECT COUNT(*) AS signup_count FROM signups WHERE channel NOT IN ('web', 'store')
+      columns:
+      - signup_count
+      rows:
+      - - 0
+- id: p2_unknown.e118_ungrouped_no_rows
+  group: p2_unknown
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders, revenue and the average order amount, all time, of store c, which has no orders.
+  assumes:
+  - store_id is a dimension of orders; no order names store c
+  call:
+    metrics:
+    - order_count
+    - revenue
+    - average_order
+    where:
+    - store_id = 'c'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count, COALESCE(SUM(amount), 0) AS revenue, AVG(amount) AS average_order
+      FROM orders WHERE store_id = 'c'
+    columns:
+    - order_count
+    - revenue
+    - average_order
+    rows:
+    - - 0
+      - 0
+      - null
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      columns[name=revenue].type: decimal
+      columns[name=average_order].total: null
+    near_misses:
+    - meaning: the sum over no rows read blank
+      sql: |
+        SELECT COUNT(*) AS order_count, CASE WHEN COUNT(*) = 0 THEN NULL ELSE SUM(amount) END AS revenue,
+          AVG(amount) AS average_order
+        FROM orders WHERE store_id = 'c'
+      columns:
+      - order_count
+      - revenue
+      - average_order
+      rows:
+      - - 0
+        - null
+        - null
+    - meaning: the average over no rows read as 0
+      sql: |
+        SELECT COUNT(*) AS order_count, COALESCE(SUM(amount), 0) AS revenue, COALESCE(AVG(amount), 0) AS average_order
+        FROM orders WHERE store_id = 'c'
+      columns:
+      - order_count
+      - revenue
+      - average_order
+      rows:
+      - - 0
+        - 0
+        - 0.0

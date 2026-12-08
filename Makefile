@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test docs-check complexity changelog-check \
+.PHONY: install lint format typecheck test test-unit test-duckdb docs-check complexity changelog-check \
 	clean-transient warehouses-up warehouses-down
 
 # The locked dev environment CI installs; --locked fails on a stale uv.lock.
@@ -18,10 +18,18 @@ format:
 typecheck:
 	uv run mypy semantic_rails
 
-# The query tests: on DuckDB, and on PostgreSQL and ClickHouse when SR_POSTGRES_HOST or
+# Every tier. The query tests also run on PostgreSQL and ClickHouse when SR_POSTGRES_HOST or
 # SR_CLICKHOUSE_HOST is set (`make warehouses-up` and .env.example).
 test:
-	uv run pytest tests/query
+	uv run pytest
+
+# Tier 1: pure and in memory, a few seconds.
+test-unit:
+	uv run pytest tests/unit
+
+# Tier 2: the public functions on disk and DuckDB, the three programs, the cases, the query tests.
+test-duckdb:
+	uv run pytest tests/smoke tests/cases tests/query
 
 # Every example of README.md, docs/ and examples/, both MCP servers' listings, and the tree.
 docs-check:

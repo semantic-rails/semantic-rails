@@ -1,0 +1,7 @@
+table: labels
+keys:
+  label_id: primary tag
+dimensions: [label]
+measures:
+  labels: count()
+  items: sum(items)

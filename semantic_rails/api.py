@@ -45,6 +45,7 @@ from semantic_rails.seam import (
     condition_reach,
     not_permitted_message,
     permit,
+    permit_clocks,
 )
 
 __all__ = [
@@ -674,6 +675,23 @@ def _query(
         if isinstance(decided, QueryResult):
             return decided
         bound: BoundView | None = None
+        if caller_view is not None:  # step 3: the clock the router chose, which no call wrote
+            by_time = permit_clocks(loaded, decided, caller_view)
+            if by_time is not None:
+                return refusal_reply(
+                    package,
+                    Refusal(
+                        "not_available",
+                        "not_permitted",
+                        None,
+                        not_permitted_message(by_time),
+                        not_permitted=by_time,
+                    ),
+                    decided.call,
+                    dry_run=asked_dry_run,
+                    view_echo=view_echo,
+                    hidden=hidden,
+                )
         if caller_view is not None:  # step 4: what each table the call reads is read through
             binding = bind_view(loaded, decided, caller_view)
             if isinstance(binding, Refusal):

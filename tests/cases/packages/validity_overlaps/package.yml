@@ -1,0 +1,8 @@
+package: validity_overlaps
+warehouse: duckdb
+schema: v
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

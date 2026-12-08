@@ -2,7 +2,9 @@
   `hidden_names`, row conditions by entity whose values are bound as statement parameters,
   whether shared tables are accepted, and whether the caller sees SQL. A hidden name is
   `not_available`, `not_permitted`, in every spelling a call can write: an entity alone, as any
-  step of a chain (`customer.store`) and through each of its roles. A view never fails open: a
+  step of a chain (`customer.store`) and through each of its roles; a `derived:` column that
+  reads a hidden column is hidden with it; and a call by time whose measure a hidden clock dates
+  is refused. A view never fails open: a
   `hidden_names` entry the package does not define is `invalid_request` at
   `caller_view.hidden_names`, a table that cannot reach a filtered entity is refused, and every
   statement is checked against the view before it is sent. A condition tested through a dated

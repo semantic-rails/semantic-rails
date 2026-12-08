@@ -1,0 +1,7 @@
+table: edges
+keys:
+  edge_id: primary edge
+dimensions: [label]
+measures:
+  edges: count()
+  doubled: sum(n * 2)

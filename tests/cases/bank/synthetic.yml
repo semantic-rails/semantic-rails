@@ -1,0 +1,1790 @@
+version: 2
+cases:
+- id: synthetic.bridge_accounts_by_any_tag_group
+  group: synthetic
+  kind: query
+  dataset: syn_bridge
+  package: syn_bridge
+  question: Accounts by the groups of their tags, across the account-to-tag bridge. An account lands once in each group it has a tag in, however many of its tags or bridge rows fall in that group.
+  assumes:
+  - an account is one row of acc; its tags are the account_tags rows with its account_id (a row may repeat)
+  - a tag's group is tags.grp
+  call:
+    metrics:
+    - accounts
+    by:
+    - any(tag).grp
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.grp AS "account.any(tag).grp", COUNT(DISTINCT a.account_id) AS accounts
+      FROM acc a
+      LEFT JOIN account_tags x ON x.account_id = a.account_id
+      LEFT JOIN tags t ON t.tag_id = x.tag_id
+      GROUP BY t.grp
+      ORDER BY t.grp NULLS LAST
+    columns:
+    - account.any(tag).grp
+    - accounts
+    rows:
+    - - G1
+      - 1
+    - - G2
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=account.any(tag).grp].type: string
+      columns[name=accounts].type: integer
+      columns[name=accounts].total:
+        $from_fact: total
+        value: 2
+      columns[name=accounts].may_be_added_up.across_groups: false
+      columns[name=accounts].marks:
+        $holds:
+        - overlapping_groups
+    near_misses:
+    - meaning: a plain join across the bridge, which counts account 1 three times in G1
+      sql: |
+        SELECT t.grp AS "account.any(tag).grp", COUNT(*) AS accounts
+        FROM acc a
+        LEFT JOIN account_tags x ON x.account_id = a.account_id
+        LEFT JOIN tags t ON t.tag_id = x.tag_id
+        GROUP BY t.grp
+        ORDER BY t.grp NULLS LAST
+      columns:
+      - account.any(tag).grp
+      - accounts
+      rows:
+      - - G1
+        - 3
+      - - G2
+        - 1
+      ordered: true
+  facts:
+  - name: total
+    fact: accounts, each once (the true total)
+    sql: |
+      SELECT COUNT(*) AS accounts FROM acc
+    columns:
+    - accounts
+    rows:
+    - - 2
+- id: synthetic.copied_key_plain_by_account_plan
+  group: synthetic
+  kind: query
+  dataset: syn_copied_key
+  package: syn_copied_key_plain
+  question: Emails by account plan, where the email table carries its own copy of an account key (the campaign's account) as a plain key. That copied key is the email's account.
+  assumes:
+  - an email is one row of email_sends; its account is its own account_id column
+  - an email with no account_id is kept under a blank plan
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT a.plan AS "account.plan", COUNT(*) AS emails_sent
+      FROM email_sends e
+      LEFT JOIN accounts a ON a.account_id = e.account_id
+      GROUP BY a.plan
+      ORDER BY a.plan NULLS LAST
+    columns:
+    - account.plan
+    - emails_sent
+    rows:
+    - - free
+      - 3
+    - - pro
+      - 2
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=emails_sent].type: integer
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 6
+      routing[measure=emails_sent,entity=account].chosen_by: own_key
+      unmatched[measure=emails_sent,step=account,case=blank_key].rows:
+        $from_fact: blank
+        value: 1
+    near_misses:
+    - meaning: the sender's account, as a route through user would give
+      sql: |
+        SELECT a.plan AS "account.plan", COUNT(*) AS emails_sent
+        FROM email_sends e
+        LEFT JOIN users u ON u.user_id = e.sender_user_id
+        LEFT JOIN accounts a ON a.account_id = u.account_id
+        GROUP BY a.plan
+        ORDER BY a.plan NULLS LAST
+      columns:
+      - account.plan
+      - emails_sent
+      rows:
+      - - agency
+        - 2
+      - - free
+        - 2
+      - - pro
+        - 2
+      ordered: true
+  facts:
+  - name: total
+    fact: emails, all of them
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM email_sends
+    columns:
+    - emails_sent
+    rows:
+    - - 6
+  - name: blank
+    fact: emails with no account_id of their own
+    sql: |
+      SELECT COUNT(*) AS rows FROM email_sends WHERE account_id IS NULL
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: synthetic.copied_key_plain_by_sender_account_plan
+  group: synthetic
+  kind: query
+  dataset: syn_copied_key
+  package: syn_copied_key_plain
+  question: Emails by the plan of the sender's account, written in full as user.account.plan, on the package where the email table also holds a copied account key.
+  assumes:
+  - an email's sender is sender_user_id; the sender's account is users.account_id
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - user.account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT a.plan AS "user.account.plan", COUNT(*) AS emails_sent
+      FROM email_sends e
+      LEFT JOIN users u ON u.user_id = e.sender_user_id
+      LEFT JOIN accounts a ON a.account_id = u.account_id
+      GROUP BY a.plan
+      ORDER BY a.plan NULLS LAST
+    columns:
+    - user.account.plan
+    - emails_sent
+    rows:
+    - - agency
+      - 2
+    - - free
+      - 2
+    - - pro
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=user.account.plan].type: string
+      columns[name=emails_sent].type: integer
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 6
+      routing[measure=emails_sent,entity=account].used: user.account
+      routing[measure=emails_sent,entity=account].chosen_by: caller_chain
+  facts:
+  - name: total
+    fact: emails, all of them
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM email_sends
+    columns:
+    - emails_sent
+    rows:
+    - - 6
+- id: synthetic.copied_key_plain_by_campaign_account_plan
+  group: synthetic
+  kind: query
+  dataset: syn_copied_key
+  package: syn_copied_key_plain
+  question: Emails by the plan of the campaign's account, written in full as campaign.account.plan. An email with no campaign is in a blank group.
+  assumes:
+  - an email's campaign is campaign_id; the campaign's account is campaigns.account_id
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - campaign.account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT a.plan AS "campaign.account.plan", COUNT(*) AS emails_sent
+      FROM email_sends e
+      LEFT JOIN campaigns c ON c.campaign_id = e.campaign_id
+      LEFT JOIN accounts a ON a.account_id = c.account_id
+      GROUP BY a.plan
+      ORDER BY a.plan NULLS LAST
+    columns:
+    - campaign.account.plan
+    - emails_sent
+    rows:
+    - - free
+      - 3
+    - - pro
+      - 2
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=campaign.account.plan].type: string
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 6
+      routing[measure=emails_sent,entity=account].used: campaign.account
+      routing[measure=emails_sent,entity=account].chosen_by: caller_chain
+      unmatched[measure=emails_sent,step=campaign,case=blank_key].rows:
+        $from_fact: blank
+        value: 1
+  facts:
+  - name: total
+    fact: emails, all of them
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM email_sends
+    columns:
+    - emails_sent
+    rows:
+    - - 6
+  - name: blank
+    fact: emails with no campaign_id
+    sql: |
+      SELECT COUNT(*) AS rows FROM email_sends WHERE campaign_id IS NULL
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: synthetic.copied_key_roled_by_account_plan
+  group: synthetic
+  kind: query
+  dataset: syn_copied_key
+  package: syn_copied_key_roled
+  question: Emails by account plan, where the copied account key on the email table is a role key (campaign_account) and the package's routes line says the sender's account. The route wins.
+  assumes:
+  - the package's way from emails to account is through the sender (sender_user_id to users.account_id)
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT a.plan AS "account.plan", COUNT(*) AS emails_sent
+      FROM email_sends e
+      LEFT JOIN users u ON u.user_id = e.sender_user_id
+      LEFT JOIN accounts a ON a.account_id = u.account_id
+      GROUP BY a.plan
+      ORDER BY a.plan NULLS LAST
+    columns:
+    - account.plan
+    - emails_sent
+    rows:
+    - - agency
+      - 2
+    - - free
+      - 2
+    - - pro
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 6
+      routing[measure=emails_sent,entity=account].used: user.account
+      routing[measure=emails_sent,entity=account].chosen_by: package_route
+    near_misses:
+    - meaning: the copied key read as if it were plain, which the role forbids unless named
+      sql: |
+        SELECT a.plan AS "account.plan", COUNT(*) AS emails_sent
+        FROM email_sends e
+        LEFT JOIN accounts a ON a.account_id = e.account_id
+        GROUP BY a.plan
+        ORDER BY a.plan NULLS LAST
+      columns:
+      - account.plan
+      - emails_sent
+      rows:
+      - - free
+        - 3
+      - - pro
+        - 2
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: total
+    fact: emails, all of them
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM email_sends
+    columns:
+    - emails_sent
+    rows:
+    - - 6
+- id: synthetic.copied_key_roled_by_role_plan
+  group: synthetic
+  kind: query
+  dataset: syn_copied_key
+  package: syn_copied_key_roled
+  question: Emails by the plan of the account the copied key names, asked by its role, campaign_account.plan. An email with no copied key is in a blank group.
+  assumes:
+  - the role campaign_account is the email's own account_id column
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - campaign_account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT a.plan AS "campaign_account.plan", COUNT(*) AS emails_sent
+      FROM email_sends e
+      LEFT JOIN accounts a ON a.account_id = e.account_id
+      GROUP BY a.plan
+      ORDER BY a.plan NULLS LAST
+    columns:
+    - campaign_account.plan
+    - emails_sent
+    rows:
+    - - free
+      - 3
+    - - pro
+      - 2
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=campaign_account.plan].type: string
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 6
+      unmatched[measure=emails_sent,step=campaign_account,case=blank_key].rows:
+        $from_fact: blank
+        value: 1
+  facts:
+  - name: total
+    fact: emails, all of them
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM email_sends
+    columns:
+    - emails_sent
+    rows:
+    - - 6
+  - name: blank
+    fact: emails with no copied account key
+    sql: |
+      SELECT COUNT(*) AS rows FROM email_sends WHERE account_id IS NULL
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: synthetic.orders_by_dated_plan_no_window
+  group: synthetic
+  kind: query
+  dataset: syn_orders_dated_plan
+  package: syn_orders_dated_plan
+  question: Revenue by account plan, with no time in the question. Each order takes the plan its account had when the order was placed.
+  assumes:
+  - an order's revenue is orders.amount; its moment is its own ordered_at
+  - an account's plan at a moment is the account_plans row whose valid_from is at or before it (or blank) and whose valid_to is after it (or blank)
+  call:
+    metrics:
+    - revenue
+    by:
+    - account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", SUM(o.amount) AS revenue
+      FROM orders o
+      LEFT JOIN account_plans p
+        ON p.account_id = o.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= o.ordered_at)
+       AND (p.valid_to IS NULL OR p.valid_to > o.ordered_at)
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - revenue
+    rows:
+    - - free
+      - 108
+    - - pro
+      - 10
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=revenue].total:
+        $from_fact: total
+        value: 118
+      time.measures[measure=revenue].moments[moment=row_time].clock: ordered_at
+      time.measures[measure=revenue].moments[moment=row_time].text: as of each row's ordered_at
+    text_contains:
+    - as of each row's ordered_at
+    near_misses:
+    - meaning: the plan read as of now, a reading that is closed
+      sql: |
+        SELECT p.plan AS "account.plan", SUM(o.amount) AS revenue
+        FROM orders o
+        LEFT JOIN account_plans p ON p.account_id = o.account_id AND p.valid_to IS NULL
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - revenue
+      rows:
+      - - free
+        - 1
+      - - pro
+        - 117
+      ordered: true
+  facts:
+  - name: total
+    fact: revenue, all orders
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 118
+- id: synthetic.orders_by_dated_plan_with_window
+  group: synthetic
+  kind: query
+  dataset: syn_orders_dated_plan
+  package: syn_orders_dated_plan
+  question: Revenue by account plan, January 2000 to December 2099, a window that holds every order. Each order still takes the plan its account had when the order was placed, so the answer equals the one with no window.
+  assumes:
+  - an order's revenue is orders.amount; its moment is its own ordered_at
+  - an account's plan at a moment is the account_plans row that covers it
+  call:
+    metrics:
+    - revenue
+    by:
+    - account.plan
+    time:
+      from: 2000-01
+      to: 2099-12
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", SUM(o.amount) AS revenue
+      FROM orders o
+      LEFT JOIN account_plans p
+        ON p.account_id = o.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= o.ordered_at)
+       AND (p.valid_to IS NULL OR p.valid_to > o.ordered_at)
+      WHERE o.ordered_at >= TIMESTAMP '2000-01-01' AND o.ordered_at < TIMESTAMP '2100-01-01'
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - revenue
+    rows:
+    - - free
+      - 108
+    - - pro
+      - 10
+    ordered: true
+    result_fields:
+      columns[name=revenue].total:
+        $from_fact: total
+        value: 118
+      time.measures[measure=revenue].moments[moment=row_time].clock: ordered_at
+    text_contains:
+    - as of each row's ordered_at
+    near_misses:
+    - meaning: the plan read as of now
+      sql: |
+        SELECT p.plan AS "account.plan", SUM(o.amount) AS revenue
+        FROM orders o
+        LEFT JOIN account_plans p ON p.account_id = o.account_id AND p.valid_to IS NULL
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - revenue
+      rows:
+      - - free
+        - 1
+      - - pro
+        - 117
+      ordered: true
+  facts:
+  - name: total
+    fact: revenue of the orders in the window
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+      WHERE ordered_at >= TIMESTAMP '2000-01-01' AND ordered_at < TIMESTAMP '2100-01-01'
+    columns:
+    - revenue
+    rows:
+    - - 118
+- id: synthetic.accounts_by_dated_plan_now_v2
+  group: synthetic
+  kind: query
+  dataset: syn_accounts_dated_plan_v2
+  package: syn_accounts_dated_plan_v2
+  question: Accounts by plan, with no time in the question. Each account takes the plan it has now, never the plan it signed up on.
+  assumes:
+  - an account is one row of accounts
+  - an account's plan now is its account_plans row with no valid_to (every such row began before any now this case is run at)
+  call:
+    metrics:
+    - accounts
+    by:
+    - account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+      FROM accounts a
+      LEFT JOIN account_plans p ON p.account_id = a.account_id AND p.valid_to IS NULL
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - accounts
+    rows:
+    - - free
+      - 2
+    - - pro
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=accounts].type: integer
+      columns[name=accounts].total:
+        $from_fact: total
+        value: 4
+      time.measures[measure=accounts].moments[moment=now].text: as of now
+    text_contains:
+    - as of now
+    must_not_return:
+    - meaning: the plan at each account's created_at (the signup plan)
+      sql: |
+        SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+        FROM accounts a
+        LEFT JOIN account_plans p
+          ON p.account_id = a.account_id
+         AND (p.valid_from IS NULL OR p.valid_from <= a.created_at)
+         AND (p.valid_to IS NULL OR p.valid_to > a.created_at)
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - accounts
+      rows:
+      - - free
+        - 4
+      ordered: true
+  facts:
+  - name: total
+    fact: accounts, all of them
+    sql: |
+      SELECT COUNT(*) AS accounts FROM accounts
+    columns:
+    - accounts
+    rows:
+    - - 4
+- id: synthetic.accounts_by_dated_plan_now_v4
+  group: synthetic
+  kind: query
+  dataset: syn_accounts_dated_plan_v4
+  package: syn_accounts_dated_plan_v4
+  question: Accounts by plan, with no time in the question, on the attack-four data. Each account takes the plan it has now, never the plan it signed up on.
+  assumes:
+  - an account is one row of accounts
+  - an account's plan now is its account_plans row with no valid_to
+  call:
+    metrics:
+    - accounts
+    by:
+    - account.plan
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+      FROM accounts a
+      LEFT JOIN account_plans p ON p.account_id = a.account_id AND p.valid_to IS NULL
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - accounts
+    rows:
+    - - free
+      - 1
+    - - pro
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=accounts].total:
+        $from_fact: total
+        value: 3
+      time.measures[measure=accounts].moments[moment=now].text: as of now
+    text_contains:
+    - as of now
+    must_not_return:
+    - meaning: the plan at each account's created_at (the signup plan)
+      sql: |
+        SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+        FROM accounts a
+        LEFT JOIN account_plans p
+          ON p.account_id = a.account_id
+         AND (p.valid_from IS NULL OR p.valid_from <= a.created_at)
+         AND (p.valid_to IS NULL OR p.valid_to > a.created_at)
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - accounts
+      rows:
+      - - free
+        - 3
+      ordered: true
+  facts:
+  - name: total
+    fact: accounts, all of them
+    sql: |
+      SELECT COUNT(*) AS accounts FROM accounts
+    columns:
+    - accounts
+    rows:
+    - - 3
+- id: synthetic.accounts_by_dated_plan_fixed_now
+  group: synthetic
+  kind: query
+  dataset: syn_accounts_dated_plan_v2
+  package: syn_accounts_dated_plan_v2
+  question: Accounts by plan, with now fixed at the start of 2026-01-01. Each account takes the plan it had at that moment; an account with no plan at that moment is in a blank group.
+  assumes:
+  - an account is one row of accounts, whenever it was created
+  - now is 2026-01-01 00:00 UTC; the plan is the account_plans row that covers that moment
+  call:
+    metrics:
+    - accounts
+    by:
+    - account.plan
+    time:
+      now: '2026-01-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+      FROM accounts a
+      LEFT JOIN account_plans p
+        ON p.account_id = a.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= TIMESTAMP '2026-01-01 00:00:00')
+       AND (p.valid_to IS NULL OR p.valid_to > TIMESTAMP '2026-01-01 00:00:00')
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - accounts
+    rows:
+    - - free
+      - 2
+    - - pro
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      time.now: '2026-01-01T00:00:00Z'
+      columns[name=accounts].total:
+        $from_fact: total
+        value: 4
+      time.measures[measure=accounts].moments[moment=now].text: as of now
+      unmatched[measure=accounts,case=no_version].rows:
+        $from_fact: no_version
+        value: 1
+    text_contains:
+    - as of now
+    near_misses:
+    - meaning: the plan as of the engine's own clock, ignoring the now the call sent
+      sql: |
+        SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+        FROM accounts a
+        LEFT JOIN account_plans p ON p.account_id = a.account_id AND p.valid_to IS NULL
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - accounts
+      rows:
+      - - free
+        - 2
+      - - pro
+        - 2
+      ordered: true
+  facts:
+  - name: total
+    fact: accounts, all of them
+    sql: |
+      SELECT COUNT(*) AS accounts FROM accounts
+    columns:
+    - accounts
+    rows:
+    - - 4
+  - name: no_version
+    fact: accounts with plan rows but none that covers 2026-01-01 00:00
+    sql: |
+      SELECT COUNT(*) AS rows FROM accounts a
+      WHERE EXISTS (SELECT 1 FROM account_plans p WHERE p.account_id = a.account_id)
+        AND NOT EXISTS (SELECT 1 FROM account_plans p
+                        WHERE p.account_id = a.account_id
+                          AND (p.valid_from IS NULL OR p.valid_from <= TIMESTAMP '2026-01-01 00:00:00')
+                          AND (p.valid_to IS NULL OR p.valid_to > TIMESTAMP '2026-01-01 00:00:00'))
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: synthetic.snapshot_churned_account_window
+  group: synthetic
+  kind: query
+  dataset: syn_weekly_snapshot
+  package: syn_weekly_snapshot
+  question: The month-end credit balance, January to March 2026, with no grain. It is the balance on the window's closing day (the last day the table has a row in the window); an account seen earlier with no row that day is left out and counted.
+  assumes:
+  - bal2 holds one balance per account per month end
+  - the closing day is the latest balance_date in the window; an account with no row on it is left out (gaps none)
+  call:
+    metrics:
+    - credit_balance
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT * FROM bal2
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT MAX(balance_date) AS day FROM w)
+      SELECT SUM(w.balance_usd) AS credit_balance
+      FROM w JOIN c ON w.balance_date = c.day
+    columns:
+    - credit_balance
+    rows:
+    - - 100
+    ordered: true
+    result_fields:
+      columns[name=credit_balance].total:
+        $from_fact: answer
+        value: 100
+      columns[name=credit_balance].marks:
+        $holds:
+        - snapshot
+      unmatched[measure=credit_balance,case=snapshot_missing].keys:
+        $from_fact: missing
+        column: keys
+        value: 1
+      unmatched[measure=credit_balance,case=snapshot_missing].of:
+        $from_fact: missing
+        column: of
+        value: 2
+      unmatched[measure=credit_balance,case=snapshot_missing].day:
+        $from_fact: missing
+        column: day
+        value: '2026-03-31'
+      unmatched[measure=credit_balance,case=snapshot_missing].gaps: none
+      unmatched[measure=credit_balance,case=snapshot_missing].rows: null
+    must_not_return:
+    - meaning: each account's last row in the window, added up, which counts the churned account's old balance
+      sql: |
+        SELECT SUM(balance_usd) AS credit_balance
+        FROM (
+          SELECT balance_usd,
+                 ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY balance_date DESC) AS n
+          FROM bal2
+          WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01') t
+        WHERE n = 1
+      columns:
+      - credit_balance
+      rows:
+      - - 1000
+  facts:
+  - name: answer
+    fact: the balance on the closing day (the total of an ungrouped answer is the answer)
+    sql: |
+      WITH w AS (SELECT * FROM bal2 WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT MAX(balance_date) AS day FROM w)
+      SELECT SUM(w.balance_usd) AS credit_balance FROM w JOIN c ON w.balance_date = c.day
+    columns:
+    - credit_balance
+    rows:
+    - - 100
+  - name: missing
+    fact: accounts seen in the window with no row on the closing day, of how many accounts seen, and the closing day
+    sql: |
+      WITH w AS (SELECT * FROM bal2 WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT MAX(balance_date) AS day FROM w)
+      SELECT (SELECT COUNT(DISTINCT w.account_id) FROM w
+              WHERE NOT EXISTS (SELECT 1 FROM w w2 WHERE w2.account_id = w.account_id AND w2.balance_date = c.day)) AS keys,
+             (SELECT COUNT(DISTINCT account_id) FROM w) AS of,
+             c.day AS day
+      FROM c
+    columns:
+    - keys
+    - of
+    - day
+    rows:
+    - - 1
+      - 2
+      - '2026-03-31'
+- id: synthetic.snapshot_month_end_by_month
+  group: synthetic
+  kind: query
+  dataset: syn_weekly_snapshot
+  package: syn_weekly_snapshot
+  question: The month-end credit balance by month, January to March 2026. Each month reads its own closing day; an account with no row at all in a month is not counted as missing there.
+  assumes:
+  - each month's closing day is the latest balance_date in that month
+  - an account counts as missing in a month only when it has a row earlier in that month and none on the closing day
+  call:
+    metrics:
+    - credit_balance
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT *, CAST(date_trunc('month', balance_date) AS DATE) AS month FROM bal2
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT month, MAX(balance_date) AS day FROM w GROUP BY month)
+      SELECT c.month AS month, SUM(w.balance_usd) AS credit_balance
+      FROM c JOIN w ON w.balance_date = c.day
+      GROUP BY c.month
+      ORDER BY c.month
+    columns:
+    - month
+    - credit_balance
+    rows:
+    - - '2026-01-01'
+      - 1000
+    - - '2026-02-01'
+      - 100
+    - - '2026-03-01'
+      - 100
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=credit_balance].marks:
+        $holds:
+        - snapshot
+      columns[name=credit_balance].may_be_added_up.across_periods: false
+      unmatched[measure=credit_balance,case=snapshot_missing,period=2026-01-01].keys:
+        $from_fact: missing
+        row: 0
+        column: keys
+        value: 0
+      unmatched[measure=credit_balance,case=snapshot_missing,period=2026-02-01].keys:
+        $from_fact: missing
+        row: 1
+        column: keys
+        value: 0
+      unmatched[measure=credit_balance,case=snapshot_missing,period=2026-03-01].keys:
+        $from_fact: missing
+        row: 2
+        column: keys
+        value: 0
+      columns[name=credit_balance].read_on[period=2026-01-01].day:
+        $from_fact: missing
+        row: 0
+        column: day
+        value: '2026-01-31'
+      columns[name=credit_balance].read_on[period=2026-02-01].day:
+        $from_fact: missing
+        row: 1
+        column: day
+        value: '2026-02-28'
+      columns[name=credit_balance].read_on[period=2026-03-01].day:
+        $from_fact: missing
+        row: 2
+        column: day
+        value: '2026-03-31'
+  facts:
+  - name: missing
+    fact: per month, the closing day and the accounts seen that month with no row on it
+    sql: |
+      WITH w AS (
+        SELECT *, CAST(date_trunc('month', balance_date) AS DATE) AS month FROM bal2
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT month, MAX(balance_date) AS day FROM w GROUP BY month)
+      SELECT c.month AS period, c.day AS day,
+             (SELECT COUNT(DISTINCT w.account_id) FROM w
+              WHERE w.month = c.month
+                AND NOT EXISTS (SELECT 1 FROM w w2 WHERE w2.account_id = w.account_id AND w2.balance_date = c.day)) AS keys
+      FROM c
+      ORDER BY c.month
+    columns:
+    - period
+    - day
+    - keys
+    rows:
+    - - '2026-01-01'
+      - '2026-01-31'
+      - 0
+    - - '2026-02-01'
+      - '2026-02-28'
+      - 0
+    - - '2026-03-01'
+      - '2026-03-31'
+      - 0
+    ordered: true
+- id: synthetic.snapshot_weekly_by_month
+  group: synthetic
+  kind: query
+  dataset: syn_weekly_snapshot
+  package: syn_weekly_snapshot
+  question: A weekly balance asked by month, January to March 2026. Each month reads the last day in that month that has a row, never blank for want of a row on the calendar month end.
+  assumes:
+  - bal holds one balance per account per Monday
+  - each month's closing day is the latest balance_date in that month
+  call:
+    metrics:
+    - weekly_balance
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT *, CAST(date_trunc('month', balance_date) AS DATE) AS month FROM bal
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT month, MAX(balance_date) AS day FROM w GROUP BY month)
+      SELECT c.month AS month, SUM(w.balance_usd) AS weekly_balance
+      FROM c JOIN w ON w.balance_date = c.day
+      GROUP BY c.month
+      ORDER BY c.month
+    columns:
+    - month
+    - weekly_balance
+    rows:
+    - - '2026-01-01'
+      - 300
+    - - '2026-02-01'
+      - 300
+    - - '2026-03-01'
+      - 300
+    ordered: true
+    result_fields:
+      columns[name=weekly_balance].marks:
+        $holds:
+        - snapshot
+      columns[name=weekly_balance].read_on[period=2026-01-01].day:
+        $from_fact: closing
+        row: 0
+        column: day
+        value: '2026-01-26'
+      columns[name=weekly_balance].read_on[period=2026-02-01].day:
+        $from_fact: closing
+        row: 1
+        column: day
+        value: '2026-02-23'
+      columns[name=weekly_balance].read_on[period=2026-03-01].day:
+        $from_fact: closing
+        row: 2
+        column: day
+        value: '2026-03-30'
+      unmatched[measure=weekly_balance,case=snapshot_missing,period=2026-01-01].keys:
+        $from_fact: closing
+        row: 0
+        column: keys
+        value: 0
+      unmatched[measure=weekly_balance,case=snapshot_missing,period=2026-02-01].keys:
+        $from_fact: closing
+        row: 1
+        column: keys
+        value: 0
+      unmatched[measure=weekly_balance,case=snapshot_missing,period=2026-03-01].keys:
+        $from_fact: closing
+        row: 2
+        column: keys
+        value: 0
+    must_not_return:
+    - meaning: the balance on each calendar month end, which no row of the weekly table falls on
+      sql: |
+        SELECT CAST(date_trunc('month', d.day) AS DATE) AS month, SUM(b.balance_usd) AS weekly_balance
+        FROM (SELECT DATE '2026-01-31' AS day UNION ALL SELECT DATE '2026-02-28' UNION ALL SELECT DATE '2026-03-31') d
+        LEFT JOIN bal b ON b.balance_date = d.day
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - weekly_balance
+      rows:
+      - - '2026-01-01'
+        - null
+      - - '2026-02-01'
+        - null
+      - - '2026-03-01'
+        - null
+      ordered: true
+  facts:
+  - name: closing
+    fact: per month, the last day that has a row, and the accounts seen that month with no row on it
+    sql: |
+      WITH w AS (
+        SELECT *, CAST(date_trunc('month', balance_date) AS DATE) AS month FROM bal
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT month, MAX(balance_date) AS day FROM w GROUP BY month)
+      SELECT c.month AS period, c.day AS day,
+             (SELECT COUNT(DISTINCT w.account_id) FROM w
+              WHERE w.month = c.month
+                AND NOT EXISTS (SELECT 1 FROM w w2 WHERE w2.account_id = w.account_id AND w2.balance_date = c.day)) AS keys
+      FROM c
+      ORDER BY c.month
+    columns:
+    - period
+    - day
+    - keys
+    rows:
+    - - '2026-01-01'
+      - '2026-01-26'
+      - 0
+    - - '2026-02-01'
+      - '2026-02-23'
+      - 0
+    - - '2026-03-01'
+      - '2026-03-30'
+      - 0
+    ordered: true
+- id: synthetic.balance_plan_change_window
+  group: synthetic
+  kind: query
+  dataset: syn_balance_plan_change
+  package: syn_balance_plan_change
+  question: The credit balance by account plan, January to March 2026, with no grain. The balance is read on the closing day, and each account under the plan it had on that day, so an account that changed plan inside the window is counted once.
+  assumes:
+  - the closing day is the latest balance_date in the window
+  - an account's plan on the closing day is the account_plans row that covers the start of that day
+  call:
+    metrics:
+    - credit_balance
+    by:
+    - account.plan
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT * FROM balances
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT MAX(balance_date) AS day FROM w)
+      SELECT p.plan AS "account.plan", SUM(w.balance_usd) AS credit_balance
+      FROM w
+      JOIN c ON w.balance_date = c.day
+      LEFT JOIN account_plans p
+        ON p.account_id = w.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= CAST(c.day AS TIMESTAMP))
+       AND (p.valid_to IS NULL OR p.valid_to > CAST(c.day AS TIMESTAMP))
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - credit_balance
+    rows:
+    - - free
+      - 50
+    - - pro
+      - 500
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=credit_balance].total:
+        $from_fact: total
+        value: 550
+      columns[name=credit_balance].marks:
+        $holds:
+        - snapshot
+      time.measures[measure=credit_balance].moments[moment=period_closing_day].text: as of each period's closing day
+    text_contains:
+    - as of each period's closing day
+    must_not_return:
+    - meaning: each account's last balance under each plan it had in the window, which counts account 1 under free and pro
+      sql: |
+        WITH w AS (
+          SELECT * FROM balances
+          WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+        v AS (
+          SELECT p.plan, w.account_id, w.balance_usd,
+                 ROW_NUMBER() OVER (PARTITION BY w.account_id, p.plan ORDER BY w.balance_date DESC) AS n
+          FROM w
+          LEFT JOIN account_plans p
+            ON p.account_id = w.account_id
+           AND (p.valid_from IS NULL OR p.valid_from <= CAST(w.balance_date AS TIMESTAMP))
+           AND (p.valid_to IS NULL OR p.valid_to > CAST(w.balance_date AS TIMESTAMP)))
+        SELECT plan AS "account.plan", SUM(balance_usd) AS credit_balance
+        FROM v WHERE n = 1
+        GROUP BY plan
+        ORDER BY plan NULLS LAST
+      columns:
+      - account.plan
+      - credit_balance
+      rows:
+      - - free
+        - 150
+      - - pro
+        - 500
+      ordered: true
+  facts:
+  - name: total
+    fact: the balance on the closing day, whatever the plan
+    sql: |
+      WITH w AS (SELECT * FROM balances WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT MAX(balance_date) AS day FROM w)
+      SELECT SUM(w.balance_usd) AS credit_balance FROM w JOIN c ON w.balance_date = c.day
+    columns:
+    - credit_balance
+    rows:
+    - - 550
+- id: synthetic.balance_plan_change_by_month
+  group: synthetic
+  kind: query
+  dataset: syn_balance_plan_change
+  package: syn_balance_plan_change
+  question: The credit balance by month and account plan, January to March 2026. Each month reads its own closing day, and each account under the plan it had on that day.
+  assumes:
+  - each month's closing day is the latest balance_date in that month
+  - an account's plan on a closing day is the account_plans row that covers the start of that day
+  call:
+    metrics:
+    - credit_balance
+    by:
+    - account.plan
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      WITH w AS (
+        SELECT *, CAST(date_trunc('month', balance_date) AS DATE) AS month FROM balances
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'),
+      c AS (SELECT month, MAX(balance_date) AS day FROM w GROUP BY month)
+      SELECT c.month AS month, p.plan AS "account.plan", SUM(w.balance_usd) AS credit_balance
+      FROM c
+      JOIN w ON w.balance_date = c.day
+      LEFT JOIN account_plans p
+        ON p.account_id = w.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= CAST(c.day AS TIMESTAMP))
+       AND (p.valid_to IS NULL OR p.valid_to > CAST(c.day AS TIMESTAMP))
+      GROUP BY c.month, p.plan
+      ORDER BY c.month, p.plan NULLS LAST
+    columns:
+    - month
+    - account.plan
+    - credit_balance
+    rows:
+    - - '2026-01-01'
+      - free
+      - 150
+    - - '2026-02-01'
+      - free
+      - 50
+    - - '2026-02-01'
+      - pro
+      - 500
+    - - '2026-03-01'
+      - free
+      - 50
+    - - '2026-03-01'
+      - pro
+      - 500
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=credit_balance].marks:
+        $holds:
+        - snapshot
+      columns[name=credit_balance].may_be_added_up.across_periods: false
+      time.measures[measure=credit_balance].moments[moment=period_closing_day].text: as of each period's closing day
+    text_contains:
+    - as of each period's closing day
+- id: synthetic.sending_accounts_by_dated_plan
+  group: synthetic
+  kind: query
+  dataset: syn_distinct_dated_plan
+  package: syn_distinct_dated_plan
+  question: Accounts that sent at least one email, by the plan the account had when each email was sent, January to March 2026. An account that sent under two plans is in both groups.
+  assumes:
+  - an email is one row of emails; its account is its own account_id; its moment is its sent_at
+  - an account's plan at a moment is the account_plans row that covers it
+  call:
+    metrics:
+    - sending_accounts
+    by:
+    - account.plan
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(DISTINCT e.account_id) AS sending_accounts
+      FROM emails e
+      LEFT JOIN account_plans p
+        ON p.account_id = e.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= e.sent_at)
+       AND (p.valid_to IS NULL OR p.valid_to > e.sent_at)
+      WHERE e.sent_at >= TIMESTAMP '2026-01-01' AND e.sent_at < TIMESTAMP '2026-04-01'
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - sending_accounts
+    rows:
+    - - free
+      - 2
+    - - pro
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=sending_accounts].type: integer
+      columns[name=sending_accounts].total:
+        $from_fact: total
+        value: 2
+      columns[name=sending_accounts].may_be_added_up.across_groups: false
+      columns[name=sending_accounts].marks:
+        $holds:
+        - overlapping_groups
+      time.measures[measure=sending_accounts].moments[moment=row_time].clock: sent_at
+    text_contains:
+    - as of each row's sent_at
+    near_misses:
+    - meaning: each account under its plan now, so account 1 is in one group only
+      sql: |
+        SELECT p.plan AS "account.plan", COUNT(DISTINCT e.account_id) AS sending_accounts
+        FROM emails e
+        LEFT JOIN account_plans p ON p.account_id = e.account_id AND p.valid_to IS NULL
+        WHERE e.sent_at >= TIMESTAMP '2026-01-01' AND e.sent_at < TIMESTAMP '2026-04-01'
+        GROUP BY p.plan
+        ORDER BY p.plan NULLS LAST
+      columns:
+      - account.plan
+      - sending_accounts
+      rows:
+      - - free
+        - 1
+      - - pro
+        - 1
+      ordered: true
+  facts:
+  - name: total
+    fact: accounts that sent in the window, each once (the true total)
+    sql: |
+      SELECT COUNT(DISTINCT account_id) AS sending_accounts FROM emails
+      WHERE sent_at >= TIMESTAMP '2026-01-01' AND sent_at < TIMESTAMP '2026-04-01'
+    columns:
+    - sending_accounts
+    rows:
+    - - 2
+- id: synthetic.customers_by_any_order_store_region
+  group: synthetic
+  kind: query
+  dataset: syn_store_moved
+  package: syn_store_moved
+  question: Customers by the region of the store of any of their orders, where each store's region is the one it had when the order was placed.
+  assumes:
+  - a customer's orders are the orders5 rows with its customer_id; an order's store is its store_id
+  - a store's region at a moment is the store_regions row that covers it; the moment is the order's ordered_at
+  call:
+    metrics:
+    - customers
+    by:
+    - any(order).store.region
+  expect:
+    verdict: defined
+    sql: |
+      SELECT r.region AS "customer.any(order).store.region", COUNT(DISTINCT c.customer_id) AS customers
+      FROM customers c
+      LEFT JOIN orders5 o ON o.customer_id = c.customer_id
+      LEFT JOIN store_regions r
+        ON r.store_id = o.store_id
+       AND (r.valid_from IS NULL OR r.valid_from <= o.ordered_at)
+       AND (r.valid_to IS NULL OR r.valid_to > o.ordered_at)
+      GROUP BY r.region
+      ORDER BY r.region NULLS LAST
+    columns:
+    - customer.any(order).store.region
+    - customers
+    rows:
+    - - north
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=customer.any(order).store.region].type: string
+      columns[name=customers].type: integer
+      columns[name=customers].total:
+        $from_fact: total
+        value: 2
+      columns[name=customers].marks:
+        $holds:
+        - overlapping_groups
+      time.measures[measure=customers].moments[moment=member_time].clock: ordered_at
+    near_misses:
+    - meaning: each store's region now
+      sql: |
+        SELECT r.region AS "customer.any(order).store.region", COUNT(DISTINCT c.customer_id) AS customers
+        FROM customers c
+        LEFT JOIN orders5 o ON o.customer_id = c.customer_id
+        LEFT JOIN store_regions r ON r.store_id = o.store_id AND r.valid_to IS NULL
+        GROUP BY r.region
+        ORDER BY r.region NULLS LAST
+      columns:
+      - customer.any(order).store.region
+      - customers
+      rows:
+      - - north
+        - 1
+      - - south
+        - 1
+      ordered: true
+    - meaning: each store's region at the customer's created_at
+      sql: |
+        SELECT r.region AS "customer.any(order).store.region", COUNT(DISTINCT c.customer_id) AS customers
+        FROM customers c
+        LEFT JOIN orders5 o ON o.customer_id = c.customer_id
+        LEFT JOIN store_regions r
+          ON r.store_id = o.store_id
+         AND (r.valid_from IS NULL OR r.valid_from <= c.created_at)
+         AND (r.valid_to IS NULL OR r.valid_to > c.created_at)
+        GROUP BY r.region
+        ORDER BY r.region NULLS LAST
+      columns:
+      - customer.any(order).store.region
+      - customers
+      rows:
+      - - east
+        - 1
+      - - north
+        - 1
+      ordered: true
+  facts:
+  - name: total
+    fact: customers, each once (the true total)
+    sql: |
+      SELECT COUNT(*) AS customers FROM customers
+    columns:
+    - customers
+    rows:
+    - - 2
+- id: synthetic.composite_key_paired_by_name
+  group: synthetic
+  kind: query
+  dataset: syn_composite_key
+  package: syn_composite_key
+  question: Quantity picked by shelf label, where a shelf is a store and an aisle and the picks table lists the two key columns in the other order. The columns pair by name.
+  assumes:
+  - a pick's shelf is the shelf row with the same store_id and the same aisle_id
+  call:
+    metrics:
+    - quantity
+    by:
+    - shelf.label
+  expect:
+    verdict: defined
+    sql: |
+      SELECT s.label AS "shelf.label", SUM(p.qty) AS quantity
+      FROM picks p
+      LEFT JOIN shelf s ON s.store_id = p.store_id AND s.aisle_id = p.aisle_id
+      GROUP BY s.label
+      ORDER BY s.label NULLS LAST
+    columns:
+    - shelf.label
+    - quantity
+    rows:
+    - - S1-A1 bread
+      - 1
+    - - S1-A2 snacks
+      - 5
+    - - S2-A1 drinks
+      - 7
+    ordered: true
+    result_fields:
+      columns[name=shelf.label].type: string
+      columns[name=quantity].total:
+        $from_fact: total
+        value: 13
+    near_misses:
+    - meaning: the key columns paired by the order written (the picks table's aisle_id with the shelf's store_id)
+      sql: |
+        SELECT s.label AS "shelf.label", SUM(p.qty) AS quantity
+        FROM picks p
+        LEFT JOIN shelf s ON s.store_id = p.aisle_id AND s.aisle_id = p.store_id
+        GROUP BY s.label
+        ORDER BY s.label NULLS LAST
+      columns:
+      - shelf.label
+      - quantity
+      rows:
+      - - S1-A1 bread
+        - 1
+      - - S1-A2 snacks
+        - 7
+      - - S2-A1 drinks
+        - 5
+      ordered: true
+  facts:
+  - name: total
+    fact: quantity, all picks
+    sql: |
+      SELECT SUM(qty) AS quantity FROM picks
+    columns:
+    - quantity
+    rows:
+    - - 13
+- id: synthetic.items_no_order_window
+  group: synthetic
+  kind: query
+  dataset: syn_items_no_order
+  package: syn_items_no_order
+  question: Item revenue, January to March 2026, where items are dated by their order's ordered_at. An item whose order is not loaded has no date, so it is left out of the window and counted.
+  assumes:
+  - an item's date is the ordered_at of the ord7 row with its order_id
+  call:
+    metrics:
+    - item_revenue
+    time:
+      from: 2026-01
+      to: 2026-03
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(i.amount) AS item_revenue
+      FROM items7 i
+      JOIN ord7 o ON o.order_id = i.order_id
+      WHERE o.ordered_at >= TIMESTAMP '2026-01-01' AND o.ordered_at < TIMESTAMP '2026-04-01'
+    columns:
+    - item_revenue
+    rows:
+    - - 30
+    ordered: true
+    result_fields:
+      columns[name=item_revenue].total:
+        $from_fact: total
+        value: 30
+      unmatched[measure=item_revenue,step=order.ordered_at,case=blank_clock].rows:
+        $from_fact: blank_clock
+        value: 1
+      time.measures[measure=item_revenue].clock: order.ordered_at
+    near_misses:
+    - meaning: every item, the one with no date included
+      sql: |
+        SELECT SUM(amount) AS item_revenue FROM items7
+      columns:
+      - item_revenue
+      rows:
+      - - 70
+  facts:
+  - name: total
+    fact: the answer itself (no by and no grain to remove)
+    sql: |
+      SELECT SUM(i.amount) AS item_revenue FROM items7 i JOIN ord7 o ON o.order_id = i.order_id
+      WHERE o.ordered_at >= TIMESTAMP '2026-01-01' AND o.ordered_at < TIMESTAMP '2026-04-01'
+    columns:
+    - item_revenue
+    rows:
+    - - 30
+  - name: blank_clock
+    fact: items whose order has no row, so whose borrowed clock is blank
+    sql: |
+      SELECT COUNT(*) AS rows FROM items7 i
+      WHERE NOT EXISTS (SELECT 1 FROM ord7 o WHERE o.order_id = i.order_id AND o.ordered_at IS NOT NULL)
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: synthetic.items_no_order_all_time
+  group: synthetic
+  kind: query
+  dataset: syn_items_no_order
+  package: syn_items_no_order
+  question: Item revenue with no window. Every item counts, the one whose order is not loaded included.
+  assumes:
+  - item revenue is items7.amount
+  call:
+    metrics:
+    - item_revenue
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(amount) AS item_revenue FROM items7
+    columns:
+    - item_revenue
+    rows:
+    - - 70
+    ordered: true
+    result_fields:
+      columns[name=item_revenue].total:
+        $from_fact: total
+        value: 70
+    near_misses:
+    - meaning: only the items whose order is loaded (an inner join to the orders)
+      sql: |
+        SELECT SUM(i.amount) AS item_revenue FROM items7 i JOIN ord7 o ON o.order_id = i.order_id
+      columns:
+      - item_revenue
+      rows:
+      - - 30
+  facts:
+  - name: total
+    fact: item revenue, every item
+    sql: |
+      SELECT SUM(amount) AS item_revenue FROM items7
+    columns:
+    - item_revenue
+    rows:
+    - - 70
+- id: synthetic.dated_link_emails_by_account_by_year
+  group: synthetic
+  kind: query
+  dataset: syn_dated_link
+  package: syn_dated_link
+  question: Emails by account by year, 2025 to 2026, through a dated user-to-account link with an open start, an open end, two overlapping versions and an email before any version. Each email is read at its own sent_at.
+  assumes:
+  - a history row covers a moment when valid_from is blank or at or before it, and valid_to is blank or after it
+  - the account key is read from the history row
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - account
+    time:
+      from: '2025'
+      to: '2026'
+      grain: year
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('year', e.sent_at) AS DATE) AS year,
+             h.account_id AS account,
+             COUNT(DISTINCT e.send_id) AS emails_sent
+      FROM emails e
+      LEFT JOIN user_account_history h
+        ON h.user_id = e.sender_user_id
+       AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+       AND (h.valid_to IS NULL OR h.valid_to > e.sent_at)
+      WHERE e.sent_at >= TIMESTAMP '2025-01-01' AND e.sent_at < TIMESTAMP '2027-01-01'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - year
+    - account
+    - emails_sent
+    rows:
+    - - '2025-01-01'
+      - 3
+      - 1
+    - - '2025-01-01'
+      - null
+      - 1
+    - - '2026-01-01'
+      - 1
+      - 3
+    - - '2026-01-01'
+      - 2
+      - 4
+    - - '2026-01-01'
+      - 3
+      - 3
+    - - '2026-01-01'
+      - 99
+      - 1
+    - - '2026-01-01'
+      - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 13
+      columns[name=emails_sent].marks:
+        $holds:
+        - overlapping_groups
+      unmatched[measure=emails_sent,case=no_version].rows:
+        $from_fact: no_version
+        value: 1
+      unmatched[measure=emails_sent,case=no_member].rows:
+        $from_fact: no_member
+        value: 1
+      unmatched[measure=emails_sent,case=two_versions].rows:
+        $from_fact: two_versions
+        value: 1
+      time.measures[measure=emails_sent].moments[moment=row_time].clock: sent_at
+    text_contains:
+    - as of each row's sent_at
+  facts:
+  - name: total
+    fact: emails in 2025 and 2026, each once
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM emails
+      WHERE sent_at >= TIMESTAMP '2025-01-01' AND sent_at < TIMESTAMP '2027-01-01'
+    columns:
+    - emails_sent
+    rows:
+    - - 13
+  - name: no_version
+    fact: emails whose sender has history rows but none that covers the email's sent_at
+    sql: |
+      SELECT COUNT(*) AS rows FROM emails e
+      WHERE EXISTS (SELECT 1 FROM user_account_history h WHERE h.user_id = e.sender_user_id)
+        AND NOT EXISTS (SELECT 1 FROM user_account_history h
+                        WHERE h.user_id = e.sender_user_id
+                          AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+                          AND (h.valid_to IS NULL OR h.valid_to > e.sent_at))
+    columns:
+    - rows
+    rows:
+    - - 1
+  - name: no_member
+    fact: emails whose sender has no history row at all
+    sql: |
+      SELECT COUNT(*) AS rows FROM emails e
+      WHERE e.sender_user_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM user_account_history h WHERE h.user_id = e.sender_user_id)
+    columns:
+    - rows
+    rows:
+    - - 1
+  - name: two_versions
+    fact: emails that two or more history rows cover
+    sql: |
+      SELECT COUNT(*) AS rows FROM (
+        SELECT e.send_id FROM emails e
+        JOIN user_account_history h
+          ON h.user_id = e.sender_user_id
+         AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+         AND (h.valid_to IS NULL OR h.valid_to > e.sent_at)
+        GROUP BY e.send_id HAVING COUNT(*) > 1) t
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: synthetic.dated_link_emails_by_account_plan_by_year
+  group: synthetic
+  kind: query
+  dataset: syn_dated_link
+  package: syn_dated_link
+  question: Emails by account plan by year, 2025 to 2026, through the dated user-to-account link. Each email is read at its own sent_at; an email with no account then, or whose account is not in the account list, has a blank plan.
+  assumes:
+  - a history row covers a moment when valid_from is blank or at or before it, and valid_to is blank or after it
+  - an account's plan is accounts.plan
+  call:
+    metrics:
+    - emails_sent
+    by:
+    - account.plan
+    time:
+      from: '2025'
+      to: '2026'
+      grain: year
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('year', e.sent_at) AS DATE) AS year,
+             a.plan AS "account.plan",
+             COUNT(DISTINCT e.send_id) AS emails_sent
+      FROM emails e
+      LEFT JOIN user_account_history h
+        ON h.user_id = e.sender_user_id
+       AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+       AND (h.valid_to IS NULL OR h.valid_to > e.sent_at)
+      LEFT JOIN accounts a ON a.account_id = h.account_id
+      WHERE e.sent_at >= TIMESTAMP '2025-01-01' AND e.sent_at < TIMESTAMP '2027-01-01'
+      GROUP BY 1, 2
+      ORDER BY 1, 2 NULLS LAST
+    columns:
+    - year
+    - account.plan
+    - emails_sent
+    rows:
+    - - '2025-01-01'
+      - agency
+      - 1
+    - - '2025-01-01'
+      - null
+      - 1
+    - - '2026-01-01'
+      - agency
+      - 3
+    - - '2026-01-01'
+      - free
+      - 4
+    - - '2026-01-01'
+      - pro
+      - 3
+    - - '2026-01-01'
+      - null
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=account.plan].type: string
+      columns[name=emails_sent].total:
+        $from_fact: total
+        value: 13
+      columns[name=emails_sent].marks:
+        $holds:
+        - overlapping_groups
+      unmatched[measure=emails_sent,case=no_version].rows:
+        $from_fact: no_version
+        value: 1
+      unmatched[measure=emails_sent,case=two_versions].rows:
+        $from_fact: two_versions
+        value: 1
+      time.measures[measure=emails_sent].moments[moment=row_time].clock: sent_at
+    text_contains:
+    - as of each row's sent_at
+  facts:
+  - name: total
+    fact: emails in 2025 and 2026, each once
+    sql: |
+      SELECT COUNT(*) AS emails_sent FROM emails
+      WHERE sent_at >= TIMESTAMP '2025-01-01' AND sent_at < TIMESTAMP '2027-01-01'
+    columns:
+    - emails_sent
+    rows:
+    - - 13
+  - name: no_version
+    fact: emails whose sender has history rows but none that covers the email's sent_at
+    sql: |
+      SELECT COUNT(*) AS rows FROM emails e
+      WHERE EXISTS (SELECT 1 FROM user_account_history h WHERE h.user_id = e.sender_user_id)
+        AND NOT EXISTS (SELECT 1 FROM user_account_history h
+                        WHERE h.user_id = e.sender_user_id
+                          AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+                          AND (h.valid_to IS NULL OR h.valid_to > e.sent_at))
+    columns:
+    - rows
+    rows:
+    - - 1
+  - name: two_versions
+    fact: emails that two or more history rows cover
+    sql: |
+      SELECT COUNT(*) AS rows FROM (
+        SELECT e.send_id FROM emails e
+        JOIN user_account_history h
+          ON h.user_id = e.sender_user_id
+         AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+         AND (h.valid_to IS NULL OR h.valid_to > e.sent_at)
+        GROUP BY e.send_id HAVING COUNT(*) > 1) t
+    columns:
+    - rows
+    rows:
+    - - 1

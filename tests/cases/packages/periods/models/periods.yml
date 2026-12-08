@@ -1,0 +1,5 @@
+table: consultant_periods
+keys:
+  consultant_id: unique consultant
+valid: [period_start, period_end]
+dimensions: [period_label]

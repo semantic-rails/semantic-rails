@@ -1,0 +1,430 @@
+version: 2
+cases:
+- id: check.valid_overlaps
+  group: check
+  kind: check
+  dataset: validity_overlaps
+  package: validity_overlaps
+  question: 'Authoring check on the dated user-to-account mapping: which users have two versions whose spans overlap, and which versions start after they end?'
+  assumes:
+  - a version's span runs from valid_from, included, to valid_to, not included; a blank valid_from means since the beginning and a blank valid_to means still valid
+  - an empty span is a version whose valid_from is not before its valid_to; it overlaps nothing
+  call: {}
+  expect:
+    result_fields:
+      live.items[check=valid_overlaps].status: fail
+      live.items[check=valid_overlaps].subject.file: models/user_account_history.yml
+      live.items[check=valid_overlaps].subject.text: 'user_id: unique user'
+      live.items[check=valid_overlaps].counts.rows:
+        $from_fact: overlaps
+        column: rows
+        value: 8
+      live.items[check=valid_overlaps].counts.entities:
+        $from_fact: overlaps
+        column: entities
+        value: 5
+      live.items[check=valid_overlaps].counts.overlapping_pairs:
+        $from_fact: overlaps
+        column: overlapping_pairs
+        value: 1
+      live.items[check=valid_overlaps].counts.entities_with_overlap:
+        $from_fact: overlaps
+        column: entities_with_overlap
+        value: 1
+      live.items[check=valid_overlaps].counts.empty_spans:
+        $from_fact: overlaps
+        column: empty_spans
+        value: 1
+      live.items[check=valid_overlaps].examples[key=12]:
+        $present: true
+  facts:
+  - name: overlaps
+    fact: the valid_overlaps counts of the user-to-account versions
+    sql: |
+      WITH v AS (
+        SELECT row_number() OVER (ORDER BY user_id, valid_from NULLS FIRST, account_id) AS n, *
+        FROM user_account_history),
+      ok AS (SELECT * FROM v WHERE valid_from IS NULL OR valid_to IS NULL OR valid_from < valid_to),
+      p AS (
+        SELECT a.user_id
+        FROM ok AS a JOIN ok AS b ON a.user_id = b.user_id AND a.n < b.n
+        WHERE (a.valid_from IS NULL OR b.valid_to IS NULL OR a.valid_from < b.valid_to)
+          AND (b.valid_from IS NULL OR a.valid_to IS NULL OR b.valid_from < a.valid_to))
+      SELECT (SELECT count(*) FROM v) AS rows,
+        (SELECT count(DISTINCT user_id) FROM v) AS entities,
+        (SELECT count(*) FROM p) AS overlapping_pairs,
+        (SELECT count(DISTINCT user_id) FROM p) AS entities_with_overlap,
+        (SELECT count(*) FROM v WHERE valid_from IS NOT NULL AND valid_to IS NOT NULL AND valid_from >= valid_to) AS empty_spans
+    columns:
+    - rows
+    - entities
+    - overlapping_pairs
+    - entities_with_overlap
+    - empty_spans
+    rows:
+    - - 8
+      - 5
+      - 1
+      - 1
+      - 1
+  - name: pairs
+    fact: each overlapping pair of versions, with both spans
+    sql: |
+      WITH v AS (
+        SELECT row_number() OVER (ORDER BY user_id, valid_from NULLS FIRST, account_id) AS n, *
+        FROM user_account_history
+        WHERE valid_from IS NULL OR valid_to IS NULL OR valid_from < valid_to)
+      SELECT a.user_id AS key, a.valid_from AS first_from, a.valid_to AS first_to,
+        b.valid_from AS second_from, b.valid_to AS second_to
+      FROM v AS a JOIN v AS b ON a.user_id = b.user_id AND a.n < b.n
+      WHERE (a.valid_from IS NULL OR b.valid_to IS NULL OR a.valid_from < b.valid_to)
+        AND (b.valid_from IS NULL OR a.valid_to IS NULL OR b.valid_from < a.valid_to)
+      ORDER BY 1, 2
+    columns:
+    - key
+    - first_from
+    - first_to
+    - second_from
+    - second_to
+    rows:
+    - - 12
+      - '2026-01-15T00:00:00'
+      - '2026-04-01T00:00:00'
+      - '2026-03-01T00:00:00'
+      - null
+    ordered: true
+- id: check.measure_named_like_its_column
+  group: check
+  kind: check
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Authoring check on a package whose orders model has a measure named like the column it sums, amount: sum(amount): does every column the model names exist, with nothing failing?'
+  call: {}
+  expect:
+    result_fields:
+      live.ran: true
+      live.items[check=columns_exist,subject.file=models/orders.yml].status: ok
+      live.items[check=columns_exist,subject.file=models/orders.yml].fix: null
+      live.items[check=columns_exist,subject.file=models/balances.yml].status: ok
+      live.items[check=key_unique,subject.file=models/orders.yml].status: ok
+      live.items[check=key_unique,subject.file=models/orders.yml].counts.rows:
+        $from_fact: orders
+        value: 10
+      summary.fail: 0
+      summary.failed: 0
+    findings: []
+  facts:
+  - name: orders
+    fact: the rows of the orders table
+    sql: |
+      SELECT COUNT(*) AS rows FROM orders
+    columns:
+    - rows
+    rows:
+    - - 10
+- id: check.hop_key_written_in_another_order
+  group: check
+  kind: check
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Authoring check: the link bin -> shelf is held by a two-column key that bins.yml writes aisle first and shelves.yml writes site first. How many bins have a blank in the key, find their shelf, or name a shelf that is not there?'
+  assumes:
+  - a bin's shelf is the shelves row with the same site_id and the same aisle_id
+  - a bin with a blank in either column of the key is blank, not an orphan
+  call: {}
+  expect:
+    result_fields:
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].status': warn
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].subject.file': graph.yml
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].counts.rows':
+        $from_fact: bins
+        column: rows
+        value: 6
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].counts.blank':
+        $from_fact: bins
+        column: blank
+        value: 1
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].counts.matched':
+        $from_fact: bins
+        column: matched
+        value: 4
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].counts.orphan_rows':
+        $from_fact: bins
+        column: orphan_rows
+        value: 1
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].counts.orphan_keys':
+        $from_fact: bins
+        column: orphan_keys
+        value: 1
+      'live.items[check=link_orphans,subject.text=bin -> shelf: bins].counts.most_rows_per_target':
+        $from_fact: bins
+        column: most_rows_per_target
+        value: 2
+      'live.items[check=link_orphans,subject.text=pick -> bin: picks].counts.orphan_rows':
+        $from_fact: picks
+        column: orphan_rows
+        value: 1
+      live.items[check=key_unique,subject.file=models/shelves.yml].status: ok
+      live.items[check=key_unique,subject.file=models/shelves.yml].counts.distinct_keys:
+        $from_fact: shelves
+        value: 3
+  facts:
+  - name: bins
+    fact: the link_orphans counts of bin -> shelf, the two columns paired by name
+    sql: |
+      SELECT COUNT(*) AS rows,
+             COUNT(*) FILTER (WHERE b.site_id IS NULL OR b.aisle_id IS NULL) AS blank,
+             COUNT(*) FILTER (WHERE h.site_id IS NOT NULL) AS matched,
+             COUNT(*) FILTER (WHERE b.site_id IS NOT NULL AND b.aisle_id IS NOT NULL AND h.site_id IS NULL) AS orphan_rows,
+             COUNT(DISTINCT CASE WHEN b.site_id IS NOT NULL AND b.aisle_id IS NOT NULL AND h.site_id IS NULL
+                                 THEN CAST(b.site_id AS VARCHAR) || '/' || CAST(b.aisle_id AS VARCHAR) END) AS orphan_keys,
+             (SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM bins WHERE site_id IS NOT NULL AND aisle_id IS NOT NULL
+                                  GROUP BY site_id, aisle_id) AS g) AS most_rows_per_target
+      FROM bins AS b
+      LEFT JOIN shelves AS h ON h.site_id = b.site_id AND h.aisle_id = b.aisle_id
+    columns:
+    - rows
+    - blank
+    - matched
+    - orphan_rows
+    - orphan_keys
+    - most_rows_per_target
+    rows:
+    - - 6
+      - 1
+      - 4
+      - 1
+      - 1
+      - 2
+  - name: picks
+    fact: picks whose bin is not in the bin list
+    sql: |
+      SELECT COUNT(*) AS orphan_rows FROM picks AS p WHERE NOT EXISTS (SELECT 1 FROM bins AS b WHERE b.bin_id = p.bin_id)
+    columns:
+    - orphan_rows
+    rows:
+    - - 1
+  - name: shelves
+    fact: the shelves, each a (site, aisle) pair
+    sql: |
+      SELECT COUNT(*) AS distinct_keys FROM (SELECT DISTINCT site_id, aisle_id FROM shelves) AS s
+    columns:
+    - distinct_keys
+    rows:
+    - - 3
+- id: check.snapshot_on_a_whole_number_clock
+  group: check
+  kind: check
+  dataset: fx_pass3
+  package: x_p3_stock
+  question: 'Authoring check on a snapshot whose clock is a whole number, a day counter, and not a date: does snapshot_grain count one row per store per day number, and is snapshot_gaps not_measured with the reason clock_not_a_date, sending no statement?'
+  assumes:
+  - a pair is a (store_id, day_no)
+  call:
+    only:
+    - snapshot_grain
+    - snapshot_gaps
+  expect:
+    result_fields:
+      live.items[check=snapshot_grain,subject.file=models/stock_levels.yml].status: ok
+      live.items[check=snapshot_grain,subject.file=models/stock_levels.yml].counts.rows:
+        $from_fact: grain
+        column: rows
+        value: 11
+      live.items[check=snapshot_grain,subject.file=models/stock_levels.yml].counts.distinct_pairs:
+        $from_fact: grain
+        column: distinct_pairs
+        value: 11
+      live.items[check=snapshot_grain,subject.file=models/stock_levels.yml].counts.repeated_pairs:
+        $from_fact: grain
+        column: repeated_pairs
+        value: 0
+      live.items[check=snapshot_grain,subject.file=models/stock_levels.yml].counts.entities:
+        $from_fact: grain
+        column: entities
+        value: 3
+      live.items[check=snapshot_grain,subject.file=models/stock_levels.yml].counts.dates:
+        $from_fact: grain
+        column: dates
+        value: 4
+      live.items[check=snapshot_gaps,subject.file=models/stock_levels.yml].status: not_measured
+      live.items[check=snapshot_gaps,subject.file=models/stock_levels.yml].reason: clock_not_a_date
+      live.items[check=snapshot_gaps,subject.file=models/stock_levels.yml].sql:
+        $count: 0
+      live.items[check=snapshot_gaps,subject.file=models/stock_levels.yml].message:
+        $holds:
+        - day_no
+      live.items[check=snapshot_gaps,subject.file=models/stock_levels.yml].warehouse_error: null
+      summary.not_measured: 1
+      summary.warn: 0
+      summary.failed: 0
+      summary.fail: 0
+  facts:
+  - name: grain
+    fact: the snapshot_grain counts of the stock table
+    sql: |
+      SELECT COUNT(*) AS rows,
+        (SELECT COUNT(*) FROM (SELECT DISTINCT store_id, day_no FROM stock_levels) AS p) AS distinct_pairs,
+        (SELECT COUNT(*) FROM (SELECT store_id, day_no FROM stock_levels GROUP BY store_id, day_no HAVING COUNT(*) > 1) AS r) AS repeated_pairs,
+        COUNT(DISTINCT store_id) AS entities,
+        COUNT(DISTINCT day_no) AS dates
+      FROM stock_levels
+    columns:
+    - rows
+    - distinct_pairs
+    - repeated_pairs
+    - entities
+    - dates
+    rows:
+    - - 11
+      - 11
+      - 0
+      - 3
+      - 4
+- id: check.derived_key_not_equal_on_a_blank
+  group: check
+  kind: check
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Authoring check: deliveries reach their store by a derived key, if(source != ''legacy'', store_id, legacy_store_id). One delivery has no source. How many deliveries have a blank key, find their store, or name a store that is not there?'
+  assumes:
+  - source != 'legacy' is true on a blank source, so such a delivery's store is its store_id
+  call: {}
+  expect:
+    result_fields:
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].status: warn
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].subject.text: 'store_key: foreign store'
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].counts.rows:
+        $from_fact: counts
+        column: rows
+        value: 5
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].counts.blank:
+        $from_fact: counts
+        column: blank
+        value: 1
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].counts.matched:
+        $from_fact: counts
+        column: matched
+        value: 3
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].counts.orphan_rows:
+        $from_fact: counts
+        column: orphan_rows
+        value: 1
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].counts.orphan_keys:
+        $from_fact: counts
+        column: orphan_keys
+        value: 1
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].examples[key=55].rows:
+        $from_fact: orphan_55
+        value: 1
+      live.items[check=key_orphans,subject.file=models/deliveries.yml].examples[key=77]:
+        $present: false
+      live.items[check=columns_exist,subject.file=models/deliveries.yml].status: ok
+  facts:
+  - name: counts
+    fact: the key_orphans counts of the derived store key of deliveries
+    sql: |
+      WITH d AS (
+        SELECT delivery_id,
+               CASE WHEN source IS DISTINCT FROM 'legacy' THEN store_id ELSE legacy_store_id END AS store_key
+        FROM deliveries
+      )
+      SELECT COUNT(*) AS rows,
+             COUNT(*) FILTER (WHERE d.store_key IS NULL) AS blank,
+             COUNT(*) FILTER (WHERE s.store_id IS NOT NULL) AS matched,
+             COUNT(*) FILTER (WHERE d.store_key IS NOT NULL AND s.store_id IS NULL) AS orphan_rows,
+             COUNT(DISTINCT CASE WHEN d.store_key IS NOT NULL AND s.store_id IS NULL THEN d.store_key END) AS orphan_keys
+      FROM d LEFT JOIN stores AS s ON s.store_id = d.store_key
+    columns:
+    - rows
+    - blank
+    - matched
+    - orphan_rows
+    - orphan_keys
+    rows:
+    - - 5
+      - 1
+      - 3
+      - 1
+      - 1
+  - name: orphan_55
+    fact: deliveries whose store key is 55, the one key the store list lacks
+    sql: |
+      SELECT COUNT(*) AS rows FROM deliveries
+      WHERE CASE WHEN source IS DISTINCT FROM 'legacy' THEN store_id ELSE legacy_store_id END = 55
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: check.derived_key_sunday_week
+  group: check
+  kind: check
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Authoring check on a package whose week starts on Sunday: orders reach their week by a derived key, date_trunc(''week'', ordered_on), and the week list names each week by its Sunday. How many orders find their week?'
+  assumes:
+  - an order's week is the Sunday on or before its ordered_on
+  call: {}
+  expect:
+    result_fields:
+      live.items[check=key_orphans,subject.file=models/orders.yml].status: ok
+      live.items[check=key_orphans,subject.file=models/orders.yml].subject.text: 'week_key: foreign order_week'
+      live.items[check=key_orphans,subject.file=models/orders.yml].counts.rows:
+        $from_fact: counts
+        column: rows
+        value: 10
+      live.items[check=key_orphans,subject.file=models/orders.yml].counts.blank:
+        $from_fact: counts
+        column: blank
+        value: 0
+      live.items[check=key_orphans,subject.file=models/orders.yml].counts.matched:
+        $from_fact: counts
+        column: matched
+        value: 10
+      live.items[check=key_orphans,subject.file=models/orders.yml].counts.orphan_rows:
+        $from_fact: counts
+        column: orphan_rows
+        value: 0
+      live.items[check=key_orphans,subject.file=models/orders.yml].counts.orphan_keys:
+        $from_fact: counts
+        column: orphan_keys
+        value: 0
+      live.items[check=key_orphans,subject.file=models/orders.yml].examples:
+        $count: 0
+      'live.items[check=key_types,subject.file=models/orders.yml,subject.text=week_key: foreign order_week].status': not_measured
+      'live.items[check=key_types,subject.file=models/orders.yml,subject.text=week_key: foreign order_week].reason': derived_column
+  facts:
+  - name: counts
+    fact: the key_orphans counts of the derived week key of orders, a week starting on Sunday
+    sql: |
+      WITH o AS (
+        SELECT order_id, CAST(date_trunc('week', ordered_on + INTERVAL '1 day') - INTERVAL '1 day' AS DATE) AS week_key
+        FROM orders
+      )
+      SELECT COUNT(*) AS rows,
+             COUNT(*) FILTER (WHERE o.week_key IS NULL) AS blank,
+             COUNT(*) FILTER (WHERE w.week_start IS NOT NULL) AS matched,
+             COUNT(*) FILTER (WHERE o.week_key IS NOT NULL AND w.week_start IS NULL) AS orphan_rows,
+             COUNT(DISTINCT CASE WHEN o.week_key IS NOT NULL AND w.week_start IS NULL THEN o.week_key END) AS orphan_keys
+      FROM o LEFT JOIN weeks AS w ON w.week_start = o.week_key
+    columns:
+    - rows
+    - blank
+    - matched
+    - orphan_rows
+    - orphan_keys
+    rows:
+    - - 10
+      - 0
+      - 10
+      - 0
+      - 0
+  - name: monday
+    fact: the orders that would find their week if a week started on Monday (none; the count a Monday week would report as matched)
+    sql: |
+      SELECT COUNT(*) AS matched
+      FROM orders AS o JOIN weeks AS w ON w.week_start = CAST(date_trunc('week', o.ordered_on) AS DATE)
+    columns:
+    - matched
+    rows:
+    - - 0

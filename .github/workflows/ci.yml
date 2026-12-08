@@ -97,24 +97,39 @@ jobs:
         run: |
           uv sync --group dev --extra snowflake --extra snowflake-adbc --extra postgres --locked
           uv run --no-sync python -c "import pyarrow, adbc_driver_manager.dbapi, adbc_driver_postgresql.dbapi, snowflake.connector"
-      # No SR_POSTGRES_HOST or SR_CLICKHOUSE_HOST is set here, so the tests of those two
-      # warehouses are skipped; the `warehouses` job runs them.
-      - name: The query tests on DuckDB
-        run: uv run --no-sync pytest tests/query -q -rfE --junitxml=duckdb-results.xml
-      - name: Verify the DuckDB tests ran
+      # Tier 1: the unit tests. Pure and in memory; tests/conftest.py fails one that opens a
+      # warehouse, writes a file, opens a socket or sleeps, and fails the run over its time budget.
+      - name: Tier 1, the unit tests
+        run: uv run --no-sync pytest tests/unit -q -rfE --junitxml=unit-results.xml
+      # Tier 2: the public functions on disk and on DuckDB, the three programs, the cases (questions
+      # scored against answers worked out in plain SQL) and the query tests. No SR_POSTGRES_HOST or
+      # SR_CLICKHOUSE_HOST is set here, so the query tests of those two warehouses are skipped; the
+      # `warehouses` job runs them.
+      - name: Tier 2, the smoke tests, the cases and the query tests on DuckDB
+        run: uv run --no-sync pytest tests/smoke tests/cases tests/query -q -rfE --junitxml=duckdb-results.xml
+      - name: Verify both tiers ran
         run: |
           uv run --no-sync python - <<'PY'
           import xml.etree.ElementTree as ET
 
-          cases = ET.parse("duckdb-results.xml").findall(".//testcase")
-          ran = [c for c in cases if all(c.find(o) is None for o in ("skipped", "failure", "error"))]
-          skipped = [c for c in cases if c.find("skipped") is not None]
+
+          def outcome(path):
+              cases = ET.parse(path).findall(".//testcase")
+              ran = [c for c in cases if all(c.find(o) is None for o in ("skipped", "failure", "error"))]
+              return ran, [c for c in cases if c.find("skipped") is not None]
+
+
+          unit, unit_skipped = outcome("unit-results.xml")
+          if len(unit) < 6000 or unit_skipped:
+              raise SystemExit(f"{len(unit)} unit tests ran, {len(unit_skipped)} skipped")
+          ran, skipped = outcome("duckdb-results.xml")
           # every skip is a test of a live warehouse, which names its warehouse in its id
           other = [c.attrib["name"] for c in skipped
                    if "postgres" not in c.attrib["name"] and "clickhouse" not in c.attrib["name"]]
-          if len(ran) < 300 or other:
+          if len(ran) < 2800 or other:
               raise SystemExit(f"{len(ran)} tests ran; skipped outside the live warehouses: {other}")
-          print(f"{len(ran)} tests ran on DuckDB; {len(skipped)} live-warehouse tests skipped.")
+          print(f"{len(unit)} unit tests ran. {len(ran)} smoke, case and query tests ran on DuckDB; "
+                f"{len(skipped)} live-warehouse tests skipped.")
           PY
 
   lint:

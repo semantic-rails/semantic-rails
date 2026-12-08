@@ -1,0 +1,15 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: fx_scalars
+file: fx_scalars.duckdb
+schema: fx
+build: seed.sql
+tables:
+  edges:
+    rows: 12
+    digest: 9537eb7cfdfb54e14b7bfe0e2bdb9f23c6e33846a4e1f4b45b3601fc6806e771
+  region_orders:
+    rows: 8
+    digest: fc695f20ccbd77d658cac956ebed8bea40b21054fb5fbe01835c3b6f668364af
+  texts:
+    rows: 8
+    digest: 9dd08caeb1363f6421d31680d488b63d2b90416c8fb3590e7c48d6317de6c697

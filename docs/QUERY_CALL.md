@@ -305,7 +305,11 @@ print(result.verdict, result.rows_total)
   and `values` raise `ArgumentInvalid`), so a misspelled name never hides nothing. Hiding an
   entity hides its attributes, each of its roles, and every chain that writes it or a role of it
   as a step, the last step too (`customer.store` reads the key of `store`); hiding a clock hides
-  it as another table borrows it (`order.ordered_at`). Under a row
+  it as another table borrows it (`order.ordered_at`), and hiding an entity hides a clock
+  borrowed through it. A `derived:` column that reads a hidden column of its own table is hidden
+  with it. A call by time (a window, a grain, a `for` entry over a period) whose measure is
+  dated by a hidden clock is `not_permitted` even when it names no clock; with no time the
+  measure answers, and the reply names no clock. Under a row
   condition, each version of a dated table (`valid:`) the condition applies to is tested on its
   own: what a call reads from a looked-up version is shown only when that version passes the
   condition, not when another version of the same member does. A version the condition hides

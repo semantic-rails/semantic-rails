@@ -1,0 +1,7 @@
+table: pay_items
+keys:
+  item_id: primary item
+  order_id: foreign order
+dimensions: [product_type]
+measures:
+  items: count()

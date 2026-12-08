@@ -1,0 +1,12 @@
+table: edges
+derived:
+  d_month_diff: date_diff('month', ts, ts_end)
+  d_hour_diff: date_diff('hour', ts, ts_end)
+  d_nullif: nullif(n, 0)
+  d_next_day: date_add('day', 1, ts)
+keys:
+  edge_id: primary edge
+clocks: [ts]
+dimensions: [d_month_diff, d_hour_diff, d_nullif, d_next_day]
+measures:
+  edges: count()

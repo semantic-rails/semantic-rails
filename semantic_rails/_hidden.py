@@ -6,7 +6,8 @@ Used by the seam (`seam.permit`), the catalog (`_catalog`) and the closest names
 - **What is hidden.** The names of `hidden_names` (each is a name the package defines: one it
   does not define is a fault of the view, `seam.check_view`, so a misspelled name never hides
   nothing in silence), every role of a hidden entity, a hidden clock as another table borrows
-  it (`order.ordered_at`), and every metric whose own text, or the
+  it (`order.ordered_at`, also when its chain passes a hidden entity or role), every `derived:`
+  column that reads a hidden column of its own table, and every metric whose own text, or the
   text of a metric it reads at any depth, names a hidden measure, metric, attribute, entity or
   role: in its formula, its `where`, its `for:` entries, a `per` and a `share ... across`. An
   `internal: true` helper is not hidden by being internal.
@@ -38,6 +39,7 @@ from semantic_rails.grammar import (
     names_in,
     print_tree,
 )
+from semantic_rails.package_files import columns_read
 from semantic_rails.package_model import LoadedPackage
 from semantic_rails.result import QueryResult, ValueColumn
 
@@ -73,22 +75,87 @@ def defined_names(package: LoadedPackage) -> set[str]:
 
 def hidden_names(package: LoadedPackage, view: CallerView | None) -> frozenset[str]:
     """The names the view hides that the package defines, every role of an entity among them (a
-    role names a member of its entity), every clock as another table borrows it, and every
-    metric hidden by what it reads."""
+    role names a member of its entity), every clock as another table borrows it, every derived
+    column that reads a hidden column, and every metric hidden by what it reads."""
     if view is None or not view.hidden_names:
         return frozenset()
     given = frozenset(view.hidden_names) & defined_names(package)
-    named = given | {role for role, entity in roles(package).items() if entity in given}
-    # a clock another table borrows (`order.ordered_at`) is the clock it borrows
-    named |= {
+    wide = set(given) | {role for role, entity in roles(package).items() if entity in given}
+    # a clock another table borrows (`order.ordered_at`) is the clock it borrows, and is reached
+    # through each entity and role its chain writes
+    wide |= {
         clock.name
         for defn in package.models.values()
         for clock in defn.clocks
-        if clock.borrowed is not None and clock.borrowed.steps[-1].name in given
+        if clock.borrowed is not None
+        and (
+            clock.borrowed.steps[-1].name in given
+            or any(step.name in wide for step in clock.borrowed.steps[:-1])
+        )
     }
+    wide |= _derived_reading_hidden(package, wide)
+    named = frozenset(wide)
     hidden = set(named)
     hidden |= {metric for metric, found in _metrics_reading_hidden(package, named).items() if found}
     return frozenset(hidden)
+
+
+def _derived_reading_hidden(package: LoadedPackage, named: Collection[str]) -> set[str]:
+    """Every `derived:` column whose value reads a hidden column of its own table, directly or
+    through another derived column: a cleaned or bucketed copy of a hidden column shows that
+    column's values. A column is hidden by its bare name, as an attribute of an entity the table
+    lists (`<entity>.<column>`, or the entity itself), or as the key of a hidden entity or role.
+    The derived column is hidden the way the column it reads is: by its bare name when that one
+    is, and as `<entity>.<derived>` for each entity that hides the column it reads."""
+    found: set[str] = set()
+    for defn in package.models.values():
+        if not defn.derived:
+            continue
+        listing = [e.name for e in package.graph.entities.values() if defn.name in _suppliers(e)]
+        # a key column is the key of its entity, by the entity's name or the line's role
+        keyed = {
+            column
+            for key in defn.keys
+            if key.entity in named or (key.role is not None and key.role in named)
+            for column in key.columns
+        }
+        bare: set[str] = {c for c in _own_columns(defn) if c in named} | keyed
+        by_entity: dict[str, set[str]] = {
+            entity: set(_own_columns(defn))
+            if entity in named
+            else {c for c in _own_columns(defn) if f"{entity}.{c}" in named}
+            for entity in listing
+        }
+        reads = {name: set(columns_read(column.value)) for name, column in defn.derived.items()}
+        changed = True
+        while changed:  # a derived column that reads a derived column, until nothing is added
+            changed = False
+            for name, read in reads.items():
+                if name not in bare and read & bare:
+                    bare.add(name)
+                    changed = True
+                for hidden_here in by_entity.values():
+                    if name not in hidden_here and read & hidden_here:
+                        hidden_here.add(name)
+                        changed = True
+        found |= {name for name in reads if name in bare}
+        found |= {
+            f"{entity}.{name}"
+            for entity, hidden_here in by_entity.items()
+            for name in reads
+            if name in hidden_here
+        }
+    return found
+
+
+def _own_columns(defn: Any) -> tuple[str, ...]:
+    """The columns of a table a view can hide by name: its dimensions and its own clocks."""
+    return (*defn.dimensions, *(c.name for c in defn.clocks if c.borrowed is None))
+
+
+def _suppliers(entity: Any) -> set[str]:
+    """The tables that supply an entity's attributes."""
+    return set(entity.attributes.values())
 
 
 def _metrics_reading_hidden(package: LoadedPackage, named: frozenset[str]) -> dict[str, bool]:

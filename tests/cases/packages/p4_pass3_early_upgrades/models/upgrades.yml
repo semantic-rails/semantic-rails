@@ -1,0 +1,8 @@
+table: upgrades
+keys:
+  upgrade_id: primary upgrade
+  customer_id: foreign customer
+clocks: [upgraded_on]
+measures:
+  upgrades: count()
+  early_upgrades: count() where upgraded_on < '2026-02-01'

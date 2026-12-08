@@ -1,0 +1,5 @@
+table: user_account_history
+keys:
+  user_id: unique user
+  account_id: foreign account
+valid: [valid_from, valid_to]

@@ -1,0 +1,2529 @@
+version: 2
+cases:
+- id: edges.derived_rename_as_clock
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: fx_names
+  question: Region orders and their amount by month, February to March 2026, dated by the table's month column.
+  call:
+    metrics:
+    - region_orders
+    - order_amount
+    time:
+      from: 2026-02
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT
+        CAST(date_trunc('month', "month") AS DATE) AS month,
+        count(*) AS region_orders,
+        sum(amount) AS order_amount
+      FROM region_orders
+      WHERE "month" >= DATE '2026-02-01' AND "month" < DATE '2026-04-01'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - region_orders
+    - order_amount
+    rows:
+    - - '2026-02-01'
+      - 2
+      - 72
+    - - '2026-03-01'
+      - 3
+      - 62.04
+    ordered: true
+    result_fields:
+      columns[name=region_orders].clock: order_month
+      columns[name=order_amount].type: decimal
+      tables_read:
+        $one_of:
+        - fx.region_orders:
+          - amount
+          - month
+        - fx_scalars.region_orders:
+          - amount
+          - month
+      physical_lineage["month"]:
+        $one_of:
+        - fx.region_orders:
+          - month
+        - fx_scalars.region_orders:
+          - month
+  facts:
+  - fact: orders per month of the month column
+    sql: |
+      SELECT "month", count(*) AS orders FROM region_orders GROUP BY 1 ORDER BY 1
+    columns:
+    - month
+    - orders
+    rows:
+    - - '2026-01-01'
+      - 3
+    - - '2026-02-01'
+      - 2
+    - - '2026-03-01'
+      - 3
+    ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT
+        toStartOfMonth("month") AS month,
+        count(*) AS region_orders,
+        sum(amount) AS order_amount
+      FROM region_orders
+      WHERE "month" >= DATE '2026-02-01' AND "month" < DATE '2026-04-01'
+      GROUP BY 1
+      ORDER BY 1
+- id: edges.fill_zero_no_window_up_to_data_through
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_flag
+  question: 'Edges labelled year_end by month, with no window and fill zero: every month from the one that holds the edge to the last day the edges table has data, zero where there is none.'
+  assumes:
+  - an edge is one row of edges, dated by ts; one edge is labelled year_end, at the end of December 2025
+  - 'data_through is the day of the table''s last ts, whatever the call filters: 2026-03-31'
+  - Fill zero with a grain and no window fills from the first period that has a row up to data_through
+  call:
+    metrics:
+    - edges
+    where:
+    - label = 'year_end'
+    time:
+      grain: month
+      fill: zero
+  expect:
+    verdict: defined
+    sql: |
+      WITH kept AS (
+        SELECT g.ts FROM edges AS g WHERE g.label = 'year_end' AND g.ts IS NOT NULL
+      ), bounds AS (
+        SELECT (SELECT date_trunc('month', MIN(ts)) FROM kept) AS first_month,
+               (SELECT date_trunc('month', MAX(ts)) FROM edges) AS last_month
+      ), months AS (
+        SELECT CAST(s.m AS DATE) AS month
+        FROM bounds, generate_series(bounds.first_month, bounds.last_month, INTERVAL '1 month') AS s(m)
+      ), counted AS (
+        SELECT CAST(date_trunc('month', ts) AS DATE) AS month, COUNT(*) AS edges FROM kept GROUP BY 1
+      )
+      SELECT months.month AS month, COALESCE(counted.edges, 0) AS edges
+      FROM months LEFT JOIN counted ON counted.month = months.month
+      ORDER BY months.month
+    columns:
+    - month
+    - edges
+    rows:
+    - - '2025-12-01'
+      - 1
+    - - '2026-01-01'
+      - 0
+    - - '2026-02-01'
+      - 0
+    - - '2026-03-01'
+      - 0
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      time.empty_periods.fill: zero
+      time.empty_periods.set_by: call
+      time.empty_periods.omitted: 0
+      time.empty_periods.filled:
+        $from_fact: empty_months
+        value: 3
+      time.data_through:
+        $from_fact: data_through
+        value: '2026-03-31'
+    near_misses:
+    - meaning: 'the fill stopped at the last row the filter kept, not at data_through: December alone'
+      sql: |
+        SELECT CAST(date_trunc('month', g.ts) AS DATE) AS month, COUNT(*) AS edges
+        FROM edges AS g
+        WHERE g.label = 'year_end'
+        GROUP BY 1
+        ORDER BY 1
+      columns:
+      - month
+      - edges
+      rows:
+      - - '2025-12-01'
+        - 1
+      ordered: true
+  facts:
+  - name: empty_months
+    fact: months from the month of the year_end edge to the month of the table's last ts that hold no year_end edge
+    sql: |
+      SELECT (EXTRACT(YEAR FROM (SELECT MAX(ts) FROM edges)) - EXTRACT(YEAR FROM MIN(g.ts))) * 12
+           + (EXTRACT(MONTH FROM (SELECT MAX(ts) FROM edges)) - EXTRACT(MONTH FROM MIN(g.ts))) + 1
+           - COUNT(DISTINCT date_trunc('month', g.ts)) AS empty_months
+      FROM edges AS g
+      WHERE g.label = 'year_end'
+    columns:
+    - empty_months
+    rows:
+    - - 3
+  - name: data_through
+    fact: the day of the table's last ts
+    sql: |
+      SELECT CAST(CAST(MAX(ts) AS DATE) AS VARCHAR) AS data_through FROM edges
+    columns:
+    - data_through
+    rows:
+    - - '2026-03-31'
+  - name: table_first_month
+    fact: 'the month of the table''s first ts, which is also the month of the year_end edge: the two readings of "the first period that has a row" give one answer'
+    sql: |
+      SELECT CAST(CAST(date_trunc('month', MIN(ts)) AS DATE) AS VARCHAR) AS table_first_month,
+             CAST(CAST(date_trunc('month', MIN(CASE WHEN label = 'year_end' THEN ts END)) AS DATE) AS VARCHAR) AS kept_first_month
+      FROM edges
+    columns:
+    - table_first_month
+    - kept_first_month
+    rows:
+    - - '2025-12-01'
+      - '2025-12-01'
+- id: edges.grain_no_window_blank_clock_counted
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_flag
+  question: Edges by month, with no window. The edge whose ts is blank falls in no month; it is left out and counted.
+  assumes:
+  - an edge is one row of edges, dated by ts; its month is the UTC calendar month of ts
+  - Asked by grain with no window, a row with a blank clock is left out and counted as blank_clock
+  call:
+    metrics:
+    - edges
+    time:
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', g.ts) AS DATE) AS month, COUNT(*) AS edges
+      FROM edges AS g
+      WHERE g.ts IS NOT NULL
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - edges
+    rows:
+    - - '2025-12-01'
+      - 1
+    - - '2026-01-01'
+      - 4
+    - - '2026-02-01'
+      - 3
+    - - '2026-03-01'
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: dated
+        value: 11
+      unmatched[measure=edges,step=ts,case=blank_clock].rows:
+        $from_fact: blank_clock
+        value: 1
+    near_misses:
+    - meaning: the edge with a blank ts kept, in a blank month
+      sql: |
+        SELECT CAST(date_trunc('month', g.ts) AS DATE) AS month, COUNT(*) AS edges
+        FROM edges AS g
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - month
+      - edges
+      rows:
+      - - '2025-12-01'
+        - 1
+      - - '2026-01-01'
+        - 4
+      - - '2026-02-01'
+        - 3
+      - - '2026-03-01'
+        - 3
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: blank_clock
+    fact: edges whose ts is blank
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE ts IS NULL
+    columns:
+    - edges
+    rows:
+    - - 1
+  - name: dated
+    fact: 'edges whose ts is not blank: the rows of the answer add to this'
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE ts IS NOT NULL
+    columns:
+    - edges
+    rows:
+    - - 11
+- id: edges.order_boolean_key
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_flag
+  question: 'Edges by flag, a true-or-false column: false first, then true, then the edges whose flag is blank.'
+  assumes:
+  - an edge is one row of edges; flag is a BOOLEAN column of that table, true, false or blank
+  - with no order in the call, rows come by the grouping column ascending, the blank group last; false sorts before true
+  call:
+    metrics:
+    - edges
+    by:
+    - flag
+  expect:
+    verdict: defined
+    sql: |
+      SELECT g.flag AS flag, COUNT(*) AS edges
+      FROM edges AS g
+      GROUP BY g.flag
+      ORDER BY g.flag NULLS LAST
+    columns:
+    - flag
+    - edges
+    rows:
+    - - false
+      - 4
+    - - true
+      - 5
+    - - null
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=flag].type: boolean
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: total
+        value: 12
+  facts:
+  - name: total
+    fact: edges, all of them
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+- id: edges.order_text_key_other_collation
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Snippets by their text, in the default order, where the texts differ in letter case and PostgreSQL's database does not sort by code point.
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+  setup:
+    pg_database: not_c
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.body, COUNT(*) AS texts
+      FROM texts AS t
+      GROUP BY t.body
+      ORDER BY t.body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50 off
+      - 1
+    - - 50%_off
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    - - a\b
+      - 1
+    - - ab
+      - 1
+    - - snake_case
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=body].type: string
+      columns[name=texts].type: integer
+      order:
+      - body asc
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: edges.order_text_key_desc_other_collation
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: The same snippets, their text descending.
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    order:
+    - body desc
+  setup:
+    pg_database: not_c
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.body, COUNT(*) AS texts
+      FROM texts AS t
+      GROUP BY t.body
+      ORDER BY t.body DESC NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - snake_case
+      - 1
+    - - ab
+      - 1
+    - - a\b
+      - 1
+    - - Free Shipping
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - 50%_off
+      - 1
+    - - 50 off
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=body].type: string
+      order:
+      - body desc
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: edges.order_integer_key_other_collation
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: 'Edges by edge, in the default order: a whole-number key, on a database whose collation is not C.'
+  call:
+    metrics:
+    - edges
+    by:
+    - edge
+  setup:
+    pg_database: not_c
+  expect:
+    verdict: defined
+    sql: |
+      SELECT g.edge_id AS edge, COUNT(*) AS edges
+      FROM edges AS g
+      GROUP BY g.edge_id
+      ORDER BY g.edge_id NULLS LAST
+    columns:
+    - edge
+    - edges
+    rows:
+    - - 1
+      - 1
+    - - 2
+      - 1
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 5
+      - 1
+    - - 6
+      - 1
+    - - 7
+      - 1
+    - - 8
+      - 1
+    - - 9
+      - 1
+    - - 10
+      - 1
+    - - 11
+      - 1
+    - - 12
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      order:
+      - edge asc
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: edges.text_control_characters_escaped
+  group: edges
+  kind: query
+  dataset: fx_text_control
+  package: x_text_control
+  question: 'Items by label, where one label holds a line break, one a tab and one an escape code: do the typed rows hold each value itself, and does the text print each control character as a visible escape?'
+  assumes:
+  - items is the sum of the items column over the labels
+  call:
+    metrics:
+    - items
+    by:
+    - label
+  expect:
+    verdict: defined
+    sql: |
+      SELECT label, SUM(items) AS items
+      FROM labels
+      GROUP BY label
+      ORDER BY label NULLS LAST
+    columns:
+    - label
+    - items
+    rows:
+    - - "clear\e[2Jscreen"
+      - 1
+    - - |-
+        first line
+        VERDICT: second line
+      - 3
+    - - "left\tright"
+      - 2
+    - - plain
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=label].type: string
+      columns[name=items].type: integer
+    text_contains:
+    - 'first line\nVERDICT: second line'
+    - left\tright
+    - clear\x1b[2Jscreen
+    - plain
+    text_lacks:
+    - |-
+      first line
+      VERDICT: second line
+    - "left\tright"
+    - "\e"
+- id: edges.text_control_characters_escaped_in_values
+  group: edges
+  kind: values
+  dataset: fx_text_control
+  package: x_text_control
+  question: 'The values of tag.label and how many tags hold each: are the values listed as they are, and printed with each control character as a visible escape?'
+  call:
+    name: tag.label
+  expect:
+    sql: |
+      SELECT label AS value, COUNT(*) AS count
+      FROM labels
+      GROUP BY label
+      ORDER BY label NULLS LAST
+    columns:
+    - value
+    - count
+    rows:
+    - - "clear\e[2Jscreen"
+      - 1
+    - - |-
+        first line
+        VERDICT: second line
+      - 1
+    - - "left\tright"
+      - 1
+    - - plain
+      - 1
+    ordered: true
+    result_fields:
+      count_of: tag
+      refusal: null
+    text_contains:
+    - 'first line\nVERDICT: second line'
+    - left\tright
+    - clear\x1b[2Jscreen
+    text_lacks:
+    - |-
+      first line
+      VERDICT: second line
+    - "left\tright"
+    - "\e"
+- id: edges.conversion_window_applies_to_base
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: ''
+  assumes:
+  - An upgrade counts wherever it falls, inside the window or after it
+  call:
+    metrics:
+    - trial_conversion: conversion(trials, upgrades per customer, within 30 days)
+    time:
+      from: 2026-01
+      to: 2026-01
+      now: '2026-06-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      WITH base AS (
+        SELECT t.trial_id,
+               EXISTS (SELECT 1 FROM upgrades AS u
+                       WHERE u.customer_id = t.customer_id
+                         AND u.upgraded_on >= t.started_on
+                         AND u.upgraded_on < t.started_on + INTERVAL '30 days') AS converted
+        FROM trials AS t
+        WHERE t.started_on >= DATE '2026-01-01' AND t.started_on < DATE '2026-02-01'
+      )
+      SELECT CAST(COUNT(*) FILTER (WHERE converted) AS DOUBLE PRECISION) / COUNT(*) AS trial_conversion
+      FROM base
+    columns:
+    - trial_conversion
+    rows:
+    - - 0.5
+    ordered: true
+    result_fields:
+      columns[name=trial_conversion].basis: composed
+      columns[name=trial_conversion].type: float
+      composed_columns[name=trial_conversion].base_definitions:
+      - trials
+      - upgrades
+      time.measures[measure=trials].clock: started_on
+      time.measures[measure=trials].window_applied: true
+      time.measures[measure=trials].data_through:
+        $from_fact: trials_through
+        value: '2026-02-05'
+      time.measures[measure=upgrades].clock: upgraded_on
+      time.measures[measure=upgrades].window_applied: false
+      time.measures[measure=upgrades].data_through:
+        $from_fact: upgrades_through
+        value: '2026-03-06'
+    near_misses:
+    - meaning: another reading
+      sql: |
+        WITH base AS (
+          SELECT t.trial_id,
+                 EXISTS (SELECT 1 FROM upgrades AS u
+                         WHERE u.customer_id = t.customer_id
+                           AND u.upgraded_on >= t.started_on
+                           AND u.upgraded_on < t.started_on + INTERVAL '30 days'
+                           AND u.upgraded_on >= DATE '2026-01-01' AND u.upgraded_on < DATE '2026-02-01') AS converted
+          FROM trials AS t
+          WHERE t.started_on >= DATE '2026-01-01' AND t.started_on < DATE '2026-02-01'
+        )
+        SELECT CAST(COUNT(*) FILTER (WHERE converted) AS DOUBLE PRECISION) / COUNT(*) AS trial_conversion
+        FROM base
+      columns:
+      - trial_conversion
+      rows:
+      - - 0.25
+  facts:
+  - name: trials_through
+    fact: another reading
+    sql: |
+      SELECT CAST(MAX(started_on) AS VARCHAR) AS data_through FROM trials
+    columns:
+    - data_through
+    rows:
+    - - '2026-02-05'
+  - name: upgrades_through
+    fact: the last day of an upgrade (every row is before the fixed now)
+    sql: |
+      SELECT CAST(MAX(upgraded_on) AS VARCHAR) AS data_through FROM upgrades
+    columns:
+    - data_through
+    rows:
+    - - '2026-03-06'
+- id: edges.any_member_two_clocks_refused
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Customers by the region of the store of any of their orders, where a store''s region is dated and the orders have two clocks of their own, ordered_on and shipped_on: which moment reads the region?'
+  assumes:
+  - a customer's orders are the orders rows with its customer_id; an order's store is its store_id
+  - a store's region at a moment is the store_regions row that covers it
+  call:
+    metrics:
+    - customers
+    by:
+    - any(order).store.region
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      rows: null
+    text_contains:
+    - ordered_on
+    - shipped_on
+    must_not_return:
+    - meaning: each store's region at the order's ordered_on, the first clock the member table lists
+      sql: |
+        SELECT m.region AS "customer.any(order).store.region", COUNT(*) AS customers
+        FROM customers AS c
+        LEFT JOIN (
+          SELECT DISTINCT o.customer_id, r.region
+          FROM orders AS o
+          LEFT JOIN store_regions AS r
+            ON r.store_id = o.store_id
+           AND (r.valid_from IS NULL OR r.valid_from <= o.ordered_on)
+           AND (r.valid_to IS NULL OR r.valid_to > o.ordered_on)
+        ) AS m ON m.customer_id = c.customer_id
+        GROUP BY m.region
+        ORDER BY m.region NULLS LAST
+      columns:
+      - customer.any(order).store.region
+      - customers
+      rows:
+      - - east
+        - 1
+      - - north
+        - 1
+      - - south
+        - 2
+      - - west
+        - 1
+      - - null
+        - 4
+    - meaning: each store's region at the order's shipped_on
+      sql: |
+        SELECT m.region AS "customer.any(order).store.region", COUNT(*) AS customers
+        FROM customers AS c
+        LEFT JOIN (
+          SELECT DISTINCT o.customer_id, r.region
+          FROM orders AS o
+          LEFT JOIN store_regions AS r
+            ON r.store_id = o.store_id
+           AND (r.valid_from IS NULL OR r.valid_from <= o.shipped_on)
+           AND (r.valid_to IS NULL OR r.valid_to > o.shipped_on)
+        ) AS m ON m.customer_id = c.customer_id
+        GROUP BY m.region
+        ORDER BY m.region NULLS LAST
+      columns:
+      - customer.any(order).store.region
+      - customers
+      rows:
+      - - east
+        - 2
+      - - north
+        - 1
+      - - south
+        - 2
+      - - west
+        - 1
+      - - null
+        - 3
+- id: edges.any_member_no_clock_as_of_now
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Customers by the region of the store of any of their visits, with now fixed at June 1, 2026: the visits have no clock, so each store''s region is the one it has now.'
+  assumes:
+  - a customer's visits are the visits rows with its customer_id; a visit's store is its store_id
+  - a store's region as of a moment is the store_regions row that covers it; a store with no such row has none
+  - a customer lands once in each region one of its visits gives, once under the blank group when a visit's store has no region, and under the blank group when it has no visit
+  call:
+    metrics:
+    - customers
+    by:
+    - any(visit).store.region
+    time:
+      now: '2026-06-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT m.region AS "customer.any(visit).store.region", COUNT(*) AS customers
+      FROM customers AS c
+      LEFT JOIN (
+        SELECT DISTINCT v.customer_id, r.region
+        FROM visits AS v
+        LEFT JOIN store_regions AS r
+          ON r.store_id = v.store_id
+         AND (r.valid_from IS NULL OR r.valid_from <= DATE '2026-06-01')
+         AND (r.valid_to IS NULL OR r.valid_to > DATE '2026-06-01')
+      ) AS m ON m.customer_id = c.customer_id
+      GROUP BY m.region
+      ORDER BY m.region NULLS LAST
+    columns:
+    - customer.any(visit).store.region
+    - customers
+    rows:
+    - - east
+      - 1
+    - - south
+      - 3
+    - - null
+      - 2
+    ordered: true
+    result_fields:
+      time.now: '2026-06-01T00:00:00Z'
+      columns[name=customer.any(visit).store.region].type: string
+      columns[name=customers].type: integer
+      columns[name=customers].total:
+        $from_fact: total
+        value: 5
+      columns[name=customers].marks:
+        $holds:
+        - overlapping_groups
+      time.measures[measure=customers].moments:
+        $count: 1
+      time.measures[measure=customers].moments[0].moment: now
+      time.measures[measure=customers].moments[0].clock: null
+      unmatched[measure=customers,case=no_any_member].rows:
+        $from_fact: no_visit
+        value: 1
+    text_contains:
+    - as of now
+    near_misses:
+    - meaning: each store's region on January 1, 2026, before store 1 moved and before store 3 had one
+      sql: |
+        SELECT m.region AS "customer.any(visit).store.region", COUNT(*) AS customers
+        FROM customers AS c
+        LEFT JOIN (
+          SELECT DISTINCT v.customer_id, r.region
+          FROM visits AS v
+          LEFT JOIN store_regions AS r
+            ON r.store_id = v.store_id
+           AND (r.valid_from IS NULL OR r.valid_from <= DATE '2026-01-01')
+           AND (r.valid_to IS NULL OR r.valid_to > DATE '2026-01-01')
+        ) AS m ON m.customer_id = c.customer_id
+        GROUP BY m.region
+        ORDER BY m.region NULLS LAST
+      columns:
+      - customer.any(visit).store.region
+      - customers
+      rows:
+      - - north
+        - 2
+      - - south
+        - 2
+      - - null
+        - 3
+    - meaning: every region a store ever had, no moment applied
+      sql: |
+        SELECT m.region AS "customer.any(visit).store.region", COUNT(*) AS customers
+        FROM customers AS c
+        LEFT JOIN (
+          SELECT DISTINCT v.customer_id, r.region
+          FROM visits AS v
+          LEFT JOIN store_regions AS r ON r.store_id = v.store_id
+        ) AS m ON m.customer_id = c.customer_id
+        GROUP BY m.region
+        ORDER BY m.region NULLS LAST
+      columns:
+      - customer.any(visit).store.region
+      - customers
+      rows:
+      - - east
+        - 1
+      - - north
+        - 2
+      - - south
+        - 3
+      - - null
+        - 2
+  facts:
+  - name: total
+    fact: customers, each once (the true total; the groups overlap)
+    sql: |
+      SELECT COUNT(*) AS customers FROM customers
+    columns:
+    - customers
+    rows:
+    - - 5
+  - name: no_visit
+    fact: customers with no visit at all
+    sql: |
+      SELECT COUNT(*) AS customers FROM customers AS c
+      WHERE NOT EXISTS (SELECT 1 FROM visits AS v WHERE v.customer_id = c.customer_id)
+    columns:
+    - customers
+    rows:
+    - - 1
+- id: edges.any_member_no_clock_as_of_an_earlier_now
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'The same question with now fixed at February 15, 2026, before store 1 moved: each store''s region is the one it had then.'
+  assumes: []
+  call:
+    metrics:
+    - customers
+    by:
+    - any(visit).store.region
+    time:
+      now: '2026-02-15T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT m.region AS "customer.any(visit).store.region", COUNT(*) AS customers
+      FROM customers AS c
+      LEFT JOIN (
+        SELECT DISTINCT v.customer_id, r.region
+        FROM visits AS v
+        LEFT JOIN store_regions AS r
+          ON r.store_id = v.store_id
+         AND (r.valid_from IS NULL OR r.valid_from <= DATE '2026-02-15')
+         AND (r.valid_to IS NULL OR r.valid_to > DATE '2026-02-15')
+      ) AS m ON m.customer_id = c.customer_id
+      GROUP BY m.region
+      ORDER BY m.region NULLS LAST
+    columns:
+    - customer.any(visit).store.region
+    - customers
+    rows:
+    - - east
+      - 1
+    - - north
+      - 2
+    - - south
+      - 2
+    - - null
+      - 2
+    ordered: true
+    result_fields:
+      time.now: '2026-02-15T00:00:00Z'
+      time.measures[measure=customers].moments[0].moment: now
+      time.measures[measure=customers].moments[0].clock: null
+- id: edges.member_and_dated_table_at_one_step
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Orders by the name of their store and by the region the store had on the day of the order: the name comes from the store list and the region from a dated table of stores, both read at the one step from an order to its store.'
+  assumes:
+  - an order is one row of orders; its store is its store_id; its day is ordered_on
+  - a store's name is stores.store_name; a store's region on a day is the store_regions row whose valid_from is empty or on or before the day and whose valid_to is empty or after it
+  call:
+    metrics:
+    - orders
+    by:
+    - store.store_name
+    - store.region
+  expect:
+    verdict: defined
+    sql: |
+      SELECT s.store_name AS "store.store_name", r.region AS "store.region", COUNT(*) AS orders
+      FROM orders AS o
+      LEFT JOIN stores AS s ON s.store_id = o.store_id
+      LEFT JOIN store_regions AS r
+        ON r.store_id = o.store_id
+       AND (r.valid_from IS NULL OR r.valid_from <= o.ordered_on)
+       AND (r.valid_to IS NULL OR r.valid_to > o.ordered_on)
+      GROUP BY s.store_name, r.region
+      ORDER BY s.store_name NULLS LAST, r.region NULLS LAST
+    columns:
+    - store.store_name
+    - store.region
+    - orders
+    rows:
+    - - East Pier
+      - null
+      - 1
+    - - North Mall
+      - north
+      - 1
+    - - North Mall
+      - south
+      - 1
+    - - South Plaza
+      - south
+      - 2
+    - - null
+      - east
+      - 1
+    - - null
+      - west
+      - 1
+    - - null
+      - null
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=store.store_name].type: string
+      columns[name=store.region].type: string
+      columns[name=orders].type: integer
+      columns[name=orders].total:
+        $from_fact: total
+        value: 10
+      unmatched[measure=orders,step=store,case=no_member].rows:
+        $from_fact: no_member
+        value: 2
+      unmatched[measure=orders,step=store,case=no_member].keys:
+        $from_fact: no_member
+        column: keys
+        value: 2
+      unmatched[measure=orders,step=store,case=no_version].rows:
+        $from_fact: no_version
+        value: 3
+      unmatched[measure=orders,step=store,case=no_version].keys:
+        $from_fact: no_version
+        column: keys
+        value: 3
+      unmatched[measure=orders,step=store,case=blank_key].rows:
+        $from_fact: blank_key
+        value: 1
+      time.measures[measure=orders].moments[moment=row_time].clock: ordered_on
+    text_contains:
+    - as of each row's ordered_on
+    near_misses:
+    - meaning: the region each store has now, no moment applied
+      sql: |
+        SELECT s.store_name AS "store.store_name", r.region AS "store.region", COUNT(*) AS orders
+        FROM orders AS o
+        LEFT JOIN stores AS s ON s.store_id = o.store_id
+        LEFT JOIN store_regions AS r ON r.store_id = o.store_id AND r.valid_to IS NULL
+        GROUP BY s.store_name, r.region
+        ORDER BY s.store_name NULLS LAST, r.region NULLS LAST
+      columns:
+      - store.store_name
+      - store.region
+      - orders
+      rows:
+      - - East Pier
+        - null
+        - 1
+      - - North Mall
+        - south
+        - 2
+      - - South Plaza
+        - south
+        - 2
+      - - null
+        - east
+        - 2
+      - - null
+        - west
+        - 1
+      - - null
+        - null
+        - 2
+    - meaning: the region on the day the order shipped, the other clock of the orders
+      sql: |
+        SELECT s.store_name AS "store.store_name", r.region AS "store.region", COUNT(*) AS orders
+        FROM orders AS o
+        LEFT JOIN stores AS s ON s.store_id = o.store_id
+        LEFT JOIN store_regions AS r
+          ON r.store_id = o.store_id
+         AND (r.valid_from IS NULL OR r.valid_from <= o.shipped_on)
+         AND (r.valid_to IS NULL OR r.valid_to > o.shipped_on)
+        GROUP BY s.store_name, r.region
+        ORDER BY s.store_name NULLS LAST, r.region NULLS LAST
+      columns:
+      - store.store_name
+      - store.region
+      - orders
+      rows:
+      - - East Pier
+        - null
+        - 1
+      - - North Mall
+        - north
+        - 1
+      - - North Mall
+        - south
+        - 1
+      - - South Plaza
+        - south
+        - 2
+      - - null
+        - east
+        - 2
+      - - null
+        - west
+        - 1
+      - - null
+        - null
+        - 2
+  facts:
+  - name: total
+    fact: every order
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders
+    columns:
+    - orders
+    rows:
+    - - 10
+  - name: no_member
+    fact: orders whose store key the store list lacks, and on how many keys (store 9, which has a region, and store 8, which has nothing)
+    sql: |
+      SELECT COUNT(*) AS rows, COUNT(DISTINCT o.store_id) AS keys
+      FROM orders AS o
+      WHERE o.store_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM stores AS s WHERE s.store_id = o.store_id)
+    columns:
+    - rows
+    - keys
+    rows:
+    - - 2
+      - 2
+  - name: no_version
+    fact: orders whose store key the dated table has no row for on the order's day, or no row at all, and on how many keys (store 3 before its first version, store 4, store 8)
+    sql: |
+      SELECT COUNT(*) AS rows, COUNT(DISTINCT o.store_id) AS keys
+      FROM orders AS o
+      WHERE o.store_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM store_regions AS r
+                        WHERE r.store_id = o.store_id
+                          AND (r.valid_from IS NULL OR r.valid_from <= o.ordered_on)
+                          AND (r.valid_to IS NULL OR r.valid_to > o.ordered_on))
+    columns:
+    - rows
+    - keys
+    rows:
+    - - 3
+      - 3
+  - name: blank_key
+    fact: orders that name no store
+    sql: |
+      SELECT COUNT(*) AS rows FROM orders WHERE store_id IS NULL
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: edges.blank_clock_left_out_of_a_window_by_grain
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_flag
+  question: 'Edges per month, January to March 2026, where one edge has no timestamp: it is in no month, and the reply counts it.'
+  assumes:
+  - an edge is one row of edges; its month is the month of ts
+  - an edge with a blank ts is left out of the window and counted apart
+  call:
+    metrics:
+    - edges
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', ts) AS DATE) AS month, COUNT(*) AS edges
+      FROM edges
+      WHERE ts >= TIMESTAMP '2026-01-01 00:00:00' AND ts < TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - edges
+    rows:
+    - - '2026-01-01'
+      - 4
+    - - '2026-02-01'
+      - 3
+    - - '2026-03-01'
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: in_window
+        value: 10
+      unmatched[measure=edges,step=ts,case=blank_clock].rows:
+        $from_fact: blank_clock
+        value: 1
+  facts:
+  - name: blank_clock
+    fact: edges with no timestamp
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE ts IS NULL
+    columns:
+    - edges
+    rows:
+    - - 1
+  - name: in_window
+    fact: edges dated January to March 2026 (the column's total; the blank clock is in neither)
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+      WHERE ts >= TIMESTAMP '2026-01-01 00:00:00' AND ts < TIMESTAMP '2026-04-01 00:00:00'
+    columns:
+    - edges
+    rows:
+    - - 10
+- id: edges.fill_zero_non_additive_reads_blank
+  group: edges
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: 'The stored weekly visitors of each docs page, by week, for the four weeks from January 5, 2026, every empty week filled: what does a week show in which a page has no stored number?'
+  assumes:
+  - page_visitors is the stored visitors number of a page for the week its measured_on falls in; a week starts on Monday
+  - each docs page has one stored number, in one week; in every other week of the window it has no row
+  call:
+    metrics:
+    - page_visitors
+    by:
+    - page
+    where:
+    - section = 'docs'
+    time:
+      from: '2026-01-05'
+      to: '2026-02-01'
+      grain: week
+      fill: zero
+  expect:
+    verdict: defined
+    sql: |
+      WITH w(week) AS (VALUES (DATE '2026-01-05'), (DATE '2026-01-12'), (DATE '2026-01-19'), (DATE '2026-01-26')),
+      p AS (
+        SELECT page_id, CAST(date_trunc('week', measured_on) AS DATE) AS week, SUM(visitors) AS page_visitors
+        FROM stored_pages
+        WHERE section = 'docs' AND measured_on >= DATE '2026-01-05' AND measured_on < DATE '2026-02-02'
+        GROUP BY 1, 2
+      ),
+      g AS (SELECT DISTINCT page_id FROM p)
+      SELECT w.week, g.page_id AS page, p.page_visitors
+      FROM w CROSS JOIN g
+      LEFT JOIN p ON p.page_id = g.page_id AND p.week = w.week
+      ORDER BY w.week, g.page_id
+    columns:
+    - week
+    - page
+    - page_visitors
+    rows:
+    - - '2026-01-05'
+      - 101
+      - 120
+    - - '2026-01-05'
+      - 106
+      - null
+    - - '2026-01-05'
+      - 108
+      - null
+    - - '2026-01-05'
+      - 110
+      - null
+    - - '2026-01-12'
+      - 101
+      - null
+    - - '2026-01-12'
+      - 106
+      - 210
+    - - '2026-01-12'
+      - 108
+      - null
+    - - '2026-01-12'
+      - 110
+      - null
+    - - '2026-01-19'
+      - 101
+      - null
+    - - '2026-01-19'
+      - 106
+      - null
+    - - '2026-01-19'
+      - 108
+      - 60
+    - - '2026-01-19'
+      - 110
+      - null
+    - - '2026-01-26'
+      - 101
+      - null
+    - - '2026-01-26'
+      - 106
+      - null
+    - - '2026-01-26'
+      - 108
+      - null
+    - - '2026-01-26'
+      - 110
+      - 130
+    ordered: true
+    result_fields:
+      columns[name=week].type: date
+      columns[name=page_visitors].type: integer
+      time.empty_periods.fill: zero
+      time.empty_periods.set_by: call
+      time.empty_periods.filled:
+        $from_fact: filled
+        value: 12
+      time.empty_periods.omitted: 0
+    near_misses:
+    - meaning: every filled week shown as 0, as a count or an additive sum would be
+      sql: |
+        WITH w(week) AS (VALUES (DATE '2026-01-05'), (DATE '2026-01-12'), (DATE '2026-01-19'), (DATE '2026-01-26')),
+        p AS (
+          SELECT page_id, CAST(date_trunc('week', measured_on) AS DATE) AS week, SUM(visitors) AS page_visitors
+          FROM stored_pages
+          WHERE section = 'docs' AND measured_on >= DATE '2026-01-05' AND measured_on < DATE '2026-02-02'
+          GROUP BY 1, 2
+        ),
+        g AS (SELECT DISTINCT page_id FROM p)
+        SELECT w.week, g.page_id AS page, COALESCE(p.page_visitors, 0) AS page_visitors
+        FROM w CROSS JOIN g
+        LEFT JOIN p ON p.page_id = g.page_id AND p.week = w.week
+        ORDER BY w.week, g.page_id
+      columns:
+      - week
+      - page
+      - page_visitors
+      rows:
+      - - '2026-01-05'
+        - 101
+        - 120
+      - - '2026-01-05'
+        - 106
+        - 0
+      - - '2026-01-05'
+        - 108
+        - 0
+      - - '2026-01-05'
+        - 110
+        - 0
+      - - '2026-01-12'
+        - 101
+        - 0
+      - - '2026-01-12'
+        - 106
+        - 210
+      - - '2026-01-12'
+        - 108
+        - 0
+      - - '2026-01-12'
+        - 110
+        - 0
+      - - '2026-01-19'
+        - 101
+        - 0
+      - - '2026-01-19'
+        - 106
+        - 0
+      - - '2026-01-19'
+        - 108
+        - 60
+      - - '2026-01-19'
+        - 110
+        - 0
+      - - '2026-01-26'
+        - 101
+        - 0
+      - - '2026-01-26'
+        - 106
+        - 0
+      - - '2026-01-26'
+        - 108
+        - 0
+      - - '2026-01-26'
+        - 110
+        - 130
+    - meaning: the empty weeks left out, as if fill were none
+      sql: |
+        SELECT CAST(date_trunc('week', measured_on) AS DATE) AS week, page_id AS page, SUM(visitors) AS page_visitors
+        FROM stored_pages
+        WHERE section = 'docs' AND measured_on >= DATE '2026-01-05' AND measured_on < DATE '2026-02-02'
+        GROUP BY 1, 2
+        ORDER BY 1, 2
+      columns:
+      - week
+      - page
+      - page_visitors
+      rows:
+      - - '2026-01-05'
+        - 101
+        - 120
+      - - '2026-01-12'
+        - 106
+        - 210
+      - - '2026-01-19'
+        - 108
+        - 60
+      - - '2026-01-26'
+        - 110
+        - 130
+  facts:
+  - name: filled
+    fact: (page, week) pairs of the four docs pages and the four weeks that hold no stored number
+    sql: |
+      SELECT 4 * COUNT(DISTINCT page_id) - COUNT(*) AS filled
+      FROM stored_pages
+      WHERE section = 'docs' AND measured_on >= DATE '2026-01-05' AND measured_on < DATE '2026-02-02'
+    columns:
+    - filled
+    rows:
+    - - 12
+- id: edges.fill_zero_snapshot_balance_reads_blank
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: The closing balance and the number of customers with a balance, by month, January to March 2026, every empty month filled, on a month-end snapshot that has no row at all in February.
+  assumes:
+  - a month's balance is the sum, over customers, of each customer's balance on the last day of the month the table holds
+  - a month with no row is an empty month
+  call:
+    metrics:
+    - balance
+    - customers_with_balance
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      fill: zero
+      now: '2026-06-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      WITH m(month) AS (VALUES (DATE '2026-01-01'), (DATE '2026-02-01'), (DATE '2026-03-01')),
+      closing AS (
+        SELECT CAST(date_trunc('month', balance_date) AS DATE) AS month, MAX(balance_date) AS day
+        FROM balances
+        WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+        GROUP BY 1
+      ),
+      b AS (
+        SELECT c.month, SUM(x.balance) AS balance, COUNT(DISTINCT x.customer_id) AS customers_with_balance
+        FROM closing AS c JOIN balances AS x ON x.balance_date = c.day
+        GROUP BY c.month
+      )
+      SELECT m.month, b.balance, COALESCE(b.customers_with_balance, 0) AS customers_with_balance
+      FROM m LEFT JOIN b ON b.month = m.month
+      ORDER BY m.month
+    columns:
+    - month
+    - balance
+    - customers_with_balance
+    rows:
+    - - '2026-01-01'
+      - 150
+      - 2
+    - - '2026-02-01'
+      - null
+      - 0
+    - - '2026-03-01'
+      - 190
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=balance].type: decimal
+      columns[name=customers_with_balance].type: integer
+      time.empty_periods.fill: zero
+      time.empty_periods.filled:
+        $from_fact: empty_months
+        value: 1
+      time.empty_periods.omitted: 0
+    near_misses:
+    - meaning: the empty month shown with a balance of 0
+      sql: |
+        WITH m(month) AS (VALUES (DATE '2026-01-01'), (DATE '2026-02-01'), (DATE '2026-03-01')),
+        b AS (
+          SELECT CAST(date_trunc('month', balance_date) AS DATE) AS month, SUM(balance) AS balance,
+                 COUNT(DISTINCT customer_id) AS customers_with_balance
+          FROM balances
+          WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+          GROUP BY 1
+        )
+        SELECT m.month, COALESCE(b.balance, 0) AS balance, COALESCE(b.customers_with_balance, 0) AS customers_with_balance
+        FROM m LEFT JOIN b ON b.month = m.month
+        ORDER BY m.month
+      columns:
+      - month
+      - balance
+      - customers_with_balance
+      rows:
+      - - '2026-01-01'
+        - 150
+        - 2
+      - - '2026-02-01'
+        - 0
+        - 0
+      - - '2026-03-01'
+        - 190
+        - 2
+    - meaning: January's balance carried into the empty month
+      sql: |
+        SELECT * FROM (VALUES (DATE '2026-01-01', CAST(150.00 AS DECIMAL(10,2)), 2),
+                              (DATE '2026-02-01', CAST(150.00 AS DECIMAL(10,2)), 2),
+                              (DATE '2026-03-01', CAST(190.00 AS DECIMAL(10,2)), 2)) AS t(month, balance, customers_with_balance)
+        ORDER BY 1
+      columns:
+      - month
+      - balance
+      - customers_with_balance
+      rows:
+      - - '2026-01-01'
+        - 150
+        - 2
+      - - '2026-02-01'
+        - 150
+        - 2
+      - - '2026-03-01'
+        - 190
+        - 2
+  facts:
+  - name: empty_months
+    fact: months of January to March 2026 with no balance row
+    sql: |
+      SELECT 3 - COUNT(DISTINCT date_trunc('month', balance_date)) AS empty_months
+      FROM balances
+      WHERE balance_date >= DATE '2026-01-01' AND balance_date < DATE '2026-04-01'
+    columns:
+    - empty_months
+    rows:
+    - - 1
+- id: edges.blank_in_looked_up_column
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: 'Deliveries by the name of their store, where one store in the list has no name, one delivery names a store the list lacks and one names no store: which deliveries are in the blank group, and which of them are counted as unmatched?'
+  assumes:
+  - a delivery's store is its store_id, or its legacy_store_id when source is 'legacy'; a delivery with no source is not a legacy one
+  - a store's name is stores.store_name, which is blank for store 3
+  call:
+    metrics:
+    - deliveries
+    by:
+    - store.store_name
+  expect:
+    verdict: defined
+    sql: |
+      WITH d AS (
+        SELECT delivery_id,
+               CASE WHEN source IS DISTINCT FROM 'legacy' THEN store_id ELSE legacy_store_id END AS store_key
+        FROM deliveries
+      )
+      SELECT s.store_name AS "store.store_name", COUNT(*) AS deliveries
+      FROM d LEFT JOIN stores AS s ON s.store_id = d.store_key
+      GROUP BY s.store_name
+      ORDER BY s.store_name NULLS LAST
+    columns:
+    - store.store_name
+    - deliveries
+    rows:
+    - - North Mall
+      - 1
+    - - South Plaza
+      - 1
+    - - null
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=store.store_name].type: string
+      columns[name=deliveries].type: integer
+      columns[name=deliveries].total:
+        $from_fact: counts
+        column: rows
+        value: 5
+      unmatched[measure=deliveries,step=store,case=no_member].rows:
+        $from_fact: counts
+        column: orphan_rows
+        value: 1
+      unmatched[measure=deliveries,step=store,case=blank_key].rows:
+        $from_fact: counts
+        column: blank
+        value: 1
+    near_misses:
+    - meaning: the condition source != 'legacy' read as false on a blank source, so delivery 1 is given its legacy store, which no table holds
+      sql: |
+        WITH d AS (
+          SELECT delivery_id, CASE WHEN source <> 'legacy' THEN store_id ELSE legacy_store_id END AS store_key
+          FROM deliveries
+        )
+        SELECT s.store_name AS "store.store_name", COUNT(*) AS deliveries
+        FROM d LEFT JOIN stores AS s ON s.store_id = d.store_key
+        GROUP BY s.store_name
+        ORDER BY s.store_name NULLS LAST
+      columns:
+      - store.store_name
+      - deliveries
+      rows:
+      - - South Plaza
+        - 1
+      - - null
+        - 4
+  facts:
+  - name: counts
+    fact: deliveries, those with no store key, those whose key the store list holds, and those whose key it lacks
+    sql: |
+      WITH d AS (
+        SELECT delivery_id,
+               CASE WHEN source IS DISTINCT FROM 'legacy' THEN store_id ELSE legacy_store_id END AS store_key
+        FROM deliveries
+      )
+      SELECT COUNT(*) AS rows,
+             COUNT(*) FILTER (WHERE d.store_key IS NULL) AS blank,
+             COUNT(*) FILTER (WHERE s.store_id IS NOT NULL) AS matched,
+             COUNT(*) FILTER (WHERE d.store_key IS NOT NULL AND s.store_id IS NULL) AS orphan_rows,
+             COUNT(DISTINCT CASE WHEN d.store_key IS NOT NULL AND s.store_id IS NULL THEN d.store_key END) AS orphan_keys
+      FROM d LEFT JOIN stores AS s ON s.store_id = d.store_key
+    columns:
+    - rows
+    - blank
+    - matched
+    - orphan_rows
+    - orphan_keys
+    rows:
+    - - 5
+      - 1
+      - 3
+      - 1
+      - 1
+- id: edges.hop_key_written_in_another_order
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: Picks by the label of the shelf their bin sits on, where a shelf is keyed by site and aisle and the bins name it by aisle and site, the same two columns written in the other order.
+  assumes:
+  - a pick's bin is its bin_id; a bin's shelf is the shelves row with the same site_id and the same aisle_id
+  call:
+    metrics:
+    - picks
+    by:
+    - shelf.label
+  expect:
+    verdict: defined
+    sql: |
+      SELECT h.label AS "shelf.label", COUNT(*) AS picks
+      FROM picks AS p
+      LEFT JOIN bins AS b ON b.bin_id = p.bin_id
+      LEFT JOIN shelves AS h ON h.site_id = b.site_id AND h.aisle_id = b.aisle_id
+      GROUP BY h.label
+      ORDER BY h.label NULLS LAST
+    columns:
+    - shelf.label
+    - picks
+    rows:
+    - - A
+      - 2
+    - - B
+      - 1
+    - - C
+      - 2
+    - - null
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=shelf.label].type: string
+      columns[name=picks].type: integer
+      columns[name=picks].total:
+        $from_fact: total
+        value: 8
+      routing[measure=picks,entity=shelf].used: bin.shelf
+      routing[measure=picks,entity=shelf].chosen_by: single_way
+      unmatched[measure=picks,step=bin,case=no_member].rows:
+        $from_fact: bin_no_member
+        value: 1
+      unmatched[measure=picks,step=bin.shelf,case=no_member].rows:
+        $from_fact: shelf_no_member
+        value: 1
+      unmatched[measure=picks,step=bin.shelf,case=blank_key].rows:
+        $from_fact: shelf_blank
+        value: 1
+    near_misses:
+    - meaning: the two key columns paired by the order written, the bin's aisle against the shelf's site
+      sql: |
+        SELECT h.label AS "shelf.label", COUNT(*) AS picks
+        FROM picks AS p
+        LEFT JOIN bins AS b ON b.bin_id = p.bin_id
+        LEFT JOIN shelves AS h ON h.site_id = b.aisle_id AND h.aisle_id = b.site_id
+        GROUP BY h.label
+        ORDER BY h.label NULLS LAST
+      columns:
+      - shelf.label
+      - picks
+      rows:
+      - - null
+        - 8
+  facts:
+  - name: total
+    fact: every pick
+    sql: |
+      SELECT COUNT(*) AS picks FROM picks
+    columns:
+    - picks
+    rows:
+    - - 8
+  - name: bin_no_member
+    fact: picks whose bin is not in the bin list
+    sql: |
+      SELECT COUNT(*) AS rows FROM picks AS p WHERE NOT EXISTS (SELECT 1 FROM bins AS b WHERE b.bin_id = p.bin_id)
+    columns:
+    - rows
+    rows:
+    - - 1
+  - name: shelf_no_member
+    fact: picks whose bin names a shelf, both columns filled, that the shelf list lacks
+    sql: |
+      SELECT COUNT(*) AS rows
+      FROM picks AS p JOIN bins AS b ON b.bin_id = p.bin_id
+      WHERE b.site_id IS NOT NULL AND b.aisle_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM shelves AS h WHERE h.site_id = b.site_id AND h.aisle_id = b.aisle_id)
+    columns:
+    - rows
+    rows:
+    - - 1
+  - name: shelf_blank
+    fact: picks whose bin has a blank in a column of its shelf key
+    sql: |
+      SELECT COUNT(*) AS rows
+      FROM picks AS p JOIN bins AS b ON b.bin_id = p.bin_id
+      WHERE b.site_id IS NULL OR b.aisle_id IS NULL
+    columns:
+    - rows
+    rows:
+    - - 1
+- id: edges.measure_named_like_its_column
+  group: edges
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: The order amount by month, January to March 2026, where the measure is named amount, as the column it sums is.
+  assumes:
+  - amount is the sum of the amount column over the orders; an order's month is the month of ordered_on
+  call:
+    metrics:
+    - amount
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', ordered_on) AS DATE) AS month, SUM(amount) AS amount
+      FROM orders
+      WHERE ordered_on >= DATE '2026-01-01' AND ordered_on < DATE '2026-04-01'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - amount
+    rows:
+    - - '2026-01-01'
+      - 80
+    - - '2026-02-01'
+      - 180
+    - - '2026-03-01'
+      - 215
+    ordered: true
+    result_fields:
+      columns[name=month].type: date
+      columns[name=amount].type: decimal
+      columns[name=amount].total:
+        $from_fact: total
+        value: 475
+      time.measures[measure=amount].clock: ordered_on
+      time.measures[measure=amount].clock_set_by: measure_pin
+  facts:
+  - name: total
+    fact: the amount of every order of January to March 2026
+    sql: |
+      SELECT SUM(amount) AS amount FROM orders
+      WHERE ordered_on >= DATE '2026-01-01' AND ordered_on < DATE '2026-04-01'
+    columns:
+    - amount
+    rows:
+    - - 475
+- id: edges.tab_in_quoted_value_kept
+  group: edges
+  kind: query
+  dataset: fx_text_control
+  package: x_text_control
+  question: 'The items of the label whose text is "left", a tab, "right": the condition''s quoted value holds the tab itself.'
+  assumes:
+  - items is the sum of the items column over the labels the condition keeps
+  call:
+    metrics:
+    - items
+    where:
+    - "label = 'left\tright'"
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(items) AS items FROM labels WHERE label = 'left' || chr(9) || 'right'
+    columns:
+    - items
+    rows:
+    - - 2
+    ordered: true
+    result_fields:
+      columns[name=items].type: integer
+    must_not_return:
+    - meaning: the tab read as a space, or dropped, so that no label matches and the sum is blank
+      sql: |
+        SELECT SUM(items) AS items FROM labels WHERE label = 'left right'
+      columns:
+      - items
+      rows:
+      - - null
+- id: edges.conversion_filter_on_converted_side
+  group: edges
+  kind: query
+  dataset: fx_governed
+  package: x_conversion_source
+  question: 'signup_to_purchase filtered on source, a dimension of the purchases table (the converted side): is it not_available, unsupported, with one instead entry whose send is null and which says to define a metric, and no option at all?'
+  call:
+    metrics:
+    - signup_to_purchase
+    where:
+    - source = 'web'
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      rows: null
+      instead:
+        $count: 1
+      instead[0].send: null
+      instead[0].means:
+        $holds:
+        - metric
+      options:
+        $count: 0
+- id: edges.p6w_no_total_arithmetic_on_a_sum_allow_forbids
+  group: edges
+  kind: query
+  dataset: fx_governed
+  package: fx_governed
+  question: The stored unique visitors of each page, multiplied by 1 in the call, one stored row per page; the column has no total, since its formula reads a sum the allow rule forbids adding up.
+  assumes:
+  - a page is one row of stored_pages, keyed by page_id
+  - unique visitors is the stored number of the page's row, which may not be added up across pages (allow [max, avg] leaves out sum)
+  call:
+    metrics:
+    - visitors_times_one: unique_visitors * 1
+    by:
+    - page
+  expect:
+    verdict: composed
+    sql: |
+      SELECT page_id AS page, SUM(visitors) * 1 AS visitors_times_one
+      FROM stored_pages
+      GROUP BY page_id
+      ORDER BY page_id
+    columns:
+    - page
+    - visitors_times_one
+    rows:
+    - - 101
+      - 120
+    - - 102
+      - 45
+    - - 103
+      - 300
+    - - 104
+      - 80
+    - - 105
+      - 15
+    - - 106
+      - 210
+    - - 107
+      - 95
+    - - 108
+      - 60
+    - - 109
+      - 175
+    - - 110
+      - 130
+    - - 111
+      - 30
+    - - 112
+      - 260
+    ordered: true
+    result_fields:
+      columns[name=visitors_times_one].basis: composed
+      columns[name=visitors_times_one].total:
+        $present: false
+  facts:
+  - name: forbidden_total
+    fact: the sum of visitors over every stored row, the rollup the allow rule refuses; a total equal to it fails the case
+    sql: |
+      SELECT SUM(visitors) * 1 AS visitors FROM stored_pages
+    columns:
+    - visitors
+    rows:
+    - - 1520
+- id: edges.p6w_no_total_arithmetic_beside_an_additive_column
+  group: edges
+  kind: query
+  dataset: fx_governed
+  package: x_fx_governed_pages
+  question: The number of stored page rows and the stored unique visitors halved and doubled again, for each page; the count keeps its total, the arithmetic over the forbidden sum has none.
+  assumes:
+  - a page is one row of stored_pages, keyed by page_id; pages counts its rows
+  - unique visitors is the stored number of the page's row, which may not be added up across pages (allow [max, avg] leaves out sum)
+  call:
+    metrics:
+    - pages
+    - visitors_again: (unique_visitors / 2) * 2
+    by:
+    - page
+  expect:
+    verdict: composed
+    sql: |
+      SELECT page_id AS page, COUNT(*) AS pages,
+             (CAST(SUM(visitors) AS DOUBLE PRECISION) / 2) * 2 AS visitors_again
+      FROM stored_pages
+      GROUP BY page_id
+      ORDER BY page_id
+    columns:
+    - page
+    - pages
+    - visitors_again
+    rows:
+    - - 101
+      - 1
+      - 120.0
+    - - 102
+      - 1
+      - 45.0
+    - - 103
+      - 1
+      - 300.0
+    - - 104
+      - 1
+      - 80.0
+    - - 105
+      - 1
+      - 15.0
+    - - 106
+      - 1
+      - 210.0
+    - - 107
+      - 1
+      - 95.0
+    - - 108
+      - 1
+      - 60.0
+    - - 109
+      - 1
+      - 175.0
+    - - 110
+      - 1
+      - 130.0
+    - - 111
+      - 1
+      - 30.0
+    - - 112
+      - 1
+      - 260.0
+    ordered: true
+    result_fields:
+      columns[name=pages].type: integer
+      columns[name=pages].total:
+        $from_fact: pages
+        value: 12
+      columns[name=visitors_again].total:
+        $present: false
+  facts:
+  - name: pages
+    fact: stored page rows, the sum of the column's rows
+    sql: |
+      SELECT COUNT(*) AS pages FROM stored_pages
+    columns:
+    - pages
+    rows:
+    - - 12
+- id: edges.p6w_plain_timestamp_clock_moved_to_denver
+  group: edges
+  kind: query
+  dataset: shop
+  package: x_shop_clocks_denver
+  question: Orders per day by their order time, beside orders per day by their order date, November 2023 to August 2024, in a package whose time zone is America/Denver; ordered_at is a timestamp with no zone, so it is UTC moved to Denver, and order_date is a DATE, its own day.
+  assumes:
+  - an order is one row of orders; ordered_at is a TIMESTAMP with no zone, written in UTC; order_date is a DATE
+  - a day is the calendar day in America/Denver
+  - each measure counts on its own pinned clock, side by side; a day with no row of one measure reads 0 for that count
+  call:
+    metrics:
+    - orders_by_time
+    - orders_by_date
+    time:
+      from: '2023-11-01'
+      to: '2024-08-31'
+      grain: day
+  expect:
+    verdict: defined
+    sql: |
+      SELECT x."day" AS "day", SUM(x.by_time) AS orders_by_time, SUM(x.by_date) AS orders_by_date
+      FROM (
+        SELECT CAST((o.ordered_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Denver' AS DATE) AS "day", 1 AS by_time, 0 AS by_date
+        FROM orders AS o
+        WHERE CAST((o.ordered_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Denver' AS DATE) >= DATE '2023-11-01'
+          AND CAST((o.ordered_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Denver' AS DATE) <= DATE '2024-08-31'
+        UNION ALL
+        SELECT o.order_date AS "day", 0 AS by_time, 1 AS by_date
+        FROM orders AS o
+        WHERE o.order_date >= DATE '2023-11-01' AND o.order_date <= DATE '2024-08-31'
+      ) AS x
+      GROUP BY x."day"
+      ORDER BY 1
+    columns:
+    - day
+    - orders_by_time
+    - orders_by_date
+    rows:
+    - - '2023-11-03'
+      - 1
+      - 1
+    - - '2023-11-20'
+      - 1
+      - 1
+    - - '2023-11-30'
+      - 1
+      - 0
+    - - '2023-12-01'
+      - 0
+      - 1
+    - - '2024-01-15'
+      - 1
+      - 1
+    - - '2024-02-29'
+      - 1
+      - 0
+    - - '2024-03-01'
+      - 0
+      - 1
+    - - '2024-03-31'
+      - 1
+      - 1
+    - - '2024-05-06'
+      - 1
+      - 1
+    - - '2024-05-20'
+      - 1
+      - 1
+    - - '2024-06-30'
+      - 2
+      - 1
+    - - '2024-07-01'
+      - 0
+      - 1
+    - - '2024-07-31'
+      - 1
+      - 0
+    - - '2024-08-01'
+      - 0
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=day].type: date
+      columns[name=orders_by_time].type: integer
+      columns[name=orders_by_date].type: integer
+      columns[name=orders_by_time].clock: ordered_at
+      columns[name=orders_by_date].clock: order_date
+      time.timezone: America/Denver
+    near_misses:
+    - meaning: ordered_at read on its UTC day, as if the package's zone were not applied to a plain timestamp
+      sql: |
+        SELECT x."day" AS "day", SUM(x.by_time) AS orders_by_time, SUM(x.by_date) AS orders_by_date
+        FROM (
+          SELECT CAST(o.ordered_at AS DATE) AS "day", 1 AS by_time, 0 AS by_date
+          FROM orders AS o
+          WHERE o.ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-09-01 00:00:00'
+          UNION ALL
+          SELECT o.order_date AS "day", 0 AS by_time, 1 AS by_date
+          FROM orders AS o
+          WHERE o.order_date >= DATE '2023-11-01' AND o.order_date <= DATE '2024-08-31'
+        ) AS x
+        GROUP BY x."day"
+        ORDER BY 1
+      columns:
+      - day
+      - orders_by_time
+      - orders_by_date
+      rows:
+      - - '2023-11-03'
+        - 1
+        - 1
+      - - '2023-11-20'
+        - 1
+        - 1
+      - - '2023-12-01'
+        - 1
+        - 1
+      - - '2024-01-15'
+        - 1
+        - 1
+      - - '2024-03-01'
+        - 1
+        - 1
+      - - '2024-03-31'
+        - 1
+        - 1
+      - - '2024-05-06'
+        - 1
+        - 1
+      - - '2024-05-20'
+        - 1
+        - 1
+      - - '2024-06-30'
+        - 1
+        - 1
+      - - '2024-07-01'
+        - 1
+        - 1
+      - - '2024-08-01'
+        - 1
+        - 1
+      ordered: true
+    - meaning: order_date read as midnight UTC and moved to Denver, so a DATE falls on the day before
+      sql: |
+        SELECT x."day" AS "day", SUM(x.by_time) AS orders_by_time, SUM(x.by_date) AS orders_by_date
+        FROM (
+          SELECT CAST(CASE WHEN (o.ordered_at >= TIMESTAMP '2023-03-12 09:00:00' AND o.ordered_at < TIMESTAMP '2023-11-05 08:00:00')
+                             OR (o.ordered_at >= TIMESTAMP '2024-03-10 09:00:00' AND o.ordered_at < TIMESTAMP '2024-11-03 08:00:00')
+                           THEN o.ordered_at - INTERVAL '6 hour' ELSE o.ordered_at - INTERVAL '7 hour' END AS DATE) AS "day",
+                 1 AS by_time, 0 AS by_date
+          FROM orders AS o
+          UNION ALL
+          SELECT CAST(o.order_date - INTERVAL '1 day' AS DATE) AS "day", 0 AS by_time, 1 AS by_date
+          FROM orders AS o
+        ) AS x
+        WHERE x."day" >= DATE '2023-11-01' AND x."day" <= DATE '2024-08-31'
+        GROUP BY x."day"
+        ORDER BY 1
+      columns:
+      - day
+      - orders_by_time
+      - orders_by_date
+      rows:
+      - - '2023-11-02'
+        - 0
+        - 1
+      - - '2023-11-03'
+        - 1
+        - 0
+      - - '2023-11-19'
+        - 0
+        - 1
+      - - '2023-11-20'
+        - 1
+        - 0
+      - - '2023-11-30'
+        - 1
+        - 1
+      - - '2024-01-14'
+        - 0
+        - 1
+      - - '2024-01-15'
+        - 1
+        - 0
+      - - '2024-02-29'
+        - 1
+        - 1
+      - - '2024-03-30'
+        - 0
+        - 1
+      - - '2024-03-31'
+        - 1
+        - 0
+      - - '2024-05-05'
+        - 0
+        - 1
+      - - '2024-05-06'
+        - 1
+        - 0
+      - - '2024-05-19'
+        - 0
+        - 1
+      - - '2024-05-20'
+        - 1
+        - 0
+      - - '2024-06-29'
+        - 0
+        - 1
+      - - '2024-06-30'
+        - 2
+        - 1
+      - - '2024-07-31'
+        - 1
+        - 1
+      ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT x.d AS "day", SUM(x.by_time) AS orders_by_time, SUM(x.by_date) AS orders_by_date
+      FROM (
+        SELECT toDate(o.ordered_at, 'America/Denver') AS d, 1 AS by_time, 0 AS by_date
+        FROM orders AS o
+        WHERE toDate(o.ordered_at, 'America/Denver') >= toDate('2023-11-01')
+          AND toDate(o.ordered_at, 'America/Denver') <= toDate('2024-08-31')
+        UNION ALL
+        SELECT o.order_date AS d, 0 AS by_time, 1 AS by_date
+        FROM orders AS o
+        WHERE o.order_date >= toDate('2023-11-01') AND o.order_date <= toDate('2024-08-31')
+      ) AS x
+      GROUP BY x.d
+      ORDER BY x.d
+- id: edges.p6w_zoned_clock_instant_shown_in_denver
+  group: edges
+  kind: query
+  dataset: shop
+  package: x_shop_clocks_denver
+  question: Orders per day by the zone-carrying copy of their order time, November 2023 to August 2024, in a package whose time zone is America/Denver; ordered_at_tz is an instant, shown in Denver.
+  assumes:
+  - an order is one row of orders; ordered_at_tz is a TIMESTAMP WITH TIME ZONE holding the same instant as ordered_at
+  - a day is the calendar day in America/Denver
+  call:
+    metrics:
+    - orders_by_instant
+    time:
+      from: '2023-11-01'
+      to: '2024-08-31'
+      grain: day
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(o.ordered_at_tz AT TIME ZONE 'America/Denver' AS DATE) AS "day",
+             COUNT(*) AS orders_by_instant
+      FROM orders AS o
+      WHERE CAST(o.ordered_at_tz AT TIME ZONE 'America/Denver' AS DATE) >= DATE '2023-11-01'
+        AND CAST(o.ordered_at_tz AT TIME ZONE 'America/Denver' AS DATE) <= DATE '2024-08-31'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - day
+    - orders_by_instant
+    rows:
+    - - '2023-11-03'
+      - 1
+    - - '2023-11-20'
+      - 1
+    - - '2023-11-30'
+      - 1
+    - - '2024-01-15'
+      - 1
+    - - '2024-02-29'
+      - 1
+    - - '2024-03-31'
+      - 1
+    - - '2024-05-06'
+      - 1
+    - - '2024-05-20'
+      - 1
+    - - '2024-06-30'
+      - 2
+    - - '2024-07-31'
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=day].type: date
+      columns[name=orders_by_instant].type: integer
+      time.timezone: America/Denver
+    near_misses:
+    - meaning: the instant moved to Denver twice (its Denver wall time read as UTC and moved again)
+      sql: |
+        SELECT d."day" AS "day", COUNT(*) AS orders_by_instant
+        FROM (
+          SELECT CAST(CASE WHEN (w.wall >= TIMESTAMP '2023-03-12 09:00:00' AND w.wall < TIMESTAMP '2023-11-05 08:00:00')
+                             OR (w.wall >= TIMESTAMP '2024-03-10 09:00:00' AND w.wall < TIMESTAMP '2024-11-03 08:00:00')
+                           THEN w.wall - INTERVAL '6 hour' ELSE w.wall - INTERVAL '7 hour' END AS DATE) AS "day"
+          FROM (
+            SELECT CASE WHEN (o.ordered_at_tz >= TIMESTAMP '2023-03-12 09:00:00' AND o.ordered_at_tz < TIMESTAMP '2023-11-05 08:00:00')
+                          OR (o.ordered_at_tz >= TIMESTAMP '2024-03-10 09:00:00' AND o.ordered_at_tz < TIMESTAMP '2024-11-03 08:00:00')
+                        THEN o.ordered_at_tz - INTERVAL '6 hour' ELSE o.ordered_at_tz - INTERVAL '7 hour' END AS wall
+            FROM orders AS o
+          ) AS w
+        ) AS d
+        WHERE d."day" >= DATE '2023-11-01' AND d."day" <= DATE '2024-08-31'
+        GROUP BY d."day"
+        ORDER BY 1
+      columns:
+      - day
+      - orders_by_instant
+      rows:
+      - - '2023-11-02'
+        - 1
+      - - '2023-11-20'
+        - 1
+      - - '2023-11-30'
+        - 1
+      - - '2024-01-14'
+        - 1
+      - - '2024-02-29'
+        - 1
+      - - '2024-03-31'
+        - 1
+      - - '2024-05-05'
+        - 1
+      - - '2024-05-19'
+        - 1
+      - - '2024-06-30'
+        - 2
+      - - '2024-07-31'
+        - 1
+      ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toDate(o.ordered_at_tz, 'America/Denver') AS "day", COUNT(*) AS orders_by_instant
+      FROM orders AS o
+      WHERE toDate(o.ordered_at_tz, 'America/Denver') >= toDate('2023-11-01')
+        AND toDate(o.ordered_at_tz, 'America/Denver') <= toDate('2024-08-31')
+      GROUP BY "day"
+      ORDER BY "day"
+- id: edges.p6w_count_distinct_dated_attribute_alone_as_of_now
+  group: edges
+  kind: query
+  dataset: syn_accounts_dated_plan_v2
+  package: syn_accounts_dated_plan_v2
+  question: How many different plans the accounts are on, with now fixed at 2026-02-01 00:00 UTC, asked as a distinct count of account.plan composed alone; the plan comes from a dated table of accounts.
+  assumes:
+  - an account is one row of accounts; its plan at a moment is the account_plans row whose valid_from is on or before it and whose valid_to is empty or after it
+  - Counted on the entity's own member table, the plan is read as of now
+  call:
+    metrics:
+    - plans: count_distinct(account.plan)
+    time:
+      now: '2026-02-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      SELECT COUNT(DISTINCT p.plan) AS plans
+      FROM accounts AS a
+      LEFT JOIN account_plans AS p
+        ON p.account_id = a.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= TIMESTAMP '2026-02-01 00:00:00')
+       AND (p.valid_to IS NULL OR p.valid_to > TIMESTAMP '2026-02-01 00:00:00')
+    columns:
+    - plans
+    rows:
+    - - 1
+    ordered: true
+    result_fields:
+      columns[name=plans].type: integer
+      columns[name=plans].basis: composed
+      time.now: '2026-02-01T00:00:00Z'
+    text_contains:
+    - as of now
+    near_misses:
+    - meaning: The plans of every version of the dated table at once (not in 0.4.0)
+      sql: |
+        SELECT COUNT(DISTINCT plan) AS plans FROM account_plans
+      columns:
+      - plans
+      rows:
+      - - 2
+- id: edges.p6w_count_distinct_dated_attribute_alone_no_version
+  group: edges
+  kind: query
+  dataset: syn_accounts_dated_plan_v2
+  package: syn_accounts_dated_plan_v2
+  question: How many different plans the accounts are on, with now fixed at 2024-01-01 00:00 UTC, before any version of any account's plan; asked as a distinct count of account.plan composed alone.
+  assumes:
+  - an account's plan at a moment is the account_plans row that covers it; no row covers 2024-01-01
+  call:
+    metrics:
+    - plans: count_distinct(account.plan)
+    time:
+      now: '2024-01-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      SELECT COUNT(DISTINCT p.plan) AS plans
+      FROM accounts AS a
+      LEFT JOIN account_plans AS p
+        ON p.account_id = a.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= TIMESTAMP '2024-01-01 00:00:00')
+       AND (p.valid_to IS NULL OR p.valid_to > TIMESTAMP '2024-01-01 00:00:00')
+    columns:
+    - plans
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=plans].type: integer
+      time.now: '2024-01-01T00:00:00Z'
+    text_contains:
+    - as of now
+    near_misses:
+    - meaning: the plans of every version of the dated table at once
+      sql: |
+        SELECT COUNT(DISTINCT plan) AS plans FROM account_plans
+      columns:
+      - plans
+      rows:
+      - - 2
+- id: edges.p6w_count_distinct_dated_attribute_beside_measure
+  group: edges
+  kind: query
+  dataset: syn_accounts_dated_plan_v2
+  package: syn_accounts_dated_plan_v2
+  question: Accounts, and how many different plans they are on, with now fixed at 2026-02-01 00:00 UTC; the plan comes from a dated table and the count is composed beside the accounts measure.
+  assumes:
+  - an account is one row of accounts; its plan is read as by account.plan would read it beside accounts, as of now
+  - the count is the number of groups by account.plan gives beside accounts, the blank one left out
+  call:
+    metrics:
+    - accounts
+    - plans: count_distinct(account.plan)
+    time:
+      now: '2026-02-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      SELECT COUNT(*) AS accounts, COUNT(DISTINCT p.plan) AS plans
+      FROM accounts AS a
+      LEFT JOIN account_plans AS p
+        ON p.account_id = a.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= TIMESTAMP '2026-02-01 00:00:00')
+       AND (p.valid_to IS NULL OR p.valid_to > TIMESTAMP '2026-02-01 00:00:00')
+    columns:
+    - accounts
+    - plans
+    rows:
+    - - 4
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=accounts].type: integer
+      columns[name=plans].type: integer
+    near_misses:
+    - meaning: the plans of every version of the dated table at once
+      sql: |
+        SELECT (SELECT COUNT(*) FROM accounts) AS accounts, (SELECT COUNT(DISTINCT plan) FROM account_plans) AS plans
+      columns:
+      - accounts
+      - plans
+      rows:
+      - - 4
+        - 2
+  facts:
+  - name: groups
+    fact: the groups that by account.plan gives beside accounts at that now, the blank one among them
+    sql: |
+      SELECT p.plan AS "account.plan", COUNT(*) AS accounts
+      FROM accounts AS a
+      LEFT JOIN account_plans AS p
+        ON p.account_id = a.account_id
+       AND (p.valid_from IS NULL OR p.valid_from <= TIMESTAMP '2026-02-01 00:00:00')
+       AND (p.valid_to IS NULL OR p.valid_to > TIMESTAMP '2026-02-01 00:00:00')
+      GROUP BY p.plan
+      ORDER BY p.plan NULLS LAST
+    columns:
+    - account.plan
+    - accounts
+    rows:
+    - - free
+      - 3
+    - - null
+      - 1
+    ordered: true
+- id: edges.p6w_count_distinct_through_dated_link
+  group: edges
+  kind: query
+  dataset: syn_dated_link
+  package: syn_dated_link
+  question: Emails sent in January 2026 and how many different accounts sent them, where an email's account is reached by a dated link from its sender, read at the email's own time.
+  assumes:
+  - an email's account is the user_account_history row of its sender that covers sent_at (valid_from empty or on or before it, valid_to empty or after it)
+  - the count is the number of groups by account gives beside emails_sent, the blank one left out
+  call:
+    metrics:
+    - emails_sent
+    - accounts_reached: count_distinct(account)
+    time:
+      from: 2026-01
+      to: 2026-01
+  expect:
+    verdict: composed
+    sql: |
+      SELECT COUNT(DISTINCT e.send_id) AS emails_sent, COUNT(DISTINCT h.account_id) AS accounts_reached
+      FROM emails AS e
+      LEFT JOIN user_account_history AS h
+        ON h.user_id = e.sender_user_id
+       AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+       AND (h.valid_to IS NULL OR h.valid_to > e.sent_at)
+      WHERE e.sent_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.sent_at < TIMESTAMP '2026-02-01 00:00:00'
+    columns:
+    - emails_sent
+    - accounts_reached
+    rows:
+    - - 2
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=emails_sent].type: integer
+      columns[name=accounts_reached].type: integer
+    near_misses:
+    - meaning: the accounts of every version of the senders' history at once, no moment applied
+      sql: |
+        SELECT COUNT(DISTINCT e.send_id) AS emails_sent, COUNT(DISTINCT h.account_id) AS accounts_reached
+        FROM emails AS e
+        LEFT JOIN user_account_history AS h ON h.user_id = e.sender_user_id
+        WHERE e.sent_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.sent_at < TIMESTAMP '2026-02-01 00:00:00'
+      columns:
+      - emails_sent
+      - accounts_reached
+      rows:
+      - - 2
+        - 2
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT
+        (SELECT COUNT(DISTINCT e.send_id) FROM emails AS e
+         WHERE e.sent_at >= toDateTime('2026-01-01 00:00:00', 'UTC') AND e.sent_at < toDateTime('2026-02-01 00:00:00', 'UTC')) AS emails_sent,
+        (SELECT COUNT(DISTINCT h.account_id)
+         FROM emails AS e
+         JOIN user_account_history AS h ON h.user_id = e.sender_user_id
+         WHERE e.sent_at >= toDateTime('2026-01-01 00:00:00', 'UTC') AND e.sent_at < toDateTime('2026-02-01 00:00:00', 'UTC')
+           AND (h.valid_from IS NULL OR h.valid_from <= e.sent_at)
+           AND (h.valid_to IS NULL OR h.valid_to > e.sent_at)) AS accounts_reached
+- id: edges.p7v_count_distinct_chain_alone_from_first_entity
+  group: edges
+  kind: query
+  dataset: syn_dated_link
+  package: syn_dated_link
+  question: How many different plans do the users' accounts have, asked as a lone distinct count of the chain user.account.plan with no measure in the call, with now fixed at 2026-02-01 00:00 UTC?
+  assumes:
+  - The count is of the values reached from the rows of the chain's first entity, user (the users table), the blank left out
+  - A user's account is the user_account_history row whose valid_from is blank or on or before now and whose valid_to is blank or after it; the users table has no clock, so the dated link is read as of now
+  - a user with no version, or whose account has no row, reaches no plan (the blank, left out)
+  call:
+    metrics:
+    - n: count_distinct(user.account.plan)
+    time:
+      now: '2026-02-01T00:00:00Z'
+  expect:
+    verdict: composed
+    sql: |
+      SELECT COUNT(DISTINCT a.plan) AS n
+      FROM users AS u
+      LEFT JOIN user_account_history AS h
+        ON h.user_id = u.user_id
+       AND (h.valid_from IS NULL OR h.valid_from <= TIMESTAMP '2026-02-01 00:00:00')
+       AND (h.valid_to IS NULL OR h.valid_to > TIMESTAMP '2026-02-01 00:00:00')
+      LEFT JOIN accounts AS a ON a.account_id = h.account_id
+    columns:
+    - n
+    rows:
+    - - 2
+    ordered: true
+    result_fields:
+      columns[name=n].type: integer
+      columns[name=n].basis: composed
+      time.now: '2026-02-01T00:00:00Z'
+    near_misses:
+    - meaning: the last table's own count, every plan of the accounts table (the engine's reading before the fix)
+      sql: |
+        SELECT COUNT(DISTINCT plan) AS n FROM accounts
+      columns:
+      - n
+      rows:
+      - - 3
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT COUNT(DISTINCT a.plan) AS n
+      FROM users AS u
+      JOIN user_account_history AS h ON h.user_id = u.user_id
+      JOIN accounts AS a ON a.account_id = h.account_id
+      WHERE (h.valid_from IS NULL OR h.valid_from <= toDateTime('2026-02-01 00:00:00', 'UTC'))
+        AND (h.valid_to IS NULL OR h.valid_to > toDateTime('2026-02-01 00:00:00', 'UTC'))

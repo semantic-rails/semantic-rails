@@ -9,6 +9,11 @@ Three rules, on the shop package and on a small package of its own:
   chain (`customer.store` reads the key of `store`), and by each of its roles (`manager` is a
   `customer`). A refusal that names nothing hidden also lists no routing entry or closest name
   for it.
+- A `derived:` column that reads a hidden column of its own table is hidden with it, as a metric
+  is hidden by what its formula reads: a cleaned or bucketed copy of a column shows that column.
+- A call by time (a window, a grain, a `for` entry over a period) is dated by the clock the
+  router chose for each measure, which the call never wrote. When that clock is hidden the call
+  is refused, instead of cutting the rows by it and saying how far its data runs.
 - A row condition tested through a dated table (`valid:`) is tested at the row's own moment in
   the package's time zone, as the version's dates are read: the same rows are shown whatever
   zone the package names.
@@ -239,6 +244,279 @@ def test_a_hidden_clock_is_hidden_as_another_table_borrows_it(tmp_path, duckdb_b
     assert result.not_permitted.names == ["order.ordered_at"]
     listed = catalog(built.package, caller_view=view).model_dump_json()
     assert "ordered_at" not in listed
+
+
+def test_a_clock_borrowed_through_a_hidden_entity_is_hidden(tmp_path, duckdb_built):
+    """`order.ordered_at` is read through `order`: with the entity hidden, a call may not name
+    the clock, and the catalog lists it for no measure of `items`."""
+    built = duckdb_built(
+        tmp_path, graph=BORROWED_GRAPH, models=BORROWED_MODELS, tables=BORROWED_TABLES, name="lent"
+    )
+    view = _hides("order")
+    call = {"metrics": ["items"], "time": {"clock": "order.ordered_at", "grain": "month"}}
+    result = query(built.package, call, caller_view=view, connection=built.connection)
+    assert (result.verdict, result.reason) == ("not_available", "not_permitted")
+    assert result.not_permitted is not None
+    assert result.not_permitted.names == ["order.ordered_at"]
+    entries = {entry.name: entry for entry in catalog(built.package, caller_view=view).entries}
+    assert entries["items"].clocks == []
+
+
+# ---------------------------------------------------------------- the clock no call wrote
+BY_TIME: dict[str, dict[str, Any]] = {
+    "a_grain": {"metrics": ["items"], "time": {"grain": "month"}},
+    "a_window": {"metrics": ["items"], "time": {"from": "2026-01", "to": "2026-01"}},
+    "a_window_and_a_grain": {
+        "metrics": ["items"],
+        "time": {"from": "2026-01", "to": "2026-02", "grain": "month"},
+    },
+    "a_composed_column": {"metrics": [{"twice": "items * 2"}], "time": {"grain": "month"}},
+}
+
+
+@pytest.fixture(scope="module")
+def lent(tmp_path_factory, duckdb_built):
+    """`items` dated by `order.ordered_at`, the only clock it has; `orders` by `ordered_at`."""
+    root = tmp_path_factory.mktemp("lent")
+    return duckdb_built(
+        root, graph=BORROWED_GRAPH, models=BORROWED_MODELS, tables=BORROWED_TABLES, name="lent"
+    )
+
+
+@pytest.mark.parametrize("hidden", ["ordered_at", "order.ordered_at", "order"])
+@pytest.mark.parametrize("call", BY_TIME.values(), ids=BY_TIME)
+def test_a_call_by_time_is_refused_when_its_only_clock_is_hidden(lent, call, hidden):
+    """The call names no clock: the router dates `items` by the one clock its table has. Hidden
+    by its own name, by the name `items` borrows it under, or through the entity that lends it,
+    the rows are not cut by it and no `data_through` is read from it, on a run as on a dry run."""
+    for dry_run in (True, False):
+        result = query(
+            lent.package,
+            call,
+            caller_view=_hides(hidden),
+            connection=lent.connection,
+            dry_run=dry_run,
+        )
+        assert (result.verdict, result.reason) == ("not_available", "not_permitted")
+        assert result.not_permitted is not None
+        assert result.not_permitted.cause == "hidden_name"
+        # the measure as the call wrote it, in a composed column too
+        assert result.not_permitted.names == ["items"]
+        assert result.message == "items is not available to you by time."
+        assert result.not_permitted.fix == "Ask for items without time."
+        assert result.rows is None and result.sql is None
+        assert result.time is not None and result.time.data_through is None
+        assert "ordered_at" not in result.model_dump_json(exclude={"call"})
+
+
+def test_the_same_calls_by_time_answer_with_no_view(lent):
+    """A control: each is a call the package answers, and its reply says how far the data runs."""
+    for call in BY_TIME.values():
+        result = query(lent.package, call, connection=lent.connection)
+        assert result.verdict in ("defined", "composed"), (call, result.message)
+        assert result.time is not None and result.time.data_through is not None
+
+
+def test_with_no_time_a_measure_of_a_hidden_clock_still_answers(lent):
+    """With no window and no grain the clock decides nothing: the count is every row's, and the
+    reply names no clock."""
+    for hidden in ("ordered_at", "order"):
+        result = query(
+            lent.package,
+            {"metrics": ["items"]},
+            caller_view=_hides(hidden),
+            connection=lent.connection,
+        )
+        assert result.verdict == "defined", result.message
+        assert result.rows == [[3]]
+        assert "ordered_at" not in result.model_dump_json()
+
+
+def test_a_measure_of_another_clock_is_still_read_by_time(shop):
+    """`returns` has two clocks. With `requested_at` hidden, a call that names `closed_at` is
+    dated by a clock the caller may see, and answers."""
+    call = {"metrics": ["returns"], "time": {"grain": "month", "clock": "closed_at"}}
+    result = query(
+        shop.package, call, caller_view=_hides("requested_at"), connection=shop.connection
+    )
+    assert result.verdict == "defined", result.message
+    assert result.rows == [["2026-02-01", 1]]
+
+
+def test_a_for_entry_over_a_period_is_refused_when_its_measures_clock_is_hidden(shop):
+    """A `for` entry over a period of its own reads its measure's clock with no `time` in the
+    call; over all time it reads none."""
+    view = _hides("ordered_at")
+    over_a_month = {"metrics": ["customers"], "for": ["customer with orders > 0 over 2026-01"]}
+    result = query(shop.package, over_a_month, caller_view=view, connection=shop.connection)
+    assert (result.verdict, result.reason) == ("not_available", "not_permitted")
+    assert result.not_permitted is not None and result.not_permitted.names == ["orders"]
+    over_all_time = {"metrics": ["customers"], "for": ["customer with orders > 0 over all time"]}
+    result = query(shop.package, over_all_time, caller_view=view, connection=shop.connection)
+    assert result.verdict == "defined", result.message
+    assert result.rows == [[4]]
+
+
+# ---------------------------------------------------------------- a derived column
+DERIVED_GRAPH = """\
+entities: [customer, store]
+links:
+  customer -> store: customers
+"""
+
+DERIVED_MODELS = {
+    "customers": """\
+table: customers
+keys:
+  customer_id: primary customer
+  store_id: foreign store
+derived:
+  tier_group: if(tier = 'gold', 'top', 'rest')
+  home: upper(country)
+  store_band: if(store_id = 1, 'one', 'other')
+dimensions: [country, tier, tier_group, home, store_band]
+measures:
+  customers: count()
+""",
+    "stores": """\
+table: stores
+keys:
+  store_id: primary store
+  manager_id: foreign customer as manager
+dimensions: [city]
+measures:
+  stores: count()
+""",
+    "orders": """\
+table: orders
+keys:
+  customer_id: foreign customer
+derived:
+  state: upper(status)
+  order_day: date_trunc('day', ordered_at)
+dimensions: [status, state, order_day]
+clocks: [ordered_at]
+measures:
+  orders: count()
+""",
+}
+
+DERIVED_METRICS = """\
+top_customers: customers where tier_group = 'top'
+"""
+
+DERIVED_TABLES: dict[str, Any] = {
+    "stores": (
+        [("store_id", "int"), ("manager_id", "int"), ("city", "text")],
+        [(1, 10, "Oslo"), (2, 11, "Lima")],
+    ),
+    "customers": (
+        [("customer_id", "int"), ("store_id", "int"), ("country", "text"), ("tier", "text")],
+        [(10, 1, "no", "gold"), (11, 2, "pe", "basic"), (12, 2, "pe", "gold")],
+    ),
+    "orders": (
+        [("customer_id", "int"), ("ordered_at", "timestamp"), ("status", "text")],
+        [(10, "2026-01-05 10:00:00", "paid"), (11, "2026-01-06 10:00:00", "void")],
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def derived(tmp_path_factory, duckdb_built):
+    """Three derived columns on `customers` (`tier_group` reads `tier`, `home` reads `country`,
+    `store_band` reads the key of `store`) and two on `orders` (`state` reads `status`,
+    `order_day` reads the clock)."""
+    root = tmp_path_factory.mktemp("derived")
+    return duckdb_built(
+        root,
+        graph=DERIVED_GRAPH,
+        models=DERIVED_MODELS,
+        tables=DERIVED_TABLES,
+        metrics=DERIVED_METRICS,
+        name="derived",
+    )
+
+
+# what is hidden -> the spellings of a derived column that go with it
+HIDES_DERIVED: dict[str, tuple[str, list[dict[str, Any]]]] = {
+    "a_dimension_by_its_bare_name": (
+        "tier",
+        [
+            {"metrics": ["customers"], "by": ["tier_group"]},
+            {"metrics": ["customers"], "by": ["customer.tier_group"]},
+            {"metrics": ["orders"], "by": ["customer.tier_group"]},
+            {"metrics": ["stores"], "by": ["manager.tier_group"]},
+            {"metrics": ["customers"], "where": ["tier_group = 'top'"]},
+            {"by": ["customer.tier_group"]},
+            {"metrics": ["top_customers"]},
+        ],
+    ),
+    "an_attribute_with_its_entity": (
+        "customer.tier",
+        [
+            {"metrics": ["customers"], "by": ["tier_group"]},
+            {"metrics": ["customers"], "by": ["customer.tier_group"]},
+            {"metrics": ["stores"], "by": ["manager.tier_group"]},
+            {"metrics": ["top_customers"]},
+        ],
+    ),
+    "the_key_of_a_hidden_entity": (
+        "store",
+        [
+            {"metrics": ["customers"], "by": ["store_band"]},
+            {"metrics": ["customers"], "by": ["customer.store_band"]},
+            {"metrics": ["stores"], "by": ["manager.store_band"]},
+        ],
+    ),
+    "a_dimension_of_a_table_that_lists_no_entity": (
+        "status",
+        [{"metrics": ["orders"], "by": ["state"]}, {"by": ["state"]}],
+    ),
+    "a_clock": ("ordered_at", [{"metrics": ["orders"], "by": ["order_day"]}]),
+}
+
+
+@pytest.mark.parametrize(("hidden", "calls"), HIDES_DERIVED.values(), ids=HIDES_DERIVED)
+def test_a_derived_column_that_reads_a_hidden_column_is_hidden(derived, hidden, calls):
+    view = _hides(hidden)
+    for call in calls:
+        open_reply = query(derived.package, call, connection=derived.connection)
+        assert open_reply.verdict == "defined", (call, open_reply.message)
+        result = query(derived.package, call, caller_view=view, connection=derived.connection)
+        assert (result.verdict, result.reason) == ("not_available", "not_permitted"), call
+        assert result.not_permitted is not None
+        assert result.not_permitted.cause == "hidden_name"
+        assert result.rows is None and result.sql is None
+
+
+def test_a_derived_column_that_reads_no_hidden_column_stays(derived):
+    """`home` reads `country` only: hiding `tier` leaves it, bare, with its entity and through a
+    role."""
+    view = _hides("tier")
+    for call, rows in (
+        ({"metrics": ["customers"], "by": ["home"]}, [["NO", 1], ["PE", 2]]),
+        ({"metrics": ["customers"], "by": ["customer.home"]}, [["NO", 1], ["PE", 2]]),
+        ({"metrics": ["stores"], "by": ["manager.home"]}, [["NO", 1], ["PE", 1]]),
+    ):
+        result = query(derived.package, call, caller_view=view, connection=derived.connection)
+        assert result.verdict == "defined", result.message
+        assert result.rows == rows
+
+
+@pytest.mark.parametrize("hidden", ["tier", "customer.tier"])
+def test_the_catalog_and_values_hide_the_derived_column_too(derived, hidden):
+    view = _hides(hidden)
+    listed = {entry.name for entry in catalog(derived.package, caller_view=view).entries}
+    assert not {name for name in listed if "tier" in name}
+    assert {"customer.home", "manager.home", "customer.store_band"} <= listed
+    for entry in catalog(derived.package, caller_view=view).entries:
+        assert "tier_group" not in getattr(entry, "dimensions", [])
+    for name in ("customer.tier_group", "manager.tier_group", "tier_group"):
+        page = values(derived.package, name, connection=derived.connection, caller_view=view)
+        assert page.refusal is not None and page.refusal.code == "not_permitted", name
+        assert page.values == []
+    page = values(derived.package, "customer.home", connection=derived.connection, caller_view=view)
+    assert [value.value for value in page.values] == ["NO", "PE"]
 
 
 # ---------------------------------------------------------------- a dated table, outside UTC

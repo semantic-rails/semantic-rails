@@ -1,0 +1,7 @@
+table: purchases
+keys:
+  purchase_id: primary purchase
+  visitor_id: foreign visitor
+clocks: [purchased_at]
+measures:
+  purchases: count()

@@ -1,0 +1,8 @@
+package: x_p4_spans_clock
+warehouse: duckdb
+schema: p4
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

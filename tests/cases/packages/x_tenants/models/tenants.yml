@@ -1,0 +1,6 @@
+table: tenants
+keys:
+  tenant_id: primary tenant
+dimensions: [tenant_name]
+measures:
+  tenants: count()

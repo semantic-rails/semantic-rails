@@ -1,0 +1,13 @@
+table: orders
+derived:
+  week_key: date_trunc('week', ordered_on)
+keys:
+  order_id: primary order
+  customer_id: foreign customer
+  store_id: foreign store
+  week_key: foreign order_week
+clocks: [ordered_on, shipped_on]
+measures:
+  orders: count() by ordered_on
+  amount: sum(amount) by ordered_on
+  shipments: count() by shipped_on

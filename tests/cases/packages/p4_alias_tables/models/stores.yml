@@ -1,0 +1,6 @@
+table: orders_1
+keys:
+  store_id: primary store
+dimensions: [region]
+measures:
+  stores: count()

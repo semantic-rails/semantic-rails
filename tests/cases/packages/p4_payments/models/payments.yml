@@ -1,0 +1,6 @@
+table: payments
+keys:
+  order_id: foreign order
+measures:
+  paid: sum(amount) as usd
+  payment_rows: count()

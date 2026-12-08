@@ -1,0 +1,8 @@
+package: p1_owner_change
+warehouse: duckdb
+schema: p1oc
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

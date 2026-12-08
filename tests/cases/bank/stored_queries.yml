@@ -1,0 +1,221 @@
+version: 2
+cases:
+- id: stored_queries.bounded_periods_keep_the_total
+  group: stored_queries
+  kind: query
+  dataset: periods
+  package: periods
+  question: Hours worked by Kim in 2026, by the period label in force when each hour was worked.
+  assumes:
+  - hours = sum of time_entries.hours; dated by work_at
+  - period label = consultant_periods.period_label of the consultant's period that holds the entry's work_at (from included, to not included); an entry in no period sits under the blank group
+  call:
+    metrics:
+    - hours
+    by:
+    - consultant.period_label
+    where:
+    - entry.consultant_id = 'kim'
+    time:
+      from: '2026'
+      to: '2026'
+      now: '2026-12-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.period_label AS "consultant.period_label", sum(e.hours) AS hours
+      FROM time_entries AS e
+      LEFT JOIN consultant_periods AS p
+        ON p.consultant_id = e.consultant_id
+        AND e.work_at >= p.period_start AND (e.work_at < p.period_end OR p.period_end IS NULL)
+      WHERE e.consultant_id = 'kim'
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+      GROUP BY p.period_label
+      ORDER BY p.period_label NULLS LAST
+    columns:
+    - consultant.period_label
+    - hours
+    rows:
+    - - Jun
+      - 24
+    - - May
+      - 8
+    ordered: true
+    result_fields:
+      columns[name=hours].total:
+        $from_fact: total
+        value: 32
+      time.measures[measure=hours].moments[reads=consultant.period_label].moment: row_time
+  facts:
+  - name: total
+    fact: Kim's hours in 2026, every period (the column's total)
+    sql: |
+      SELECT sum(e.hours) AS hours FROM time_entries AS e
+      WHERE e.consultant_id = 'kim'
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+    columns:
+    - hours
+    rows:
+    - - 32
+    ordered: false
+- id: stored_queries.bounded_periods_keep_unmatched_hours
+  group: stored_queries
+  kind: query
+  dataset: periods
+  package: periods
+  question: Hours worked by Pat in 2026, by the period label in force when each hour was worked, keeping hours worked outside every period.
+  assumes:
+  - hours = sum of time_entries.hours; dated by work_at
+  - period label = consultant_periods.period_label of the consultant's period that holds the entry's work_at (from included, to not included); an entry in no period sits under the blank group
+  call:
+    metrics:
+    - hours
+    by:
+    - consultant.period_label
+    where:
+    - entry.consultant_id = 'pat'
+    time:
+      from: '2026'
+      to: '2026'
+      now: '2026-12-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT p.period_label AS "consultant.period_label", sum(e.hours) AS hours
+      FROM time_entries AS e
+      LEFT JOIN consultant_periods AS p
+        ON p.consultant_id = e.consultant_id
+        AND e.work_at >= p.period_start AND (e.work_at < p.period_end OR p.period_end IS NULL)
+      WHERE e.consultant_id = 'pat'
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+      GROUP BY p.period_label
+      ORDER BY p.period_label NULLS LAST
+    columns:
+    - consultant.period_label
+    - hours
+    rows:
+    - - May
+      - 8
+    - - null
+      - 29
+    ordered: true
+    result_fields:
+      columns[name=hours].total:
+        $from_fact: total
+        value: 37
+      unmatched[measure=hours,step=consultant,case=no_version].rows:
+        $from_fact: no_version
+        column: rows
+        value: 2
+      unmatched[measure=hours,step=consultant,case=no_version].keys:
+        $from_fact: no_version
+        column: keys
+        value: 1
+  facts:
+  - name: total
+    fact: Pat's hours in 2026, every period (the column's total)
+    sql: |
+      SELECT sum(e.hours) AS hours FROM time_entries AS e
+      WHERE e.consultant_id = 'pat'
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+    columns:
+    - hours
+    rows:
+    - - 37
+    ordered: false
+  - name: no_version
+    fact: 'Pat''s entries of 2026 that fall in no period: how many rows and consultants'
+    sql: |
+      SELECT count(*) AS rows, count(DISTINCT e.consultant_id) AS keys
+      FROM time_entries AS e
+      LEFT JOIN consultant_periods AS p
+        ON p.consultant_id = e.consultant_id
+        AND e.work_at >= p.period_start AND (e.work_at < p.period_end OR p.period_end IS NULL)
+      WHERE e.consultant_id = 'pat' AND p.consultant_id IS NULL
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+    columns:
+    - rows
+    - keys
+    rows:
+    - - 2
+      - 1
+    ordered: false
+- id: stored_queries.midnight_reads_the_new_period
+  group: stored_queries
+  kind: query
+  dataset: periods
+  package: periods
+  question: Hours worked by Lee in 2026, by consultant name and by the period label in force when each hour was worked; an hour logged at midnight on a period's first day belongs to the new period.
+  assumes:
+  - hours = sum of time_entries.hours; dated by work_at
+  - period label = consultant_periods.period_label of the consultant's period that holds the entry's work_at (from included, to not included); an entry in no period sits under the blank group
+  - consultant name = consultants.consultant_name
+  call:
+    metrics:
+    - hours
+    by:
+    - consultant.consultant_name
+    - consultant.period_label
+    where:
+    - entry.consultant_id = 'lee'
+    time:
+      from: '2026'
+      to: '2026'
+      now: '2026-12-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT c.consultant_name AS "consultant.consultant_name", p.period_label AS "consultant.period_label", sum(e.hours) AS hours
+      FROM time_entries AS e
+      LEFT JOIN consultants AS c ON c.consultant_id = e.consultant_id
+      LEFT JOIN consultant_periods AS p
+        ON p.consultant_id = e.consultant_id
+        AND e.work_at >= p.period_start AND (e.work_at < p.period_end OR p.period_end IS NULL)
+      WHERE e.consultant_id = 'lee'
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+      GROUP BY c.consultant_name, p.period_label
+      ORDER BY c.consultant_name NULLS LAST, p.period_label NULLS LAST
+    columns:
+    - consultant.consultant_name
+    - consultant.period_label
+    - hours
+    rows:
+    - - Lee
+      - Jun
+      - 16
+    - - Lee
+      - May
+      - 6
+    ordered: true
+    result_fields:
+      columns[name=hours].total:
+        $from_fact: total
+        value: 22
+  facts:
+  - name: total
+    fact: Lee's hours in 2026 (the column's total)
+    sql: |
+      SELECT sum(e.hours) AS hours FROM time_entries AS e
+      WHERE e.consultant_id = 'lee'
+        AND e.work_at >= TIMESTAMP '2026-01-01 00:00:00' AND e.work_at < TIMESTAMP '2027-01-01 00:00:00'
+    columns:
+    - hours
+    rows:
+    - - 22
+    ordered: false
+  - fact: 'Lee''s entry logged exactly at a period''s start: it falls in the new period (from included)'
+    sql: |
+      SELECT e.entry_id, e.work_at, p.period_label
+      FROM time_entries AS e
+      JOIN consultant_periods AS p ON p.consultant_id = e.consultant_id AND e.work_at = p.period_start
+      WHERE e.consultant_id = 'lee'
+      ORDER BY e.entry_id
+    columns:
+    - entry_id
+    - work_at
+    - period_label
+    rows:
+    - - 9
+      - '2026-06-01T00:00:00'
+      - Jun
+    ordered: true

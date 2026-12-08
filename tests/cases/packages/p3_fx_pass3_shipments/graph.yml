@@ -1,0 +1,8 @@
+entities: [store, customer, order, order_week, visit, delivery, shelf, bin, pick, trial, upgrade]
+links:
+  order -> customer: orders
+  order -> store: orders
+  visit -> customer: visits
+  visit -> store: visits
+  bin -> shelf: bins
+  pick -> bin: picks

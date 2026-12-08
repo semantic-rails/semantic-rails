@@ -1,0 +1,49 @@
+version: 2
+cases:
+- id: contract.pipelines
+  group: contract
+  kind: contract
+  dataset: pipelines
+  package: pipelines
+  question: 'The contract of the pipelines package: which table and columns does it read?'
+  call: {}
+  expect:
+    sql: |
+      SELECT v.semantic_model_id, v.relation, v.column_name AS "column"
+      FROM (VALUES
+        ('events', 'pipelines.events', 'events', 'id'),
+        ('events', 'pipelines.events', 'events', 'ts'),
+        ('events', 'pipelines.events', 'events', 'day'),
+        ('events', 'pipelines.events', 'events', 'label'),
+        ('events', 'pipelines.events', 'events', 'by'),
+        ('events', 'pipelines.events', 'events', 'as'),
+        ('events', 'pipelines.events', 'events', 'count')
+      ) AS v(semantic_model_id, relation, table_name, column_name)
+      JOIN information_schema.columns AS ic
+        ON ic.table_schema = 'pipelines' AND ic.table_name = v.table_name AND ic.column_name = v.column_name
+      ORDER BY 1, 3
+    columns:
+    - semantic_model_id
+    - relation
+    - column
+    rows:
+    - - events
+      - pipelines.events
+      - day
+    - - events
+      - pipelines.events
+      - id
+    - - events
+      - pipelines.events
+      - label
+    - - events
+      - pipelines.events
+      - ts
+    ordered: false
+    result_fields:
+      semantic.packages[0].resources[semantic_model_id=events].relation: pipelines.events
+      semantic.packages[0].resources[semantic_model_id=events].columns[name=event_day]:
+        $present: false
+      semantic.packages[0].resources:
+        $count: 1
+  facts: []

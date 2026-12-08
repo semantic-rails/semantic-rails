@@ -1,0 +1,7 @@
+table: orders
+keys:
+  order_id: primary order
+clocks: [closed_at]
+snapshot: {of: order, every: closed_at}
+measures:
+  last_amount: last(amount)

@@ -1,0 +1,16 @@
+table: edges
+derived:
+  amt_38_12: cast(amount, 'decimal(38,12)')
+  r_x_0: round(x, 0)
+keys:
+  edge_id: primary edge
+clocks: [ts]
+dimensions: [label, amt_38_12, r_x_0]
+measures:
+  edges: count()
+  sum_round_x_2: sum(round(x, 2))
+  sum_cast_x_int: sum(cast(x, 'integer'))
+  sum_cast_x_big: sum(cast(x, 'bigint'))
+  sum_cast_amt_int: sum(cast(amount, 'integer'))
+  sum_cast_txt_dec: sum(cast(num_text, 'decimal(14,2)'))
+  sum_cast_n_dec: sum(cast(n, 'decimal(30,10)'))

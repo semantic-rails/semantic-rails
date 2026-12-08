@@ -1,0 +1,2667 @@
+version: 2
+cases:
+- id: shop.row-filter-total-revenue
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue, all time, for a regional manager who may see only stores in the West region.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  call:
+    metrics:
+    - revenue
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT SUM(amount) AS revenue FROM visible_orders
+    columns:
+    - revenue
+    rows:
+    - - 43
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 43
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: Every order, as if no view were passed
+      sql: |
+        SELECT SUM(amount) AS revenue FROM orders
+      columns:
+      - revenue
+      rows:
+      - - 74
+    - meaning: The West's orders and the order with no store, as a left join that keeps a blank store would give
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'West' OR s.store_id IS NULL
+      columns:
+      - revenue
+      rows:
+      - - 49
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - revenue
+    rows:
+    - - 43
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-total-revenue-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue, all time, for a caller with no view.
+  assumes:
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  call:
+    metrics:
+    - revenue
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 74
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: all_revenue
+        value: 74
+      caller_view: null
+      rows_total: 1
+    near_misses:
+    - meaning: Only the orders that name a store, as an inner join to the store list would give
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      columns:
+      - revenue
+      rows:
+      - - 68
+    - meaning: The West's orders alone, as the regional manager of the twin case sees them
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      columns:
+      - revenue
+      rows:
+      - - 43
+  facts:
+  - name: all_revenue
+    fact: the revenue of every order, the one with no store included
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 74
+- id: shop.row-filter-revenue-by-tag
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by tag, all time, for a regional manager who may see only stores in the West region. An order's revenue lands once under each tag the order has, and an order with no tag lands under a blank tag.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - an order's tags are the order_tags rows with its order_id, a repeated row counting once; a tag's name is tags.tag_name
+  - A tag link is visible when its order is; the tag list holds no store and is read only for the names of visible orders' tags
+  call:
+    metrics:
+    - revenue
+    by:
+    - any(tag).tag_name
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+      visible_links AS (SELECT * FROM order_tags WHERE order_id IN (SELECT order_id FROM visible_orders))
+      SELECT t.tag_name AS "order.any(tag).tag_name", SUM(o.amount) AS revenue FROM visible_orders AS o
+      LEFT JOIN (SELECT DISTINCT l.order_id, g.tag_name FROM visible_links AS l JOIN tags AS g ON g.tag_id = l.tag_id) AS t
+        ON t.order_id = o.order_id
+      GROUP BY t.tag_name
+      ORDER BY t.tag_name NULLS LAST
+    columns:
+    - order.any(tag).tag_name
+    - revenue
+    rows:
+    - - fragile
+      - 20
+    - - gift
+      - 30
+    - - rush
+      - 10
+    - - null
+      - 13
+    ordered: true
+    result_fields:
+      columns[name=order.any(tag).tag_name].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 43
+      columns[name=revenue].may_be_added_up.across_groups: false
+      columns[name=revenue].marks:
+        $holds:
+        - overlapping_groups
+      unmatched[measure=revenue,step=order.any(tag),case=no_any_member].rows:
+        $from_fact: visible_orders_with_no_tag
+        value: 4
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: another reading
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+        visible_links AS (SELECT * FROM order_tags WHERE order_id IN (SELECT order_id FROM visible_orders))
+        SELECT t.tag_name AS "order.any(tag).tag_name", SUM(o.amount) AS revenue FROM visible_orders AS o
+        JOIN (SELECT DISTINCT l.order_id, g.tag_name FROM visible_links AS l JOIN tags AS g ON g.tag_id = l.tag_id) AS t
+          ON t.order_id = o.order_id
+        GROUP BY t.tag_name
+        ORDER BY t.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - revenue
+      rows:
+      - - fragile
+        - 20
+      - - gift
+        - 30
+      - - rush
+        - 10
+      ordered: true
+    - meaning: every order by its tags, as if no view were passed
+      sql: |
+        SELECT t.tag_name AS "order.any(tag).tag_name", SUM(o.amount) AS revenue FROM orders AS o
+        LEFT JOIN (SELECT DISTINCT l.order_id, g.tag_name FROM order_tags AS l JOIN tags AS g ON g.tag_id = l.tag_id) AS t
+          ON t.order_id = o.order_id
+        GROUP BY t.tag_name
+        ORDER BY t.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - revenue
+      rows:
+      - - fragile
+        - 23
+      - - gift
+        - 30
+      - - rush
+        - 15
+      - - null
+        - 36
+      ordered: true
+    - meaning: a plain join across the tag links, which counts order 1 twice under gift, where its link is stored twice (gift 40)
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+        SELECT g.tag_name AS "order.any(tag).tag_name", SUM(o.amount) AS revenue FROM visible_orders AS o
+        LEFT JOIN order_tags AS l ON l.order_id = o.order_id
+        LEFT JOIN tags AS g ON g.tag_id = l.tag_id
+        GROUP BY g.tag_name
+        ORDER BY g.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - revenue
+      rows:
+      - - fragile
+        - 20
+      - - gift
+        - 40
+      - - rush
+        - 10
+      - - null
+        - 13
+      ordered: true
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - revenue
+    rows:
+    - - 43
+  - name: visible_orders_with_no_tag
+    fact: orders of a West store that have no tag link
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND NOT EXISTS (SELECT 1 FROM order_tags AS l WHERE l.order_id = o.order_id)
+    columns:
+    - orders
+    rows:
+    - - 4
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-revenue-by-store
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by store, with each store's name, all time, for a regional manager who may see only stores in the West region.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - a store is one row of stores; its name is stores.name; every store an order names has a row
+  - a store with no order is no group
+  call:
+    metrics:
+    - revenue
+    by:
+    - store
+    - store.name
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT * FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT s.store_id AS store, s.name AS "store.name", SUM(o.amount) AS revenue
+      FROM visible_orders AS o JOIN visible_stores AS s ON s.store_id = o.store_id
+      GROUP BY s.store_id, s.name
+      ORDER BY s.store_id NULLS LAST, s.name NULLS LAST
+    columns:
+    - store
+    - store.name
+    - revenue
+    rows:
+    - - a
+      - Elm
+      - 43
+    ordered: true
+    result_fields:
+      columns[name=store].type: string
+      columns[name=store.name].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 43
+      unmatched[measure=revenue,step=store,case=blank_key].rows:
+        $from_fact: visible_orders_with_no_store
+        value: 0
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      rows_total: 1
+    near_misses:
+    - meaning: 'every store''s orders, as if no view were passed: Oak''s 25 and the order with no store under a blank store'
+      sql: |
+        SELECT s.store_id AS store, s.name AS "store.name", SUM(o.amount) AS revenue
+        FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+        GROUP BY s.store_id, s.name
+        ORDER BY s.store_id NULLS LAST, s.name NULLS LAST
+      columns:
+      - store
+      - store.name
+      - revenue
+      rows:
+      - - a
+        - Elm
+        - 43
+      - - b
+        - Oak
+        - 25
+      - - null
+        - null
+        - 6
+      ordered: true
+    - meaning: The West's orders, and the order with no store kept under a blank store
+      sql: |
+        SELECT s.store_id AS store, s.name AS "store.name", SUM(o.amount) AS revenue
+        FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'West' OR s.store_id IS NULL
+        GROUP BY s.store_id, s.name
+        ORDER BY s.store_id NULLS LAST, s.name NULLS LAST
+      columns:
+      - store
+      - store.name
+      - revenue
+      rows:
+      - - a
+        - Elm
+        - 43
+      - - null
+        - null
+        - 6
+      ordered: true
+    - meaning: every visible store, Fir with no orders included as a row of its own
+      sql: |
+        SELECT s.store_id AS store, s.name AS "store.name", SUM(o.amount) AS revenue
+        FROM stores AS s LEFT JOIN orders AS o ON o.store_id = s.store_id
+        WHERE s.region = 'West'
+        GROUP BY s.store_id, s.name
+        ORDER BY s.store_id NULLS LAST, s.name NULLS LAST
+      columns:
+      - store
+      - store.name
+      - revenue
+      rows:
+      - - a
+        - Elm
+        - 43
+      - - c
+        - Fir
+        - null
+      ordered: true
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - revenue
+    rows:
+    - - 43
+  - name: visible_orders_with_no_store
+    fact: 'orders a West manager sees that name no store: none, since an order with no store is visible to no caller with a condition on store'
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND o.store_id IS NULL
+    columns:
+    - orders
+    rows:
+    - - 0
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-revenue-by-store-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by store, with each store's name, all time, for a caller with no view. An order with no store is kept under a blank store.
+  assumes:
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - a store is one row of stores; its name is stores.name; every store an order names has a row
+  - An order with no store is kept under a blank store
+  call:
+    metrics:
+    - revenue
+    by:
+    - store
+    - store.name
+  expect:
+    verdict: defined
+    sql: |
+      SELECT s.store_id AS store, s.name AS "store.name", SUM(o.amount) AS revenue
+      FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+      GROUP BY s.store_id, s.name
+      ORDER BY s.store_id NULLS LAST, s.name NULLS LAST
+    columns:
+    - store
+    - store.name
+    - revenue
+    rows:
+    - - a
+      - Elm
+      - 43
+    - - b
+      - Oak
+      - 25
+    - - null
+      - null
+      - 6
+    ordered: true
+    result_fields:
+      columns[name=store].type: string
+      columns[name=store.name].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: all_revenue
+        value: 74
+      unmatched[measure=revenue,step=store,case=blank_key].rows:
+        $from_fact: orders_with_no_store
+        value: 1
+      unmatched[measure=revenue,step=store,case=no_member].rows:
+        $from_fact: orders_whose_store_has_no_row
+        value: 0
+      caller_view: null
+      rows_total: 3
+    near_misses:
+    - meaning: the order with no store dropped by an inner join to the store list
+      sql: |
+        SELECT s.store_id AS store, s.name AS "store.name", SUM(o.amount) AS revenue
+        FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+        GROUP BY s.store_id, s.name
+        ORDER BY s.store_id NULLS LAST, s.name NULLS LAST
+      columns:
+      - store
+      - store.name
+      - revenue
+      rows:
+      - - a
+        - Elm
+        - 43
+      - - b
+        - Oak
+        - 25
+      ordered: true
+  facts:
+  - name: all_revenue
+    fact: the revenue of every order, the one with no store included
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 74
+  - name: orders_with_no_store
+    fact: orders that name no store (order 8)
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders WHERE store_id IS NULL
+    columns:
+    - orders
+    rows:
+    - - 1
+  - name: orders_whose_store_has_no_row
+    fact: orders that name a store the store list lacks
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o WHERE o.store_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM stores AS s WHERE s.store_id = o.store_id)
+    columns:
+    - orders
+    rows:
+    - - 0
+- id: shop.row-filter-revenue-by-region
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by the region of the order's store, all time, for a regional manager who may see only stores in the West region.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - a store's region is stores.region
+  call:
+    metrics:
+    - revenue
+    by:
+    - store.region
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT * FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT s.region AS "store.region", SUM(o.amount) AS revenue
+      FROM visible_orders AS o JOIN visible_stores AS s ON s.store_id = o.store_id
+      GROUP BY s.region
+      ORDER BY s.region NULLS LAST
+    columns:
+    - store.region
+    - revenue
+    rows:
+    - - West
+      - 43
+    ordered: true
+    result_fields:
+      columns[name=store.region].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 43
+      routing[measure=revenue,entity=store].chosen_by: own_key
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      rows_total: 1
+    near_misses:
+    - meaning: 'every region, as if no view were passed: the East''s 25 and the order with no store under a blank region'
+      sql: |
+        SELECT s.region AS "store.region", SUM(o.amount) AS revenue
+        FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+        GROUP BY s.region
+        ORDER BY s.region NULLS LAST
+      columns:
+      - store.region
+      - revenue
+      rows:
+      - - East
+        - 25
+      - - West
+        - 43
+      - - null
+        - 6
+      ordered: true
+    - meaning: The West, and the order with no store kept under a blank region
+      sql: |
+        SELECT s.region AS "store.region", SUM(o.amount) AS revenue
+        FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'West' OR s.store_id IS NULL
+        GROUP BY s.region
+        ORDER BY s.region NULLS LAST
+      columns:
+      - store.region
+      - revenue
+      rows:
+      - - West
+        - 43
+      - - null
+        - 6
+      ordered: true
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - revenue
+    rows:
+    - - 43
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-revenue-by-region-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by the region of the order's store, all time, for a caller with no view. An order with no store is kept under a blank region.
+  assumes:
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - a store's region is stores.region
+  - An order with no store is kept under a blank region
+  call:
+    metrics:
+    - revenue
+    by:
+    - store.region
+  expect:
+    verdict: defined
+    sql: |
+      SELECT s.region AS "store.region", SUM(o.amount) AS revenue
+      FROM orders AS o LEFT JOIN stores AS s ON s.store_id = o.store_id
+      GROUP BY s.region
+      ORDER BY s.region NULLS LAST
+    columns:
+    - store.region
+    - revenue
+    rows:
+    - - East
+      - 25
+    - - West
+      - 43
+    - - null
+      - 6
+    ordered: true
+    result_fields:
+      columns[name=store.region].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: all_revenue
+        value: 74
+      unmatched[measure=revenue,step=store,case=blank_key].rows:
+        $from_fact: orders_with_no_store
+        value: 1
+      caller_view: null
+      rows_total: 3
+    near_misses:
+    - meaning: the order with no store dropped by an inner join to the store list
+      sql: |
+        SELECT s.region AS "store.region", SUM(o.amount) AS revenue
+        FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+        GROUP BY s.region
+        ORDER BY s.region NULLS LAST
+      columns:
+      - store.region
+      - revenue
+      rows:
+      - - East
+        - 25
+      - - West
+        - 43
+      ordered: true
+  facts:
+  - name: all_revenue
+    fact: the revenue of every order, the one with no store included
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 74
+  - name: orders_with_no_store
+    fact: orders that name no store (order 8)
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders WHERE store_id IS NULL
+    columns:
+    - orders
+    rows:
+    - - 1
+- id: shop.row-filter-refunds-follow-their-order
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many refunds are there, all time, for a regional manager who may see only stores in the West region? A refund belongs to the store of its order.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - a refund is one row of refunds
+  - 'A refund is visible when its order is, and an order when its store is: two links from the refund, each from the many side to the one side'
+  call:
+    metrics:
+    - refund_count
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+      visible_refunds AS (SELECT * FROM refunds WHERE order_id IN (SELECT order_id FROM visible_orders))
+      SELECT COUNT(DISTINCT refund_id) AS refund_count FROM visible_refunds
+    columns:
+    - refund_count
+    rows:
+    - - 4
+    ordered: true
+    result_fields:
+      columns[name=refund_count].type: integer
+      columns[name=refund_count].total:
+        $from_fact: visible_refunds
+        value: 4
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: all six refunds, as if no view were passed
+      sql: |
+        SELECT COUNT(DISTINCT refund_id) AS refund_count FROM refunds
+      columns:
+      - refund_count
+      rows:
+      - - 6
+  facts:
+  - name: visible_refunds
+    fact: refunds whose order's store is in the West
+    sql: |
+      SELECT COUNT(*) AS refunds FROM refunds AS r JOIN orders AS o ON o.order_id = r.order_id
+      JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - refunds
+    rows:
+    - - 4
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-refunds-follow-their-order-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many refunds are there, all time, for a caller with no view?
+  assumes:
+  - a refund is one row of refunds
+  call:
+    metrics:
+    - refund_count
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(DISTINCT refund_id) AS refund_count FROM refunds
+    columns:
+    - refund_count
+    rows:
+    - - 6
+    ordered: true
+    result_fields:
+      columns[name=refund_count].type: integer
+      columns[name=refund_count].total:
+        $from_fact: all_refunds
+        value: 6
+      caller_view: null
+      rows_total: 1
+    near_misses:
+    - meaning: The West's refunds alone, as the regional manager of the twin case sees them
+      sql: |
+        SELECT COUNT(*) AS refund_count FROM refunds AS r JOIN orders AS o ON o.order_id = r.order_id
+        JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      columns:
+      - refund_count
+      rows:
+      - - 4
+  facts:
+  - name: all_refunds
+    fact: rows of refunds
+    sql: |
+      SELECT COUNT(*) AS refunds FROM refunds
+    columns:
+    - refunds
+    rows:
+    - - 6
+- id: shop.row-filter-refunds-by-region-through-their-order
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Refunds by the region of the store of the refund's order, all time, for a regional manager who may see only stores in the West region.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - a refund is one row of refunds; its store is the store of its order, and a store's region is stores.region
+  - A refund is visible when its order is, and an order when its store is
+  call:
+    metrics:
+    - refund_count
+    by:
+    - store.region
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT * FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+      visible_refunds AS (SELECT * FROM refunds WHERE order_id IN (SELECT order_id FROM visible_orders))
+      SELECT s.region AS "store.region", COUNT(DISTINCT r.refund_id) AS refund_count
+      FROM visible_refunds AS r
+      JOIN visible_orders AS o ON o.order_id = r.order_id
+      JOIN visible_stores AS s ON s.store_id = o.store_id
+      GROUP BY s.region
+      ORDER BY s.region NULLS LAST
+    columns:
+    - store.region
+    - refund_count
+    rows:
+    - - West
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=store.region].type: string
+      columns[name=refund_count].type: integer
+      columns[name=refund_count].total:
+        $from_fact: visible_refunds
+        value: 4
+      routing[measure=refund_count,entity=store].used: order.store
+      routing[measure=refund_count,entity=store].chosen_by: single_way
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      rows_total: 1
+    near_misses:
+    - meaning: 'every region, as if no view were passed: the East''s two refunds as well'
+      sql: |
+        SELECT s.region AS "store.region", COUNT(DISTINCT r.refund_id) AS refund_count
+        FROM refunds AS r
+        LEFT JOIN orders AS o ON o.order_id = r.order_id
+        LEFT JOIN stores AS s ON s.store_id = o.store_id
+        GROUP BY s.region
+        ORDER BY s.region NULLS LAST
+      columns:
+      - store.region
+      - refund_count
+      rows:
+      - - East
+        - 2
+      - - West
+        - 4
+      ordered: true
+  facts:
+  - name: visible_refunds
+    fact: refunds whose order's store is in the West
+    sql: |
+      SELECT COUNT(*) AS refunds FROM refunds AS r JOIN orders AS o ON o.order_id = r.order_id
+      JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - refunds
+    rows:
+    - - 4
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-refunds-by-region-through-their-order-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Refunds by the region of the store of the refund's order, all time, for a caller with no view.
+  assumes:
+  - a refund is one row of refunds; its store is the store of its order, and a store's region is stores.region
+  call:
+    metrics:
+    - refund_count
+    by:
+    - store.region
+  expect:
+    verdict: defined
+    sql: |
+      SELECT s.region AS "store.region", COUNT(DISTINCT r.refund_id) AS refund_count
+      FROM refunds AS r
+      LEFT JOIN orders AS o ON o.order_id = r.order_id
+      LEFT JOIN stores AS s ON s.store_id = o.store_id
+      GROUP BY s.region
+      ORDER BY s.region NULLS LAST
+    columns:
+    - store.region
+    - refund_count
+    rows:
+    - - East
+      - 2
+    - - West
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=store.region].type: string
+      columns[name=refund_count].type: integer
+      columns[name=refund_count].total:
+        $from_fact: all_refunds
+        value: 6
+      routing[measure=refund_count,entity=store].used: order.store
+      routing[measure=refund_count,entity=store].chosen_by: single_way
+      caller_view: null
+      rows_total: 2
+  facts:
+  - name: all_refunds
+    fact: rows of refunds
+    sql: |
+      SELECT COUNT(*) AS refunds FROM refunds
+    columns:
+    - refunds
+    rows:
+    - - 6
+- id: shop.row-filter-uncovered-lookup-keeps-visible-orphans
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by the channel the order's customer signed up through, all time, for a regional manager who may see only stores in the West region. Customers belong to no store, so the channel is looked up for every visible order.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - a customer's channel is signups.channel; a customer who never signed up, or signed up with no channel, reads a blank channel
+  - The customer list holds no store and no condition reaches it; it is read only for the channel of visible orders' customers
+  call:
+    metrics:
+    - revenue
+    by:
+    - customer.channel
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue
+      FROM visible_orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+      GROUP BY c.channel
+      ORDER BY c.channel NULLS LAST
+    columns:
+    - customer.channel
+    - revenue
+    rows:
+    - - store
+      - 4
+    - - web
+      - 37
+    - - null
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=customer.channel].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 43
+      unmatched[measure=revenue,step=customer,case=no_member].rows:
+        $from_fact: visible_orders_of_unknown_customers
+        value: 1
+      unmatched[measure=revenue,step=customer,case=no_member].keys:
+        $from_fact: visible_orders_of_unknown_customers
+        column: customers
+        value: 1
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 3
+    near_misses:
+    - meaning: every order by its customer's channel, as if no view were passed
+      sql: |
+        SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue
+        FROM orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+        GROUP BY c.channel
+        ORDER BY c.channel NULLS LAST
+      columns:
+      - customer.channel
+      - revenue
+      rows:
+      - - store
+        - 17
+      - - web
+        - 55
+      - - null
+        - 2
+      ordered: true
+    - meaning: 'the order of the customer who never signed up dropped by an inner join to the customer list: the blank channel then holds only order 7, which has no amount'
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+        SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue
+        FROM visible_orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+        GROUP BY c.channel
+        ORDER BY c.channel NULLS LAST
+      columns:
+      - customer.channel
+      - revenue
+      rows:
+      - - store
+        - 4
+      - - web
+        - 37
+      - - null
+        - null
+      ordered: true
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - revenue
+    rows:
+    - - 43
+  - name: visible_orders_of_unknown_customers
+    fact: orders of a West store whose customer has no row in the customer list, and how many such customers (order 11, customer 108)
+    sql: |
+      SELECT COUNT(*) AS orders, COUNT(DISTINCT o.customer_id) AS customers
+      FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND o.customer_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM signups AS c WHERE c.customer_id = o.customer_id)
+    columns:
+    - orders
+    - customers
+    rows:
+    - - 1
+      - 1
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-uncovered-lookup-keeps-visible-orphans-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by the channel the order's customer signed up through, all time, for a caller with no view.
+  assumes:
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - a customer's channel is signups.channel; a customer who never signed up, or signed up with no channel, reads a blank channel
+  call:
+    metrics:
+    - revenue
+    by:
+    - customer.channel
+  expect:
+    verdict: defined
+    sql: |
+      SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue
+      FROM orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+      GROUP BY c.channel
+      ORDER BY c.channel NULLS LAST
+    columns:
+    - customer.channel
+    - revenue
+    rows:
+    - - store
+      - 17
+    - - web
+      - 55
+    - - null
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=customer.channel].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: all_revenue
+        value: 74
+      unmatched[measure=revenue,step=customer,case=no_member].rows:
+        $from_fact: orders_of_unknown_customers
+        value: 1
+      unmatched[measure=revenue,step=customer,case=no_member].keys:
+        $from_fact: orders_of_unknown_customers
+        column: customers
+        value: 1
+      caller_view: null
+      rows_total: 3
+    near_misses:
+    - meaning: the order of the customer who never signed up dropped by an inner join to the customer list
+      sql: |
+        SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue
+        FROM orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+        GROUP BY c.channel
+        ORDER BY c.channel NULLS LAST
+      columns:
+      - customer.channel
+      - revenue
+      rows:
+      - - store
+        - 17
+      - - web
+        - 55
+      - - null
+        - null
+      ordered: true
+  facts:
+  - name: all_revenue
+    fact: the revenue of every order, the one with no store included
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 74
+  - name: orders_of_unknown_customers
+    fact: orders whose customer has no row in the customer list, and how many such customers (order 11, customer 108)
+    sql: |
+      SELECT COUNT(*) AS orders, COUNT(DISTINCT o.customer_id) AS customers FROM orders AS o
+      WHERE o.customer_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM signups AS c WHERE c.customer_id = o.customer_id)
+    columns:
+    - orders
+    - customers
+    rows:
+    - - 1
+      - 1
+- id: shop.row-filter-share-of-total-reads-visible-rows
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by the channel the order's customer signed up through, and each channel's share of the total, all time, for a regional manager who may see only stores in the West region. The share is of the revenue the manager can see.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - a customer's channel is signups.channel; a customer who never signed up, or signed up with no channel, reads a blank channel
+  - a channel's share is its revenue over the revenue of every visible order; the shares add up to 1
+  - The customer list holds no store and no condition reaches it; it is read only for the channel of visible orders' customers
+  call:
+    metrics:
+    - revenue
+    - revenue_share: share(revenue across customer.channel)
+    by:
+    - customer.channel
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: composed
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue,
+        SUM(o.amount) / CAST(SUM(SUM(o.amount)) OVER () AS DOUBLE PRECISION) AS revenue_share
+      FROM visible_orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+      GROUP BY c.channel
+      ORDER BY c.channel NULLS LAST
+    columns:
+    - customer.channel
+    - revenue
+    - revenue_share
+    rows:
+    - - store
+      - 4
+      - 0.093023
+    - - web
+      - 37
+      - 0.860465
+    - - null
+      - 2
+      - 0.046512
+    ordered: true
+    result_fields:
+      columns[name=customer.channel].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 43
+      columns[name=revenue_share].type: float
+      columns[name=revenue_share].basis: composed
+      columns[name=revenue_share].total: null
+      composed_columns[name=revenue_share].base_definitions:
+        $holds:
+        - revenue
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 3
+    near_misses:
+    - meaning: the visible revenue as fractions of the company's 74, the denominator read without the condition
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+        SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue,
+          SUM(o.amount) / CAST((SELECT SUM(amount) FROM orders) AS DOUBLE PRECISION) AS revenue_share
+        FROM visible_orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+        GROUP BY c.channel
+        ORDER BY c.channel NULLS LAST
+      columns:
+      - customer.channel
+      - revenue
+      - revenue_share
+      rows:
+      - - store
+        - 4
+        - 0.054054
+      - - web
+        - 37
+        - 0.5
+      - - null
+        - 2
+        - 0.027027
+      ordered: true
+    - meaning: every order's revenue and share, as if no view were passed
+      sql: |
+        SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue,
+          SUM(o.amount) / CAST(SUM(SUM(o.amount)) OVER () AS DOUBLE PRECISION) AS revenue_share
+        FROM orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+        GROUP BY c.channel
+        ORDER BY c.channel NULLS LAST
+      columns:
+      - customer.channel
+      - revenue
+      - revenue_share
+      rows:
+      - - store
+        - 17
+        - 0.22973
+      - - web
+        - 55
+        - 0.743243
+      - - null
+        - 2
+        - 0.027027
+      ordered: true
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - revenue
+    rows:
+    - - 43
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-share-of-total-reads-visible-rows-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Revenue by the channel the order's customer signed up through, and each channel's share of the total, all time, for a caller with no view.
+  assumes:
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - a customer's channel is signups.channel; a customer who never signed up, or signed up with no channel, reads a blank channel
+  - a channel's share is its revenue over the revenue of every order; the shares add up to 1
+  call:
+    metrics:
+    - revenue
+    - revenue_share: share(revenue across customer.channel)
+    by:
+    - customer.channel
+  expect:
+    verdict: composed
+    sql: |
+      SELECT c.channel AS "customer.channel", SUM(o.amount) AS revenue,
+        SUM(o.amount) / CAST(SUM(SUM(o.amount)) OVER () AS DOUBLE PRECISION) AS revenue_share
+      FROM orders AS o LEFT JOIN signups AS c ON c.customer_id = o.customer_id
+      GROUP BY c.channel
+      ORDER BY c.channel NULLS LAST
+    columns:
+    - customer.channel
+    - revenue
+    - revenue_share
+    rows:
+    - - store
+      - 17
+      - 0.22973
+    - - web
+      - 55
+      - 0.743243
+    - - null
+      - 2
+      - 0.027027
+    ordered: true
+    result_fields:
+      columns[name=customer.channel].type: string
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: all_revenue
+        value: 74
+      columns[name=revenue_share].type: float
+      columns[name=revenue_share].basis: composed
+      columns[name=revenue_share].total: null
+      composed_columns[name=revenue_share].base_definitions:
+        $holds:
+        - revenue
+      caller_view: null
+      rows_total: 3
+  facts:
+  - name: all_revenue
+    fact: the revenue of every order, the one with no store included
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+    columns:
+    - revenue
+    rows:
+    - - 74
+- id: shop.row-filter-scans-of-hidden-or-unknown-orders
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many shipment scans are there, and what is their total weight, all time, for a regional manager who may see only stores in the West region? A scan belongs to the store of its order.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - a scan is one stored row of shipment_scans, a repeated row counting each time; its weight is shipment_scans.weight
+  - A scan is visible when its order is, and an order when its store is; a scan with no order, or one that names an order with no row, is visible to no caller whose view has a condition on store
+  call:
+    metrics:
+    - scan_count
+    - scan_weight
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+      visible_scans AS (SELECT * FROM shipment_scans WHERE order_id IN (SELECT order_id FROM visible_orders))
+      SELECT COUNT(*) AS scan_count, SUM(weight) AS scan_weight FROM visible_scans
+    columns:
+    - scan_count
+    - scan_weight
+    rows:
+    - - 6
+      - 11.75
+    ordered: true
+    result_fields:
+      columns[name=scan_count].type: integer
+      columns[name=scan_weight].type: decimal
+      columns[name=scan_count].total:
+        $from_fact: visible_scans
+        value: 6
+      columns[name=scan_weight].total:
+        $from_fact: visible_scans
+        column: weight
+        value: 11.75
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: every stored scan, as if no view were passed (10 scans, 19.25)
+      sql: |
+        SELECT COUNT(*) AS scan_count, SUM(weight) AS scan_weight FROM shipment_scans
+      columns:
+      - scan_count
+      - scan_weight
+      rows:
+      - - 10
+        - 19.25
+    - meaning: 'the West''s scans, and beside them the scans whose way to a store breaks: no order, an order with no row, an order with no store (9 scans, 17.25)'
+      sql: |
+        SELECT COUNT(*) AS scan_count, SUM(c.weight) AS scan_weight FROM shipment_scans AS c
+        LEFT JOIN orders AS o ON o.order_id = c.order_id
+        LEFT JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region = 'West' OR s.store_id IS NULL
+      columns:
+      - scan_count
+      - scan_weight
+      rows:
+      - - 9
+        - 17.25
+  facts:
+  - name: visible_scans
+    fact: scans whose order's store is in the West, and their weight
+    sql: |
+      SELECT COUNT(*) AS scans, SUM(c.weight) AS weight FROM shipment_scans AS c
+      JOIN orders AS o ON o.order_id = c.order_id JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West'
+    columns:
+    - scans
+    - weight
+    rows:
+    - - 6
+      - 11.75
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-scans-of-hidden-or-unknown-orders-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many shipment scans are there, and what is their total weight, all time, for a caller with no view?
+  assumes:
+  - a scan is one stored row of shipment_scans, a repeated row counting each time; its weight is shipment_scans.weight
+  - 'a scan with no order, or one that names an order with no row, is counted: the count joins nothing'
+  call:
+    metrics:
+    - scan_count
+    - scan_weight
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS scan_count, SUM(weight) AS scan_weight FROM shipment_scans
+    columns:
+    - scan_count
+    - scan_weight
+    rows:
+    - - 10
+      - 19.25
+    ordered: true
+    result_fields:
+      columns[name=scan_count].type: integer
+      columns[name=scan_weight].type: decimal
+      caller_view: null
+      rows_total: 1
+    near_misses:
+    - meaning: only the scans whose order has a row, as an inner join to the orders would give (8 scans, 14.75)
+      sql: |
+        SELECT COUNT(*) AS scan_count, SUM(c.weight) AS scan_weight FROM shipment_scans AS c JOIN orders AS o ON o.order_id = c.order_id
+      columns:
+      - scan_count
+      - scan_weight
+      rows:
+      - - 8
+        - 14.75
+- id: shop.row-filter-bridge-distinct-orders-by-tag
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders by tag, all time, for a regional manager who may see only stores in the West region. An order counts once under each tag it has, and an order with no tag counts under a blank tag.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - an order is one row of orders
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - an order's tags are the order_tags rows with its order_id, a repeated row counting once; a tag's name is tags.tag_name
+  - A tag link is visible when its order is; the tag list holds no store and is read only for the names of visible orders' tags
+  call:
+    metrics:
+    - order_count
+    by:
+    - any(tag).tag_name
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+      visible_links AS (SELECT * FROM order_tags WHERE order_id IN (SELECT order_id FROM visible_orders))
+      SELECT t.tag_name AS "order.any(tag).tag_name", COUNT(DISTINCT o.order_id) AS order_count
+      FROM visible_orders AS o
+      LEFT JOIN visible_links AS l ON l.order_id = o.order_id
+      LEFT JOIN tags AS t ON t.tag_id = l.tag_id
+      GROUP BY t.tag_name
+      ORDER BY t.tag_name NULLS LAST
+    columns:
+    - order.any(tag).tag_name
+    - order_count
+    rows:
+    - - fragile
+      - 1
+    - - gift
+      - 2
+    - - rush
+      - 1
+    - - null
+      - 4
+    ordered: true
+    result_fields:
+      columns[name=order.any(tag).tag_name].type: string
+      columns[name=order_count].type: integer
+      columns[name=order_count].total:
+        $from_fact: visible_orders
+        value: 6
+      columns[name=order_count].may_be_added_up.across_groups: false
+      columns[name=order_count].marks:
+        $holds:
+        - overlapping_groups
+      unmatched[measure=order_count,step=order.any(tag),case=no_any_member].rows:
+        $from_fact: visible_orders_with_no_tag
+        value: 4
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: another reading
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+        visible_links AS (SELECT * FROM order_tags WHERE order_id IN (SELECT order_id FROM visible_orders))
+        SELECT t.tag_name AS "order.any(tag).tag_name", COUNT(DISTINCT l.order_id) AS order_count
+        FROM visible_links AS l JOIN tags AS t ON t.tag_id = l.tag_id
+        GROUP BY t.tag_name
+        ORDER BY t.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - order_count
+      rows:
+      - - fragile
+        - 1
+      - - gift
+        - 2
+      - - rush
+        - 1
+      ordered: true
+    - meaning: every order by its tags, as if no view were passed
+      sql: |
+        SELECT t.tag_name AS "order.any(tag).tag_name", COUNT(DISTINCT o.order_id) AS order_count
+        FROM orders AS o
+        LEFT JOIN order_tags AS l ON l.order_id = o.order_id
+        LEFT JOIN tags AS t ON t.tag_id = l.tag_id
+        GROUP BY t.tag_name
+        ORDER BY t.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - order_count
+      rows:
+      - - fragile
+        - 2
+      - - gift
+        - 2
+      - - rush
+        - 2
+      - - null
+        - 7
+      ordered: true
+    - meaning: 'tag links counted, not orders: order 1''s gift link is stored twice (gift 3)'
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+        visible_links AS (SELECT * FROM order_tags WHERE order_id IN (SELECT order_id FROM visible_orders))
+        SELECT t.tag_name AS "order.any(tag).tag_name", COUNT(*) AS order_count
+        FROM visible_orders AS o
+        LEFT JOIN visible_links AS l ON l.order_id = o.order_id
+        LEFT JOIN tags AS t ON t.tag_id = l.tag_id
+        GROUP BY t.tag_name
+        ORDER BY t.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - order_count
+      rows:
+      - - fragile
+        - 1
+      - - gift
+        - 3
+      - - rush
+        - 1
+      - - null
+        - 4
+      ordered: true
+  facts:
+  - name: visible_orders
+    fact: orders of a West store, each once (the true total beside the overlapping groups)
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - orders
+    rows:
+    - - 6
+  - name: visible_orders_with_no_tag
+    fact: orders of a West store that have no tag link
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND NOT EXISTS (SELECT 1 FROM order_tags AS l WHERE l.order_id = o.order_id)
+    columns:
+    - orders
+    rows:
+    - - 4
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-bridge-distinct-orders-by-tag-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Orders by tag, all time, for a caller with no view. An order counts once under each tag it has, and an order with no tag counts under a blank tag.
+  assumes:
+  - an order is one row of orders
+  - an order's tags are the order_tags rows with its order_id, a repeated row counting once; a tag's name is tags.tag_name
+  call:
+    metrics:
+    - order_count
+    by:
+    - any(tag).tag_name
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.tag_name AS "order.any(tag).tag_name", COUNT(DISTINCT o.order_id) AS order_count
+      FROM orders AS o
+      LEFT JOIN order_tags AS l ON l.order_id = o.order_id
+      LEFT JOIN tags AS t ON t.tag_id = l.tag_id
+      GROUP BY t.tag_name
+      ORDER BY t.tag_name NULLS LAST
+    columns:
+    - order.any(tag).tag_name
+    - order_count
+    rows:
+    - - fragile
+      - 2
+    - - gift
+      - 2
+    - - rush
+      - 2
+    - - null
+      - 7
+    ordered: true
+    result_fields:
+      columns[name=order.any(tag).tag_name].type: string
+      columns[name=order_count].type: integer
+      columns[name=order_count].total:
+        $from_fact: all_orders
+        value: 11
+      columns[name=order_count].may_be_added_up.across_groups: false
+      columns[name=order_count].marks:
+        $holds:
+        - overlapping_groups
+      unmatched[measure=order_count,step=order.any(tag),case=no_any_member].rows:
+        $from_fact: orders_with_no_tag
+        value: 7
+      caller_view: null
+    near_misses:
+    - meaning: another reading
+      sql: |
+        SELECT t.tag_name AS "order.any(tag).tag_name", COUNT(DISTINCT l.order_id) AS order_count
+        FROM order_tags AS l JOIN tags AS t ON t.tag_id = l.tag_id
+        GROUP BY t.tag_name
+        ORDER BY t.tag_name NULLS LAST
+      columns:
+      - order.any(tag).tag_name
+      - order_count
+      rows:
+      - - fragile
+        - 2
+      - - gift
+        - 2
+      - - rush
+        - 2
+      ordered: true
+  facts:
+  - name: all_orders
+    fact: rows of orders, each once (the true total beside the overlapping groups)
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders
+    columns:
+    - orders
+    rows:
+    - - 11
+  - name: orders_with_no_tag
+    fact: orders that have no tag link
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o WHERE NOT EXISTS (SELECT 1 FROM order_tags AS l WHERE l.order_id = o.order_id)
+    columns:
+    - orders
+    rows:
+    - - 7
+- id: shop.row-filter-orders-by-scan-type
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: 'Orders by the type of their shipment scans, for a regional manager who may see only stores in the West region: refused, because a scan is no entity, and orders cannot be grouped by a column of rows that have none. The count of scanned orders by scan type, asked from the scans'' own side, answers instead.'
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - an order is one row of orders; a scan is one stored row of shipment_scans, which has no key of its own; scan type is shipment_scans.scan_type
+  call:
+    metrics:
+    - order_count
+    by:
+    - scan_type
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      rows: null
+      instead[0].means:
+        $present: true
+      not_permitted: null
+      caller_view:
+        row_conditions_applied: []
+        sees_sql: true
+    must_not_return:
+    - meaning: another reading
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+        visible_scans AS (SELECT * FROM shipment_scans WHERE order_id IN (SELECT order_id FROM visible_orders))
+        SELECT s.scan_type AS scan_type, COUNT(DISTINCT o.order_id) AS order_count
+        FROM visible_orders AS o JOIN visible_scans AS s ON s.order_id = o.order_id
+        GROUP BY s.scan_type
+        ORDER BY s.scan_type NULLS LAST
+      columns:
+      - scan_type
+      - order_count
+      rows:
+      - - delivery
+        - 2
+      - - pickup
+        - 3
+      ordered: true
+    - meaning: the same with a blank group for the visible orders that have no scan, as version four's any() over the scans gave
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+        visible_scans AS (SELECT * FROM shipment_scans WHERE order_id IN (SELECT order_id FROM visible_orders))
+        SELECT s.scan_type AS scan_type, COUNT(DISTINCT o.order_id) AS order_count
+        FROM visible_orders AS o LEFT JOIN visible_scans AS s ON s.order_id = o.order_id
+        GROUP BY s.scan_type
+        ORDER BY s.scan_type NULLS LAST
+      columns:
+      - scan_type
+      - order_count
+      rows:
+      - - delivery
+        - 2
+      - - pickup
+        - 3
+      - - null
+        - 3
+      ordered: true
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-orders-by-scan-type-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: 'Orders by the type of their shipment scans, for a caller with no view: refused, because a scan is no entity, and orders cannot be grouped by a column of rows that have none. The count of scanned orders by scan type, asked from the scans'' own side, answers instead.'
+  assumes:
+  - an order is one row of orders; a scan is one stored row of shipment_scans, which has no key of its own; scan type is shipment_scans.scan_type
+  call:
+    metrics:
+    - order_count
+    by:
+    - scan_type
+  expect:
+    verdict: not_available
+    reason: unsupported
+    result_fields:
+      rows: null
+      instead[0].means:
+        $present: true
+      caller_view: null
+    must_not_return:
+    - meaning: another reading
+      sql: |
+        SELECT s.scan_type AS scan_type, COUNT(DISTINCT o.order_id) AS order_count
+        FROM orders AS o JOIN shipment_scans AS s ON s.order_id = o.order_id
+        GROUP BY s.scan_type
+        ORDER BY s.scan_type NULLS LAST
+      columns:
+      - scan_type
+      - order_count
+      rows:
+      - - delivery
+        - 2
+      - - pickup
+        - 5
+      ordered: true
+    - meaning: the same with a blank group for the orders that have no scan, as version four's any() over the scans gave
+      sql: |
+        SELECT s.scan_type AS scan_type, COUNT(DISTINCT o.order_id) AS order_count
+        FROM orders AS o LEFT JOIN shipment_scans AS s ON s.order_id = o.order_id
+        GROUP BY s.scan_type
+        ORDER BY s.scan_type NULLS LAST
+      columns:
+      - scan_type
+      - order_count
+      rows:
+      - - delivery
+        - 2
+      - - pickup
+        - 5
+      - - null
+        - 6
+      ordered: true
+- id: shop.row-filter-month-with-only-hidden-orders
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue in June 2024, for a regional manager who may see only stores in the West region, with now fixed at September 1, 2024. June's only order belongs to an East store.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount, dated by ordered_at in UTC; a sum over no rows reads 0
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - A month whose only orders are hidden reads as a month with no orders
+  call:
+    metrics:
+    - revenue
+    time:
+      from: 2024-06
+      to: 2024-06
+      now: '2024-09-01T00:00:00Z'
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT COALESCE(SUM(amount), 0) AS revenue FROM visible_orders
+      WHERE ordered_at >= TIMESTAMP '2024-06-01' AND ordered_at < TIMESTAMP '2024-07-01'
+    columns:
+    - revenue
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      time.first_day: '2024-06-01'
+      time.last_day: '2024-06-30'
+      time.now: '2024-09-01T00:00:00Z'
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: order 9's 3, the East's one order of June 2024, as if no view were passed
+      sql: |
+        SELECT SUM(amount) AS revenue FROM orders
+        WHERE ordered_at >= TIMESTAMP '2024-06-01' AND ordered_at < TIMESTAMP '2024-07-01'
+      columns:
+      - revenue
+      rows:
+      - - 3
+  facts:
+  - name: visible_orders_in_june
+    fact: 'orders of a West store in June 2024: none'
+    sql: |
+      SELECT COUNT(*) AS orders FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West' AND o.ordered_at >= TIMESTAMP '2024-06-01' AND o.ordered_at < TIMESTAMP '2024-07-01'
+    columns:
+    - orders
+    rows:
+    - - 0
+  - name: visible_first_and_last_order
+    fact: the West manager's orders run from November 2023 to August 2024, so June 2024 lies inside them
+    sql: |
+      SELECT CAST(MIN(o.ordered_at) AS DATE) AS first_order, CAST(MAX(o.ordered_at) AS DATE) AS last_order
+      FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - first_order
+    - last_order
+    rows:
+    - - '2023-11-03'
+      - '2024-08-01'
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-month-with-only-hidden-orders-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue in June 2024, for a caller with no view, with now fixed at September 1, 2024.
+  assumes:
+  - revenue = the sum of orders.amount, dated by ordered_at in UTC
+  call:
+    metrics:
+    - revenue
+    time:
+      from: 2024-06
+      to: 2024-06
+      now: '2024-09-01T00:00:00Z'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders
+      WHERE ordered_at >= TIMESTAMP '2024-06-01' AND ordered_at < TIMESTAMP '2024-07-01'
+    columns:
+    - revenue
+    rows:
+    - - 3
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: june_revenue
+        value: 3
+      time.first_day: '2024-06-01'
+      time.last_day: '2024-06-30'
+      time.now: '2024-09-01T00:00:00Z'
+      caller_view: null
+      rows_total: 1
+    near_misses:
+    - meaning: 'The window''s end read as not included in June, or as running into July: June and July 1 together'
+      sql: |
+        SELECT SUM(amount) AS revenue FROM orders
+        WHERE ordered_at >= TIMESTAMP '2024-06-01' AND ordered_at < TIMESTAMP '2024-08-01'
+      columns:
+      - revenue
+      rows:
+      - - 12
+  facts:
+  - name: june_revenue
+    fact: the revenue of orders placed in June 2024 (order 9)
+    sql: |
+      SELECT SUM(amount) AS revenue FROM orders WHERE CAST(ordered_at AS DATE) BETWEEN DATE '2024-06-01' AND DATE '2024-06-30'
+    columns:
+    - revenue
+    rows:
+    - - 3
+- id: shop.row-filter-two-regions
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue, all time, for a regional manager of two regions, West and East, given as a list.
+  assumes:
+  - 'A caller''s view on store with a list of two regions sees a store when its region is one of them: a list value is matched with in'
+  - revenue = the sum of orders.amount; an order with no amount adds nothing
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  call:
+    metrics:
+    - revenue
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region:
+          - West
+          - East
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region IN ('West', 'East')),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT SUM(amount) AS revenue FROM visible_orders
+    columns:
+    - revenue
+    rows:
+    - - 68
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      columns[name=revenue].total:
+        $from_fact: visible_revenue
+        value: 68
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: Every order, the one with no store included, as if no view were passed
+      sql: |
+        SELECT SUM(amount) AS revenue FROM orders
+      columns:
+      - revenue
+      rows:
+      - - 74
+    - meaning: 'Only the first item of the list was bound: the West alone'
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      columns:
+      - revenue
+      rows:
+      - - 43
+    - meaning: 'Only the second item of the list was bound: the East alone'
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'East'
+      columns:
+      - revenue
+      rows:
+      - - 25
+  facts:
+  - name: visible_revenue
+    fact: the revenue of the orders whose store is in the West or the East
+    sql: |
+      SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region IN ('West', 'East')
+    columns:
+    - revenue
+    rows:
+    - - 68
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-customers-who-bought-in-visible-stores
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many different customers bought, all time, for a regional manager who may see only stores in the West region? Customers are counted from the orders the manager sees.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - buying customers = the different orders.customer_id values over the visible orders
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - 'A customer who never signed up still counts: a distinct count of the key alone joins no other table'
+  call:
+    metrics:
+    - buying_customers
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT COUNT(DISTINCT customer_id) AS buying_customers FROM visible_orders
+    columns:
+    - buying_customers
+    rows:
+    - - 5
+    ordered: true
+    result_fields:
+      columns[name=buying_customers].type: integer
+      columns[name=buying_customers].total:
+        $from_fact: visible_buyers
+        value: 5
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: Every customer with an order, as if no view were passed
+      sql: |
+        SELECT COUNT(DISTINCT customer_id) AS buying_customers FROM orders
+      columns:
+      - buying_customers
+      rows:
+      - - 7
+    - meaning: Only the buyers who signed up, as a join to the customer list would give
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+        SELECT COUNT(DISTINCT o.customer_id) AS buying_customers FROM visible_orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+      columns:
+      - buying_customers
+      rows:
+      - - 4
+  facts:
+  - name: visible_buyers
+    fact: different customers on the orders of a West store
+    sql: |
+      SELECT COUNT(DISTINCT o.customer_id) AS customers FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+    columns:
+    - customers
+    rows:
+    - - 5
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-customers-who-bought-in-visible-stores-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many different customers bought, all time, for a caller with no view?
+  assumes:
+  - buying customers = the different orders.customer_id values
+  - 'A customer who never signed up still counts: a distinct count of the key alone joins no other table'
+  call:
+    metrics:
+    - buying_customers
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS buying_customers FROM orders
+    columns:
+    - buying_customers
+    rows:
+    - - 7
+    ordered: true
+    result_fields:
+      columns[name=buying_customers].type: integer
+      caller_view: null
+      rows_total: 1
+    near_misses:
+    - meaning: Only the buyers who signed up, as a join to the customer list would give
+      sql: |
+        SELECT COUNT(DISTINCT o.customer_id) AS buying_customers FROM orders AS o JOIN signups AS c ON c.customer_id = o.customer_id
+      columns:
+      - buying_customers
+      rows:
+      - - 6
+- id: shop.row-filter-visible-store-without-orders-reads-0
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: Total revenue of the store named Fir, all time, for a regional manager who may see only stores in the West region. Fir is a West store with no orders.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - revenue = the sum of orders.amount; a sum over no rows reads 0
+  - an order is visible when the store it names is visible; an order with no store is visible to no caller whose view has a condition on store
+  - a store's name is stores.name
+  call:
+    metrics:
+    - revenue
+    where:
+    - store.name = 'Fir'
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT * FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+      SELECT COALESCE(SUM(o.amount), 0) AS revenue
+      FROM visible_orders AS o JOIN visible_stores AS s ON s.store_id = o.store_id
+      WHERE s.name = 'Fir'
+    columns:
+    - revenue
+    rows:
+    - - 0
+    ordered: true
+    result_fields:
+      columns[name=revenue].type: decimal
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: The revenue of every visible store, the filter on the store's name not applied
+      sql: |
+        SELECT SUM(o.amount) AS revenue FROM orders AS o JOIN stores AS s ON s.store_id = o.store_id WHERE s.region = 'West'
+      columns:
+      - revenue
+      rows:
+      - - 43
+  facts:
+  - name: fir
+    fact: Fir is a store of the West with no orders
+    sql: |
+      SELECT s.region, (SELECT COUNT(*) FROM orders AS o WHERE o.store_id = s.store_id) AS orders FROM stores AS s WHERE s.name = 'Fir'
+    columns:
+    - region
+    - orders
+    rows:
+    - - West
+      - 0
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.row-filter-store-listing-shows-visible-stores
+  group: shop
+  kind: values
+  dataset: shop
+  package: shop
+  question: The names of the stores, and how many stores hold each, for a regional manager who may see only stores in the West region.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - a store is one row of stores; its name is stores.name
+  - a value's count is the number of visible stores that hold it
+  call:
+    name: store.name
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    sql: |
+      SELECT name AS value, COUNT(*) AS count FROM stores WHERE region = 'West'
+      GROUP BY name
+      ORDER BY name
+    columns:
+    - value
+    - count
+    rows:
+    - - Elm
+      - 1
+    - - Fir
+      - 1
+    ordered: true
+    result_fields:
+      count_of: store
+      total:
+        $from_fact: distinct_values
+        value: 2
+      refusal: null
+      warehouse_error: null
+    must_not_return:
+    - meaning: 'every store, as if no view were passed: Oak as well'
+      sql: |
+        SELECT name AS value, COUNT(*) AS count FROM stores GROUP BY name ORDER BY name
+      columns:
+      - value
+      - count
+      rows:
+      - - Elm
+        - 1
+      - - Fir
+        - 1
+      - - Oak
+        - 1
+      ordered: true
+    - meaning: 'only the visible stores that have an order: Elm, without Fir'
+      sql: |
+        SELECT s.name AS value, COUNT(DISTINCT s.store_id) AS count FROM stores AS s JOIN orders AS o ON o.store_id = s.store_id
+        WHERE s.region = 'West' GROUP BY s.name ORDER BY s.name
+      columns:
+      - value
+      - count
+      rows:
+      - - Elm
+        - 1
+      ordered: true
+  facts:
+  - name: distinct_values
+    fact: different names among the stores of the West
+    sql: |
+      SELECT COUNT(DISTINCT name) AS n FROM stores WHERE region = 'West'
+    columns:
+    - n
+    rows:
+    - - 2
+  expect_by_warehouse:
+    clickhouse:
+      result_fields:
+        values: []
+        total: 0
+        count_of: null
+        refusal.code: unsupported
+        refusal.not_permitted: null
+- id: shop.row-filter-store-listing-shows-visible-stores-unfiltered
+  group: shop
+  kind: values
+  dataset: shop
+  package: shop
+  question: The names of the stores, and how many stores hold each, for a caller with no view.
+  assumes:
+  - a store is one row of stores; its name is stores.name
+  - a value's count is the number of stores that hold it
+  call:
+    name: store.name
+  expect:
+    sql: |
+      SELECT name AS value, COUNT(*) AS count FROM stores
+      GROUP BY name
+      ORDER BY name
+    columns:
+    - value
+    - count
+    rows:
+    - - Elm
+      - 1
+    - - Fir
+      - 1
+    - - Oak
+      - 1
+    ordered: true
+    result_fields:
+      count_of: store
+      total:
+        $from_fact: distinct_values
+        value: 3
+      refusal: null
+      warehouse_error: null
+  facts:
+  - name: distinct_values
+    fact: different names among the stores
+    sql: |
+      SELECT COUNT(DISTINCT name) AS n FROM stores
+    columns:
+    - n
+    rows:
+    - - 3
+- id: shop.row-filter-customer-count-is-held
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: 'How many customers have signed up, for a regional manager who may see only stores in the West region? Refused: customers belong to no store, so the count cannot be read through the manager''s condition.'
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - a signed-up customer is one row of signups; the customer list holds no store and has no plain way to one
+  call:
+    metrics:
+    - signup_count
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: not_available
+    reason: not_permitted
+    result_fields:
+      rows: null
+      sql: null
+      not_permitted.cause: cannot_reach
+      not_permitted.entity: store
+      not_permitted.names:
+      - signup_count
+      not_permitted.fix:
+        $present: true
+      caller_view:
+        row_conditions_applied: []
+        sees_sql: true
+    must_not_return:
+    - meaning: The company's count, every signed-up customer, read unfiltered
+      sql: |
+        SELECT COUNT(DISTINCT customer_id) AS signup_count FROM signups
+      columns:
+      - signup_count
+      rows:
+      - - 7
+    - meaning: The customers who bought in the manager's stores, which is another measure
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores))
+        SELECT COUNT(DISTINCT customer_id) AS signup_count FROM visible_orders
+      columns:
+      - signup_count
+      rows:
+      - - 5
+- id: shop.row-filter-customer-count-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many customers have signed up, for a caller with no view?
+  assumes:
+  - a signed-up customer is one row of signups
+  call:
+    metrics:
+    - signup_count
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) AS signup_count FROM signups
+    columns:
+    - signup_count
+    rows:
+    - - 7
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+      caller_view: null
+      not_permitted: null
+      rows_total: 1
+    near_misses:
+    - meaning: The customers who signed up and also ordered
+      sql: |
+        SELECT COUNT(DISTINCT c.customer_id) AS signup_count FROM signups AS c JOIN orders AS o ON o.customer_id = c.customer_id
+      columns:
+      - signup_count
+      rows:
+      - - 6
+- id: shop.row-filter-listing-tags-is-held
+  group: shop
+  kind: values
+  dataset: shop
+  package: shop
+  question: 'The names of the tags, for a regional manager who may see only stores in the West region: refused, because the tag list holds no store and cannot be read through the manager''s condition.'
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - a tag is one row of tags; its name is tags.tag_name; the tag list holds no store, and the condition reaches the tag links through their order but never the tags themselves
+  call:
+    name: tag.tag_name
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    result_fields:
+      values: []
+      count_of: null
+      refusal.not_permitted.cause: cannot_reach
+      refusal.not_permitted.entity: store
+      refusal.not_permitted.names:
+      - tag.tag_name
+      refusal.not_permitted.fix:
+        $present: true
+      total: 0
+      refusal.code: not_permitted
+    must_not_return:
+    - meaning: every tag, read unfiltered
+      sql: |
+        SELECT tag_name AS value, COUNT(*) AS count FROM tags GROUP BY tag_name ORDER BY tag_name
+      columns:
+      - value
+      - count
+      rows:
+      - - fragile
+        - 1
+      - - gift
+        - 1
+      - - rush
+        - 1
+      ordered: true
+- id: shop.child-side-scanned-orders-by-scan-type
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many different orders were scanned, by scan type, all time, for a regional manager who may see only stores in the West region? An order counts once under each type of scan it has.
+  assumes:
+  - A caller's view on store (region West) sees a store when its own row has region West; any other row is visible only by a plain way to a visible store, and the answer is what a caller with no view would get if the hidden rows did not exist
+  - scanned orders = the different shipment_scans.order_id values; a scan with no order names none; scan type is shipment_scans.scan_type
+  - a scan is visible when its order is, and an order when its store is; a scan with no order, or one that names an order with no row, is visible to no caller whose view has a condition on store
+  call:
+    metrics:
+    - scanned_orders
+    by:
+    - scan_type
+  caller_view:
+    row_conditions:
+      store:
+        where: region = :region
+        params:
+          region: West
+  expect:
+    verdict: defined
+    sql: |
+      WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+      visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+      visible_scans AS (SELECT * FROM shipment_scans WHERE order_id IN (SELECT order_id FROM visible_orders))
+      SELECT s.scan_type AS scan_type, COUNT(DISTINCT s.order_id) AS scanned_orders
+      FROM visible_scans AS s
+      GROUP BY s.scan_type
+      ORDER BY s.scan_type NULLS LAST
+    columns:
+    - scan_type
+    - scanned_orders
+    rows:
+    - - delivery
+      - 2
+    - - pickup
+      - 3
+    ordered: true
+    result_fields:
+      columns[name=scan_type].type: string
+      columns[name=scanned_orders].type: integer
+      columns[name=scanned_orders].total:
+        $from_fact: visible_scanned_orders
+        value: 3
+      columns[name=scanned_orders].may_be_added_up.across_groups: false
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+      rows_total: 2
+    near_misses:
+    - meaning: every scanned order by scan type, as if no view were passed (delivery 3, pickup 5)
+      sql: |
+        SELECT scan_type, COUNT(DISTINCT order_id) AS scanned_orders FROM shipment_scans
+        GROUP BY scan_type
+        ORDER BY scan_type NULLS LAST
+      columns:
+      - scan_type
+      - scanned_orders
+      rows:
+      - - delivery
+        - 3
+      - - pickup
+        - 5
+      ordered: true
+    - meaning: 'scan rows counted, not orders: order 1''s pickup is stored twice (pickup 4)'
+      sql: |
+        WITH visible_stores AS (SELECT store_id FROM stores WHERE region = 'West'),
+        visible_orders AS (SELECT * FROM orders WHERE store_id IN (SELECT store_id FROM visible_stores)),
+        visible_scans AS (SELECT * FROM shipment_scans WHERE order_id IN (SELECT order_id FROM visible_orders))
+        SELECT s.scan_type AS scan_type, COUNT(*) AS scanned_orders FROM visible_scans AS s
+        GROUP BY s.scan_type
+        ORDER BY s.scan_type NULLS LAST
+      columns:
+      - scan_type
+      - scanned_orders
+      rows:
+      - - delivery
+        - 2
+      - - pickup
+        - 4
+      ordered: true
+  facts:
+  - name: visible_scanned_orders
+    fact: different orders of a West store that have a scan, each once (the true total beside the two types)
+    sql: |
+      SELECT COUNT(DISTINCT c.order_id) AS orders FROM shipment_scans AS c
+      JOIN orders AS o ON o.order_id = c.order_id JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region = 'West'
+    columns:
+    - orders
+    rows:
+    - - 3
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: shop.child-side-scanned-orders-by-scan-type-unfiltered
+  group: shop
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many different orders were scanned, by scan type, all time, for a caller with no view? An order counts once under each type of scan it has, whether or not the order has a row.
+  assumes:
+  - scanned orders = the different shipment_scans.order_id values; a scan with no order names none; scan type is shipment_scans.scan_type
+  - 'A scan that names an order with no row still counts that order: a distinct count of the key alone joins no other table'
+  call:
+    metrics:
+    - scanned_orders
+    by:
+    - scan_type
+  expect:
+    verdict: defined
+    sql: |
+      SELECT s.scan_type AS scan_type, COUNT(DISTINCT s.order_id) AS scanned_orders
+      FROM shipment_scans AS s
+      GROUP BY s.scan_type
+      ORDER BY s.scan_type NULLS LAST
+    columns:
+    - scan_type
+    - scanned_orders
+    rows:
+    - - delivery
+      - 3
+    - - pickup
+      - 5
+    ordered: true
+    result_fields:
+      columns[name=scan_type].type: string
+      columns[name=scanned_orders].type: integer
+      columns[name=scanned_orders].total:
+        $from_fact: scanned_orders
+        value: 6
+      columns[name=scanned_orders].may_be_added_up.across_groups: false
+      caller_view: null
+      rows_total: 2
+    near_misses:
+    - meaning: 'the earlier rows for the parent-side form: only orders that have a row, so the delivery of order 99 is lost (delivery 2)'
+      sql: |
+        SELECT s.scan_type AS scan_type, COUNT(DISTINCT o.order_id) AS scanned_orders
+        FROM orders AS o JOIN shipment_scans AS s ON s.order_id = o.order_id
+        GROUP BY s.scan_type
+        ORDER BY s.scan_type NULLS LAST
+      columns:
+      - scan_type
+      - scanned_orders
+      rows:
+      - - delivery
+        - 2
+      - - pickup
+        - 5
+      ordered: true
+    - meaning: scan rows counted, not orders (pickup 7)
+      sql: |
+        SELECT scan_type, COUNT(*) AS scanned_orders FROM shipment_scans
+        GROUP BY scan_type
+        ORDER BY scan_type NULLS LAST
+      columns:
+      - scan_type
+      - scanned_orders
+      rows:
+      - - delivery
+        - 3
+      - - pickup
+        - 7
+      ordered: true
+  facts:
+  - name: scanned_orders
+    fact: different orders the scans name, each once, order 99 included (the true total beside the two types)
+    sql: |
+      SELECT COUNT(DISTINCT order_id) AS orders FROM shipment_scans
+    columns:
+    - orders
+    rows:
+    - - 6

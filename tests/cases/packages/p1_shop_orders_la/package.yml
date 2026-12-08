@@ -1,0 +1,8 @@
+package: p1_shop_orders_la
+warehouse: duckdb
+schema: shop
+timezone: America/Los_Angeles
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

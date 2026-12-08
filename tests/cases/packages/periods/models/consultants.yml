@@ -1,0 +1,4 @@
+table: consultants
+keys:
+  consultant_id: primary consultant
+dimensions: [consultant_name]

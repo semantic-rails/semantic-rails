@@ -1,0 +1,8 @@
+table: order_items
+keys:
+  item_id: primary item
+  order_id: foreign order
+clocks: [order.ordered_at]
+dimensions: [product]
+measures:
+  items: count()

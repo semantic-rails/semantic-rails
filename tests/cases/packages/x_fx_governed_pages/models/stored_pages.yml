@@ -1,0 +1,14 @@
+table: stored_pages
+keys:
+  page_id: primary page
+  account_id: foreign account
+clocks: [measured_on]
+dimensions: [section]
+measures:
+  pages: count()
+  unique_visitors:
+    is: sum(visitors)
+    allow: [max, avg]
+  page_visitors:
+    is: sum(visitors)
+    allow: [avg, min, max, median, percentile, previous]

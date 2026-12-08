@@ -1,0 +1,12 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_weekly_snapshot
+file: syn_weekly_snapshot.duckdb
+schema: syn
+build: seed.sql
+tables:
+  bal:
+    rows: 26
+    digest: edfb07a31417f5a21dfc1b9604e67da372a5df8e0391cf43787fc7375519f77d
+  bal2:
+    rows: 4
+    digest: 8b77ce9188da284258bd5b399f61da9ad25bb5b89a3a9c697088de05d93d47c3

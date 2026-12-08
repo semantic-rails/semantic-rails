@@ -1,0 +1,18 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: validity_overlaps
+file: validity_overlaps.duckdb
+schema: v
+build: seed.sql
+tables:
+  accounts:
+    rows: 3
+    digest: c265036ef8d1f387bb194f1ca5e39b2647144b14b2dafd657449dd94ead414ed
+  emails:
+    rows: 13
+    digest: 1f3b0ccb92a75c72323df5cea0aabbc53ddcb07867fee1afbd84f4b932f1d5df
+  user_account_history:
+    rows: 8
+    digest: 859c20675654e8ce74f14f0a1e4e30f2903ff5b879755245e2f36b5d5d223aee
+  users:
+    rows: 6
+    digest: 4a5a6b4106b3fd7fb80725b792ff8ab8843cbb951055a7c6c389526b1a7b2bc1

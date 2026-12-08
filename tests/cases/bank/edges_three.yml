@@ -1,0 +1,231 @@
+version: 2
+cases:
+- id: edges_three.a02_round_and_casts_summed
+  group: edges_three
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_casts
+  question: Over every edge, the sum of x rounded to two places, the sums of x cast to a whole number and to a big whole number, the sum of amount cast to a whole number, and the sum of num_text cast to a decimal with two places.
+  assumes:
+  - the call has no window, so every row of edges counts, the blank row too, which adds nothing to a sum
+  - x is a float with ties -2.5, 0.5, 2.5, 20.5 and, at two places, 0.125; amount is a decimal with 3 places (2.500, -2.500, 99.995, 12345.678 among them); num_text holds whole numbers as text, 2000000000 among them
+  - round(x, 2) and a cast read as the plain SQL's ROUND and CAST read them on DuckDB
+  call:
+    metrics:
+    - sum_round_x_2
+    - sum_cast_x_int
+    - sum_cast_x_big
+    - sum_cast_amt_int
+    - sum_cast_txt_dec
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(ROUND(x, 2)) AS sum_round_x_2, SUM(CAST(x AS INTEGER)) AS sum_cast_x_int,
+             SUM(CAST(x AS BIGINT)) AS sum_cast_x_big, SUM(CAST(amount AS INTEGER)) AS sum_cast_amt_int,
+             SUM(CAST(num_text AS DECIMAL(14,2))) AS sum_cast_txt_dec
+      FROM edges
+    columns:
+    - sum_round_x_2
+    - sum_cast_x_int
+    - sum_cast_x_big
+    - sum_cast_amt_int
+    - sum_cast_txt_dec
+    rows:
+    - - 139.88
+      - 139
+      - 139
+      - 12474
+      - 2000000123
+    ordered: true
+  sql_by_warehouse:
+    postgres: |
+      SELECT SUM(ROUND(CAST(x AS NUMERIC), 2)) AS sum_round_x_2, SUM(CAST(x AS INTEGER)) AS sum_cast_x_int,
+             SUM(CAST(x AS BIGINT)) AS sum_cast_x_big, SUM(CAST(amount AS INTEGER)) AS sum_cast_amt_int,
+             SUM(CAST(num_text AS DECIMAL(14,2))) AS sum_cast_txt_dec
+      FROM edges
+    clickhouse: |
+      SELECT SUM(sign(x) * floor(abs(x) * 100 + 0.5) / 100) AS sum_round_x_2,
+             SUM(toInt32(roundBankers(x))) AS sum_cast_x_int,
+             SUM(toInt64(roundBankers(x))) AS sum_cast_x_big,
+             SUM(toInt32(round(amount))) AS sum_cast_amt_int,
+             SUM(CAST(num_text AS Nullable(Decimal(14, 2)))) AS sum_cast_txt_dec
+      FROM edges
+- id: edges_three.a26_wide_decimal_cast_and_round_to_zero_places
+  group: edges_three
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_casts
+  question: Edges by amount cast to a decimal with 38 digits and 12 places, and by x rounded to no places.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the blank row too, which is a group of its own, shown last
+  - amount is a decimal with 3 places, each value distinct; x is a float with ties -2.5, 0.5, 2.5 and 20.5
+  - round(x, 0) breaks a tie as the plain SQL's ROUND does on DuckDB, away from zero
+  call:
+    metrics:
+    - edges
+    by:
+    - amt_38_12
+    - r_x_0
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(amount AS DECIMAL(38,12)) AS amt_38_12, ROUND(x, 0) AS r_x_0, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1, 2
+      ORDER BY 1 NULLS LAST, 2 NULLS LAST
+    columns:
+    - amt_38_12
+    - r_x_0
+    - edges
+    rows:
+    - - -2.5
+      - -3.0
+      - 1
+    - - -0.005
+      - 4.0
+      - 1
+    - - 0
+      - 0.0
+      - 1
+    - - 1
+      - 1.0
+      - 1
+    - - 1.235
+      - 0.0
+      - 1
+    - - 2.5
+      - 3.0
+      - 1
+    - - 4
+      - 4.0
+      - 1
+    - - 10
+      - 10.0
+      - 1
+    - - 12.345
+      - 1.0
+      - 1
+    - - 99.995
+      - 100.0
+      - 1
+    - - 12345.678
+      - 21.0
+      - 1
+    - - null
+      - null
+      - 1
+    ordered: true
+  sql_by_warehouse:
+    postgres: |
+      SELECT CAST(amount AS DECIMAL(38,12)) AS amt_38_12, CAST(ROUND(CAST(x AS NUMERIC), 0) AS DOUBLE PRECISION) AS r_x_0, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1, 2
+      ORDER BY 1 NULLS LAST, 2 NULLS LAST
+    clickhouse: |
+      SELECT CAST(amount AS Nullable(Decimal(38, 12))) AS amt_38_12, sign(x) * floor(abs(x) + 0.5) AS r_x_0, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1, 2
+      ORDER BY 1 NULLS LAST, 2 NULLS LAST
+- id: edges_three.a27_integer_cast_to_scale_ten_summed
+  group: edges_three
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_casts
+  question: Over every edge, the sum of n cast to a decimal with 30 digits and 10 places. One edge's n is 2,000,000,000.
+  assumes:
+  - the call has no window, so every row of edges counts; the blank row adds nothing to the sum
+  - n is a whole number column; a cast of a whole number to a decimal keeps its value
+  call:
+    metrics:
+    - sum_cast_n_dec
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(CAST(n AS DECIMAL(30,10))) AS sum_cast_n_dec FROM edges
+    columns:
+    - sum_cast_n_dec
+    rows:
+    - - 2000000123
+    ordered: true
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT SUM(CAST(n AS Nullable(Decimal(30, 10)))) AS sum_cast_n_dec FROM edges
+- id: edges_three.a3_window_before_1970_fill_zero
+  group: edges_three
+  kind: query
+  dataset: p4_port
+  package: x_p4_spans_clock
+  question: Spans started per month from September to December 1969, with empty months shown as 0. The one span of the window started on December 31, 1969 at 23:00 UTC.
+  assumes:
+  - a span is one row of spans; its month is the UTC calendar month of starts_at (the package's zone is UTC)
+  - the latest starts_at at or before now is January 1, 2024, so no month of the window lies after data_through and every empty month is filled
+  call:
+    metrics:
+    - spans
+    time:
+      from: 1969-09
+      to: 1969-12
+      grain: month
+      fill: zero
+  expect:
+    verdict: defined
+    sql: |
+      WITH months AS (
+        SELECT CAST(g.m AS DATE) AS month
+        FROM generate_series(TIMESTAMP '1969-09-01 00:00:00', TIMESTAMP '1969-12-01 00:00:00', INTERVAL '1 month') AS g(m)
+      ), counted AS (
+        SELECT CAST(date_trunc('month', starts_at) AS DATE) AS month, COUNT(*) AS n
+        FROM spans
+        WHERE starts_at >= TIMESTAMP '1969-09-01 00:00:00' AND starts_at < TIMESTAMP '1970-01-01 00:00:00'
+        GROUP BY 1
+      )
+      SELECT months.month AS month, COALESCE(c.n, 0) AS spans
+      FROM months LEFT JOIN counted AS c ON c.month = months.month
+      ORDER BY 1
+    columns:
+    - month
+    - spans
+    rows:
+    - - '1969-09-01'
+      - 0
+    - - '1969-10-01'
+      - 0
+    - - '1969-11-01'
+      - 0
+    - - '1969-12-01'
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=spans].type: integer
+      time.empty_periods.fill: zero
+      time.empty_periods.set_by: call
+      time.empty_periods.filled:
+        $from_fact: empty_months
+        value: 3
+      time.empty_periods.omitted: 0
+  facts:
+  - name: empty_months
+    fact: months of the window in which no span started
+    sql: |
+      SELECT 4 - COUNT(DISTINCT EXTRACT(MONTH FROM starts_at)) AS empty_months
+      FROM spans
+      WHERE EXTRACT(YEAR FROM starts_at) = 1969 AND EXTRACT(MONTH FROM starts_at) >= 9
+    columns:
+    - empty_months
+    rows:
+    - - 3
+  sql_by_warehouse:
+    clickhouse: |
+      WITH months AS (
+        SELECT toYear(m) * 100 + toMonth(m) AS ym, m AS month
+        FROM (SELECT addMonths(toDate32('1969-09-01'), toInt32(number)) AS m FROM numbers(4))
+      ), counted AS (
+        SELECT toYear(starts_at) * 100 + toMonth(starts_at) AS ym, COUNT(*) AS n
+        FROM spans
+        WHERE starts_at >= toDateTime64('1969-09-01 00:00:00', 6, 'UTC') AND starts_at < toDateTime64('1970-01-01 00:00:00', 6, 'UTC')
+        GROUP BY ym
+      )
+      SELECT months.month AS month, COALESCE(c.n, 0) AS spans
+      FROM months LEFT JOIN counted AS c ON c.ym = months.ym
+      ORDER BY 1
+      SETTINGS join_use_nulls = 1

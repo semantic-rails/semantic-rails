@@ -1,0 +1,8 @@
+package: x_fx_edges_flag
+warehouse: duckdb
+schema: fx
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

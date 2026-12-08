@@ -1,0 +1,12 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: fx_uuid
+file: fx_uuid.duckdb
+schema: tenancy
+build: seed.sql
+tables:
+  charges:
+    rows: 12
+    digest: 5ce6eb4bfb18ecd3e0102d476be0979dd6d9259dc5c7a8541bff11752c6d7c64
+  tenants:
+    rows: 2
+    digest: 7a66b8d9488682326b71a893f5975ecac40bebc5230a227e2855074fd188a950

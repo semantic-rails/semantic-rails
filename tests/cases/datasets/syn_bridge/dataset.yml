@@ -1,0 +1,15 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_bridge
+file: syn_bridge.duckdb
+schema: syn
+build: seed.sql
+tables:
+  acc:
+    rows: 2
+    digest: 7c6a7c60c28dd816bbe889c586133ba79734c5a11dc4aac340651c7a96d43106
+  account_tags:
+    rows: 4
+    digest: 6b6dfb87886593f0f96e27c63d038631f1cc19e85a7d0b232a245f7efa024c66
+  tags:
+    rows: 3
+    digest: 18420cfb3060f46d51d14e62f4013976e9a70c9815b777a6feab5278351d376c

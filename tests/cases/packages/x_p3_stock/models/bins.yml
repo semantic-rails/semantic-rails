@@ -1,0 +1,4 @@
+table: bins
+keys:
+  bin_id: primary bin
+  aisle_id + site_id: foreign shelf

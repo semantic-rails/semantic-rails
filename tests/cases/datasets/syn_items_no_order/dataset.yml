@@ -1,0 +1,12 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: syn_items_no_order
+file: syn_items_no_order.duckdb
+schema: syn
+build: seed.sql
+tables:
+  items7:
+    rows: 3
+    digest: 24542690a82909c1c7b3d4adc3670d1ecf568c05ed48e73b52e4a167f034a4af
+  ord7:
+    rows: 2
+    digest: 3b8b25fd5888e8ae8bb4248436206e9feaf5594cac2f7300d3964c6851ae5289

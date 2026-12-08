@@ -1,0 +1,8 @@
+table: tickets
+keys:
+  ticket_id: primary ticket
+clocks: [opened_at]
+dimensions: [minutes]
+measures:
+  tickets_opened: count()
+  ticket_minutes: sum(minutes)

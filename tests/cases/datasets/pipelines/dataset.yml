@@ -1,0 +1,9 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: pipelines
+file: pipelines.duckdb
+schema: pipelines
+build: seed.sql
+tables:
+  events:
+    rows: 4
+    digest: f6c73aecac2db5f79d25f24018154ad22ed6cd9263c8d54a95be9d8ed8a3f6fd

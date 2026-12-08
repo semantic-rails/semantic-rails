@@ -1,0 +1,60 @@
+version: 2
+cases:
+- id: dry_run.refusal_more_than_one_meaning
+  group: dry_run
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: A dry run of orders by month, January through March 2026, with no clock named, on a table with three clocks.
+  call:
+    metrics:
+    - orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+    dry_run: true
+  expect:
+    verdict: more_than_one_meaning
+    result_fields:
+      dry_run: true
+      rows: null
+      options:
+        $count: 3
+    same_as_case:
+      id: clocks.unpinned_no_clock
+      fields:
+      - verdict
+      - reason
+      - subject
+      - routing
+      - options
+- id: dry_run.refusal_forbidden_by_rule
+  group: dry_run
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: A dry run of paid orders by month, January through March 2026, with the call naming ordered_at, a clock other than the one the measure pins.
+  call:
+    metrics:
+    - paid_orders
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+      clock: ordered_at
+    dry_run: true
+  expect:
+    verdict: not_available
+    reason: forbidden_by_rule
+    result_fields:
+      dry_run: true
+      rows: null
+    same_as_case:
+      id: clocks.pinned_with_other_clock
+      fields:
+      - verdict
+      - reason
+      - subject
+      - routing
+      - instead

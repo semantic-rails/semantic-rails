@@ -1,0 +1,8 @@
+package: p3_snapshot_blank
+warehouse: duckdb
+schema: p3sb
+timezone: UTC
+week_start: monday
+fill:
+  empty_periods: none
+  snapshot_gaps: none

@@ -1,0 +1,7 @@
+table: stock_levels
+keys:
+  store_id: foreign store
+clocks: [day_no]
+snapshot: {of: store, every: day_no}
+measures:
+  stock_units: last(units)

@@ -1,0 +1,15 @@
+# tables: each table's row count and a digest of its rows, checked after the seed is run.
+name: periods
+file: periods.duckdb
+schema: periods
+build: seed.sql
+tables:
+  consultant_periods:
+    rows: 7
+    digest: dc1f165d6e689afcb942cd4200a13bcee601379baa2f874bf71fb8e4e5488a38
+  consultants:
+    rows: 3
+    digest: 3e5931eaed7745df5b9f4dcf8ea34d606212cd63a60a4ce98395de664ab387d9
+  time_entries:
+    rows: 10
+    digest: a14d20f2aaa1c448ab4db0b91463d55a5b3c2b0856e2e80e74dcf19965a69b7c

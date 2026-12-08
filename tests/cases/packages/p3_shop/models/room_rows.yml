@@ -1,0 +1,6 @@
+table: room_rows
+keys:
+  room_id: foreign room
+dimensions: [department, room_use]
+measures:
+  room_row_count: count() as count

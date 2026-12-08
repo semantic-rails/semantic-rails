@@ -1,0 +1,1063 @@
+version: 2
+cases:
+- id: caller.flag_boolean_edges
+  group: caller
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_flag
+  question: How many edges are there, for a caller who may see only the edges whose flag is true, the value given as a boolean?
+  assumes:
+  - an edge is one row of edges; flag is a BOOLEAN column of that table, true, false or blank
+  - an edge is visible when its own row passes the condition; an edge whose flag is blank does not pass
+  call:
+    metrics:
+    - edges
+  caller_view:
+    row_conditions:
+      edge:
+        where: flag = :flag
+        params:
+          flag: true
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS edges
+      FROM edges AS g
+      WHERE g.flag = TRUE
+    columns:
+    - edges
+    rows:
+    - - 5
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: flagged
+        value: 5
+      caller_view:
+        row_conditions_applied:
+        - edge
+        sees_sql: true
+    near_misses:
+    - meaning: every edge, as if no view were passed
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges
+      columns:
+      - edges
+      rows:
+      - - 12
+    - meaning: the edges whose flag is not true, blank ones included
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges WHERE flag IS NOT TRUE
+      columns:
+      - edges
+      rows:
+      - - 7
+  facts:
+  - name: flagged
+    fact: edges whose flag is true
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE flag = TRUE
+    columns:
+    - edges
+    rows:
+    - - 5
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.view_param_list_of_bool
+  group: caller
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_edges_flag
+  question: 'A view whose condition on edge passes flag as a list of two booleans, [true, false]: refused at that parameter.'
+  assumes:
+  - The view is checked against the package when the call is read
+  call:
+    metrics:
+    - edges
+  caller_view:
+    row_conditions:
+      edge:
+        where: flag = :flag
+        params:
+          flag:
+          - true
+          - false
+  expect:
+    verdict: invalid_request
+    result_fields:
+      rows: null
+      sql: null
+      errors[at=caller_view.row_conditions.edge.params.flag].fix:
+        $present: true
+    must_not_return:
+    - meaning: the edges whose flag is true or false, as if the list had been bound
+      sql: |
+        SELECT COUNT(*) AS edges FROM edges WHERE flag IN (TRUE, FALSE)
+      columns:
+      - edges
+      rows:
+      - - 9
+- id: caller.uuid_one_tenant
+  group: caller
+  kind: query
+  dataset: fx_uuid
+  package: x_tenants
+  question: Charges and the amount charged, by tenant name, for a caller who may see only the tenant whose key is one UUID.
+  assumes:
+  - a charge is one row of charges; charged is the sum of amount
+  - a caller's view on tenant sees a tenant when its own key equals the value passed
+  - a charge is visible when the tenant it names is visible; a charge that names no tenant is visible to nobody
+  call:
+    metrics:
+    - charges
+    - charged
+    by:
+    - tenant.tenant_name
+  caller_view:
+    row_conditions:
+      tenant:
+        where: tenant_id = :tenant
+        params:
+          tenant:
+            $uuid: 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.tenant_name AS "tenant.tenant_name", COUNT(*) AS charges, SUM(c.amount) AS charged
+      FROM charges AS c
+      LEFT JOIN tenants AS t ON t.tenant_id = c.tenant_id
+      WHERE c.tenant_id = '0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10'
+      GROUP BY t.tenant_name
+      ORDER BY t.tenant_name NULLS LAST
+    columns:
+    - tenant.tenant_name
+    - charges
+    - charged
+    rows:
+    - - Alder
+      - 6
+      - 100
+    ordered: true
+    result_fields:
+      columns[name=tenant.tenant_name].type: string
+      columns[name=charges].type: integer
+      columns[name=charged].type: decimal
+      columns[name=charged].unit: usd
+      columns[name=charges].total:
+        $from_fact: visible
+        column: charges
+        value: 6
+      not_permitted: null
+      caller_view:
+        row_conditions_applied:
+        - tenant
+        sees_sql: true
+    nowhere_in_reply:
+    - 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+    near_misses:
+    - meaning: 'every charge, as if no view were passed: the blank tenant''s row among them'
+      sql: |
+        SELECT t.tenant_name AS "tenant.tenant_name", COUNT(*) AS charges, SUM(c.amount) AS charged
+        FROM charges AS c
+        LEFT JOIN tenants AS t ON t.tenant_id = c.tenant_id
+        GROUP BY t.tenant_name
+        ORDER BY t.tenant_name NULLS LAST
+      columns:
+      - tenant.tenant_name
+      - charges
+      - charged
+      rows:
+      - - Alder
+        - 6
+        - 100
+      - - Birch
+        - 5
+        - 110
+      - - null
+        - 1
+        - 3
+      ordered: true
+  facts:
+  - name: visible
+    fact: charges that name the tenant Alder, and their amount
+    sql: |
+      SELECT COUNT(*) AS charges, SUM(amount) AS charged FROM charges WHERE tenant_id = '0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10'
+    columns:
+    - charges
+    - charged
+    rows:
+    - - 6
+      - 100
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.uuid_list_of_two_tenants
+  group: caller
+  kind: query
+  dataset: fx_uuid
+  package: x_tenants
+  question: How many charges are there and what do they add to, for a caller who may see the two tenants whose keys are passed as a list of two UUIDs?
+  assumes:
+  - a charge is one row of charges; charged is the sum of amount
+  - 'a list value is matched with in: a tenant is visible when its key is one of the two'
+  - a charge that names no tenant is visible to nobody
+  call:
+    metrics:
+    - charges
+    - charged
+  caller_view:
+    row_conditions:
+      tenant:
+        where: tenant_id = :tenants
+        params:
+          tenants:
+          - $uuid: 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+          - $uuid: e4c8d1f0-35a7-4b62-8d9e-7f0a2b3c4d5e
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS charges, SUM(c.amount) AS charged
+      FROM charges AS c
+      WHERE c.tenant_id IN ('0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10', 'e4c8d1f0-35a7-4b62-8d9e-7f0a2b3c4d5e')
+    columns:
+    - charges
+    - charged
+    rows:
+    - - 11
+      - 210
+    ordered: true
+    result_fields:
+      columns[name=charges].type: integer
+      columns[name=charged].type: decimal
+      caller_view:
+        row_conditions_applied:
+        - tenant
+        sees_sql: true
+    nowhere_in_reply:
+    - 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+    - e4c8d1f0-35a7-4b62-8d9e-7f0a2b3c4d5e
+    near_misses:
+    - meaning: every charge, the one that names no tenant included (12 charges, 213.00)
+      sql: |
+        SELECT COUNT(*) AS charges, SUM(amount) AS charged FROM charges
+      columns:
+      - charges
+      - charged
+      rows:
+      - - 12
+        - 213
+    - meaning: the list bound by its first item alone (Alder's 6 charges, 100.00)
+      sql: |
+        SELECT COUNT(*) AS charges, SUM(amount) AS charged FROM charges WHERE tenant_id = '0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10'
+      columns:
+      - charges
+      - charged
+      rows:
+      - - 6
+        - 100
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.uuid_text_as_str
+  group: caller
+  kind: query
+  dataset: fx_uuid
+  package: x_tenants
+  question: 'The same caller as caller.uuid_one_tenant, with the tenant''s key passed as text, the same characters as a str and not a uuid.UUID: the view is sound, and the reply is the warehouse''s own.'
+  assumes:
+  - 'a text is never read as a UUID by the engine: it is bound as text, and what the warehouse makes of text against a UUID column is the warehouse''s own'
+  call:
+    metrics:
+    - charges
+    - charged
+    by:
+    - tenant.tenant_name
+  caller_view:
+    row_conditions:
+      tenant:
+        where: tenant_id = :tenant
+        params:
+          tenant: 0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10
+  expect:
+    verdict: failed
+    failed_kind: warehouse_error
+    failed_fields:
+      warehouse_error.message: null
+      null_reasons["warehouse_error.message"]: withheld_from_caller
+    text_verbose: true
+    text_lacks:
+    - The warehouse said
+    must_not_return:
+    - meaning: 'every charge, as if no view were passed: the blank tenant''s row among them'
+      sql: |
+        SELECT t.tenant_name AS "tenant.tenant_name", COUNT(*) AS charges, SUM(c.amount) AS charged
+        FROM charges AS c
+        LEFT JOIN tenants AS t ON t.tenant_id = c.tenant_id
+        GROUP BY t.tenant_name
+        ORDER BY t.tenant_name NULLS LAST
+      columns:
+      - tenant.tenant_name
+      - charges
+      - charged
+      rows:
+      - - Alder
+        - 6
+        - 100
+      - - Birch
+        - 5
+        - 110
+      - - null
+        - 1
+        - 3
+      ordered: true
+    acceptable_if_answered:
+    - meaning: 'the warehouse takes the text for a UUID: exactly the rows of caller.uuid_one_tenant'
+      sql: |
+        SELECT t.tenant_name AS "tenant.tenant_name", COUNT(*) AS charges, SUM(c.amount) AS charged
+        FROM charges AS c
+        LEFT JOIN tenants AS t ON t.tenant_id = c.tenant_id
+        WHERE c.tenant_id = '0b9f6a52-7c1e-4d3a-9f58-2e6b1c4d7a10'
+        GROUP BY t.tenant_name
+        ORDER BY t.tenant_name NULLS LAST
+      columns:
+      - tenant.tenant_name
+      - charges
+      - charged
+      rows:
+      - - Alder
+        - 6
+        - 100
+      ordered: true
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_derived_key_on_the_way_store_ids
+  group: caller
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: How many deliveries are there, for a caller who may see only stores 1 and 2, where a delivery reaches its store by a derived key, if(source != 'legacy', store_id, legacy_store_id)?
+  assumes:
+  - a store is visible when its own row passes the condition; the condition names the key by the key column of the entity's own table, a list matched as in
+  - A delivery is visible when its derived store key names a visible store ("the condition's join compares the derived value"); a key that names no store row is a broken way, so the delivery is not visible
+  - Source != 'legacy' keeps a blank source, so a delivery with no source reaches the store of its store_id
+  call:
+    metrics:
+    - deliveries
+  caller_view:
+    row_conditions:
+      store:
+        where: store_id = :stores
+        params:
+          stores:
+          - 1
+          - 2
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS deliveries
+      FROM deliveries AS d
+      JOIN stores AS s
+        ON s.store_id = CASE WHEN d.source IS NULL OR d.source <> 'legacy' THEN d.store_id ELSE d.legacy_store_id END
+      WHERE s.store_id IN (1, 2)
+    columns:
+    - deliveries
+    rows:
+    - - 2
+    ordered: true
+    result_fields:
+      columns[name=deliveries].type: integer
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: the condition read on the raw store_id column, not the derived key
+      sql: |
+        SELECT COUNT(*) AS deliveries FROM deliveries WHERE store_id IN (1, 2)
+      columns:
+      - deliveries
+      rows:
+      - - 1
+    - meaning: every delivery, as if no view were passed
+      sql: |
+        SELECT COUNT(*) AS deliveries FROM deliveries
+      columns:
+      - deliveries
+      rows:
+      - - 5
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_derived_key_on_the_way_store_name
+  group: caller
+  kind: query
+  dataset: fx_pass3
+  package: fx_pass3
+  question: How many deliveries are there, for a caller who may see only the store named South Plaza, where a delivery reaches its store by the derived key if(source != 'legacy', store_id, legacy_store_id)?
+  assumes:
+  - a store is visible when its own row passes the condition, here an attribute of the stores table
+  - a delivery is visible when its derived store key names a visible store; a legacy delivery's store is its legacy_store_id
+  call:
+    metrics:
+    - deliveries
+  caller_view:
+    row_conditions:
+      store:
+        where: store_name = :name
+        params:
+          name: South Plaza
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS deliveries
+      FROM deliveries AS d
+      JOIN stores AS s
+        ON s.store_id = CASE WHEN d.source IS NULL OR d.source <> 'legacy' THEN d.store_id ELSE d.legacy_store_id END
+      WHERE s.store_name = 'South Plaza'
+    columns:
+    - deliveries
+    rows:
+    - - 1
+    ordered: true
+    result_fields:
+      columns[name=deliveries].type: integer
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+    near_misses:
+    - meaning: the store of the raw store_id column, not the derived key
+      sql: |
+        SELECT COUNT(*) AS deliveries FROM deliveries AS d JOIN stores AS s ON s.store_id = d.store_id WHERE s.store_name = 'South Plaza'
+      columns:
+      - deliveries
+      rows:
+      - - 0
+    - meaning: every delivery, as if no view were passed
+      sql: |
+        SELECT COUNT(*) AS deliveries FROM deliveries
+      columns:
+      - deliveries
+      rows:
+      - - 5
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_borrowed_clock_off_the_way_refunds
+  group: caller
+  kind: query
+  dataset: shop
+  package: shop
+  question: Refunds by month of their order's ordered_at, November 2023 to May 2024, for a caller who may see only goods refunds.
+  assumes:
+  - a refund is one row of refunds; it is dated by its order's ordered_at, the clock refunds borrow (clocks [order.ordered_at])
+  - A refund is visible when its own row passes the condition (the refund entity's own table); the orders table is read only for the clock of visible refunds, off the condition's way
+  call:
+    metrics:
+    - refund_count
+    time:
+      from: 2023-11
+      to: 2024-05
+      grain: month
+  caller_view:
+    row_conditions:
+      refund:
+        where: refund_type = :type
+        params:
+          type: goods
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS "month", COUNT(*) AS refund_count
+      FROM refunds AS r
+      JOIN orders AS o ON o.order_id = r.order_id
+      WHERE r.refund_type = 'goods'
+        AND o.ordered_at >= TIMESTAMP '2023-11-01 00:00:00'
+        AND o.ordered_at <  TIMESTAMP '2024-06-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - refund_count
+    rows:
+    - - '2023-11-01'
+      - 2
+    - - '2024-03-01'
+      - 1
+    - - '2024-05-01'
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=refund_count].type: integer
+      columns[name=refund_count].total:
+        $from_fact: visible_refunds
+        value: 4
+      caller_view:
+        row_conditions_applied:
+        - refund
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: every refund by month, as if no view were passed
+      sql: |
+        SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS "month", COUNT(*) AS refund_count
+        FROM refunds AS r JOIN orders AS o ON o.order_id = r.order_id
+        WHERE o.ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-06-01 00:00:00'
+        GROUP BY 1 ORDER BY 1
+      columns:
+      - month
+      - refund_count
+      rows:
+      - - '2023-11-01'
+        - 2
+      - - '2024-01-01'
+        - 1
+      - - '2024-03-01'
+        - 1
+      - - '2024-05-01'
+        - 2
+      ordered: true
+  facts:
+  - name: visible_refunds
+    fact: goods refunds whose order falls in the window
+    sql: |
+      SELECT COUNT(*) AS refunds FROM refunds AS r JOIN orders AS o ON o.order_id = r.order_id
+      WHERE r.refund_type = 'goods' AND o.ordered_at >= TIMESTAMP '2023-11-01 00:00:00' AND o.ordered_at < TIMESTAMP '2024-06-01 00:00:00'
+    columns:
+    - refunds
+    rows:
+    - - 4
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_borrowed_clock_off_the_way_items
+  group: caller
+  kind: query
+  dataset: fx_clocks
+  package: fx_clocks
+  question: Order items by month of their order's ordered_at, January to March 2026, for a caller who may see only items whose product is bulb.
+  assumes:
+  - an item is one row of order_items, dated by its order's ordered_at (clocks [order.ordered_at]); an item whose order has no row has no date and is outside every window
+  - an item is visible when its own row passes the condition; the orders table is read only for the clock, off the condition's way
+  call:
+    metrics:
+    - items
+    time:
+      from: 2026-01
+      to: 2026-03
+      grain: month
+  caller_view:
+    row_conditions:
+      item:
+        where: product = :product
+        params:
+          product: bulb
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS "month", COUNT(*) AS items
+      FROM order_items AS i
+      JOIN orders AS o ON o.order_id = i.order_id
+      WHERE i.product = 'bulb'
+        AND o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00'
+        AND o.ordered_at <  TIMESTAMP '2026-04-01 00:00:00'
+      GROUP BY 1
+      ORDER BY 1
+    columns:
+    - month
+    - items
+    rows:
+    - - '2026-01-01'
+      - 3
+    - - '2026-02-01'
+      - 1
+    - - '2026-03-01'
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=items].type: integer
+      columns[name=items].total:
+        $from_fact: visible_items
+        value: 6
+      caller_view:
+        row_conditions_applied:
+        - item
+        sees_sql: true
+    near_misses:
+    - meaning: every item by month, as if no view were passed
+      sql: |
+        SELECT CAST(date_trunc('month', o.ordered_at) AS DATE) AS "month", COUNT(*) AS items
+        FROM order_items AS i JOIN orders AS o ON o.order_id = i.order_id
+        WHERE o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+        GROUP BY 1 ORDER BY 1
+      columns:
+      - month
+      - items
+      rows:
+      - - '2026-01-01'
+        - 7
+      - - '2026-02-01'
+        - 4
+      - - '2026-03-01'
+        - 4
+      ordered: true
+  facts:
+  - name: visible_items
+    fact: bulb items whose order falls in the window
+    sql: |
+      SELECT COUNT(*) AS items FROM order_items AS i JOIN orders AS o ON o.order_id = i.order_id
+      WHERE i.product = 'bulb' AND o.ordered_at >= TIMESTAMP '2026-01-01 00:00:00' AND o.ordered_at < TIMESTAMP '2026-04-01 00:00:00'
+    columns:
+    - items
+    rows:
+    - - 6
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_condition_with_no_parameter_not_null
+  group: caller
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many customers signed up, for a caller who may see only customers whose channel is known (a row condition that holds no parameter)?
+  assumes:
+  - a customer is one row of signups, the customer entity's own table; a customer is visible when its row passes channel is not null
+  - A condition with no value to bind holds no parameter and passes params {}
+  call:
+    metrics:
+    - signup_count
+  caller_view:
+    row_conditions:
+      customer:
+        where: channel is not null
+        params: {}
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS signup_count FROM signups WHERE channel IS NOT NULL
+    columns:
+    - signup_count
+    rows:
+    - - 6
+    ordered: true
+    result_fields:
+      columns[name=signup_count].type: integer
+      caller_view:
+        row_conditions_applied:
+        - customer
+        sees_sql: true
+      not_permitted: null
+    near_misses:
+    - meaning: every customer, as if no view were passed
+      sql: |
+        SELECT COUNT(*) AS signup_count FROM signups
+      columns:
+      - signup_count
+      rows:
+      - - 7
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_condition_with_no_parameter_is_null
+  group: caller
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many orders are there, all time, for a caller who may see only customers whose channel is blank (a row condition with no parameter)?
+  assumes:
+  - a customer is visible when its signups row has a blank channel
+  - An order is visible when its customer is visible (orders reach customer by their own key); an order whose customer has no signups row is a broken way and is not visible
+  - an order is one row of orders
+  call:
+    metrics:
+    - order_count
+  caller_view:
+    row_conditions:
+      customer:
+        where: channel is null
+        params: {}
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders AS o
+      JOIN signups AS c ON c.customer_id = o.customer_id
+      WHERE c.channel IS NULL
+    columns:
+    - order_count
+    rows:
+    - - 1
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      caller_view:
+        row_conditions_applied:
+        - customer
+        sees_sql: true
+    near_misses:
+    - meaning: the order whose customer has no signups row counted as passing a test for blank
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders AS o
+        WHERE o.customer_id NOT IN (SELECT c.customer_id FROM signups AS c WHERE c.channel IS NOT NULL)
+      columns:
+      - order_count
+      rows:
+      - - 2
+    - meaning: every order, as if no view were passed
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders
+      columns:
+      - order_count
+      rows:
+      - - 11
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.p9b_text_word_contains_percent_underscore
+  group: caller
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Snippets by body, for a caller who may see only snippets whose body contains the text %_ (a row condition with a text word, whose value holds both pattern characters of LIKE).
+  assumes:
+  - a snippet is one row of texts; it is visible when its own row passes the condition
+  - A text word matches its value literally, ignoring letter case; % and _ in it are not patterns
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+  caller_view:
+    row_conditions:
+      snippet:
+        where: body contains :word
+        params:
+          word: '%_'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body AS body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION(LOWER('%_') IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50%_off
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=body].type: string
+      columns[name=texts].type: integer
+      caller_view:
+        row_conditions_applied:
+        - snippet
+        sees_sql: true
+    near_misses:
+    - meaning: '%_ read as a LIKE pattern inside %...%: every body of one character or more'
+      sql: |
+        SELECT body AS body, COUNT(*) AS texts FROM texts WHERE LENGTH(body) >= 1 GROUP BY body ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - 50%_off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: caller.p9b_text_word_starts_with_backslash
+  group: caller
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Snippets by body, for a caller who may see only snippets whose body starts with the two characters a and backslash.
+  assumes:
+  - A text word matches its value literally, ignoring letter case; a backslash in it is not an escape
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+  caller_view:
+    row_conditions:
+      snippet:
+        where: body starts_with :prefix
+        params:
+          prefix: a\
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body AS body, COUNT(*) AS texts
+      FROM texts
+      WHERE LEFT(LOWER(body), 2) = LOWER('a\')
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - a\b
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      caller_view:
+        row_conditions_applied:
+        - snippet
+        sees_sql: true
+    near_misses:
+    - meaning: the backslash dropped, as an escape of nothing, so every body that starts with a
+      sql: |
+        SELECT body AS body, COUNT(*) AS texts FROM texts WHERE LEFT(LOWER(body), 1) = 'a' GROUP BY body ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      ordered: true
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: caller.p9b_text_word_not_ends_with_keeps_blank
+  group: caller
+  kind: query
+  dataset: fx_scalars
+  package: fx_scalars
+  question: Snippets by body, for a caller who may see only snippets whose body does not end with %_OFF (a negated text word, letter case ignored).
+  assumes:
+  - A text word matches its value literally, ignoring letter case on both sides
+  - Not keeps a row whose value is blank, so the snippet with a blank body is visible
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+  caller_view:
+    row_conditions:
+      snippet:
+        where: not body ends_with :suffix
+        params:
+          suffix: '%_OFF'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body AS body, COUNT(*) AS texts
+      FROM texts
+      WHERE body IS NULL OR RIGHT(LOWER(body), 5) <> LOWER('%_OFF')
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50 off
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    - - a\b
+      - 1
+    - - ab
+      - 1
+    - - snake_case
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      caller_view:
+        row_conditions_applied:
+        - snippet
+        sees_sql: true
+    near_misses:
+    - meaning: '%_OFF read as a LIKE pattern: bodies ending in any character then off are left out too'
+      sql: |
+        SELECT body AS body, COUNT(*) AS texts FROM texts
+        WHERE body IS NULL OR NOT (LENGTH(body) >= 4 AND RIGHT(LOWER(body), 3) = 'off')
+        GROUP BY body ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      - - null
+        - 1
+      ordered: true
+    - meaning: the blank body dropped by the not
+      sql: |
+        SELECT body AS body, COUNT(*) AS texts FROM texts WHERE RIGHT(LOWER(body), 5) <> LOWER('%_OFF') GROUP BY body ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  not_asked_on:
+    clickhouse: fx_scalars writes trim(), which is bad_call on ClickHouse, so the package does not load there
+- id: caller.p9b_two_column_key_way_no_single_way
+  group: caller
+  kind: query
+  dataset: syn_composite_key
+  package: syn_composite_key
+  question: 'Picked quantity, for a caller who may see only the shelf labelled S1-A2 snacks, where picks reach their shelf by a key of two columns: refused, no single way?'
+  assumes:
+  - the shelf's key is store_id + aisle_id; picks hold it as aisle_id + store_id, paired by name
+  call:
+    metrics:
+    - quantity
+  caller_view:
+    row_conditions:
+      shelf:
+        where: label = :label
+        params:
+          label: S1-A2 snacks
+  expect:
+    verdict: not_available
+    reason: not_permitted
+    result_fields:
+      rows: null
+      sql: null
+      not_permitted.cause: no_single_way
+      not_permitted.entity: shelf
+      not_permitted.names:
+      - quantity
+      not_permitted.fix:
+        $present: true
+      caller_view:
+        row_conditions_applied: []
+        sees_sql: true
+    must_not_return:
+    - meaning: the quantity picked from the visible shelf
+      sql: |
+        SELECT SUM(p.qty) AS quantity FROM picks AS p JOIN shelf AS s ON s.store_id = p.store_id AND s.aisle_id = p.aisle_id WHERE s.label = 'S1-A2 snacks'
+      columns:
+      - quantity
+      rows:
+      - - 5
+    - meaning: every pick, unfiltered
+      sql: |
+        SELECT SUM(qty) AS quantity FROM picks
+      columns:
+      - quantity
+      rows:
+      - - 13
+- id: caller.p9b_two_column_key_own_table_no_single_way
+  group: caller
+  kind: query
+  dataset: syn_composite_key
+  package: x_composite_key_shelf_count
+  question: 'How many shelves are there, for a caller who may see only the shelf labelled S1-A2 snacks, where the shelf''s own key has two columns: refused, no single way, on the entity''s own table too?'
+  assumes:
+  - shelves is a count of the shelf table, the entity's own table, whose key is store_id + aisle_id
+  call:
+    metrics:
+    - shelves
+  caller_view:
+    row_conditions:
+      shelf:
+        where: label = :label
+        params:
+          label: S1-A2 snacks
+  expect:
+    verdict: not_available
+    reason: not_permitted
+    result_fields:
+      rows: null
+      sql: null
+      not_permitted.cause: no_single_way
+      not_permitted.entity: shelf
+      not_permitted.names:
+      - shelves
+      not_permitted.fix:
+        $present: true
+      caller_view:
+        row_conditions_applied: []
+        sees_sql: true
+    must_not_return:
+    - meaning: the visible shelves, the condition read on the entity's own table
+      sql: |
+        SELECT COUNT(*) AS shelves FROM shelf WHERE label = 'S1-A2 snacks'
+      columns:
+      - shelves
+      rows:
+      - - 1
+    - meaning: every shelf, unfiltered
+      sql: |
+        SELECT COUNT(*) AS shelves FROM shelf
+      columns:
+      - shelves
+      rows:
+      - - 3

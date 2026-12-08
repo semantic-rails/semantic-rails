@@ -1,0 +1,6 @@
+table: spans
+keys:
+  span_id: primary span
+clocks: [starts_at]
+measures:
+  spans: count()

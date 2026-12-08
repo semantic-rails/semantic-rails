@@ -1,0 +1,6 @@
+table: customers
+keys:
+  customer_id: primary customer
+dimensions: [customer_name]
+measures:
+  customers: count()

@@ -1,0 +1,3324 @@
+version: 2
+cases:
+- id: ac_boundary.p7v_values_code_point_order_other_collation_ch
+  group: ac_boundary
+  kind: values
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: 'The values of snippet.body that hold the letter f, letter case ignored, with how many snippets hold each, asked on PostgreSQL of fx_scalars'' second database, whose collation is en_US.utf8: does the page come in code-point order?'
+  assumes:
+  - a value's count is the number of snippets that hold it; each body is held by one snippet
+  - Search keeps values whose text contains the word, letter case ignored
+  call:
+    name: snippet.body
+    search: f
+  expect:
+    sql: |
+      SELECT t.body AS value, COUNT(*) AS count
+      FROM texts AS t
+      WHERE lower(t.body) LIKE '%f%'
+      GROUP BY t.body
+      ORDER BY t.body
+    columns:
+    - value
+    - count
+    rows:
+    - - 50 off
+      - 1
+    - - 50%_off
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    ordered: true
+    result_fields:
+      name: snippet.body
+      count_of: snippet
+      refusal: null
+      warehouse_error: null
+  not_asked_on:
+    postgres: The ClickHouse twin of ac_boundary.p7v_values_code_point_order_other_collation, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: edges.order_text_key_other_collation_ch
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Snippets by their text, in the default order, where the texts differ in letter case and PostgreSQL's database does not sort by code point.
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.body, COUNT(*) AS texts
+      FROM texts AS t
+      GROUP BY t.body
+      ORDER BY t.body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50 off
+      - 1
+    - - 50%_off
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    - - a\b
+      - 1
+    - - ab
+      - 1
+    - - snake_case
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=body].type: string
+      columns[name=texts].type: integer
+      order:
+      - body asc
+  not_asked_on:
+    postgres: Asking it there again would only repeat it
+- id: edges.order_text_key_desc_other_collation_ch
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: The same snippets, their text descending.
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    order:
+    - body desc
+  expect:
+    verdict: defined
+    sql: |
+      SELECT t.body, COUNT(*) AS texts
+      FROM texts AS t
+      GROUP BY t.body
+      ORDER BY t.body DESC NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - snake_case
+      - 1
+    - - ab
+      - 1
+    - - a\b
+      - 1
+    - - Free Shipping
+      - 1
+    - - FREE SHIPPING
+      - 1
+    - - 50%_off
+      - 1
+    - - 50 off
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=body].type: string
+      order:
+      - body desc
+  not_asked_on:
+    postgres: Asking it there again would only repeat it
+- id: edges.order_integer_key_other_collation_ch
+  group: edges
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: 'Edges by edge, in the default order: a whole-number key, on a database whose collation is not C.'
+  call:
+    metrics:
+    - edges
+    by:
+    - edge
+  expect:
+    verdict: defined
+    sql: |
+      SELECT g.edge_id AS edge, COUNT(*) AS edges
+      FROM edges AS g
+      GROUP BY g.edge_id
+      ORDER BY g.edge_id NULLS LAST
+    columns:
+    - edge
+    - edges
+    rows:
+    - - 1
+      - 1
+    - - 2
+      - 1
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 5
+      - 1
+    - - 6
+      - 1
+    - - 7
+      - 1
+    - - 8
+      - 1
+    - - 9
+      - 1
+    - - 10
+      - 1
+    - - 11
+      - 1
+    - - 12
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      order:
+      - edge asc
+  not_asked_on:
+    postgres: Asking it there again would only repeat it
+- id: scalars.abs_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the absolute value of n (d_abs, abs(n)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - abs of a blank is blank
+  call:
+    metrics:
+    - edges
+    by:
+    - d_abs
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN n < 0 THEN -n ELSE n END AS d_abs, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_abs
+    - edges
+    rows:
+    - - 0
+      - 1
+    - - 1
+      - 3
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 7
+      - 1
+    - - 10
+      - 1
+    - - 12
+      - 1
+    - - 100
+      - 1
+    - - 2000000000
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_abs].type: integer
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.abs, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.ceil_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by amount rounded up to a whole number (d_ceil, ceil(amount)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'ceil rounds up, toward positive infinity: ceil(-2.5) is -2, ceil(-0.005) is 0'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_ceil
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CEIL(amount) AS d_ceil, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_ceil
+    - edges
+    rows:
+    - - -2
+      - 1
+    - - 0
+      - 2
+    - - 1
+      - 1
+    - - 2
+      - 1
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 13
+      - 1
+    - - 100
+      - 1
+    - - 12346
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_ceil].type: decimal
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.ceil, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.ceiling_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by x rounded up to a whole number (d_ceiling, ceiling(x)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - ceiling is the same call as ceil
+  call:
+    metrics:
+    - edges
+    by:
+    - d_ceiling
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CEILING(x) AS d_ceiling, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_ceiling
+    - edges
+    rows:
+    - - -2.0
+      - 1
+    - - 0.0
+      - 1
+    - - 1.0
+      - 3
+    - - 3.0
+      - 1
+    - - 4.0
+      - 2
+    - - 10.0
+      - 1
+    - - 21.0
+      - 1
+    - - 100.0
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_ceiling].type: float
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.ceiling, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.coalesce_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by n with a blank n read as 0 (d_coalesce, coalesce(n, 0)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - coalesce(n, 0) is n where n is not blank, else 0; so the blank row joins the zero row's group
+  call:
+    metrics:
+    - edges
+    by:
+    - d_coalesce
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN n IS NULL THEN 0 ELSE n END AS d_coalesce, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_coalesce
+    - edges
+    rows:
+    - - -7
+      - 1
+    - - -1
+      - 1
+    - - 0
+      - 2
+    - - 1
+      - 2
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 12
+      - 1
+    - - 100
+      - 1
+    - - 2000000000
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_coalesce].type: integer
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.coalesce, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.concat_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by txt, a bar and the label joined into one text (d_concat, concat(txt, '|', label)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'concat skips a blank argument, as SQL''s concat does: a blank txt adds nothing, so the blank row reads ''|blank'''
+  call:
+    metrics:
+    - edges
+    by:
+    - d_concat
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COALESCE(txt, '') || '|' || label AS d_concat, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_concat
+    - edges
+    rows:
+    - - '  padded text  |spaces_both_ends'
+      - 1
+    - - MiXeD Case|mixed_case
+      - 1
+    - - Minus|negative
+      - 1
+    - - half|half
+      - 1
+    - - hundredths|half_at_two_places
+      - 1
+    - - large|large
+      - 1
+    - - midnight|near_midnight
+      - 1
+    - - month end|month_end
+      - 1
+    - - year end|year_end
+      - 1
+    - - zero|zero
+      - 1
+    - - '|blank'
+      - 1
+    - - '|empty_string'
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_concat].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.concat, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_diff_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the number of days from ts to ts_end (d_date_diff, date_diff('day', ts, ts_end)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'date_diff(''day'', a, b) counts the day boundaries crossed from a to b in the package''s time zone (UTC): 23:59:59 to 00:00:01 the next day is 1'
+  - a blank ts or ts_end gives a blank
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_diff
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(ts_end AS DATE) - CAST(ts AS DATE) AS d_date_diff, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_diff
+    - edges
+    rows:
+    - - 0
+      - 1
+    - - 1
+      - 5
+    - - 2
+      - 1
+    - - 7
+      - 2
+    - - 31
+      - 1
+    - - 365
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_diff].type: integer
+    near_misses:
+    - meaning: days counted as whole 24-hour spans, not day boundaries
+      sql: |
+        SELECT CAST(FLOOR(EXTRACT(EPOCH FROM (ts_end - ts)) / 86400) AS BIGINT) AS d_date_diff, COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_date_diff
+      - edges
+      rows:
+      - - 0
+        - 3
+      - - 1
+        - 3
+      - - 2
+        - 1
+      - - 7
+        - 2
+      - - 31
+        - 1
+      - - 365
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT dateDiff('day', toDate(ts), toDate(ts_end)) AS d_date_diff, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_diff, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.exp_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges other than the month_end edge, by e raised to the power x (d_exp, exp(x)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - exp(x) is e to the power x; exp is 1 and exp is about 799,902,177
+  - the call's where leaves out the row labelled month_end (x is 100); label is never blank
+  call:
+    metrics:
+    - edges
+    by:
+    - d_exp
+    where:
+    - label != 'month_end'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT EXP(x) AS d_exp, COUNT(*) AS edges
+      FROM edges
+      WHERE label <> 'month_end'
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_exp
+    - edges
+    rows:
+    - - 0.082085
+      - 1
+    - - 1.0
+      - 1
+    - - 1.133148
+      - 1
+    - - 1.648721
+      - 1
+    - - 2.718282
+      - 1
+    - - 12.182494
+      - 1
+    - - 42.521082
+      - 1
+    - - 54.59815
+      - 1
+    - - 22026.465795
+      - 1
+    - - 799902177.475505
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: kept_edges
+        value: 11
+      columns[name=d_exp].type: float
+  facts:
+  - name: kept_edges
+    fact: edges whose label is not month_end
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE label <> 'month_end'
+    columns:
+    - edges
+    rows:
+    - - 11
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.exp, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.floor_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by amount rounded down to a whole number (d_floor, floor(amount)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'floor rounds down, toward negative infinity: floor(-2.5) is -3, floor(-0.005) is -1'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_floor
+  expect:
+    verdict: defined
+    sql: |
+      SELECT FLOOR(amount) AS d_floor, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_floor
+    - edges
+    rows:
+    - - -3
+      - 1
+    - - -1
+      - 1
+    - - 0
+      - 1
+    - - 1
+      - 2
+    - - 2
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 12
+      - 1
+    - - 99
+      - 1
+    - - 12345
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_floor].type: decimal
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.floor, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.length_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the number of characters in txt (d_length, length(txt)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - length counts characters; the empty text has length 0 and a blank text has a blank length
+  - 'spaces at both ends are counted: ''  padded text  '' has length 15'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_length
+  expect:
+    verdict: defined
+    sql: |
+      SELECT LENGTH(txt) AS d_length, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_length
+    - edges
+    rows:
+    - - 0
+      - 1
+    - - 4
+      - 2
+    - - 5
+      - 2
+    - - 8
+      - 2
+    - - 9
+      - 1
+    - - 10
+      - 2
+    - - 15
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_length].type: integer
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.length, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.lower_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by txt in lower case (d_lower, lower(txt)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - text groups sort by code point
+  call:
+    metrics:
+    - edges
+    by:
+    - d_lower
+  expect:
+    verdict: defined
+    sql: |
+      SELECT LOWER(txt) AS d_lower, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_lower
+    - edges
+    rows:
+    - - ''
+      - 1
+    - - '  padded text  '
+      - 1
+    - - half
+      - 1
+    - - hundredths
+      - 1
+    - - large
+      - 1
+    - - midnight
+      - 1
+    - - minus
+      - 1
+    - - mixed case
+      - 1
+    - - month end
+      - 1
+    - - year end
+      - 1
+    - - zero
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_lower].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.lower, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.upper_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by txt in upper case (d_upper, upper(txt)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - text groups sort by code point; the empty text sorts first
+  call:
+    metrics:
+    - edges
+    by:
+    - d_upper
+  expect:
+    verdict: defined
+    sql: |
+      SELECT UPPER(txt) AS d_upper, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_upper
+    - edges
+    rows:
+    - - ''
+      - 1
+    - - '  PADDED TEXT  '
+      - 1
+    - - HALF
+      - 1
+    - - HUNDREDTHS
+      - 1
+    - - LARGE
+      - 1
+    - - MIDNIGHT
+      - 1
+    - - MINUS
+      - 1
+    - - MIXED CASE
+      - 1
+    - - MONTH END
+      - 1
+    - - YEAR END
+      - 1
+    - - ZERO
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_upper].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.upper, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.nullif_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by n with 0 read as blank (d_nullif, nullif(n, 0)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - nullif(n, 0) is blank where n is 0, else n; so the zero row joins the blank row's group
+  call:
+    metrics:
+    - edges
+    by:
+    - d_nullif
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN n = 0 THEN NULL ELSE n END AS d_nullif, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_nullif
+    - edges
+    rows:
+    - - -7
+      - 1
+    - - -1
+      - 1
+    - - 1
+      - 2
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 12
+      - 1
+    - - 100
+      - 1
+    - - 2000000000
+      - 1
+    - - null
+      - 2
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_nullif].type: integer
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.nullif, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.power_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by x squared (d_power, power(x, 2)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - power(x, 2) is x times x; -2.5 and 2.5 both give 6.25, so they share a group
+  call:
+    metrics:
+    - edges
+    by:
+    - d_power
+  expect:
+    verdict: defined
+    sql: |
+      SELECT x * x AS d_power, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_power
+    - edges
+    rows:
+    - - 0.0
+      - 1
+    - - 0.015625
+      - 1
+    - - 0.25
+      - 1
+    - - 1.0
+      - 1
+    - - 6.25
+      - 2
+    - - 14.0625
+      - 1
+    - - 16.0
+      - 1
+    - - 100.0
+      - 1
+    - - 420.25
+      - 1
+    - - 10000.0
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_power].type: float
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.power, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.replace_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by txt with every space replaced by an underscore (d_replace, replace(txt, ' ', '_')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - every space is replaced, the ones at both ends too
+  call:
+    metrics:
+    - edges
+    by:
+    - d_replace
+  expect:
+    verdict: defined
+    sql: |
+      SELECT REPLACE(txt, ' ', '_') AS d_replace, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_replace
+    - edges
+    rows:
+    - - ''
+      - 1
+    - - MiXeD_Case
+      - 1
+    - - Minus
+      - 1
+    - - __padded_text__
+      - 1
+    - - half
+      - 1
+    - - hundredths
+      - 1
+    - - large
+      - 1
+    - - midnight
+      - 1
+    - - month_end
+      - 1
+    - - year_end
+      - 1
+    - - zero
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_replace].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.replace, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.round_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by x rounded to a whole number (d_round, round(x)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'round(x) of a float rounds a half away from zero, as DuckDB does: 2.5 is 3, 0.5 is 1, -2.5 is -3'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_round
+  expect:
+    verdict: defined
+    sql: |
+      SELECT ROUND(x) AS d_round, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_round
+    - edges
+    rows:
+    - - -3.0
+      - 1
+    - - 0.0
+      - 2
+    - - 1.0
+      - 2
+    - - 3.0
+      - 1
+    - - 4.0
+      - 2
+    - - 10.0
+      - 1
+    - - 21.0
+      - 1
+    - - 100.0
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_round].type: float
+    near_misses:
+    - meaning: halves rounded to even
+      sql: |
+        SELECT CASE WHEN x IS NULL THEN NULL WHEN ABS(x - TRUNC(x)) = 0.5 THEN 2 * ROUND(x / 2) ELSE ROUND(x) END AS d_round, COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_round
+      - edges
+      rows:
+      - - -2.0
+        - 1
+      - - 0.0
+        - 3
+      - - 1.0
+        - 1
+      - - 2.0
+        - 1
+      - - 4.0
+        - 2
+      - - 10.0
+        - 1
+      - - 20.0
+        - 1
+      - - 100.0
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT sign(x) * floor(abs(x) + 0.5) AS d_round, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.round, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.round_two_places_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by amount rounded to two decimal places (d_round_2, round(amount, 2)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'round(amount, 2) of a DECIMAL rounds a half at the third place away from zero: 1.235 is 1.24, 99.995 is 100.00, -0.005 is -0.01'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_round_2
+  expect:
+    verdict: defined
+    sql: |
+      SELECT ROUND(amount, 2) AS d_round_2, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_round_2
+    - edges
+    rows:
+    - - -2.5
+      - 1
+    - - -0.01
+      - 1
+    - - 0
+      - 1
+    - - 1
+      - 1
+    - - 1.24
+      - 1
+    - - 2.5
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 12.35
+      - 1
+    - - 100
+      - 1
+    - - 12345.68
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_round_2].type: decimal
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.round_two_places, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.substr_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the three characters of txt starting at the second (d_substr, substr(txt, 2, 3)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'substr counts from 1: the second character is position 2'
+  - a text shorter than the start gives the empty text
+  call:
+    metrics:
+    - edges
+    by:
+    - d_substr
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUBSTRING(txt FROM 2 FOR 3) AS d_substr, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_substr
+    - edges
+    rows:
+    - - ''
+      - 1
+    - - ' pa'
+      - 1
+    - - alf
+      - 1
+    - - arg
+      - 1
+    - - ear
+      - 1
+    - - ero
+      - 1
+    - - iXe
+      - 1
+    - - idn
+      - 1
+    - - inu
+      - 1
+    - - ont
+      - 1
+    - - und
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_substr].type: string
+    near_misses:
+    - meaning: start counted from 0, so the third character first
+      sql: |
+        SELECT SUBSTRING(txt FROM 3 FOR 3) AS d_substr, COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_substr
+      - edges
+      rows:
+      - - ''
+        - 1
+      - - XeD
+        - 1
+      - - 'ar '
+        - 1
+      - - dni
+        - 1
+      - - lf
+        - 1
+      - - ndr
+        - 1
+      - - nth
+        - 1
+      - - nus
+        - 1
+      - - pad
+        - 1
+      - - rge
+        - 1
+      - - ro
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.substr, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.substring_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by txt from its second character to its end (d_substring, substring(txt, 2)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - substring counts from 1, as substr does; with no length it runs to the end
+  call:
+    metrics:
+    - edges
+    by:
+    - d_substring
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUBSTRING(txt FROM 2) AS d_substring, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_substring
+    - edges
+    rows:
+    - - ''
+      - 1
+    - - ' padded text  '
+      - 1
+    - - alf
+      - 1
+    - - arge
+      - 1
+    - - ear end
+      - 1
+    - - ero
+      - 1
+    - - iXeD Case
+      - 1
+    - - idnight
+      - 1
+    - - inus
+      - 1
+    - - onth end
+      - 1
+    - - undredths
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_substring].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.substring, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.ln_by_value_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges with a positive or blank x, by the natural logarithm of x (d_ln, ln(x)), leaving out the negative and zero edges by their label.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the call's where keeps the rows whose label is not 'negative' or 'zero'; label is never blank
+  call:
+    metrics:
+    - edges
+    by:
+    - d_ln
+    where:
+    - label not in ('negative', 'zero')
+  expect:
+    verdict: defined
+    sql: |
+      SELECT LN(x) AS d_ln, COUNT(*) AS edges
+      FROM edges
+      WHERE label NOT IN ('negative', 'zero')
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_ln
+    - edges
+    rows:
+    - - -2.079442
+      - 1
+    - - -0.693147
+      - 1
+    - - 0.0
+      - 1
+    - - 0.916291
+      - 1
+    - - 1.321756
+      - 1
+    - - 1.386294
+      - 1
+    - - 2.302585
+      - 1
+    - - 3.020425
+      - 1
+    - - 4.60517
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: kept_edges
+        value: 10
+      columns[name=d_ln].type: float
+  facts:
+  - name: kept_edges
+    fact: edges whose label is not negative or zero
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE label NOT IN ('negative', 'zero')
+    columns:
+    - edges
+    rows:
+    - - 10
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.ln_by_value, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.log_by_value_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges with a positive or blank x, by the logarithm to base 10 of x (d_log, log(x)), leaving out the negative and zero edges by their label.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the call's where keeps the rows whose label is not 'negative' or 'zero'; label is never blank
+  call:
+    metrics:
+    - edges
+    by:
+    - d_log
+    where:
+    - label not in ('negative', 'zero')
+  expect:
+    verdict: defined
+    sql: |
+      SELECT LOG10(x) AS d_log, COUNT(*) AS edges
+      FROM edges
+      WHERE label NOT IN ('negative', 'zero')
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_log
+    - edges
+    rows:
+    - - -0.90309
+      - 1
+    - - -0.30103
+      - 1
+    - - 0.0
+      - 1
+    - - 0.39794
+      - 1
+    - - 0.574031
+      - 1
+    - - 0.60206
+      - 1
+    - - 1.0
+      - 1
+    - - 1.311754
+      - 1
+    - - 2.0
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: kept_edges
+        value: 10
+      columns[name=d_log].type: float
+    near_misses:
+    - meaning: log read as the natural logarithm
+      sql: |
+        SELECT LN(x) AS d_log, COUNT(*) AS edges
+        FROM edges
+        WHERE label NOT IN ('negative', 'zero')
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_log
+      - edges
+      rows:
+      - - -2.079442
+        - 1
+      - - -0.693147
+        - 1
+      - - 0.0
+        - 1
+      - - 0.916291
+        - 1
+      - - 1.321756
+        - 1
+      - - 1.386294
+        - 1
+      - - 2.302585
+        - 1
+      - - 3.020425
+        - 1
+      - - 4.60517
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: kept_edges
+    fact: edges whose label is not negative or zero
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE label NOT IN ('negative', 'zero')
+    columns:
+    - edges
+    rows:
+    - - 10
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.log_by_value, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.sqrt_by_value_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges with a positive or blank x, by the square root of x (d_sqrt, sqrt(x)), leaving out the negative and zero edges by their label.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the call's where keeps the rows whose label is not 'negative' or 'zero'; label is never blank
+  call:
+    metrics:
+    - edges
+    by:
+    - d_sqrt
+    where:
+    - label not in ('negative', 'zero')
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SQRT(x) AS d_sqrt, COUNT(*) AS edges
+      FROM edges
+      WHERE label NOT IN ('negative', 'zero')
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_sqrt
+    - edges
+    rows:
+    - - 0.353553
+      - 1
+    - - 0.707107
+      - 1
+    - - 1.0
+      - 1
+    - - 1.581139
+      - 1
+    - - 1.936492
+      - 1
+    - - 2.0
+      - 1
+    - - 3.162278
+      - 1
+    - - 4.527693
+      - 1
+    - - 10.0
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: kept_edges
+        value: 10
+      columns[name=d_sqrt].type: float
+  facts:
+  - name: kept_edges
+    fact: edges whose label is not negative or zero
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges WHERE label NOT IN ('negative', 'zero')
+    columns:
+    - edges
+    rows:
+    - - 10
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.sqrt_by_value, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.ln_in_sum_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: The sum of the natural logarithm of x over the edges whose x is above 0 (m_sum_ln, sum(if(x > 0, ln(x), null))).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts
+  - ln(x) is the natural logarithm
+  - if(x > 0, ln(x), null) is blank where x is not above 0, and a sum skips blanks
+  call:
+    metrics:
+    - m_sum_ln
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(CASE WHEN x > 0 THEN LN(x) END) AS m_sum_ln
+      FROM edges
+    columns:
+    - m_sum_ln
+    rows:
+    - - 10.779932
+    ordered: true
+    result_fields:
+      columns[name=m_sum_ln].type: float
+    near_misses:
+    - meaning: ln read as the logarithm to base 10
+      sql: |
+        SELECT SUM(CASE WHEN x > 0 THEN LOG10(x) END) AS m_sum_ln
+        FROM edges
+      columns:
+      - m_sum_ln
+      rows:
+      - - 4.681665
+      ordered: true
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.ln_in_sum, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.log_in_sum_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: The sum of the logarithm to base 10 of x over the edges whose x is above 0 (m_sum_log, sum(if(x > 0, log(x), null))).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts
+  - if(x > 0, log(x), null) is blank where x is not above 0, and a sum skips blanks
+  call:
+    metrics:
+    - m_sum_log
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(CASE WHEN x > 0 THEN LOG10(x) END) AS m_sum_log
+      FROM edges
+    columns:
+    - m_sum_log
+    rows:
+    - - 4.681665
+    ordered: true
+    result_fields:
+      columns[name=m_sum_log].type: float
+    near_misses:
+    - meaning: log read as the natural logarithm
+      sql: |
+        SELECT SUM(CASE WHEN x > 0 THEN LN(x) END) AS m_sum_log
+        FROM edges
+      columns:
+      - m_sum_log
+      rows:
+      - - 10.779932
+      ordered: true
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.log_in_sum, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.sqrt_in_sum_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: The sum of the square root of x over the edges whose x is above 0 (m_sum_sqrt, sum(if(x > 0, sqrt(x), null))).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts
+  - if(x > 0, sqrt(x), null) is blank where x is not above 0, and a sum skips blanks
+  call:
+    metrics:
+    - m_sum_sqrt
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(CASE WHEN x > 0 THEN SQRT(x) END) AS m_sum_sqrt
+      FROM edges
+    columns:
+    - m_sum_sqrt
+    rows:
+    - - 25.268261
+    ordered: true
+    result_fields:
+      columns[name=m_sum_sqrt].type: float
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.sqrt_in_sum, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.calls_in_sum_and_max_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: 'Over every edge: the sum of abs(n), of coalesce(n, 0), of round(amount, 2), of power(x, 2) and of if(n > 0, n, 0), and the largest length(txt) and date_diff(''day'', ts, ts_end).'
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts
+  - a sum and a max skip blanks
+  - round(amount, 2) rounds a half at the third place away from zero
+  - date_diff('day', a, b) counts the day boundaries crossed
+  call:
+    metrics:
+    - m_sum_abs
+    - m_sum_coalesce
+    - m_sum_round
+    - m_sum_power
+    - m_sum_if
+    - m_max_length
+    - m_max_date_diff
+  expect:
+    verdict: defined
+    sql: |
+      SELECT SUM(CASE WHEN n < 0 THEN -n ELSE n END) AS m_sum_abs,
+             SUM(CASE WHEN n IS NULL THEN 0 ELSE n END) AS m_sum_coalesce,
+             SUM(ROUND(amount, 2)) AS m_sum_round,
+             SUM(x * x) AS m_sum_power,
+             SUM(CASE WHEN n > 0 THEN n ELSE 0 END) AS m_sum_if,
+             MAX(LENGTH(txt)) AS m_max_length,
+             MAX(CAST(ts_end AS DATE) - CAST(ts AS DATE)) AS m_max_date_diff
+      FROM edges
+    columns:
+    - m_sum_abs
+    - m_sum_coalesce
+    - m_sum_round
+    - m_sum_power
+    - m_sum_if
+    - m_max_length
+    - m_max_date_diff
+    rows:
+    - - 2000000139
+      - 2000000123
+      - 12474.26
+      - 10564.078125
+      - 2000000131
+      - 15
+      - 365
+    ordered: true
+    result_fields:
+      columns[name=m_sum_abs].type: integer
+      columns[name=m_sum_coalesce].type: integer
+      columns[name=m_sum_round].type: decimal
+      columns[name=m_sum_power].type: float
+      columns[name=m_sum_if].type: integer
+      columns[name=m_max_length].type: integer
+      columns[name=m_max_date_diff].type: integer
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT SUM(CASE WHEN n < 0 THEN -n ELSE n END) AS m_sum_abs,
+             SUM(CASE WHEN n IS NULL THEN 0 ELSE n END) AS m_sum_coalesce,
+             SUM(ROUND(amount, 2)) AS m_sum_round,
+             SUM(x * x) AS m_sum_power,
+             SUM(CASE WHEN n > 0 THEN n ELSE 0 END) AS m_sum_if,
+             MAX(LENGTH(txt)) AS m_max_length,
+             MAX(dateDiff('day', toDate(ts), toDate(ts_end))) AS m_max_date_diff
+      FROM edges
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.calls_in_sum_and_max, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.cast_double_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by n as a float (d_cast_double, cast(n, 'double')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  call:
+    metrics:
+    - edges
+    by:
+    - d_cast_double
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(n AS DOUBLE) AS d_cast_double, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_cast_double
+    - edges
+    rows:
+    - - -7.0
+      - 1
+    - - -1.0
+      - 1
+    - - 0.0
+      - 1
+    - - 1.0
+      - 2
+    - - 3.0
+      - 1
+    - - 4.0
+      - 1
+    - - 10.0
+      - 1
+    - - 12.0
+      - 1
+    - - 100.0
+      - 1
+    - - 2000000000.0
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_cast_double].type: float
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST(n AS Nullable(Float64)) AS d_cast_double, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.cast_double, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.cast_integer_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the text num_text read as a whole number (d_cast_integer, cast(num_text, 'integer')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 2000000000 fits an integer; groups sort by number, not by text
+  call:
+    metrics:
+    - edges
+    by:
+    - d_cast_integer
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(num_text AS INTEGER) AS d_cast_integer, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_cast_integer
+    - edges
+    rows:
+    - - -7
+      - 1
+    - - -1
+      - 1
+    - - 0
+      - 1
+    - - 1
+      - 2
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 12
+      - 1
+    - - 100
+      - 1
+    - - 2000000000
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_cast_integer].type: integer
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST(num_text AS Nullable(Int32)) AS d_cast_integer, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.cast_integer, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.cast_bigint_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the text num_text read as a big whole number (d_cast_bigint, cast(num_text, 'bigint')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - groups sort by number, not by text
+  call:
+    metrics:
+    - edges
+    by:
+    - d_cast_bigint
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(num_text AS BIGINT) AS d_cast_bigint, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_cast_bigint
+    - edges
+    rows:
+    - - -7
+      - 1
+    - - -1
+      - 1
+    - - 0
+      - 1
+    - - 1
+      - 2
+    - - 3
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 12
+      - 1
+    - - 100
+      - 1
+    - - 2000000000
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_cast_bigint].type: integer
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST(num_text AS Nullable(Int64)) AS d_cast_bigint, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.cast_bigint, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.cast_varchar_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by n written as text (d_cast_varchar, cast(n, 'varchar')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'the groups are text, so they sort by code point: ''-1'' before ''-7'' before ''0'', ''12'' before ''2000000000'' before ''3'''
+  call:
+    metrics:
+    - edges
+    by:
+    - d_cast_varchar
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(n AS VARCHAR) AS d_cast_varchar, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_cast_varchar
+    - edges
+    rows:
+    - - '-1'
+      - 1
+    - - '-7'
+      - 1
+    - - '0'
+      - 1
+    - - '1'
+      - 2
+    - - '10'
+      - 1
+    - - '100'
+      - 1
+    - - '12'
+      - 1
+    - - '2000000000'
+      - 1
+    - - '3'
+      - 1
+    - - '4'
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_cast_varchar].type: string
+    near_misses:
+    - meaning: groups sorted as numbers, not as text
+      sql: |
+        SELECT CAST(n AS VARCHAR) AS d_cast_varchar, COUNT(*) AS edges
+        FROM edges
+        GROUP BY n
+        ORDER BY n NULLS LAST
+      columns:
+      - d_cast_varchar
+      - edges
+      rows:
+      - - '-7'
+        - 1
+      - - '-1'
+        - 1
+      - - '0'
+        - 1
+      - - '1'
+        - 2
+      - - '3'
+        - 1
+      - - '4'
+        - 1
+      - - '10'
+        - 1
+      - - '12'
+        - 1
+      - - '100'
+        - 1
+      - - '2000000000'
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST(n AS Nullable(String)) AS d_cast_varchar, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.cast_varchar, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.cast_decimal_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by x as a decimal with two places (d_cast_decimal, cast(x, 'decimal')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'A float cast to decimal is rounded at the second place, a half away from zero: 0.125 is 0.13'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_cast_decimal
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(x AS DECIMAL(10,2)) AS d_cast_decimal, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_cast_decimal
+    - edges
+    rows:
+    - - -2.5
+      - 1
+    - - 0
+      - 1
+    - - 0.13
+      - 1
+    - - 0.5
+      - 1
+    - - 1
+      - 1
+    - - 2.5
+      - 1
+    - - 3.75
+      - 1
+    - - 4
+      - 1
+    - - 10
+      - 1
+    - - 20.5
+      - 1
+    - - 100
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_cast_decimal].type: decimal
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT CAST(round(toDecimal64(x, 6), 2) AS Nullable(Decimal(10, 2))) AS d_cast_decimal, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.cast_decimal, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_trunc_day_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the day ts falls on (d_date_trunc_day, date_trunc('day', ts)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the package's time zone is UTC and its week starts on Monday (package.yml)
+  - 'date_trunc returns a date, since every grain is a day or coarser: the day itself'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_trunc_day
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(ts AS DATE) AS d_date_trunc_day, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_trunc_day
+    - edges
+    rows:
+    - - '2025-12-31'
+      - 1
+    - - '2026-01-15'
+      - 1
+    - - '2026-01-20'
+      - 1
+    - - '2026-01-22'
+      - 1
+    - - '2026-01-31'
+      - 1
+    - - '2026-02-10'
+      - 1
+    - - '2026-02-11'
+      - 1
+    - - '2026-02-28'
+      - 1
+    - - '2026-03-01'
+      - 1
+    - - '2026-03-08'
+      - 1
+    - - '2026-03-31'
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_trunc_day].type: date
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toDate(ts) AS d_date_trunc_day, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_trunc_day, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_trunc_week_monday_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: 'Edges by the week ts falls in, weeks starting on Monday (d_date_trunc_week, date_trunc(''week'', ts), on fx_scalars, week_start: monday).'
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the package's time zone is UTC and its week starts on Monday (package.yml)
+  - 'a week starts on the package''s week_start, Monday here: Sunday 2026-03-01 is in the week of Monday 2026-02-23, Sunday 2026-03-08 in the week of Monday 2026-03-02'
+  - the week of 2025-12-31 starts on Monday 2025-12-29
+  - date_trunc returns a date, the first day of the week, as for the other grains
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_trunc_week
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(CAST(ts AS DATE) - CAST(EXTRACT(ISODOW FROM ts) - 1 AS INTEGER) AS DATE) AS d_date_trunc_week, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_trunc_week
+    - edges
+    rows:
+    - - '2025-12-29'
+      - 1
+    - - '2026-01-12'
+      - 1
+    - - '2026-01-19'
+      - 2
+    - - '2026-01-26'
+      - 1
+    - - '2026-02-09'
+      - 2
+    - - '2026-02-23'
+      - 2
+    - - '2026-03-02'
+      - 1
+    - - '2026-03-30'
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_trunc_week].type: date
+    near_misses:
+    - meaning: weeks starting on Sunday
+      sql: |
+        SELECT CAST(CAST(ts AS DATE) - CAST(EXTRACT(ISODOW FROM ts) % 7 AS INTEGER) AS DATE) AS d_date_trunc_week, COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_date_trunc_week
+      - edges
+      rows:
+      - - '2025-12-28'
+        - 1
+      - - '2026-01-11'
+        - 1
+      - - '2026-01-18'
+        - 2
+      - - '2026-01-25'
+        - 1
+      - - '2026-02-08'
+        - 2
+      - - '2026-02-22'
+        - 1
+      - - '2026-03-01'
+        - 1
+      - - '2026-03-08'
+        - 1
+      - - '2026-03-29'
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toMonday(ts) AS d_date_trunc_week, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_trunc_week_monday, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_trunc_week_sunday_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_sunday_ch
+  question: 'Edges by the week ts falls in, weeks starting on Sunday (d_date_trunc_week, date_trunc(''week'', ts), on fx_scalars_sunday, week_start: sunday).'
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the package's time zone is UTC and its week starts on Sunday (fx_scalars_sunday's package.yml)
+  - 'a Sunday starts its own week: Sunday 2026-03-01 and Sunday 2026-03-08 each begin a week'
+  - date_trunc returns a date, the first day of the week, as for the other grains
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_trunc_week
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(CAST(ts AS DATE) - CAST(EXTRACT(ISODOW FROM ts) % 7 AS INTEGER) AS DATE) AS d_date_trunc_week, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_trunc_week
+    - edges
+    rows:
+    - - '2025-12-28'
+      - 1
+    - - '2026-01-11'
+      - 1
+    - - '2026-01-18'
+      - 2
+    - - '2026-01-25'
+      - 1
+    - - '2026-02-08'
+      - 2
+    - - '2026-02-22'
+      - 1
+    - - '2026-03-01'
+      - 1
+    - - '2026-03-08'
+      - 1
+    - - '2026-03-29'
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_trunc_week].type: date
+    near_misses:
+    - meaning: weeks starting on Monday, the default
+      sql: |
+        SELECT CAST(CAST(ts AS DATE) - CAST(EXTRACT(ISODOW FROM ts) - 1 AS INTEGER) AS DATE) AS d_date_trunc_week, COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_date_trunc_week
+      - edges
+      rows:
+      - - '2025-12-29'
+        - 1
+      - - '2026-01-12'
+        - 1
+      - - '2026-01-19'
+        - 2
+      - - '2026-01-26'
+        - 1
+      - - '2026-02-09'
+        - 2
+      - - '2026-02-23'
+        - 2
+      - - '2026-03-02'
+        - 1
+      - - '2026-03-30'
+        - 1
+      - - null
+        - 1
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toStartOfWeek(ts, 0) AS d_date_trunc_week, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_trunc_week_sunday, which is asked on PostgreSQL through fx_scalars_sunday; asking it there again would only repeat it
+- id: scalars.date_trunc_month_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the month ts falls in (d_date_trunc_month, date_trunc('month', ts)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the package's time zone is UTC and its week starts on Monday (package.yml)
+  - A month is its first day, a date; 2026-01-31 23:59:59 stays in January
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_trunc_month
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(DATE_TRUNC('month', ts) AS DATE) AS d_date_trunc_month, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_trunc_month
+    - edges
+    rows:
+    - - '2025-12-01'
+      - 1
+    - - '2026-01-01'
+      - 4
+    - - '2026-02-01'
+      - 3
+    - - '2026-03-01'
+      - 3
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_trunc_month].type: date
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toStartOfMonth(ts) AS d_date_trunc_month, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_trunc_month, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_trunc_quarter_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the quarter ts falls in (d_date_trunc_quarter, date_trunc('quarter', ts)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the package's time zone is UTC and its week starts on Monday (package.yml)
+  - A quarter is its first day, a date; 2025-12-31 23:59:59 is in the quarter of 2025-10-01
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_trunc_quarter
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(DATE_TRUNC('quarter', ts) AS DATE) AS d_date_trunc_quarter, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_trunc_quarter
+    - edges
+    rows:
+    - - '2025-10-01'
+      - 1
+    - - '2026-01-01'
+      - 10
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_trunc_quarter].type: date
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toStartOfQuarter(ts) AS d_date_trunc_quarter, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_trunc_quarter, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_trunc_year_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by the year ts falls in (d_date_trunc_year, date_trunc('year', ts)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - the package's time zone is UTC and its week starts on Monday (package.yml)
+  - A year is its first day, a date; 2025-12-31 23:59:59 is in 2025
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_trunc_year
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CAST(DATE_TRUNC('year', ts) AS DATE) AS d_date_trunc_year, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_trunc_year
+    - edges
+    rows:
+    - - '2025-01-01'
+      - 1
+    - - '2026-01-01'
+      - 10
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_date_trunc_year].type: date
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT toStartOfYear(ts) AS d_date_trunc_year, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_trunc_year, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.date_add_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges by ts moved one month later (d_date_add, date_add('month', 1, ts)).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'a month later keeps the time of day; from a day the next month lacks it lands on that month''s last day: 2026-01-31 23:59:59 gives 2026-02-28 23:59:59'
+  - 2026-02-28 23:30 gives 2026-03-28 23:30
+  call:
+    metrics:
+    - edges
+    by:
+    - d_date_add
+  expect:
+    verdict: defined
+    sql: |
+      SELECT ts + INTERVAL '1 month' AS d_date_add, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_date_add
+    - edges
+    rows:
+    - - '2026-01-31T23:59:59'
+      - 1
+    - - '2026-02-15T12:00:00'
+      - 1
+    - - '2026-02-20T10:00:00'
+      - 1
+    - - '2026-02-22T10:00:00'
+      - 1
+    - - '2026-02-28T23:59:59'
+      - 1
+    - - '2026-03-10T08:30:00'
+      - 1
+    - - '2026-03-11T09:00:00'
+      - 1
+    - - '2026-03-28T23:30:00'
+      - 1
+    - - '2026-04-01T00:00:00'
+      - 1
+    - - '2026-04-08T10:00:00'
+      - 1
+    - - '2026-04-30T00:00:00'
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.date_add, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.if_two_branches_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges split by whether n is above 0 (d_if_two, if(n > 0, 'positive', 'not positive')).
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'if(c, a, b) is a where c holds and b otherwise, as SQL''s CASE: a blank n makes the condition not hold, so that row is ''not positive'''
+  call:
+    metrics:
+    - edges
+    by:
+    - d_if_two
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN n > 0 THEN 'positive' ELSE 'not positive' END AS d_if_two, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_if_two
+    - edges
+    rows:
+    - - not positive
+      - 4
+    - - positive
+      - 8
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_if_two].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.if_two_branches, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.if_nested_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: 'Edges split four ways by n: negative, zero, small (below 10) or large (d_if_nested, if(n < 0, ''negative'', if(n = 0, ''zero'', if(n < 10, ''small'', ''large'')))).'
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - each if takes its third argument when its condition does not hold; a blank n holds none of the three conditions, so that row is 'large'
+  call:
+    metrics:
+    - edges
+    by:
+    - d_if_nested
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN n < 0 THEN 'negative' WHEN n = 0 THEN 'zero' WHEN n < 10 THEN 'small' ELSE 'large' END AS d_if_nested, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_if_nested
+    - edges
+    rows:
+    - - large
+      - 5
+    - - negative
+      - 2
+    - - small
+      - 4
+    - - zero
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_if_nested].type: string
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.if_nested, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: scalars.if_blank_condition_ch
+  group: scalars
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Edges split by whether flag is true (d_if_blank, if(flag = true, 'flagged', 'not flagged')); flag is blank on three rows.
+  assumes:
+  - an edge is one row of edges; the call has no window, so every row counts, the row with a blank ts too
+  - a blank value of the derived dimension is its own group, shown last
+  - 'a row whose condition is blank takes the third argument, as SQL''s CASE does: the three rows with a blank flag are ''not flagged'''
+  call:
+    metrics:
+    - edges
+    by:
+    - d_if_blank
+  expect:
+    verdict: defined
+    sql: |
+      SELECT CASE WHEN flag = true THEN 'flagged' ELSE 'not flagged' END AS d_if_blank, COUNT(*) AS edges
+      FROM edges
+      GROUP BY 1
+      ORDER BY 1 NULLS LAST
+    columns:
+    - d_if_blank
+    - edges
+    rows:
+    - - flagged
+      - 5
+    - - not flagged
+      - 7
+    ordered: true
+    result_fields:
+      columns[name=edges].type: integer
+      columns[name=edges].total:
+        $from_fact: all_edges
+        value: 12
+      columns[name=d_if_blank].type: string
+    near_misses:
+    - meaning: a blank condition gives a blank value
+      sql: |
+        SELECT CASE WHEN flag IS NULL THEN NULL WHEN flag = true THEN 'flagged' ELSE 'not flagged' END AS d_if_blank, COUNT(*) AS edges
+        FROM edges
+        GROUP BY 1
+        ORDER BY 1 NULLS LAST
+      columns:
+      - d_if_blank
+      - edges
+      rows:
+      - - flagged
+        - 5
+      - - not flagged
+        - 4
+      - - null
+        - 3
+      ordered: true
+  facts:
+  - name: all_edges
+    fact: edges in the table, whatever any value
+    sql: |
+      SELECT COUNT(*) AS edges FROM edges
+    columns:
+    - edges
+    rows:
+    - - 12
+  not_asked_on:
+    postgres: The ClickHouse twin of scalars.if_blank_condition, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: text_words.contains_percent_ch
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Texts whose body contains a percent sign, by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - only text 1, '50%_off', holds a percent sign
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains '%'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('%' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50%_off
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    near_misses:
+    - meaning: '% read as a pattern, so every text is kept'
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE LOWER(body) LIKE '%%%'
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - 50%_off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  not_asked_on:
+    postgres: The ClickHouse twin of text_words.contains_percent, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: text_words.contains_underscore_ch
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Texts whose body contains an underscore, by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - texts 1 ('50%_off') and 6 ('snake_case') hold an underscore
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains '_'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('_' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50%_off
+      - 1
+    - - snake_case
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    near_misses:
+    - meaning: _ read as a pattern for any one character, so every text is kept
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE LOWER(body) LIKE '%_%'
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - 50 off
+        - 1
+      - - 50%_off
+        - 1
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  not_asked_on:
+    postgres: The ClickHouse twin of text_words.contains_underscore, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: text_words.contains_backslash_ch
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Texts whose body contains a backslash, by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - only text 3, 'a\b', holds a backslash
+  - The grammar has no escape inside a quoted text
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains '\'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION('\' IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - a\b
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+  sql_by_warehouse:
+    clickhouse: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION(LOWER(body), '\\') > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+  not_asked_on:
+    postgres: The ClickHouse twin of text_words.contains_backslash, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: text_words.contains_letter_case_ch
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Texts whose body contains 'free shipping' (written in lower case), by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - texts 4 ('Free Shipping') and 5 ('FREE SHIPPING') differ from the searched text only in letter case, and both are kept
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body contains 'free shipping'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE POSITION(LOWER('free shipping') IN LOWER(body)) > 0
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+    near_misses:
+    - meaning: 'letter case kept: no body holds lower-case ''free shipping'''
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE POSITION('free shipping' IN body) > 0
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows: []
+      ordered: true
+  not_asked_on:
+    postgres: The ClickHouse twin of text_words.contains_letter_case, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: text_words.ends_with_letter_case_ch
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Texts whose body ends with 'OFF' (written in upper case), by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - 'a text word matches its text literally: % _ and a backslash are characters, not patterns'
+  - a text word ignores letter case; a blank body is not kept (it cannot be tested)
+  - texts 1 ('50%_off') and 2 ('50 off') end with off in another letter case, and both are kept
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - body ends_with 'OFF'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE RIGHT(LOWER(body), LENGTH('OFF')) = LOWER('OFF')
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - 50 off
+      - 1
+    - - 50%_off
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+  not_asked_on:
+    postgres: The ClickHouse twin of text_words.ends_with_letter_case, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it
+- id: text_words.not_contains_keeps_blank_ch
+  group: text_words
+  kind: query
+  dataset: fx_scalars
+  package: x_fx_scalars_ch
+  question: Texts whose body does not contain 'off', by body.
+  assumes:
+  - a text is one row of texts; body is its text; text 8's body is blank
+  - a text word ignores letter case
+  - Not with a text word keeps the rows whose value is blank, as not does everywhere
+  call:
+    metrics:
+    - texts
+    by:
+    - body
+    where:
+    - not body contains 'off'
+  expect:
+    verdict: defined
+    sql: |
+      SELECT body, COUNT(*) AS texts
+      FROM texts
+      WHERE body IS NULL OR NOT (POSITION(LOWER('off') IN LOWER(body)) > 0)
+      GROUP BY body
+      ORDER BY body NULLS LAST
+    columns:
+    - body
+    - texts
+    rows:
+    - - FREE SHIPPING
+      - 1
+    - - Free Shipping
+      - 1
+    - - a\b
+      - 1
+    - - ab
+      - 1
+    - - snake_case
+      - 1
+    - - null
+      - 1
+    ordered: true
+    result_fields:
+      columns[name=texts].type: integer
+      columns[name=body].type: string
+      columns[name=texts].total:
+        $from_fact: split
+        column: not_word_and_blank
+        value: 6
+    near_misses:
+    - meaning: 'the blank body dropped, as a SQL NOT on a blank gives: the word and its not form then add up to the whole less the blank rows'
+      sql: |
+        SELECT body, COUNT(*) AS texts
+        FROM texts
+        WHERE NOT (POSITION(LOWER('off') IN LOWER(body)) > 0)
+        GROUP BY body
+        ORDER BY body NULLS LAST
+      columns:
+      - body
+      - texts
+      rows:
+      - - FREE SHIPPING
+        - 1
+      - - Free Shipping
+        - 1
+      - - a\b
+        - 1
+      - - ab
+        - 1
+      - - snake_case
+        - 1
+      ordered: true
+  facts:
+  - name: split
+    fact: 'texts whose body contains off in any letter case, those whose body does not, those whose body is blank, and all texts: the not form keeps the second and third'
+    sql: |
+      SELECT COUNT(*) FILTER (WHERE POSITION('off' IN LOWER(body)) > 0) AS word,
+             COUNT(*) FILTER (WHERE POSITION('off' IN LOWER(body)) = 0) AS not_word,
+             COUNT(*) FILTER (WHERE body IS NULL) AS blank,
+             COUNT(*) FILTER (WHERE body IS NULL OR POSITION('off' IN LOWER(body)) = 0) AS not_word_and_blank,
+             COUNT(*) AS all_texts
+      FROM texts
+    columns:
+    - word
+    - not_word
+    - blank
+    - not_word_and_blank
+    - all_texts
+    rows:
+    - - 2
+      - 5
+      - 1
+      - 6
+      - 8
+  not_asked_on:
+    postgres: The ClickHouse twin of text_words.not_contains_keeps_blank, which is asked on PostgreSQL through fx_scalars; asking it there again would only repeat it

@@ -1,0 +1,7 @@
+table: balances
+keys:
+  account_id: foreign account
+clocks: [balance_date]
+snapshot: {of: account, every: balance_date}
+measures:
+  credit_balance: last(balance_usd)

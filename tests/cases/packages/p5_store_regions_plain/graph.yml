@@ -1,0 +1,3 @@
+entities: [order, store]
+links:
+  order -> store: orders

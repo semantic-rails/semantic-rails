@@ -1,0 +1,9 @@
+table: events
+derived:
+  event_day: '"day"'
+keys:
+  id: primary event
+clocks: [ts, event_day]
+dimensions: [label]
+measures:
+  events: count() by ts as count

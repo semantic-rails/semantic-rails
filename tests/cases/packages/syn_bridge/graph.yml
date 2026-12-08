@@ -1,0 +1,3 @@
+entities: [account, tag]
+links:
+  account <-> tag: account_tags

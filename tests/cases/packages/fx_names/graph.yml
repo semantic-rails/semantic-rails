@@ -1,0 +1,3 @@
+entities:
+  region_order: {}
+  customer_account: {disallowed_names: [caid, cust_acct_id]}
