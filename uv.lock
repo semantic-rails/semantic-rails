@@ -1777,7 +1777,7 @@ wheels = [
 
 [[package]]
 name = "pyathena"
-version = "4.3.0"
+version = "4.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -1786,9 +1786,9 @@ dependencies = [
     { name = "tenacity" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a9/b0/2b8408e613b9b6e6e40bda3a0411063faba1bfa9099bd2dc6d3c412a1be5/pyathena-4.3.0.tar.gz", hash = "sha256:3e0a1939aedff3693df3fe168d028329eb534997ba1a66c27dfa7c8de34be0c5", size = 369568, upload-time = "2026-11-16T16:53:22.208Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/67/f5/77c44ef494a029b1fb23a52ae6d594a49e0824bc337d27a81570ce70f89a/pyathena-4.4.0.tar.gz", hash = "sha256:82468010c7ca6255776c03ab41a0cd422c25913be3eef27f1ca8aef077616f3b", size = 410754, upload-time = "2026-11-30T16:12:03.384Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fd/e8/52ec9ecf8dc64cca2a4d831011da3786917f08f921e07a2f7512eec948d9/pyathena-4.3.0-py3-none-any.whl", hash = "sha256:c81d8c101bfa80d356bc4559558c4535b89c6e5e4b507d4eeb470aba4a06081d", size = 444260, upload-time = "2026-11-16T16:53:20.322Z" },
+    { url = "https://files.pythonhosted.org/packages/59/b2/3964916ff18ea76ab548d3ac2cf9397d1ea0db439979e9d4659c2ffcd438/pyathena-4.4.0-py3-none-any.whl", hash = "sha256:16cd9b337cc3dd532e261302a10d62afb3fcc1528d08f814c9142b232055c783", size = 488922, upload-time = "2026-11-30T16:12:01.656Z" },
 ]
 
 [[package]]
@@ -2478,8 +2478,8 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'all'", specifier = ">=25.0.1" },
     { name = "pyarrow", marker = "extra == 'postgres'", specifier = ">=25.0.1" },
     { name = "pyarrow", marker = "extra == 'snowflake-adbc'", specifier = ">=25.0.1" },
-    { name = "pyathena", marker = "extra == 'all'", specifier = ">=3.32.0" },
-    { name = "pyathena", marker = "extra == 'athena'", specifier = ">=3.32.0" },
+    { name = "pyathena", marker = "extra == 'all'", specifier = ">=4.4.0" },
+    { name = "pyathena", marker = "extra == 'athena'", specifier = ">=4.4.0" },
     { name = "pydantic", specifier = ">=2.13.0" },
     { name = "pyparsing", specifier = ">=3.3.2" },
     { name = "pytz", specifier = ">=2026.1.post1" },
