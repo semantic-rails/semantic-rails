@@ -202,9 +202,11 @@ jobs:
   warehouses:
     name: Tests on PostgreSQL & ClickHouse
     # The same tests/query, with a PostgreSQL 16 and a ClickHouse 24.8 service container, and a
-    # check that no test of either warehouse was skipped. It runs on a manual run that asks for
-    # it; it joins the pull-request and merge-queue gate (`all-checks`) once it has run green.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.warehouses }}
+    # check that no test of either warehouse was skipped. It runs on pull requests, in the merge
+    # queue and on a manual run that asks for it; it joins the gate (`all-checks`) once it has
+    # run green here.
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.warehouses) || (github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
