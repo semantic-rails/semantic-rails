@@ -98,7 +98,7 @@ VIEW_FAULTS = [
         "caller_view.row_conditions.account.params.region",
     ),
     (
-        "value_band_1_cannot_bind",
+        "value_that_cannot_bind",
         {"account": RowCondition(where="region = :region", params={"region": 1.5})},
         "caller_view.row_conditions.account.params.region",
     ),

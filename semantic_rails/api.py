@@ -27,7 +27,13 @@ from semantic_rails._arguments import (
     timeout_fault,
 )
 from semantic_rails._call_errors import Place, at_of, call_errors
-from semantic_rails._hidden import answer_without_hidden, hidden_names, reference_hidden
+from semantic_rails._hidden import (
+    answer_without_hidden,
+    hidden_names,
+    reference_hidden,
+    shows_hidden_column,
+)
+from semantic_rails._render_text import render_text
 from semantic_rails.call import Call, parse_call
 from semantic_rails.caller_view import CallerView
 from semantic_rails.contracts.model import Contract, MetricCatalog
@@ -35,7 +41,6 @@ from semantic_rails.findings import ArgumentInvalid, Finding
 from semantic_rails.grammar import Reference
 from semantic_rails.package_model import LoadedPackage, Package
 from semantic_rails.refusal import CallError, Instead, Refusal
-from semantic_rails.render_text import render_text
 from semantic_rails.reports import Catalog, CheckReport, ListRefusal, Profile, Values
 from semantic_rails.result import QueryResult, withhold_from_caller
 from semantic_rails.seam import (
@@ -726,6 +731,10 @@ def _query(
         if hidden:  # the package's route may pass a hidden name the call never wrote
             routing = hidden_routing(loaded, replied.routing, hidden)
             replied = answer_without_hidden(replied.model_copy(update={"routing": routing}), hidden)
+            if shows_hidden_column(loaded, replied, hidden):
+                # a statement reads a column the view hides, though the call named none: the
+                # SQL and what it read are withheld, as they are with `sees_sql` false
+                replied = withhold_from_caller(replied)
         return replied
     if replied.not_permitted is None:
         replied = answerable_only(package, replied, read)

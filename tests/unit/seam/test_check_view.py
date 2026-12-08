@@ -114,7 +114,7 @@ def test_a_sound_view_gives_no_fault(pigeon, sound):
         "list_of_one_uuid",
     ],
 )
-def test_a_value_of_a_type_band_1_binds_is_sound(pigeon, value):
+def test_a_value_of_a_type_that_binds_is_sound(pigeon, value):
     """String, integer, boolean and uuid, and a list of one of them (never of bool)."""
     assert check_view(pigeon, view(account=("account_id = :id", {"id": value}))) == ()
 
@@ -282,7 +282,7 @@ def test_a_parameter_given_an_empty_list_is_at_its_name(pigeon):
         "list_of_uuid_and_str",
     ],
 )
-def test_a_value_band_1_cannot_bind_is_at_its_name(pigeon, value):
+def test_a_value_that_cannot_bind_is_at_its_name(pigeon, value):
     """A float, Decimal, date or datetime; a list of bool; a list whose items are not all of one type
     (True beside 1 is two types: bool is told from int)."""
     errors = check_view(pigeon, view(account=("region = :region", {"region": value})))
@@ -290,7 +290,7 @@ def test_a_value_band_1_cannot_bind_is_at_its_name(pigeon, value):
     assert errors[0].problem.strip() and errors[0].fix.strip()
 
 
-def test_a_value_band_1_cannot_bind_is_one_fault_beside_the_faults_of_the_other_parameters(pigeon):
+def test_a_value_that_cannot_bind_is_one_fault_beside_the_faults_of_the_other_parameters(pigeon):
     faulty = view(
         account=("plan = :plan and region = :region", {"plan": 1.5, "region": "EU"}),
         user=("country = :country", {"country": [True, False]}),

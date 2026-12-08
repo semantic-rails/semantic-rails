@@ -29,7 +29,7 @@ import re
 
 import pytest
 
-from semantic_rails.render_text import render_text
+from semantic_rails import render_text
 from semantic_rails.result import QueryResult
 
 ALL = [

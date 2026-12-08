@@ -198,7 +198,7 @@ UNBINDABLE = {
 
 
 @pytest.mark.parametrize("name", sorted(UNBINDABLE))
-def test_a_value_band_1_cannot_bind_is_never_in_its_fault(pigeon, name):
+def test_a_value_that_cannot_bind_is_never_in_its_fault(pigeon, name):
     value, texts = UNBINDABLE[name]
     errors = check_view(
         pigeon,

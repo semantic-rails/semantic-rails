@@ -348,8 +348,8 @@ cases:
 - id: caller.p9b_derived_key_on_the_way_store_ids
   group: caller
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: How many deliveries are there, for a caller who may see only stores 1 and 2, where a delivery reaches its store by a derived key, if(source != 'legacy', store_id, legacy_store_id)?
   assumes:
   - a store is visible when its own row passes the condition; the condition names the key by the key column of the entity's own table, a list matched as in
@@ -410,8 +410,8 @@ cases:
 - id: caller.p9b_derived_key_on_the_way_store_name
   group: caller
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: How many deliveries are there, for a caller who may see only the store named South Plaza, where a delivery reaches its store by the derived key if(source != 'legacy', store_id, legacy_store_id)?
   assumes:
   - a store is visible when its own row passes the condition, here an attribute of the stores table

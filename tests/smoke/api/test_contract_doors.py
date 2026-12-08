@@ -108,7 +108,7 @@ def test_the_two_exports_take_a_string_path_as_well(pigeon_dir):
 
 
 def test_export_semantic_contract_given_a_loaded_package_is_the_dump_of_its_contract(pigeon_dir):
-    # "The same function as `export_contract`"; the reviewer's note, "for a path and a `Package`"
+    # The same function as `export_contract`, for a path and for a `Package`
     from semantic_rails.contracts import export_semantic_contract
 
     package = load_package(pigeon_dir)
@@ -174,8 +174,7 @@ def test_the_contract_export_semantic_contract_gives_is_accepted_by_the_schema_l
 
 def test_the_v1_schema_accepts_the_contract_with_an_adapters_binding(pigeon_dir):
     # "`schemas/semantic_contract.v1.json` ... the adapter-owned `binding`. No field is added,
-    # removed or renamed"; the reviewer's note: "the v1 schema accepting an adapter's `binding`
-    # (held only by the two repositories)"
+    # removed or renamed": the v1 schema accepts an adapter's `binding`
     from semantic_rails.contracts import export_semantic_contract, load_contract
 
     jsonschema = pytest.importorskip("jsonschema")

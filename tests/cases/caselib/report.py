@@ -156,16 +156,7 @@ def got_text(case: dict, out: Outcome) -> str:
 
 
 def header(status: str, case: dict, warehouse: str, suffix: str = "") -> list[str]:
-    lines = [
-        f"{status}  {case['id']}{suffix}   group {case['group']}   warehouse {warehouse}   band {case['band']}"
-    ]
-    lines += _wrapped(
-        "tests",
-        "; ".join(map(str, case.get("tests") or []))
-        + "  ("
-        + str(case.get("decided_by", ""))
-        + ")",
-    )
+    lines = [f"{status}  {case['id']}{suffix}   group {case['group']}   warehouse {warehouse}"]
     lines += _wrapped("question", case.get("question", ""))
     for line in case.get("assumes") or []:
         lines += _wrapped("assumes", line)
@@ -175,11 +166,10 @@ def header(status: str, case: dict, warehouse: str, suffix: str = "") -> list[st
 def sql_lines(case: dict, out: Outcome | None, warehouse: str) -> list[str]:
     lines: list[str] = []
     plain = bank.plain_sql_on(case, warehouse)
-    source = str(case.get("source", ""))
     if plain:
-        lines += _block("plain SQL", f"-- {source}\n{plain}")
+        lines += _block("plain SQL", plain)
     else:
-        lines.append(_line("plain SQL", f"none for this case (its source: {source})"))
+        lines.append(_line("plain SQL", "none for this case"))
         for name, label in (
             ("must_not_return", "must not return"),
             ("near_misses", "near miss"),
@@ -249,8 +239,6 @@ def case_report(
                 f"{finding.get('code')} ({finding.get('severity')}) at {where}; fix: {finding.get('fix')}",
             )
     lines += sql_lines(case, out, warehouse)
-    if case.get("notes"):
-        lines += _wrapped("notes", str(case["notes"])[:700])
     return "\n".join(lines)
 
 

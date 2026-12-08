@@ -2,7 +2,7 @@
 
 The report types' class bodies, and `PackageInvalid`, whose message is the report's text. The
 text itself is `_report_text`'s, which `render_text` uses too, so this module never imports
-`render_text.py`.
+`_render_text.py`.
 """
 
 from __future__ import annotations

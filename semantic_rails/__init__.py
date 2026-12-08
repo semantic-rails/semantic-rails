@@ -10,16 +10,39 @@ for, so importing the package alone loads neither pydantic nor the engine.
 
 from __future__ import annotations
 
-import sys
-import types
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 try:
     __version__ = version("semantic-rails")
 except PackageNotFoundError:  # running from a source tree without an install
     __version__ = "0.0.0+unknown"
+
+if TYPE_CHECKING:  # what a type checker reads; at run time each name is loaded when first asked for
+    from semantic_rails._render_text import render_text
+    from semantic_rails.api import (
+        SqlExecutor,
+        catalog,
+        check_package,
+        export_contract,
+        load_package,
+        profile,
+        query,
+        values,
+    )
+    from semantic_rails.caller_view import CallerView, RowCondition
+    from semantic_rails.findings import ArgumentInvalid, Finding
+    from semantic_rails.package_model import Package
+    from semantic_rails.reports import (
+        Catalog,
+        CheckItem,
+        CheckReport,
+        PackageInvalid,
+        Profile,
+        Values,
+    )
+    from semantic_rails.result import QueryResult
 
 # Each public name, and the module that defines it.
 _EXPORTS = {
@@ -28,7 +51,7 @@ _EXPORTS = {
     "catalog": "semantic_rails.api",
     "values": "semantic_rails.api",
     "query": "semantic_rails.api",
-    "render_text": "semantic_rails.render_text",
+    "render_text": "semantic_rails._render_text",
     "export_contract": "semantic_rails.api",
     "profile": "semantic_rails.api",
     "Package": "semantic_rails.package_model",
@@ -79,23 +102,3 @@ def __getattr__(name: str) -> Any:
     value = getattr(import_module(_EXPORTS[name]), name)
     globals()[name] = value
     return value
-
-
-class _Package(types.ModuleType):
-    """The package module. Importing the submodule ``semantic_rails.render_text`` sets the
-    package's attribute of that name to the module; the public ``render_text`` is the
-    function, so that one attribute is kept for the function.
-
-    So any form that reaches the submodule through the package's attribute gets the function:
-    ``import semantic_rails.render_text as rt`` and ``mock.patch("semantic_rails.render_text.x")``.
-    Reach the module as ``sys.modules["semantic_rails.render_text"]`` or
-    ``importlib.import_module("semantic_rails.render_text")``; ``from semantic_rails.render_text
-    import render_text`` works as usual."""
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == "render_text" and isinstance(value, types.ModuleType):
-            return
-        super().__setattr__(name, value)
-
-
-sys.modules[__name__].__class__ = _Package

@@ -1,4 +1,4 @@
-package: fx_pass3
+package: fx_mixed
 warehouse: duckdb
 schema: p3
 timezone: UTC

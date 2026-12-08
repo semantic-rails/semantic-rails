@@ -562,8 +562,8 @@ cases:
 - id: edges.conversion_window_applies_to_base
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: ''
   assumes:
   - An upgrade counts wherever it falls, inside the window or after it
@@ -648,8 +648,8 @@ cases:
 - id: edges.any_member_two_clocks_refused
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: 'Customers by the region of the store of any of their orders, where a store''s region is dated and the orders have two clocks of their own, ordered_on and shipped_on: which moment reads the region?'
   assumes:
   - a customer's orders are the orders rows with its customer_id; an order's store is its store_id
@@ -727,8 +727,8 @@ cases:
 - id: edges.any_member_no_clock_as_of_now
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: 'Customers by the region of the store of any of their visits, with now fixed at June 1, 2026: the visits have no clock, so each store''s region is the one it has now.'
   assumes:
   - a customer's visits are the visits rows with its customer_id; a visit's store is its store_id
@@ -855,8 +855,8 @@ cases:
 - id: edges.any_member_no_clock_as_of_an_earlier_now
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: 'The same question with now fixed at February 15, 2026, before store 1 moved: each store''s region is the one it had then.'
   assumes: []
   call:
@@ -901,8 +901,8 @@ cases:
 - id: edges.member_and_dated_table_at_one_step
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: 'Orders by the name of their store and by the region the store had on the day of the order: the name comes from the store list and the region from a dated table of stores, both read at the one step from an order to its store.'
   assumes:
   - an order is one row of orders; its store is its store_id; its day is ordered_on
@@ -1361,8 +1361,8 @@ cases:
 - id: edges.fill_zero_snapshot_balance_reads_blank
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: The closing balance and the number of customers with a balance, by month, January to March 2026, every empty month filled, on a month-end snapshot that has no row at all in February.
   assumes:
   - a month's balance is the sum, over customers, of each customer's balance on the last day of the month the table holds
@@ -1481,8 +1481,8 @@ cases:
 - id: edges.blank_in_looked_up_column
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: 'Deliveries by the name of their store, where one store in the list has no name, one delivery names a store the list lacks and one names no store: which deliveries are in the blank group, and which of them are counted as unmatched?'
   assumes:
   - a delivery's store is its store_id, or its legacy_store_id when source is 'legacy'; a delivery with no source is not a legacy one
@@ -1579,8 +1579,8 @@ cases:
 - id: edges.hop_key_written_in_another_order
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: Picks by the label of the shelf their bin sits on, where a shelf is keyed by site and aisle and the bins name it by aisle and site, the same two columns written in the other order.
   assumes:
   - a pick's bin is its bin_id; a bin's shelf is the shelves row with the same site_id and the same aisle_id
@@ -1684,8 +1684,8 @@ cases:
 - id: edges.measure_named_like_its_column
   group: edges
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: The order amount by month, January to March 2026, where the measure is named amount, as the column it sums is.
   assumes:
   - amount is the sum of the amount column over the orders; an order's month is the month of ordered_on

@@ -1,4 +1,4 @@
-package: p4_pass3_early_upgrades
+package: p4_mixed_early_upgrades
 warehouse: duckdb
 schema: p3
 timezone: UTC

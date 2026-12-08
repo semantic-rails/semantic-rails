@@ -90,7 +90,8 @@ tables, a few rows each, into a small DuckDB file beside the package:
 ```bash
 git clone https://github.com/semantic-rails/semantic-rails
 cd semantic-rails
-python examples/pigeon_data.py
+uv sync
+uv run python examples/pigeon_data.py
 ```
 
 ```bash

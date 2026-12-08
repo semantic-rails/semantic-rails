@@ -19,8 +19,8 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from semantic_rails import render_text
 from semantic_rails.refusal import NotPermitted
-from semantic_rails.render_text import render_text
 from semantic_rails.reports import (
     Catalog,
     CatalogEntry,

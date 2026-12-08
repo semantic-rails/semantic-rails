@@ -225,7 +225,7 @@ def test_profile_through_an_executor_takes_its_own_timeout_s(pkg, duck):
 
 
 def test_export_contract_reads_the_column_types_through_an_executor(pkg, duck):
-    # Rule G: `data_type` is there when the catalog was read
+    # `data_type` is there when the catalog was read
     executor = DuckExecutor(duck)
     out = export_contract(pkg, connection=executor).model_dump(mode="json")
     columns = [c for r in out["semantic"]["packages"][0]["resources"] for c in r["columns"]]

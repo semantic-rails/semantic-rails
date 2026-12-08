@@ -1,5 +1,5 @@
 """render_text: the two lists a catalog's text prints on a measure's and a metric's entry
-(render_text.py).
+(_render_text.py).
 
 Rules held:
 - A measure's entry and a metric's entry each print one line that opens `Group by:` and one that opens
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from semantic_rails.render_text import render_text
+from semantic_rails import render_text
 from semantic_rails.reports import Catalog
 
 GROUP_BY, CLOCKS = "Group by:", "Clocks:"

@@ -1,7 +1,7 @@
 """The public API: the contract door's column types read from a DuckDB file (the smoke tests: it writes
 DuckDB files and package folders, and the engine opens them).
 
-Each test builds a small package of its own, the shape the reviewer's probe used: one model `events` on
+Each test builds a small package of its own, one model `events` on
 `analytics.fct_events` (`event_id` its key, `occurred_at` its clock, `tenant_id` and `local_time` dimensions),
 whose `connection:` names a DuckDB file beside the package folder.
 
@@ -10,7 +10,7 @@ whose `connection:` names a DuckDB file beside the package folder.
 - "the catalog matched without regard to letter case": with the schema, the table and its columns
   written in capitals in the catalog, every column is still found and typed.
 - "a table the catalog lacks: columns kept, unchecked and untyped".
-- "a column a found table lacks: dropped (rule F)", the others still typed.
+- "a column a found table lacks: dropped", the others still typed.
 - "nothing created at a missing DuckDB path, and an existing file's bytes unchanged" (read-only, no
   rows read): with no file at the path the export returns with no `data_type` and no file appears
   ("never fails for want of a connection"); with a file, its bytes are the same after a typed
@@ -132,7 +132,7 @@ def test_a_table_the_catalog_lacks_keeps_its_columns_unchecked_and_untyped(tmp_p
 
 
 def test_a_column_a_found_table_lacks_is_dropped_and_the_others_are_typed(tmp_path):
-    # rule F: "A column that does not exist is still dropped"
+    # "A column that does not exist is still dropped"
     duckdb = _duckdb()
     pkg = _package(tmp_path)
     _build(

@@ -14,6 +14,10 @@ Three rules, on the shop package and on a small package of its own:
 - A call by time (a window, a grain, a `for` entry over a period) is dated by the clock the
   router chose for each measure, which the call never wrote. When that clock is hidden the call
   is refused, instead of cutting the rows by it and saying how far its data runs.
+- What a reply says of the warehouse names no column a hidden name stands for. A measure of a
+  snapshot table is read at a day of its clock even with no time, so with that clock hidden it
+  is refused; where a statement reads a hidden column the call never named (the key of a hidden
+  entity on the way), the answer is given and its SQL and lineage are withheld.
 - A row condition tested through a dated table (`valid:`) is tested at the row's own moment in
   the package's time zone, as the version's dates are read: the same rows are shown whatever
   zone the package names.
@@ -358,6 +362,157 @@ def test_a_for_entry_over_a_period_is_refused_when_its_measures_clock_is_hidden(
 
 
 # ---------------------------------------------------------------- a derived column
+# ---------------------------------------------------------------- no hidden column in the SQL
+TABLE_NAMING = ("sql", "sql_also", "tables_read", "physical_lineage")
+
+# (a call that names nothing hidden, what is hidden, a column of the warehouse it stands for)
+READS_A_HIDDEN_COLUMN = {
+    "the_key_of_a_hidden_entity_on_the_way": (
+        {"metrics": ["orders"], "by": ["region.name"]},
+        "customer",
+        "customer_id",
+    ),
+}
+READS_NO_HIDDEN_COLUMN = {
+    "an_event_count_with_its_clock_hidden": ({"metrics": ["orders"]}, "ordered_at", "ordered_at"),
+    "a_group_beside_a_hidden_dimension": (
+        {"metrics": ["orders"], "by": ["status"]},
+        "channel",
+        "channel",
+    ),
+    "a_table_no_hidden_entity_touches": ({"metrics": ["sensors"]}, "customer", "customer_id"),
+    "a_lookup_beside_a_hidden_attribute": (
+        {"metrics": ["orders"], "by": ["customer.country"]},
+        "customer.tier",
+        "tier",
+    ),
+}
+
+
+def _said_of_the_warehouse(result) -> str:
+    dumped = result.model_dump(mode="json")
+    return repr([dumped[field] for field in TABLE_NAMING] + [dumped["warehouse_error"]])
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry_run"])
+@pytest.mark.parametrize(
+    "call, hidden, column", READS_A_HIDDEN_COLUMN.values(), ids=READS_A_HIDDEN_COLUMN
+)
+def test_sql_that_reads_a_hidden_column_is_withheld_and_the_answer_given(
+    shop, plain, call, hidden, column, dry_run
+):
+    """The call names nothing hidden, so it is answered; the statement reads the key of a hidden
+    entity, so the reply's SQL and lineage are withheld as they are with `sees_sql` false."""
+    open_reply = query(shop.package, call, connection=shop.connection, dry_run=dry_run)
+    assert column in _said_of_the_warehouse(open_reply)
+    result = query(
+        shop.package, call, caller_view=_hides(hidden), connection=shop.connection, dry_run=dry_run
+    )
+    assert result.verdict == open_reply.verdict == "defined", result.message
+    assert plain(result.rows) == plain(open_reply.rows)
+    for field in TABLE_NAMING:
+        assert getattr(result, field) is None, field
+        assert result.null_reasons[field] == "withheld_from_caller"
+    assert column not in result.model_dump_json()
+    assert result.caller_view is not None and result.caller_view.sees_sql is True
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry_run"])
+@pytest.mark.parametrize(
+    "call, hidden, column", READS_NO_HIDDEN_COLUMN.values(), ids=READS_NO_HIDDEN_COLUMN
+)
+def test_sql_that_reads_no_hidden_column_is_shown_and_names_none(
+    shop, call, hidden, column, dry_run
+):
+    result = query(
+        shop.package, call, caller_view=_hides(hidden), connection=shop.connection, dry_run=dry_run
+    )
+    assert result.verdict == "defined", result.message
+    assert result.sql is not None and result.tables_read is not None
+    assert column not in result.model_dump_json()
+
+
+SNAPSHOT_GRAPH = """\
+entities: [account]
+"""
+
+SNAPSHOT_MODELS = {
+    "accounts": """\
+table: accounts
+keys:
+  account_id: primary account
+dimensions: [plan]
+measures:
+  accounts: count()
+""",
+    "balances": """\
+table: balances
+keys:
+  account_id: foreign account
+clocks: [as_of]
+snapshot: {of: account, every: as_of}
+measures:
+  balance: last(amount)
+""",
+}
+
+SNAPSHOT_TABLES: dict[str, Any] = {
+    "accounts": ([("account_id", "int"), ("plan", "text")], [(1, "free"), (2, "pro")]),
+    "balances": (
+        [("account_id", "int"), ("as_of", "date"), ("amount", "int")],
+        [(1, "2026-01-01", 10), (1, "2026-01-02", 12), (2, "2026-01-01", 5), (2, "2026-01-02", 7)],
+    ),
+}
+
+SNAPSHOT_CALLS = {
+    "alone": {"metrics": ["balance"]},
+    "by_a_group": {"metrics": ["balance"], "by": ["account.plan"]},
+    "beside_another_measure": {"metrics": ["accounts", "balance"]},
+}
+
+
+@pytest.fixture(scope="module")
+def balances(tmp_path_factory, duckdb_built):
+    """`balance`, the last amount of a daily snapshot dated by `as_of`, its only clock."""
+    root = tmp_path_factory.mktemp("balances")
+    return duckdb_built(
+        root, graph=SNAPSHOT_GRAPH, models=SNAPSHOT_MODELS, tables=SNAPSHOT_TABLES, name="held"
+    )
+
+
+@pytest.mark.parametrize("call", SNAPSHOT_CALLS.values(), ids=SNAPSHOT_CALLS)
+def test_a_snapshot_measure_is_refused_with_no_time_when_its_clock_is_hidden(balances, call):
+    """A snapshot is read at a day of its clock whatever the call asks, and the reply says which
+    day: with the clock hidden the measure is refused, time or no time."""
+    result = query(
+        balances.package, call, caller_view=_hides("as_of"), connection=balances.connection
+    )
+    assert (result.verdict, result.reason) == ("not_available", "not_permitted"), result.message
+    assert result.not_permitted is not None
+    assert (result.not_permitted.cause, result.not_permitted.names) == ("hidden_name", ["balance"])
+    assert result.not_permitted.fix == "Ask without balance."
+    assert result.rows is None and result.sql is None
+    assert "as_of" not in result.model_dump_json()
+    assert "2026-01-02" not in result.model_dump_json()
+
+
+def test_the_snapshot_answers_with_no_view_and_beside_it_under_the_view(balances, plain):
+    """A control: the snapshot answers with no view, and names the day it read; a measure of
+    another table still answers under the view."""
+    open_reply = query(balances.package, {"metrics": ["balance"]}, connection=balances.connection)
+    assert open_reply.verdict == "defined", open_reply.message
+    assert plain(open_reply.rows) == [[19]]
+    assert "as_of" in open_reply.model_dump_json()
+    under = query(
+        balances.package,
+        {"metrics": ["accounts"], "by": ["account.plan"]},
+        caller_view=_hides("as_of"),
+        connection=balances.connection,
+    )
+    assert under.verdict == "defined", under.message
+    assert plain(under.rows) == [["free", 1], ["pro", 1]]
+
+
 DERIVED_GRAPH = """\
 entities: [customer, store]
 links:

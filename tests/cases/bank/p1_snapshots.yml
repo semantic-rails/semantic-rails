@@ -756,8 +756,8 @@ cases:
 - id: p1_snapshots.not_equal_on_dated_attribute_leaves_untested_rows_out
   group: p1_snapshots
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: Orders of January to March 2026 whose store's region at the order's time is not south. Orders 4, 6 and 8 have no region version at their time and order 9 names no store; the filter cannot test them, so they are left out, never kept as "not south".
   assumes:
   - store.region comes from store_regions, read as of each order's ordered_on; a version covers valid_from included to valid_to not included

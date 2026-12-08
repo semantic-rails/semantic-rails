@@ -151,6 +151,8 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                 common(clock.name, "clock", [])
         for key in defn.keys:
             if key.role is not None and key.entity in package.graph.entities:
+                # the role alone, as a call writes it in `by`, and each attribute through it
+                common(key.role, "role", [])
                 for attribute in package.graph.entities[key.entity].attributes:
                     common(f"{key.role}.{attribute}", "role", [])
     return [entries[key] for key in sorted(entries)]

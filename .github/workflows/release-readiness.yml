@@ -1,7 +1,8 @@
 name: Release Readiness
 
-# The 0.4.0 release checks are written before the merge to main. Until then this
-# workflow builds the distribution and then fails at the step that checked it.
+# Run by hand on any branch: the test tiers, then the build and the checks of the
+# built distribution that the publish workflow runs (`scripts/release_checks.py
+# dist`). Nothing is published.
 on:
   workflow_dispatch:
 
@@ -29,11 +30,13 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --locked
+      - name: Tier 1, the unit tests
+        run: uv run --no-sync pytest tests/unit -q -rfE
+      - name: Tier 2, the smoke tests, the cases and the query tests on DuckDB
+        run: uv run --no-sync pytest tests/smoke tests/cases tests/query -q -rfE
       - run: SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) uv build --out-dir dist
-      - name: The 0.4.0 release checks
-        run: |
-          echo "::error title=No release checks::The 0.4.0 release checks are written before the merge to main; until then this step fails and nothing is published."
-          exit 1
+      - name: Check the distribution, then install and use the wheel alone
+        run: uv run --no-sync python scripts/release_checks.py dist --dist-dir dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifacts

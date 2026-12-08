@@ -1,6 +1,6 @@
 # tables: each table's row count and a digest of its rows, checked after the seed is run.
-name: fx_pass3
-file: fx_pass3.duckdb
+name: fx_mixed
+file: fx_mixed.duckdb
 schema: p3
 build: seed.sql
 tables:

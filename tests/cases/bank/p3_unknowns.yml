@@ -154,8 +154,8 @@ cases:
 - id: p3_unknowns.e36_conversion_blank_key_counts_never_converts
   group: p3_unknowns
   kind: query
-  dataset: fx_pass3
-  package: p3_fx_pass3_shipments
+  dataset: fx_mixed
+  package: p3_fx_mixed_shipments
   question: The share of the orders placed January to March 2026 that have a shipment of the same store on or after the order's day and within 7 days. Order 9 has no store and its own shipment has none either; orders 7 and 8 name stores the store list lacks.
   assumes:
   - an order is a base event on ordered_on; a shipment is an orders row on shipped_on (shipments, a count by shipped_on)

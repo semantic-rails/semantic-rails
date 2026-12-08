@@ -1,5 +1,5 @@
 """render_text: a control character in a value or a name is printed as a visible escape
-(render_text.py).
+(_render_text.py).
 
 Rules held, for the default text and, of a query result, the verbose text too:
 - The text holds no C0 character but the line breaks render_text itself writes, and no C1 character: it has
@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from semantic_rails.render_text import render_text
+from semantic_rails import render_text
 from semantic_rails.reports import CheckReport, Profile, Values
 from semantic_rails.result import QueryResult
 
@@ -118,7 +118,7 @@ def test_what_follows_a_control_character_never_starts_a_line_and_is_still_print
 
 @pytest.mark.parametrize("place", DRAWN)
 def test_a_value_or_a_name_the_spec_draws_as_printed_is_printed(ex, place):
-    # what the three tests around this one read is there to read (added by the audit)
+    # what the three tests around this one read is there to read
     for text in _texts(PLACES[place](ex, MARK)):
         assert MARK in text
 

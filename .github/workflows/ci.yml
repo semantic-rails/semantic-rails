@@ -132,7 +132,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -153,6 +153,13 @@ jobs:
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy semantic_rails
+      # What the publish workflow checks of a release before it uploads: what the wheel and the
+      # sdist hold, then the wheel installed alone in a new environment, where it answers a question
+      # on DuckDB from Python and from the command line and passes a caller's own type check.
+      - name: Build, and check the distribution
+        run: |
+          uv build --out-dir dist
+          uv run --no-sync python scripts/release_checks.py dist --dist-dir dist
 
   docs:
     name: Docs, examples & hygiene

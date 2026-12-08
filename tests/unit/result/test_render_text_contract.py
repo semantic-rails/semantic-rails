@@ -1,4 +1,4 @@
-"""render_text: what holds for every result type (render_text.py).
+"""render_text: what holds for every result type (_render_text.py).
 
 - render_text is pure; the same result gives the same text; it reads nothing but its argument (no
   file, no clock, no environment variable); a result rebuilt from its own dump gives the same text.
@@ -14,8 +14,8 @@ import os
 
 import pytest
 
+from semantic_rails import render_text
 from semantic_rails.findings import Finding
-from semantic_rails.render_text import render_text
 from semantic_rails.reports import Catalog, CheckItem, CheckReport, Profile, Values
 from semantic_rails.result import QueryResult, WarehouseError
 

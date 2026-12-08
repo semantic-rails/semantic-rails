@@ -234,11 +234,9 @@ def _emit(
     if getattr(args, "json", False):
         text = json.dumps(result.model_dump(mode="json"), indent=2)
     elif isinstance(result, QueryResult):
-        # `semantic_rails.render_text` is the function here; mypy sees the module of the same
-        # name.
-        text = render_text(result, include=("sql",) if sql else (), verbose=verbose)  # type: ignore[operator]
+        text = render_text(result, include=["sql"] if sql else [], verbose=verbose)
     else:
-        text = render_text(result)  # type: ignore[operator]
+        text = render_text(result)
     sys.stdout.write(text if text.endswith("\n") else text + "\n")
 
 

@@ -1,5 +1,5 @@
 """render_text: the default text of a QueryResult, and what `include` and `verbose` add to it
-(render_text.py).
+(_render_text.py).
 
 - "With `sees_sql` false the withheld sections never print, whatever is included."
 - "Both are keyword-only; for a `Catalog`, `Values`, `CheckReport` or `Profile` they change
@@ -40,8 +40,8 @@ import re
 
 import pytest
 
+from semantic_rails import render_text
 from semantic_rails.findings import ArgumentInvalid
-from semantic_rails.render_text import render_text
 from semantic_rails.reports import Catalog, CheckReport, Profile, Values
 from semantic_rails.result import QueryResult
 
@@ -202,7 +202,7 @@ def first_line_with(lines: list[str], opener: str) -> int | None:
 def test_the_default_text_is_the_verbose_text_less_what_it_leaves_out_then_the_package_line(
     query_reply, name
 ):
-    """Whole and line for line (added by the audit). The default text is therefore, in this order: the
+    """Whole and line for line. The default text is therefore, in this order: the
     verbose lines before those sections, less an empty-periods line whose counts are not above 0; on
     a dry run that holds its SQL; the first line; the package line. Nothing else may be added,
     dropped or moved. Blank lines are not compared."""
@@ -560,7 +560,7 @@ def test_with_sees_sql_false_the_withheld_sections_never_print_whatever_is_inclu
 def test_a_caller_who_may_not_see_sql_is_never_told_to_run_the_sql_above(ex):
     # With `sees_sql` false the SQL never prints, "whatever is included". So a paged answer for such
     # a caller keeps its "Next page:" line and never gains "The whole table: run the SQL above
-    # yourself." (added by the audit).
+    # yourself.".
     j = ex.withheld(ex.reply_paging())
     assert (j["next_offset"], j["sql"], j["caller_view"]["sees_sql"]) == (2, None, False)
     for text in (default(j), including(j, "sql"), including(j, *WORDS), verbose(j)):

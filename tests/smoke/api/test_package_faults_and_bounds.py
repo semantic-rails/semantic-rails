@@ -160,7 +160,7 @@ def test_another_file_in_the_package_folder_is_still_file_not_read(local):
     (local / "notes.duckdb").write_bytes(b"")
     report = check_package(local, live=False)  # A folder to report on, so no raise
     named = [f for f in _findings(report) if f["code"] == "file_not_read"]
-    # A Finding has `problem`, not `message` (the audit put the key right)
+    # A Finding has `problem`, not `message`
     assert len(named) == 1 and "notes.duckdb" in (named[0]["file"] or "") + named[0]["problem"]
     assert named[0]["line"] is None
 

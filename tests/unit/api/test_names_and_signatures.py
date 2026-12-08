@@ -175,9 +175,10 @@ def test_each_public_function_is_defined_in_api_or_is_render_text(name):
     import semantic_rails.api as api
 
     if name == "render_text":
-        from semantic_rails.render_text import render_text
+        from semantic_rails._render_text import render_text
 
         assert semantic_rails.render_text is render_text
+        assert callable(semantic_rails.render_text)
     else:
         assert getattr(semantic_rails, name) is getattr(api, name)
 

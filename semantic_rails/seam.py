@@ -481,33 +481,36 @@ def _judged(
 def permit_clocks(
     package: LoadedPackage, routed: RoutedCall, view: CallerView
 ) -> NotPermitted | None:
-    """None when no measure of a call that asks by time is dated by a hidden clock; otherwise
-    the one `NotPermitted`. A call with a window or a grain reads each measure's rows by the
-    clock the router chose for it: its table's only clock, the one its line pins, or one another
-    table lends it (`order.ordered_at`). The call wrote no clock, so `permit` saw none; when that
-    clock is hidden the rows would be cut and grouped by it and the reply would say how far its
-    data runs. Such a call is `hidden_name`, naming what the call wrote that the clock dates and
-    never the clock. With no window, no grain and no `for` entry over a period of its own the
-    clock decides nothing, and the call goes on."""
+    """None when no measure of a call is read by a hidden clock; otherwise the one
+    `NotPermitted`. A call with a window or a grain reads each measure's rows by the clock the
+    router chose for it: its table's only clock, the one its line pins, or one another table
+    lends it (`order.ordered_at`). The call wrote no clock, so `permit` saw none; when that clock
+    is hidden the rows would be cut and grouped by it and the reply would say how far its data
+    runs. A measure of a snapshot table is read at a day of its clock whether or not the call
+    asks by time, and the reply says which day. Either call is `hidden_name`, naming what the
+    call wrote that the clock dates and never the clock. A measure of any other table, with no
+    window, no grain and no `for` entry over a period of its own, is read without its clock,
+    and the call goes on."""
     time = routed.call.time
     by_time = time is not None and not (
         time.start is None and time.end is None and time.grain is None
     )
     # a `for` entry over a period of its own reads its measure's clock too
-    if not by_time and not any(isinstance(entry.scope, Period) for entry in routed.call.for_):
-        return None
+    by_time = by_time or any(isinstance(entry.scope, Period) for entry in routed.call.for_)
     hidden = _hidden.hidden_names(package, view)
     if not hidden:
         return None
     dated = {m.model for m in _routed_reads(routed) if m.clock is not None and m.clock in hidden}
+    if not by_time:
+        dated = {model for model in dated if package.models[model].snapshot is not None}
     if not dated:
         return None
     names = list(
         dict.fromkeys(name for name, model in _counted(package, routed.call) if model in dated)
     ) or [m.name for m in routed.measures if m.model in dated]
-    return NotPermitted(
-        cause="hidden_name", entity=None, names=names, fix=_BY_TIME_FIX.format(", ".join(names))
-    )
+    joined = ", ".join(names)
+    fix = _BY_TIME_FIX.format(joined) if by_time else f"Ask without {joined}."
+    return NotPermitted(cause="hidden_name", entity=None, names=names, fix=fix)
 
 
 # The fix of a call by time whose measure a hidden clock dates; its message is told apart by it.

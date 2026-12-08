@@ -214,7 +214,7 @@ def test_required_by_names_each_definition_once_as_kind_colon_name(pkg):
 
 
 def test_each_resources_relation_is_its_table_under_the_packages_schema(pkg):
-    # "`relation` is the table under the package's `schema:` (`main.customers`), rule B says".
+    # "`relation` is the table under the package's `schema:` (`main.customers`)".
     # Pigeon's schema is `pigeon`, and each of its models names a table of its own name
     resources = export_contract(pkg, physical_types=False).model_dump(mode="json")["semantic"][
         "packages"

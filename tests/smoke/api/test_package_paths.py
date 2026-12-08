@@ -19,9 +19,8 @@ Rules held:
   does not raise, whenever there is a folder to report on"). When the file is `package.yml`, the
   report has `live.ran` false and `live.reason` `"package_error"`, and `profile` raises
   `PackageInvalid` ("`profile` cannot know the connection without the file").
-- "A file of a few hundred bytes cannot make the loader build a large value. Found by the contract
-  piece's adversarial reviewer: a 479-byte `graph.yml` with ten levels of aliases gave no reply in
-  60 seconds." A `graph.yml` of ten nested aliases is `yaml_unreadable` at the first anchor's line,
+- A file of a few hundred bytes cannot make the loader build a large value: a 479-byte `graph.yml`
+  with ten levels of aliases once gave no reply in 60 seconds. A `graph.yml` of ten nested aliases is `yaml_unreadable` at the first anchor's line,
   and `load_package` answers it within one second. The load is timed inside an interpreter of its
   own, which the test stops after 60 seconds, so an engine that expands the value fails the test
   rather than hanging the session.

@@ -111,21 +111,7 @@ def _derived_reading_hidden(package: LoadedPackage, named: Collection[str]) -> s
     for defn in package.models.values():
         if not defn.derived:
             continue
-        listing = [e.name for e in package.graph.entities.values() if defn.name in _suppliers(e)]
-        # a key column is the key of its entity, by the entity's name or the line's role
-        keyed = {
-            column
-            for key in defn.keys
-            if key.entity in named or (key.role is not None and key.role in named)
-            for column in key.columns
-        }
-        bare: set[str] = {c for c in _own_columns(defn) if c in named} | keyed
-        by_entity: dict[str, set[str]] = {
-            entity: set(_own_columns(defn))
-            if entity in named
-            else {c for c in _own_columns(defn) if f"{entity}.{c}" in named}
-            for entity in listing
-        }
+        bare, by_entity = _columns_hidden(package, defn, named)
         reads = {name: set(columns_read(column.value)) for name, column in defn.derived.items()}
         changed = True
         while changed:  # a derived column that reads a derived column, until nothing is added
@@ -146,6 +132,29 @@ def _derived_reading_hidden(package: LoadedPackage, named: Collection[str]) -> s
             if name in hidden_here
         }
     return found
+
+
+def _columns_hidden(
+    package: LoadedPackage, defn: Any, named: Collection[str]
+) -> tuple[set[str], dict[str, set[str]]]:
+    """The columns of one table a view hides: by their bare name or as the key of a hidden entity
+    or role, and, for each entity the table lists, as that entity's attributes."""
+    listing = [e.name for e in package.graph.entities.values() if defn.name in _suppliers(e)]
+    # a key column is the key of its entity, by the entity's name or the line's role
+    keyed = {
+        column
+        for key in defn.keys
+        if key.entity in named or (key.role is not None and key.role in named)
+        for column in key.columns
+    }
+    bare: set[str] = {c for c in _own_columns(defn) if c in named} | keyed
+    by_entity: dict[str, set[str]] = {
+        entity: set(_own_columns(defn))
+        if entity in named
+        else {c for c in _own_columns(defn) if f"{entity}.{c}" in named}
+        for entity in listing
+    }
+    return bare, by_entity
 
 
 def _own_columns(defn: Any) -> tuple[str, ...]:
@@ -423,8 +432,8 @@ def entry_hidden(package: LoadedPackage, name: str, kind: str, hidden: Collectio
     if name in hidden:
         return True
     if kind in ("attribute", "role"):
-        prefix, _, attribute = name.partition(".")
-        reference = Reference((ChainStep(prefix), ChainStep(attribute)))
+        # a role is listed alone as well, as a call writes it in `by`
+        reference = Reference(tuple(ChainStep(part) for part in name.split(".")))
         return reference_hidden(package, reference, hidden, ()) is not None
     if kind == "dimension":
         for entity in package.graph.entities.values():
@@ -486,3 +495,50 @@ def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> Query
             ],
         }
     )
+
+
+def hidden_columns(package: LoadedPackage, hidden: Collection[str]) -> dict[str, set[str]]:
+    """For each warehouse table, by the last part of its name, the columns a view's hidden names
+    stand for: a hidden dimension or clock, every attribute of a hidden entity, and the key of a
+    hidden entity or role on each table that holds it."""
+    found: dict[str, set[str]] = {}
+    for defn in package.models.values():
+        bare, by_entity = _columns_hidden(package, defn, hidden)
+        columns = bare.union(*by_entity.values())
+        if columns:
+            found.setdefault(defn.table.split(".")[-1], set()).update(columns)
+    return found
+
+
+def _reads_hidden(tables: Any, columns: dict[str, set[str]]) -> bool:
+    """Whether a `{table: [columns]}` map names a hidden column of its table."""
+    if not isinstance(tables, dict):
+        return False
+    return any(
+        not columns.get(str(table).split(".")[-1], set()).isdisjoint(read or ())
+        for table, read in tables.items()
+    )
+
+
+def shows_hidden_column(
+    package: LoadedPackage, result: QueryResult, hidden: Collection[str]
+) -> bool:
+    """Whether what a reply says of the warehouse names a column a hidden name stands for. The
+    call wrote no hidden name, but a statement may read one all the same: a snapshot reads its
+    clock with no window, a route passes the key of a hidden entity. The lineage is asked first;
+    each statement's text is read too, so nothing rests on the lineage being whole."""
+    columns = hidden_columns(package, hidden)
+    if not columns:
+        return False
+    if _reads_hidden(result.tables_read, columns):
+        return True
+    if any(_reads_hidden(read, columns) for read in (result.physical_lineage or {}).values()):
+        return True
+    texts = [result.sql or "", *(other.sql or "" for other in result.sql_also or [])]
+    if result.warehouse_error is not None:
+        texts.append(result.warehouse_error.message or "")
+    for text in texts:
+        words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+        if any(table in words and not names.isdisjoint(words) for table, names in columns.items()):
+            return True
+    return False

@@ -65,8 +65,8 @@ cases:
 - id: p4_alias_dialect.e52_two_conversions_differ_by_converted_filter
   group: p4_alias_dialect
   kind: query
-  dataset: fx_pass3
-  package: p4_pass3_early_upgrades
+  dataset: fx_mixed
+  package: p4_mixed_early_upgrades
   question: ''
   assumes:
   - early_upgrades is upgrades with the row condition upgraded_on before 2026-02-01; the two columns differ only by it
@@ -775,8 +775,8 @@ cases:
 - id: p4_alias_dialect.e73_conversion_by_base_lookup_blank_group
   group: p4_alias_dialect
   kind: query
-  dataset: fx_pass3
-  package: fx_pass3
+  dataset: fx_mixed
+  package: fx_mixed
   question: By the name of the order's store, the share of the orders placed January to March 2026 whose customer upgraded within 30 days of the order, with now fixed at June 1, 2026.
   assumes:
   - an order converts when the same customer has an upgrade on or after the order's day and before that day plus 30 days; the earliest such upgrade is the match, and an order counts once

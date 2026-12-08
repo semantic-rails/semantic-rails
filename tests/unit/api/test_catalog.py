@@ -155,6 +155,23 @@ def test_roles_and_clocks_are_listed_by_their_own_names(pkg):
     assert set(_by_name(cat, "clock")) == {"sent_at", "created_at", "balance_date"}
 
 
+@pytest.mark.parametrize("role", ["owner", "billing"])
+def test_a_role_a_call_groups_by_is_an_entry_under_its_own_name(pkg, role):
+    cat = catalog(pkg, name=role)
+    assert cat.refusal is None
+    assert [(e.name, e.kind) for e in cat.entries] == [(role, "role")]
+    assert query(pkg, {"metrics": ["accounts"], "by": [role]}, dry_run=True).verdict == "defined"
+
+
+@pytest.mark.parametrize("hidden", ["owner", "user"])
+def test_a_hidden_role_is_no_entry_and_no_call_groups_by_it(pkg, hidden):
+    view = _hide(hidden)
+    cat = catalog(pkg, name="owner", caller_view=view)
+    assert cat.entries == [] and cat.refusal is not None and cat.refusal.code == "not_defined"
+    reply = query(pkg, {"metrics": ["accounts"], "by": ["owner"]}, dry_run=True, caller_view=view)
+    assert reply.verdict == "not_available"
+
+
 def test_no_entry_names_a_model_or_a_table(pkg):
     text = str(catalog(pkg).model_dump(mode="json"))
     for name in TABLE_ONLY_NAMES:

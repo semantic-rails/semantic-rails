@@ -541,10 +541,10 @@ def _failed(text: str, details: dict[str, Any], typed: bool) -> Reply:
 
 
 def text_of(result: Any, include: Sequence[str] = ()) -> str:
-    """`render_text` of a typed result, compact unless `include` names a section to add. Type
-    checkers read `semantic_rails.render_text` as the module of that name; the package's attribute
-    is the function."""
-    return str(render_text(result, include=include))  # type: ignore[operator]
+    """`render_text` of a typed result, compact unless `include` names a section to add. The
+    words go to it as given: one it does not know is its own refusal."""
+    words: Any = include
+    return render_text(result, include=words)
 
 
 def check_start_flags(timeout_s: float | None, query_tag: str | None) -> str | None:

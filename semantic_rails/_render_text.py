@@ -1,4 +1,4 @@
-"""semantic_rails.render_text: render_text, the text of every result type.
+"""render_text, the text of every result type.
 
 Implements one pure function that takes any of the five result types and returns the text a
 person or an agent reads. The text of a query result is compact by default and detail is opt-in:

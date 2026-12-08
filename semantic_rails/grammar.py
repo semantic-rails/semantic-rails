@@ -5,9 +5,7 @@ non-additive grouping rule; and the spellings the compiler lowers. Its boundary 
 `print_tree`, `classify_measure`, `names_in`, `check_formula`, the parsed tree, `Governance` and
 `MeasureFacts`.
 
-The parser is written with pyparsing. SLayer's grammar
-(`slayer/core/syntax.py`, MIT) was read and not ported: it is a SQL grammar of some 4,000 lines,
-and this one is small and closed. No code of it is here.
+The parser is written with pyparsing. The grammar is small and closed.
 """
 
 from __future__ import annotations
