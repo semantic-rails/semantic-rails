@@ -1,0 +1,104 @@
+"""SQL dialect for Databricks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ..sql_ast import SqlAggregateFilter, SqlBinary, SqlCall, SqlCast, SqlDatePart, SqlLiteral
+from ..sql_preparation import (
+    PreparedQuery,
+    float_nullif_divisions,
+    rewrite_double_quoted_identifiers,
+)
+from .base import SqlDialect
+from .expressions import PORTABLE_CALL_NAMES, _value_and_key_known, backslash_quoted_string_literal
+from .mixins import _ConvertTimezone, _OrderedSetPercentile
+
+
+@dataclass(frozen=True)
+class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
+    """Databricks / Spark SQL. Null-safe equality is ``<=>``.
+
+    Parity notes (vs the DuckDB reference):
+
+    - ``DATE_TRUNC('grain', ts)`` is valid Spark SQL and ``'week'``
+      truncates to Monday (ISO-8601) — the portable default is kept.
+    - ``TIMESTAMPDIFF``/``TIMESTAMPADD`` take the unit as a keyword
+      (``SqlDatePart``), not a string literal.
+    - ``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`` is supported on
+      Databricks SQL and uses linear interpolation — same semantics as
+      DuckDB's ``QUANTILE_CONT``.
+    - ``MEDIAN`` and ``CONVERT_TIMEZONE(src, tgt, ts)`` match the
+      portable defaults, so they are not overridden.
+    """
+
+    name: str = "databricks"
+    quoted_identifiers_case_sensitive = False
+    reads_coverage = True
+    call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
+    # A column's own collation (UNICODE, UTF8_LCASE) is set aside: LIKE reads binary text.
+    case_fold = "LOWER(({}) COLLATE UTF8_BINARY)"
+    text_cast = "CAST({} AS STRING)"
+
+    def prepare_query(self, sql: str) -> PreparedQuery:
+        sql = rewrite_double_quoted_identifiers(sql, backslash=True)
+        return PreparedQuery(float_nullif_divisions(sql, backslash=True))
+
+    def cast_type_name(self, logical_type: str) -> str:
+        return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)
+
+    def quote_string_literal(self, value: str) -> str:
+        return backslash_quoted_string_literal(value)
+
+    # MIN_BY/MAX_BY return the value at the edge even when it is NULL; FILTER keeps the rows
+    # whose value and key are both known (docs.databricks.com/en/sql/language-manual/
+    # functions/min_by.html: min_by(expr, ordExpr) [FILTER (WHERE cond)]).
+    def first_value(self, expr: Any, order_expr: Any) -> Any:
+        known = _value_and_key_known(expr, order_expr)
+        return SqlAggregateFilter(SqlCall("MIN_BY", [expr, order_expr]), known)
+
+    def last_value(self, expr: Any, order_expr: Any) -> Any:
+        known = _value_and_key_known(expr, order_expr)
+        return SqlAggregateFilter(SqlCall("MAX_BY", [expr, order_expr]), known)
+
+    def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
+        """Boundary-crossing date difference matching DuckDB ``DATE_DIFF``.
+
+        Spark's ``TIMESTAMPDIFF`` counts COMPLETE elapsed units
+        (``23:00 → 01:00 next day`` is 0 days), while the portable
+        contract (DuckDB, Snowflake ``DATEDIFF``, the Postgres
+        relowering) counts unit-boundary CROSSINGS (that pair is 1
+        day). Truncating BOTH operands to the unit before
+        ``TIMESTAMPDIFF`` makes complete-unit counting equal to
+        boundary counting, because the endpoints are boundary-aligned.
+
+        ``week`` is the documented DuckDB exception (see the Postgres
+        dialect): NOT a Monday-boundary count but the day delta divided
+        by 7, truncated toward zero. Spark ``/`` is float division, so
+        the quotient is cast to BIGINT (Spark casts truncate toward
+        zero, matching DuckDB for negative deltas).
+        """
+        normalized = str(unit or "").strip().lower()
+        if normalized == "isoweek":
+            normalized = "week"
+
+        def _aligned_diff(grain: str) -> Any:
+            return SqlCall(
+                "TIMESTAMPDIFF",
+                [
+                    SqlDatePart(grain),
+                    self.date_trunc(grain, start_expr),
+                    self.date_trunc(grain, end_expr),
+                ],
+            )
+
+        if normalized == "week":
+            return SqlCast(SqlBinary(_aligned_diff("day"), "/", SqlLiteral(7)), "BIGINT")
+        return _aligned_diff(normalized)
+
+    def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
+        return SqlCall("TIMESTAMPADD", [SqlDatePart(unit), value_expr, date_expr])
+
+    def null_safe_eq(self, left: Any, right: Any) -> Any:
+        return SqlBinary(left, "<=>", right)

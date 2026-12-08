@@ -1,0 +1,163 @@
+"""SQL dialect for Athena."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ..sql_ast import (
+    SqlAggregateFilter,
+    SqlBinary,
+    SqlCall,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCast,
+    SqlLiteral,
+    SqlOrderTerm,
+)
+from ..sql_preparation import PreparedQuery, float_nullif_divisions
+from .base import SqlDialect
+from .expressions import _ISO_TEMPORAL, PORTABLE_CALL_NAMES, _value_and_key_known
+
+
+@dataclass(frozen=True)
+class AthenaDialect(SqlDialect):
+    """AWS Athena (Trino SQL): exact array-based percentiles,
+    ``date_diff('unit', start, end)``, ``IS NOT DISTINCT FROM``.
+
+    The portable defaults already match Trino for ``date_trunc``
+    (``DATE_TRUNC('month', CAST(.. AS TIMESTAMP))``), null-safe equality
+    (``IS NOT DISTINCT FROM``), and the conditional aggregate CASE form.
+    Native ``date_diff`` counts complete elapsed units, so authored
+    portable ``DATE_DIFF`` calls are refused by the scalar-call guard.
+    Overrides cover ``DATE_ADD('unit', n, ts)``
+    (Trino rejects the INTERVAL form), ``MIN_BY``/``MAX_BY``, and the
+    percentile family — Trino has NO exact ``PERCENTILE_CONT``
+    aggregate and ``APPROX_PERCENTILE`` is a t-digest sketch, so
+    percentiles lower to an EXACT linear interpolation over a sorted
+    ``ARRAY_AGG`` (see :meth:`percentile_cont`).
+    """
+
+    name: str = "athena"
+    quoted_identifiers_case_sensitive = False
+    reads_coverage = True
+    offset_before_limit = True
+    boolean_bounds = ("BOOL_AND", "BOOL_OR")
+    call_names = PORTABLE_CALL_NAMES | {"DATE_TRUNC", "JSON_EXTRACT", "SPLIT"}
+    date_diff_units = ()  # its native date_diff counts complete elapsed units
+
+    def prepare_query(self, sql: str) -> PreparedQuery:
+        return PreparedQuery(float_nullif_divisions(sql, cast_type="DOUBLE"))
+
+    def temporal_literal(self, value: str) -> str:
+        # Trino refuses a timestamp compared with text (TYPE_MISMATCH) where DuckDB coerces the
+        # text; a typed literal compares the same way, and a DATE operand coerces to it. Its
+        # TIMESTAMP literal separates the date and the time with a space, never ISO's ``T``.
+        if not _ISO_TEMPORAL.fullmatch(value):
+            return self.quote_string_literal(value)
+        return f"TIMESTAMP {self.quote_string_literal(value.replace('T', ' '))}"
+
+    def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
+        # Trino: with_timezone(naive_ts, tz) attaches a zone;
+        # at_timezone(instant, tz) re-renders it in the target zone.
+        return SqlCall(
+            "at_timezone",
+            [SqlCall("with_timezone", [ts_expr, SqlLiteral(source_tz)]), SqlLiteral(target_tz)],
+        )
+
+    def percentile_cont(self, expr: Any, percentile: float) -> Any:
+        # Trino has no exact percentile aggregate (APPROX_PERCENTILE is
+        # a t-digest sketch that deviates from PERCENTILE_CONT's linear
+        # interpolation). Compose the exact value from a sorted array:
+        #
+        #   n    = COUNT(x)                  -- non-NULL count
+        #   arr  = ARRAY_AGG(x ORDER BY x)   -- ASC NULLS LAST (Trino
+        #                                       default), so positions
+        #                                       1..n are the sorted
+        #                                       non-NULL values
+        #   pos  = p * (n - 1)               -- 0-based rank
+        #   lo   = arr[CAST(FLOOR(pos) AS BIGINT) + 1]   -- 1-based
+        #   hi   = arr[CAST(CEIL(pos)  AS BIGINT) + 1]
+        #   frac = pos - FLOOR(pos)
+        #   PERCENTILE_CONT = lo + (hi - lo) * frac
+        #
+        # For p in [0, 1] both indexes stay within [1, n]. The CASE
+        # guard returns NULL on an empty (or all-NULL) input set —
+        # matching PERCENTILE_CONT — instead of indexing arr[0].
+        # Emitting ARRAY_AGG twice is fine: Trino deduplicates
+        # identical aggregate expressions within a select.
+        from ..sql_ast import SqlCallWithOrder, SqlIndexAccess
+
+        count = SqlCall("COUNT", [expr])
+        position = SqlBinary(
+            SqlLiteral(float(percentile)), "*", SqlBinary(count, "-", SqlLiteral(1))
+        )
+        floor_position = SqlCall("FLOOR", [position])
+
+        def _sorted_element(zero_based_index: Any) -> Any:
+            return SqlIndexAccess(
+                expr=SqlCallWithOrder(
+                    call=SqlCall("ARRAY_AGG", [expr]),
+                    order_by=[SqlOrderTerm(expr=expr, direction="ASC")],
+                ),
+                index=SqlBinary(SqlCast(zero_based_index, "BIGINT"), "+", SqlLiteral(1)),
+            )
+
+        lower_value = _sorted_element(floor_position)
+        upper_value = _sorted_element(SqlCall("CEIL", [position]))
+        fraction = SqlBinary(position, "-", floor_position)
+        interpolated = SqlBinary(
+            lower_value,
+            "+",
+            SqlBinary(SqlBinary(upper_value, "-", lower_value), "*", fraction),
+        )
+        return SqlCase(
+            whens=[
+                SqlCaseWhen(
+                    condition=SqlBinary(count, ">", SqlLiteral(0)),
+                    result=interpolated,
+                )
+            ],
+            else_expr=None,
+        )
+
+    def median(self, expr: Any) -> Any:
+        return self.percentile_cont(expr, 0.5)
+
+    # Trino's min_by/max_by don't ignore NULLs as other aggregates do (trino.io/docs/current/
+    # functions/aggregate.html); FILTER, which every Trino aggregate takes, keeps the rows whose
+    # value and key are both known.
+    def first_value(self, expr: Any, order_expr: Any) -> Any:
+        known = _value_and_key_known(expr, order_expr)
+        return SqlAggregateFilter(SqlCall("MIN_BY", [expr, order_expr]), known)
+
+    def last_value(self, expr: Any, order_expr: Any) -> Any:
+        known = _value_and_key_known(expr, order_expr)
+        return SqlAggregateFilter(SqlCall("MAX_BY", [expr, order_expr]), known)
+
+    def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
+        # Trino form: DATE_ADD('unit', value, ts) — unit as a string
+        # literal first. The portable INTERVAL form is rejected by Trino.
+        return SqlCall("DATE_ADD", [SqlLiteral(unit), value_expr, date_expr])
+
+    def capabilities(self) -> dict[str, Any]:
+        payload = super().capabilities()
+        payload.update(
+            {
+                # Percentiles/medians are EXACT: linear interpolation
+                # over a sorted ARRAY_AGG (Trino has no PERCENTILE_CONT
+                # aggregate; APPROX_PERCENTILE is not used because its
+                # t-digest sketch deviates from exact interpolation).
+                "percentile_exact": True,
+                "median_exact": True,
+                "percentile_cont_method": (
+                    "sorted ARRAY_AGG linear interpolation — "
+                    "arr[floor(p*(n-1))+1] + (arr[ceil(p*(n-1))+1] - "
+                    "arr[floor(p*(n-1))+1]) * frac; exact DuckDB "
+                    "QUANTILE_CONT parity. Materializes the group's "
+                    "values in memory; very large groups may prefer "
+                    "APPROX_PERCENTILE."
+                ),
+            }
+        )
+        return payload
