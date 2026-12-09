@@ -283,12 +283,10 @@ How the day read is chosen, for each period of the call's grain (with no grain, 
    last one that passes; a measure's own `where` is tested on the row picked, whatever it is. Two
    measures of one table with different `gaps:` each keep their own.
 
-A condition compares a column with a literal, never with another column, and a `derived:` value
-is a row value, not a condition, so `credits_used > credit_limit` is `unknown_word` there too.
-Until a condition can compare two columns of one table, derive their difference and test its sign:
-`over_by: credits_used - credit_limit` under `derived:`, then
-`accounts_over_limit: count_distinct(account) where over_by > 0`. For equality,
-`differs: nullif(a, b)` is blank where the two are equal: `where differs is null and a is not null`.
+Use `accounts_over_limit: count_distinct(account) where credits_used > credit_limit`
+to count accounts over their limit. To label rows in `derived:`, write
+`limit_band: if(credits_used >= credit_limit, 'at or above', 'below or unknown')`.
+Both operands of the condition read columns of the same table.
 
 ### valid
 
@@ -355,14 +353,17 @@ the list is `unknown_function`; `try_cast` names `cast`.
 ```text
 condition  := comparison | condition and condition | condition or condition
             | not condition | (condition)
-comparison := name = | != | < | <= | > | >= literal
+comparison := name (= | != | < | <= | > | >=) (literal | name)
             | name in (literal, ...) | name not in (literal, ...)
             | name is null | name is not null
             | name contains 'text' | name starts_with 'text' | name ends_with 'text'
 literal    := 'text' | number | true | false
 ```
 
-- A column compared with a column is not in the grammar.
+- Compare columns with compatible warehouse types, such as two dates, two numbers or two text
+  columns. `a != b` keeps a row when either or both columns are blank. `a = b` and ordered
+  comparisons require both values to be present. A caller's row condition compares with bound
+  parameters.
 - `contains`, `starts_with` and `ends_with` ignore letter case and match the text literally (`%` and
   `_` are plain characters). `like` and `ilike` are `like_refused`, whose fix names the word the
   pattern means.

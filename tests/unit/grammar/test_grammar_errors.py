@@ -787,13 +787,27 @@ def test_an_order_entry_not_in_its_form_is_refused(entry):
 @pytest.mark.parametrize(
     "condition",
     [
-        "a = b",  # A column compared with a column is not in 0.4.0
-        "a + 1 > 2",  # nor an expression on the left
+        "a in (b)",
+        "a not in ('yes', b)",
+        "a contains b",
+        "a starts_with b",
+        "a ends_with b",
+        "a = any(b).c",
+        "a = b + 1",
+        "a + 1 > 2",
         "'x' = status",
     ],
 )
-def test_a_comparison_has_a_name_on_the_left_and_a_literal_on_the_right(condition):
+def test_a_comparison_rejects_expressions_and_literal_left_operands(condition):
     raised(condition, "condition")
+
+
+@pytest.mark.parametrize("op", ["=", "!=", "<", "<=", ">", ">="])
+def test_column_comparisons_only_in_ordinary_conditions(op):
+    condition = f'used {op} account."limit"'
+    assert print_tree(parse(condition, "condition")) == f"used {op} account.limit"
+    raised(condition, "row_condition")
+    raised(f"region = :region and {condition}", "row_condition")
 
 
 # ---------------------------------------------------------------- the depth bound

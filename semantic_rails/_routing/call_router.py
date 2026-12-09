@@ -23,10 +23,11 @@ from semantic_rails.grammar import (
     _walk,
     print_tree,
 )
+from semantic_rails.package_files import references_in
 from semantic_rails.package_model import EntityDef, LoadedPackage
 from semantic_rails.refusal import Instead, Option, Refusal, RoutingEntry, Way
 
-from .call_inputs import _call_counts, _condition_references, _formula_names, _swap, _written
+from .call_inputs import _call_counts, _formula_names, _swap, _written
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments, _row_moments
 from .references import (
     _NOTHING_REACHES,
@@ -135,7 +136,7 @@ class _CallRouter:
                 return []
             if node.where is not None:
                 for name in found:
-                    for reference in _condition_references(node.where):
+                    for reference in references_in(node.where):
                         self.note_definition(name, reference, opened)
                         self.uses[name].asks.append(
                             (
@@ -198,7 +199,7 @@ class _CallRouter:
         for name in own:
             self.uses[name].asks.append((entity, "for", asked_by, key, None))
             if entry.where is not None:
-                for reference in _condition_references(entry.where):
+                for reference in references_in(entry.where):
                     self.note_definition(name, reference, opened)
                     self.uses[name].asks.append(
                         (reference, "where", print_tree(reference), key, entry.where)
@@ -573,7 +574,7 @@ class _CallRouter:
                 continue
             use.asks.append((reference, "by", print_tree(reference), ("by", index), None))
         for index, condition in enumerate(self.call.where):
-            for reference in _condition_references(condition):
+            for reference in references_in(condition):
                 use.asks.append(
                     (reference, "where", print_tree(reference), ("where", index), condition)
                 )
@@ -764,7 +765,7 @@ class _CallRouter:
             return
         own = {package.measures[n].model for n in main if n in package.measures}
         for index, condition in enumerate(self.call.where):
-            for reference in _condition_references(condition):
+            for reference in references_in(condition):
                 if len(reference.steps) != 1:
                     continue
                 column = reference.steps[0].name

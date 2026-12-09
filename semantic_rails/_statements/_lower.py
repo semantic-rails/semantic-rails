@@ -184,6 +184,12 @@ def _condition(
             raise _value_in_text()
         op = _FLIP[node.op] if negated else node.op
         expr, temporal = resolve(node.name)
+        if isinstance(node.value, Reference):
+            right, _ = resolve(node.value)
+            test: SqlExpr = SqlBinary(expr, "<>" if op == "!=" else op, right)
+            if op == "!=" or (negated and node.op in _ORDER):
+                return boolean_chain("OR", [test, SqlIsNull(expr), SqlIsNull(right)])
+            return test
         test = _comparison(ctx, expr, op, node.value, temporal, param)
         if negated and node.op in _ORDER and not _is_null(node.value):
             # `not (x > 1)` keeps the rows whose x is blank, as `not` does.

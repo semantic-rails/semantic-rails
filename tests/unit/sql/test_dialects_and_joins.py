@@ -44,6 +44,11 @@ WAREHOUSES = (
 )
 
 CALLS = {
+    "column comparisons": {
+        "metrics": ["emails_sent", "emails_delivered"],
+        "where": ["status != campaign.channel"],
+        "having": ["emails_sent > emails_delivered"],
+    },
     "S1 emails per month": {
         "metrics": ["emails_sent"],
         "time": {"from": "2026-01", "to": "2026-06", "grain": "month"},

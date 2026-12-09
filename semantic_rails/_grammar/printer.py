@@ -52,7 +52,9 @@ def _print_reference(ref: Reference) -> str:
     return ".".join(f"any({s.name})" if s.any else _quote_step(s.name) for s in ref.steps)
 
 
-def _print_value(value: Lit | Parameter | str) -> str:
+def _print_value(value: Lit | Reference | Parameter | str) -> str:
+    if isinstance(value, Reference):
+        return _print_reference(value)
     if isinstance(value, Parameter):
         return f":{value.name}"
     if isinstance(value, str):

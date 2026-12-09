@@ -26,7 +26,7 @@ from .atoms import (
     _Word,
 )
 from .literals import _fail, _function_list
-from .trees import CallNode, ChainStep, Condition, If, Lit, MeasureLine, Reference
+from .trees import CallNode, ChainStep, Condition, If, Lit, MeasureLine, Reference, _walk
 from .words import (
     _CAST_TYPES,
     _DIFF_UNITS,
@@ -89,6 +89,8 @@ def _build_call(s: str, loc: int, toks: pp.ParseResults) -> Any:
             _bad_call(name, f"takes a condition and two values, not {count} arguments.", s, loc)
         if not isinstance(args[0], Condition):
             _bad_call(name, "takes a condition first.", s, loc)
+        if any(isinstance(ref, Reference) and len(ref.steps) != 1 for ref in _walk(args[0])):
+            _bad_call(name, "reads only columns of its own table.", s, loc)
         return If(args[0], _row_arg(args[1], name, s, loc), _row_arg(args[2], name, s, loc))
     if name in _ONE_ARG or name in ("power", "nullif", "replace"):
         wanted = 1 if name in _ONE_ARG else {"power": 2, "nullif": 2, "replace": 3}[name]

@@ -340,7 +340,8 @@ _FORM_SHAPES: dict[str, str] = {
     "metric_line": "<formula>[ as <unit>], such as emails_delivered / emails_sent as percent",
     "call_formula": "a formula over defined names and earlier new names, such as "
     "emails_sent / sending_accounts",
-    "condition": "<name> <comparison> <literal>, joined by and, or, not, such as status = 'delivered'",
+    "condition": "<name> <comparison> <literal or name>, in (literal, ...), or a text word with "
+    "'quoted text', joined by and, or, not",
     "row_condition": "<name> <comparison> :<parameter>, such as region = :region",
     "for_entry": "<entity> with <measure> <comparison> <number>, or <entity> with (<measure> where "
     "<condition>) <comparison> <number>, then [ over window | over all time | over <period>], such "
