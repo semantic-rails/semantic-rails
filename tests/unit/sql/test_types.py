@@ -124,3 +124,10 @@ def test_a_time_of_day_requires_a_calendar_date_to_compare_with_a_timestamp(cloc
 
     assert mismatch(family(clock), family("TIMESTAMP")) is not None
     assert mismatch(family("DATE"), family("TIMESTAMP")) is None
+
+
+def test_replay_clock_has_a_temporal_result_type():
+    from semantic_rails._grammar.classification import row_family
+    from semantic_rails.grammar import CallNode
+
+    assert row_family(CallNode("now", ()), lambda _: None) == "time"
