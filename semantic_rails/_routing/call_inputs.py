@@ -28,6 +28,7 @@ from semantic_rails.grammar import (
     TimeFunction,
     print_tree,
 )
+from semantic_rails.package_files import references_in
 from semantic_rails.package_model import LoadedPackage
 from semantic_rails.refusal import CallError
 
@@ -101,7 +102,7 @@ def _call_counts(formula: Any) -> Iterator[DistinctCount]:
 
 
 def _condition_fault(package: LoadedPackage, condition: Any) -> tuple[str, str] | None:
-    for reference in _condition_references(condition):
+    for reference in references_in(condition):
         text = print_tree(reference)
         if _model_name_fault(package, reference):
             return f"{text} names a table.", _MODEL_NAME_FIX
@@ -115,18 +116,10 @@ def _condition_fault(package: LoadedPackage, condition: Any) -> tuple[str, str] 
     return None
 
 
-def _condition_references(condition: Any) -> Iterator[Reference]:
-    if isinstance(condition, Comparison | InList | IsNull | TextMatch):
-        yield condition.name
-    elif isinstance(condition, And | Or):
-        for arg in condition.args:
-            yield from _condition_references(arg)
-    elif isinstance(condition, Not):
-        yield from _condition_references(condition.arg)
-
-
 def _swap(condition: Any, old: Reference, new: Reference) -> Any:
     """The condition with the one reference node `old` (by identity) put back as `new`."""
+    if isinstance(condition, Comparison) and condition.value is old:
+        return replace(condition, value=new)
     if isinstance(condition, Comparison | InList | IsNull | TextMatch):
         return replace(condition, name=new) if condition.name is old else condition
     if isinstance(condition, And | Or):

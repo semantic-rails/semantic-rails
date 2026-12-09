@@ -178,8 +178,11 @@ def test_a_conversions_window_applies_to_the_base_measure_and_not_to_the_convert
 CONVERTED_SIDE = {"metrics": ["purchase_rate"], "where": ["source = 'web'"], "time": WINDOW}
 
 
-def test_a_filter_on_the_converted_side_of_a_conversion_is_unsupported(pkg_with_conversion):
-    result = query(pkg_with_conversion, CONVERTED_SIDE)
+@pytest.mark.parametrize("condition", ["source = 'web'", "user.country = source"])
+def test_a_filter_on_the_converted_side_of_a_conversion_is_unsupported(
+    pkg_with_conversion, condition
+):
+    result = query(pkg_with_conversion, {**CONVERTED_SIDE, "where": [condition]})
     assert (result.verdict, result.reason) == ("not_available", "unsupported")
     # "its `instead` says to define a metric that filters the converted measure and convert to that (`send`
     # null)": that entry is there; whatever else it offers is held by the test of every `send` below

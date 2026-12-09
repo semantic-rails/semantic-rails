@@ -440,6 +440,8 @@ def references_in(node: Any) -> Iterator[Reference]:
         yield from references_in(node.operand)
     elif isinstance(node, Comparison | InList | IsNull | TextMatch):
         yield node.name
+        if isinstance(node, Comparison) and isinstance(node.value, Reference):
+            yield node.value
     elif isinstance(node, And | Or):
         for part in node.args:
             yield from references_in(part)
