@@ -285,9 +285,20 @@ def _literal_only(s: str, loc: int, toks: pp.ParseResults) -> None:
     )
 
 
+def _word_for_a_value(s: str, loc: int, toks: pp.ParseResults) -> None:
+    word = str(toks[0])
+    if word == "null":
+        _fail("unknown_word", "A blank is tested, not compared.", "<name> is null", s, loc)
+    _fail("unknown_word", f"{word} is written in lower case.", f"write {word}", s, loc)
+
+
+# NULL, TRUE and FALSE in any other case would otherwise be read as column names.
+_WORD_FOR_A_VALUE = pp.MatchFirst(
+    [pp.CaselessKeyword(word) for word in ("null", "true", "false")]
+).add_parse_action(_word_for_a_value)
 _NAME_IN_MATCH = _reference().add_parse_action(_literal_only)
 _CONDITION = _conditions(
-    _LITERAL | _reference(), _LITERAL | _NAME_IN_MATCH, _text() | _NAME_IN_MATCH
+    _LITERAL | _WORD_FOR_A_VALUE | _reference(), _LITERAL | _NAME_IN_MATCH, _text() | _NAME_IN_MATCH
 )
 _ROW_CONDITION = _conditions(_parameter(), _parameter(), _parameter())
 

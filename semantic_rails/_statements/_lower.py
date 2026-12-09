@@ -187,6 +187,8 @@ def _condition(
         if isinstance(node.value, Reference):
             right, _ = resolve(node.value)
             test: SqlExpr = SqlBinary(expr, "<>" if op == "!=" else op, right)
+            if op in _ORDER:  # two texts compare by code point, as a text and a literal do
+                test = ctx.dialect.text_order(test, expr, op, right)
             if op == "!=" or (negated and node.op in _ORDER):
                 return boolean_chain("OR", [test, SqlIsNull(expr), SqlIsNull(right)])
             return test
@@ -265,7 +267,7 @@ def _comparison(
     test = build_filter_condition(expr, _WORDS[op], literal(value).value, temporal=temporal)
     if op in _ORDER and not temporal and isinstance(value, Lit) and value.kind == "text":
         # a text compares by code point on every warehouse, as it sorts
-        return ctx.dialect.text_order(test, expr, op, str(value.value))
+        return ctx.dialect.text_order(test, expr, op, SqlLiteral(str(value.value)))
     return test
 
 

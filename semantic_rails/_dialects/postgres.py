@@ -135,11 +135,12 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
             ]
         )
 
-    def text_order(self, test: Any, value: Any, op: str, text: str) -> Any:
+    def text_order(self, test: Any, value: Any, op: str, other: Any) -> Any:
         # A text column compares under its database's collation, which may not be C: when the
         # value is text, it is compared by code point; any other type as written.
         is_text = SqlIn(_pg_type_name(value), [SqlLiteral(n) for n in _PG_TEXT_TYPES])
-        by_code_point = SqlBinary(SqlCollate(SqlCast(value, "VARCHAR"), "C"), op, SqlLiteral(text))
+        right = other if isinstance(other, SqlLiteral) else SqlCast(other, "VARCHAR")
+        by_code_point = SqlBinary(SqlCollate(SqlCast(value, "VARCHAR"), "C"), op, right)
         return SqlCase([SqlCaseWhen(is_text, by_code_point)], test)
 
     def least(self, expr: Any) -> Any:

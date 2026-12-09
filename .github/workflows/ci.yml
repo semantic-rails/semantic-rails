@@ -284,6 +284,7 @@ jobs:
                            f"test_rank_after_having_parent_before_paging[{warehouse}]"]
               expected += [f"{test}[{warehouse}]" for test in (
                   "test_compare_row_columns", "test_compare_result_columns", "test_check_comparison_columns",
+                  "test_compare_text_columns_by_code_point",
               )]
               expected += [f"test_listing_operations_live[{warehouse}-{scenario}]" for scenario in
                            ("null_predicates", "hidden_attribute", "hidden_measure", "cohort", "observation_rows",

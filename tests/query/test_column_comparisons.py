@@ -4,7 +4,7 @@ import pytest
 
 from semantic_rails import check_package, query
 
-GRAPH = "entities: [contract]"
+GRAPH = "entities: [contract, label]"
 MODELS = {
     "contracts": """table: contracts
 keys: {id: primary contract}
@@ -20,9 +20,17 @@ measures:
   credits: sum(used)
   capacity: sum(allowed)
 """,
+    "labels": """table: labels
+keys: {label: primary label}
+dimensions: [written, stored]
+""",
 }
 TABLES = {
     "contracts": ([("id", "int"), ("promised_at", "date")], [(1, "2026-02-01")]),
+    "labels": (
+        [("label", "int"), ("written", "text"), ("stored", "text")],
+        [(1, "a", "B"), (2, "B", "a"), (3, "a", "a")],
+    ),
     "shipments": (
         [
             ("shipment", "int"),
@@ -79,6 +87,21 @@ def test_compare_row_columns(verifier_warehouse, package):
         connection=verifier_warehouse.connection,
     )
     assert reply.rows == [[1]], (reply.message, reply.warehouse_error)
+
+
+def test_compare_text_columns_by_code_point(verifier_warehouse, package):
+    # "B" is before "a" by code point on every warehouse, whatever a database's own collation.
+    for condition, kept in (
+        ("written > stored", [1]),
+        ("written < stored", [2]),
+        ("not (written < stored)", [1, 3]),
+    ):
+        reply = query(
+            package,
+            {"by": ["label"], "where": [condition]},
+            connection=verifier_warehouse.connection,
+        )
+        assert [r[0] for r in reply.rows] == kept, (condition, reply.message)
 
 
 def test_compare_result_columns(verifier_warehouse, package):
