@@ -431,7 +431,9 @@ def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPer
     filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
     if not hidden and not filtered:
         return None
-    anchor = None if call.metrics else listing_anchor(package, call)
+    anchor = call.from_model if call.metrics else listing_anchor(package, call)
+    if anchor not in package.models:
+        anchor = None
     if not call.metrics and anchor is None:
         judged = [
             _judged(package, call, view, hidden, filtered, model)
@@ -557,7 +559,7 @@ def _queried(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     """Each table the call counts or lists, with the name the call wrote that brings it: what
     it counts (`_counted`), and the anchor of a call with no metric, which lists the groups of
     its rows."""
-    anchor = None if call.metrics else listing_anchor(package, call)
+    anchor = call.from_model if call.metrics else listing_anchor(package, call)
     return _counted(package, call) + _listed_tables(call, anchor)
 
 
@@ -584,8 +586,12 @@ def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
                 for name in (node.base, node.converted):
                     out += [(name, m) for m in _measure_models(package, NameRef(name))]
             elif isinstance(node, DistinctCount):
-                supplier = _attribute_supplier(package, node.dimension)
-                if supplier is not None:
+                supplier = (
+                    call.from_model
+                    if call.needs_detail_model
+                    else _attribute_supplier(package, node.dimension)
+                )
+                if supplier is not None and supplier in package.models:
                     out.append((print_tree(node.dimension), supplier))
     for entry in call.for_:
         out += [(entry.measure, m) for m in _measure_models(package, NameRef(entry.measure))]

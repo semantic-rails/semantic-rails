@@ -29,6 +29,7 @@ from semantic_rails.grammar import (
     _MAX_DEPTH,
     _MAX_TREE_DEPTH,
     And,
+    At,
     Conversion,
     DistinctCount,
     ForEntry,
@@ -265,6 +266,7 @@ class Call(StrictShape):
     offset: int = Field(default=0, ge=0)
     dry_run: bool = False
     distinct: bool = Field(default=True, exclude_if=lambda value: value)
+    from_model: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("metrics")
     @classmethod
@@ -712,6 +714,24 @@ class ParsedCall:
     distinct: bool = True
     order_metrics: tuple[ParsedMetric, ...] = ()
     order_attributes: tuple[Reference, ...] = ()
+    from_model: str | None = None
+
+    @property
+    def needs_detail_model(self) -> bool:
+        """The grouped call has parent values and no measure at the detail grain."""
+        if not self.by:
+            return False
+        pending = [metric.formula for metric in self.metrics]
+        parent = False
+        while pending:
+            node = pending.pop()
+            if isinstance(node, At):
+                parent = True
+            elif isinstance(node, NameRef | DistinctCount | Conversion):
+                return False
+            else:
+                pending.extend(_children(node))
+        return parent
 
     @property
     def read_metrics(self) -> tuple[ParsedMetric, ...]:
@@ -768,4 +788,5 @@ def parse_call(call: Call) -> ParsedCall:
         offset=call.offset,
         dry_run=call.dry_run,
         distinct=call.distinct,
+        from_model=call.from_model,
     )

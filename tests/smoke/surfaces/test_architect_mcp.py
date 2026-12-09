@@ -782,6 +782,59 @@ def test_check_offers_concrete_advisory_links_only_when_requested(architect):
     assert "entityless models" in text
 
 
+def test_source_column_pages_retain_competing_entities_and_match_counts(
+    tmp_path, architect_mcp_argv, mcp
+):
+    import duckdb
+
+    db = tmp_path / "links.duckdb"
+    with duckdb.connect(str(db)) as con:
+        con.execute(
+            "CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 2), (9, 2), (NULL, 2)) v(pickup_depot_code, other_id)"
+        )
+        con.execute("CREATE TABLE members AS SELECT * FROM (VALUES (1), (2)) v(id)")
+    (tmp_path / "package.yml").write_text(
+        f"package: shipping\nwarehouse: duckdb\nschema: main\nconnection: {{path: '{db}'}}\n"
+    )
+    entities = [f"depot_{i}" for i in range(16)]
+    (tmp_path / "graph.yml").write_text(f"entities: [{', '.join(entities)}]\n")
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "shipments.yml").write_text("table: shipments\n")
+    for entity in entities:
+        (models / f"{entity}.yml").write_text(f"table: members\nkeys: {{id: primary {entity}}}\n")
+    client = mcp([*architect_mcp_argv, "--workspace-root", str(tmp_path)])
+    client.start()
+    args = dict(
+        only=[], models=["shipments"], source_column="pickup_depot_code", suggest_links=True
+    )
+    for option in (
+        {"source_column": "pickup_depot_code"},
+        {"suggestion_pair_limit": 1},
+        {"suggestion_offset": 1},
+    ):
+        result = client.call("check", {"project": ".", **option})
+        assert result["isError"] and "suggest_links" in result["content"][0]["text"]
+    limited = _tool(client, "check", ".", **args, suggestion_pair_limit=1)
+    assert '"suggestion_pair_limit": 2' in limited and "unverified" in limited
+    seen = []
+    while len(seen) < len(entities):
+        text = _tool(client, "check", ".", **args, suggestion_offset=len(seen))
+        rows = [line for line in text.splitlines() if "advisory link:" in line]
+        assert rows and len(text) <= 2000 and "Advisory links: 16 candidates, 16/16" in text
+        assert all(
+            "shipments.pickup_depot_code -> " in line and "ambiguous" in line for line in rows
+        )
+        assert all(
+            "null_source=1, zero_matches=1, one_match=1, multiple_matches=0" in line
+            for line in rows
+        )
+        seen.extend(re.search(r"entity=(\w+)", line).group(1) for line in rows)
+        if len(seen) < len(entities):
+            assert f'"suggestion_offset": {len(seen)}' in text
+    assert sorted(seen) == sorted(entities)
+
+
 def test_no_reply_of_the_architect_points_at_json(wide, keywords_page, large_reply):
     # "An Architect reply never points at `--json`, which an agent cannot ask for"
     replies = {

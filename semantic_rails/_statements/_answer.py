@@ -73,7 +73,7 @@ from ._context import (
 )
 from ._counts import through_period
 from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts
-from ._frame import Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
+from ._frame import Grouped, Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
 from ._lower import condition
 from ._source import _own_table, conditions_on
 
@@ -168,14 +168,20 @@ def build_answer(
     window = ctx.call_window()
     calcs = [p for c in columns for p in parts(ctx, c.formula) if isinstance(p, Calc)]
     atoms = _atoms(ctx, columns, members)
-    if not atoms and any(isinstance(calc.node, At) for calc in calcs):
+    detail = bool(keys and ctx.call.from_model and not atoms)
+    if not detail and not atoms and any(isinstance(calc.node, At) for calc in calcs):
         # When every value lives at a parent grain, its own facts define the child groups.
         atoms = _atoms(ctx, columns, members, inside_parents=True)
     for calc in calcs:
         _check_calc(ctx, calc, grain, keys)
     read_window = _widened(ctx, window, grain, calcs)
     shape = Shape(keys, read_window, grain, ctx.call.for_)
-    frame = grouped(ctx, shape, atoms)
+    if detail:
+        reader = Reader(ctx, shape, ctx.measure(""))
+        reader.prepare(())
+        frame = Grouped(reader.source.select([]), reader.keys, {})
+    else:
+        frame = grouped(ctx, shape, atoms)
     fill = grain is not None and fill_allowed and _fill(ctx)
     names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
     extra = _member_fields(ctx, columns) if members else []
@@ -239,7 +245,7 @@ def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Ans
     """Compute hidden keys at the displayed grain, then project the requested columns only."""
     sorts: list[Column] = []
     if ctx.call.order_attributes:
-        leaves = _atoms(ctx, columns, False)
+        leaves = [Leaf("")] if ctx.call.from_model else _atoms(ctx, columns, False)
         if not leaves or not all(isinstance(a, Leaf) for a in leaves):
             raise Unsupported(
                 "order", "an attribute sort needs one unambiguous set of contributing rows"

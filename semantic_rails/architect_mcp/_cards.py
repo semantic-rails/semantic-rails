@@ -248,8 +248,8 @@ and last date, and on each month's closing day.
 Parameters: only (check names), models (model names), full (read whole tables above max_rows), \
 counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness is then not \
 measured. Without a connection in package.yml only the file checks run.
-Use suggest_links: true to probe undeclared links. Review the candidate pairs alongside isolated \
-and entityless models before finishing a package.
+Use suggest_links: true to probe undeclared links. Restrict probes with models and source_column.
+Review target entities and match counts alongside isolated and entityless models. Use suggestion_offset for more.
 
 Read profile_table first: its short value lists and smallest and largest text values show a key \
 mismatch before the line is written. Then write the key line, then check it."""
@@ -272,7 +272,7 @@ given earlier in the list, read as if written out; a new_name is never a measure
 - metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
 keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
 - order: sort by a reachable attribute or governed measure without adding an output column.
-- at(m, key) attaches m grouped by that by key; at(m) attaches the overall value.
+- at(m, key) attaches a parent value, at(m) the overall value. If detail models tie, choose an offered from_model.
 - rank(m desc) and dense_rank(m desc) rank the groups that pass having.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.

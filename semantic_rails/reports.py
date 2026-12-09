@@ -349,9 +349,9 @@ class CheckReport(Shape):
     tests: PackageTests | None  # always null in 0.4.0: no package test is run
     summary: CheckSummary
 
-    def text_header(self, budget: int) -> list[str]:
+    def text_header(self, budget: int, *, suggestion_offset: int | None = None) -> list[str]:
         """Compact summary with the strongest advisory candidates that fit."""
-        return check_header(self, budget)
+        return check_header(self, budget, suggestion_offset)
 
 
 class PackageInvalid(Exception):  # the one public value that is not a model

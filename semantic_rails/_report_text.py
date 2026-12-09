@@ -346,7 +346,30 @@ _NOT_RUN = {
 }
 
 
-def check_header(report: CheckReport, budget: int) -> list[str]:
+def _candidate_line(candidate: dict[str, Any], room: int | None) -> str:
+    names = [
+        visible(candidate[k])
+        for k in ("source_model", "source_column", "target_model", "target_column", "entity")
+    ]
+    fields = "  advisory link: {}.{} -> {}.{} (entity={}"
+    counts = ", ".join(
+        f"{k}={candidate[k]}"
+        for k in ("null_source", "zero_matches", "one_match", "multiple_matches")
+    )
+    evidence = (
+        f", {candidate['kind']}, {candidate['coverage']}, {candidate['namespace']}, {counts})"
+    )
+    if room is not None:
+        # Even a physical identifier longer than a page must leave room for its evidence and
+        # the next offset. Keep short names whole before sharing the rest among longer names.
+        left = room - len(fields.format(*[""] * len(names)) + evidence)
+        for n, idx in enumerate(sorted(range(len(names)), key=lambda i: len(names[i]))):
+            names[idx] = _cut(names[idx], left // (len(names) - n))
+            left -= len(names[idx])
+    return fields.format(*names) + evidence
+
+
+def check_header(report: CheckReport, budget: int, suggestion_offset: int | None) -> list[str]:
     loaded = (
         f"revision {report.revision}" if report.revision is not None else "the package did not load"
     )
@@ -365,6 +388,8 @@ def check_header(report: CheckReport, budget: int) -> list[str]:
             f"{len(reach.unreachable_models)} outside catalog reach."
         )
     if suggestions := report.live.suggestions:
+        if suggestion_offset is not None:
+            head[0] = _cut(head[0], min(240, budget // 4))
         total = suggestions["total"] if suggestions["total"] is not None else "unknown"
         head.append(
             f"Advisory links: {len(suggestions['candidates'])} candidates, "
@@ -384,23 +409,37 @@ def check_header(report: CheckReport, budget: int) -> list[str]:
             suggestions["candidates"],
             key=lambda c: (c["coverage"] != "all_examined", c["namespace"] != "single"),
         )
+        if suggestion_offset is not None and suggestions.get("truncated"):
+            if suggestions["examined"] == suggestions["limit"]:
+                head.append(
+                    f'More pairs remain. Repeat check with "suggestion_pair_limit": {2 * suggestions["limit"]} '
+                    'and "suggestion_offset": 0, or narrow models and source_column.'
+                )
+            else:
+                head.append(
+                    "Probe incomplete. Narrow models and source_column, or ask the operator to check table access and timeout."
+                )
+
+        def remaining(start: int) -> str:
+            left = len(candidates) - start
+            if left <= 0:
+                return ""
+            if suggestion_offset is None:
+                return f"  ... and {left} more in the JSON report."
+            return f'  {left} more. Repeat check with the same arguments and "suggestion_offset": {start}.'
+
         room = budget - len("\n".join(head))
-        shown = 0
-        for c in candidates[:15]:
-            line = visible(
-                f"  advisory link: {c['source_model']}.{c['source_column']} -> "
-                f"{c['target_model']}.{c['target_column']} (entity={c['entity']}, {c['kind']}, "
-                f"{c['coverage']}, {c['namespace']}, {c['one_match']}/{c['rows']})"
-            )
-            left = len(candidates) - shown - 1
-            note = len(f"\n  ... and {left} more in the JSON report.") if left else 0
-            if len(line) + 1 + note > room:
+        start = suggestion_offset or 0
+        for i, c in enumerate(candidates[start : start + 15], start):
+            available = room - len(remaining(i + 1)) - 2
+            line = _candidate_line(c, available if i == suggestion_offset else None)
+            if len(line) > available:
                 break
             head.append(line)
             room -= len(line) + 1
-            shown += 1
-        if shown < len(candidates):
-            head.append(f"  ... and {len(candidates) - shown} more in the JSON report.")
+            start = i + 1
+        if more := remaining(start):
+            head.append(more)
     return head
 
 

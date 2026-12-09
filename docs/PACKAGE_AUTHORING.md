@@ -442,7 +442,8 @@ For declared warehouse keys measured by `profile(package, table)`, each grain ch
 reports the rows with null keys, no match, one match or multiple matches.
 
 For onboarding, opt in with `check_package(..., suggest_links=True)` or `check --suggest-links`,
-or send `suggest_links: true` to the Architect MCP’s `check` tool.
+or send `suggest_links: true` to the Architect MCP’s `check` tool. In Python and Architect,
+pass `source_column` with `models` to focus the comparison budget on one unbound column.
 The checker compares unbound physical columns to declared scalar primary or unique keys of a
 compatible type: text, signed integers, unsigned integers or decimals, each of any width. A
 column named after the target's entity or key is compared first, then other key-like names, then

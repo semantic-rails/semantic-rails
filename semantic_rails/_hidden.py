@@ -383,6 +383,8 @@ def written_hidden(
                 if spelled is not None:
                     found.setdefault(spelled)
 
+    if call.from_model is not None and call.from_model in hidden:
+        found[call.from_model] = None
     columns = {m.name for m in call.metrics if m.composed}
     for metric in call.read_metrics:
         look(metric.formula)

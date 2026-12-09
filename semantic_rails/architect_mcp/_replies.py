@@ -202,21 +202,22 @@ def _passing(items: Sequence[CheckItem]) -> list[str]:
     return lines
 
 
-def check_reply(report: CheckReport, *, again: str, budget: int = CHECK_BUDGET) -> str:
+def check_reply(
+    report: CheckReport, *, again: str, budget: int = CHECK_BUDGET, suggestion_offset: int = 0
+) -> str:
     """A check report's text within `budget`: `render_text`'s when it fits; else the errors and
     the failing items first, then warnings and the rest, as many as fit, then how many findings
     are not shown and how to see them (`again` says how to ask again)."""
-    text = text_of(report)
-    if fits(text, budget):
-        return text
-    # Leave room for findings, their omission count and the live-check summary.
-    head = report.text_header(budget // 2)
+    if report.live.suggestions is None:
+        text = text_of(report)
+        if fits(text, budget):
+            return text
     live = report.live
     if not live.ran:
         reason = _NOT_RUN.get(live.reason or "", "they were not asked for")
-        head.append(f"Live checks not run: {reason}.")
+        live_summary = f"Live checks not run: {reason}."
     else:
-        head.append(f"Live checks: {plural(len(live.items), 'item')}, {live.seconds:.1f} s.")
+        live_summary = f"Live checks: {plural(len(live.items), 'item')}, {live.seconds:.1f} s."
     blocks: list[tuple[int, bool, list[str]]] = []  # (rank, is an error, lines)
     for finding in report.static.findings:
         blocks.append((2 * _rank(finding), finding.severity == "error", finding_lines(finding)))
@@ -226,7 +227,9 @@ def check_reply(report: CheckReport, *, again: str, budget: int = CHECK_BUDGET) 
             blocks.append((order[item.status], item.status == "fail", item_lines(item)))
     blocks.sort(key=lambda block: block[0])
     passing = _passing(live.items) if live.ran else []
-    return _fitted(head, blocks, passing, budget, again)
+    room = budget // 2 if blocks else budget - len(live_summary) - 1
+    head = report.text_header(room, suggestion_offset=suggestion_offset)
+    return _fitted([*head, live_summary], blocks, passing, budget, again)
 
 
 def _fitted(

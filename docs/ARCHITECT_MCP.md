@@ -38,6 +38,14 @@ client starts the server with.
 | `check` | the items of `guide("check")`, each pointing at the line that makes the claim. Set `suggest_links: true` to see candidate column pairs. Large replies retain catalog reachability and the strongest candidates |
 | `query` | the Query server's call, key for key; `include` (`definitions`, `lineage`, `sql`) adds those sections to the text |
 
+To inspect one unbound column, call `check` with
+`{"project": ".", "models": ["shipments"], "source_column": "pickup_depot_code", "suggest_links": true}`.
+Use the column’s exact warehouse spelling. Only comparisons for that source consume the pair
+budget. Each proposal names the target entity and counts source rows with a null key, zero
+matches, one match or multiple matches. Competing entities are marked
+ambiguous. For more candidates, repeat the call with the `suggestion_offset` shown in the reply.
+If the probe cap interrupted discovery, use `suggestion_pair_limit` to examine more pairs.
+
 `write_files` writes files whole, in one transaction, then loads the whole package; `delete`
 (`["metrics/old.yml"]`) removes files in the same transaction, and a file that is not there stops
 the whole write. Nothing is echoed; the reply is at most 1,000 characters and lists every finding

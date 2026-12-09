@@ -68,6 +68,9 @@ def test_check_text_and_trimmed_architect_reply_keep_ranked_advice_and_completen
         kind="1:N",
         coverage="all_examined",
         namespace="single",
+        null_source=0,
+        zero_matches=0,
+        multiple_matches=0,
         one_match=12,
         rows=12,
     )
@@ -91,16 +94,27 @@ def test_check_text_and_trimmed_architect_reply_keep_ranked_advice_and_completen
             "live": report.live.model_copy(update={"suggestions": suggestions}),
         }
     )
-    for text in (render_text(report), check_reply(report, again="call check again")):
+    full = render_text(report)
+    trimmed = check_reply(report, again="call check again")
+    for text in (full, trimmed):
         assert len(text) <= 2000
         assert "Catalog:" in text and "isolated models, 0 entityless models" in text
         assert "Advisory links: 20 candidates" in text and "Compared:" in text
         shown = text.count("  advisory link:")
         assert 0 < shown <= 15
-        assert f"... and {20 - shown} more in the JSON report." in text
         assert (
-            "orders.ref_0 -> members.id (entity=member, 1:N, all_examined, single, 12/12)" in text
+            "orders.ref_0 -> members.id (entity=member, 1:N, all_examined, single, "
+            "null_source=0, zero_matches=0, one_match=12, multiple_matches=0)" in text
         )
         assert "orders.partial" not in text and "orders.uncertain" not in text
-    trimmed = check_reply(report, again="call check again")
+    assert "more in the JSON report" in full
+    assert f'"suggestion_offset": {trimmed.count("  advisory link:")}' in trimmed
     assert "findings not shown" in trimmed and "models/members.yml" in trimmed
+
+    candidates[2]["source_column"] = "extra_long_" * 200
+    report = report.model_copy(update={"package": "long_name" * 300})
+    page = check_reply(report, again="call check again")
+    assert "extra_long_" in page and "one_match=12" in page
+    assert '"suggestion_offset": 1' in page and len(page) <= 2000
+    suggestions.update(candidates=[], truncated=True, total=None, limit=5, examined=0)
+    assert "check table access and timeout" in check_reply(report, again="call check again")

@@ -116,6 +116,7 @@ def check_package(
     calls: Sequence[Mapping[str, Any] | str] | None = None,
     snapshot_id: str | None = None,
     suggest_links: bool | int = False,
+    source_column: str | None = None,
 ) -> CheckReport:
     _require_loaded(package)
     _check_connection_argument(package, connection)
@@ -170,6 +171,13 @@ def check_package(
     _require_type(suggest_links, bool | int, "suggest_links is true, false or a whole number")
     if suggest_links < 0:
         raise _invalid_argument("suggest_links cannot be negative.", "pass true or a pair limit")
+    if source_column is not None:
+        _require_type(source_column, str, "source_column is a physical column name")
+        if not suggest_links or not source_column.strip():
+            raise _invalid_argument(
+                "source_column needs link discovery and a physical column name.",
+                "enable suggest_links and pass the column as listed by the warehouse",
+            )
     seconds = _read_bounds(full, counts_only, timeout_s, max_rows)
     for listed, what in ((only, "only"), (models, "models")):
         if listed is not None and (
@@ -332,7 +340,9 @@ def check_package(
             from semantic_rails._link_suggestions import suggest_links as discover_links
 
             cap = None if suggest_links is True else suggest_links
-            suggestions = discover_links(loaded, adapters[-1], models, cap, **bounds)
+            suggestions = discover_links(
+                loaded, adapters[-1], models, cap, source_column=source_column, **bounds
+            )
     ran = CheckLive(
         suggestions=suggestions,
         snapshot_id=snapshot_id,
@@ -746,7 +756,15 @@ def _query(
                 hidden=hidden,
             )
     try:  # a metric nested deeper than these walks read
-        decided = decide(package, read, dry_run=asked_dry_run, view_echo=view_echo, hidden=hidden)
+        decided = decide(
+            package,
+            read,
+            dry_run=asked_dry_run,
+            view_echo=view_echo,
+            hidden=hidden,
+            view=caller_view,
+            connection=connection,
+        )
         if isinstance(decided, QueryResult):
             return decided
         bound: BoundView | None = None

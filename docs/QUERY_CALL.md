@@ -41,10 +41,11 @@ The engine accepts the following call keys and the six keys of `time`.
 | `time` | an object: the window, the grain, the clock, empty periods, now |
 | `order` | a result column, a reachable attribute or a governed measure or metric, followed by `asc` or `desc` (`asc` if left out); with none, the grouping columns' order, the period first; text sorts by code point everywhere |
 | `limit`, `offset` | rows in this page (at least 1; default 50), rows skipped before it (default 0) |
+| `from_model` | choose the model supplying the detail groups for a parent-only call |
 | `distinct` | listings default to `true`; use `false` to return one row per anchor observation |
 | `dry_run` | `true` or `false` (default): compile and describe, run nothing |
 
-Every key but `time`, `limit`, `offset`, `distinct` and `dry_run` takes a list of strings (`metrics` objects
+Every key but `time`, `from_model`, `limit`, `offset`, `distinct` and `dry_run` takes a list of strings (`metrics` objects
 too); a list holding one string sends one entry. There is no `routes` key: a prefix in
 `by` or `where` chooses the way (`campaign.account.plan`). `connection`, `timeout_s`, `query_tag`
 and `caller_view` are arguments of `query()`, never keys of the call.
@@ -73,6 +74,10 @@ occur in `by`. Both reads use the call’s row filters and entity cohorts. A bla
 matches its own parent group. For example, `emails_sent / at(emails_sent)` divides each group
 by the eligible total before `having`, sorting and paging. A zero or blank denominator gives null.
 This also works for a distinct count or a measure split across overlapping memberships.
+When all values come from `at()`, a single eligible model supplies the detail groups. Two depots in
+one region that serve the same customer each show a regional distinct-customer count of one.
+If several models qualify, the response offers a `from_model` value for each choice visible
+to the caller. Resend the call with that value to select the intended population.
 
 Use `rank(emails_sent desc)` or `dense_rank(emails_sent desc)` to rank the groups left by
 `having` before paging. Ties receive the same rank. Only `rank` leaves a gap after a tie.

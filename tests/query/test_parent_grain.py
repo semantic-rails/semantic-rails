@@ -216,3 +216,79 @@ def test_having_cannot_read_a_rank(shop):
         dry_run=True,
     )
     assert (result.verdict, result.reason) == ("not_available", "unsupported")
+
+
+def test_parent_only_detail_anchor(verifier_warehouse):
+    from semantic_rails import CallerView, RowCondition
+
+    warehouse = verifier_warehouse
+    package = warehouse.build(
+        graph="entities: [depot, customer, carrier]\n",
+        models={
+            "depots": "table: depots\nkeys: {id: primary depot}\ndimensions: [region, name]\nmeasures: {depot_rows: count()}",
+            "carriers": "table: carriers\nkeys: {id: primary carrier}",
+            "shipments": "table: shipments\nkeys: {depot_id: foreign depot, customer_id: foreign customer, carrier_id: foreign carrier}\ndimensions: [service_level]",
+            "requests": "table: requests\nkeys: {depot_id: foreign depot, customer_id: foreign customer}",
+        },
+        tables={
+            "depots": (
+                [("id", "int"), ("region", "text"), ("name", "text")],
+                [(1, "North", "A"), (2, "North", "B"), (3, "North", "C")],
+            ),
+            "carriers": ([("id", "int")], [(1,), (2,)]),
+            "shipments": (
+                [
+                    ("depot_id", "int"),
+                    ("customer_id", "int"),
+                    ("carrier_id", "int"),
+                    ("service_level", "text"),
+                ],
+                [(1, 9, 1, "air"), (2, 9, 2, "air")],
+            ),
+            "requests": ([("depot_id", "int"), ("customer_id", "int")], [(2, 9), (2, 7)]),
+        },
+    )
+    call = {
+        "by": ["depot.region", "depot.name", "service_level"],
+        "metrics": [{"customers_in_region": "at(count_distinct(customer), depot.region)"}],
+    }
+
+    def ask(**changes):
+        return query(package, {**call, **changes}, connection=warehouse.connection)
+
+    rows = [["North", "A", "air", 1], ["North", "B", "air", 1]]
+    result = ask()
+    assert result.verdict == "composed", result.message
+    assert result.rows == rows
+    assert ask(order=["carrier desc"]).rows == rows[::-1]
+    # The parent measure's own model cannot supply service_level.
+    assert ask(metrics=[{"total": "at(depot_rows, depot.region)"}]).rows == [
+        [*row[:-1], 3] for row in rows
+    ]
+    reduced = {"by": ["depot.region", "depot.name"]}
+    ambiguous = ask(**reduced)
+    assert ambiguous.verdict == "more_than_one_meaning", ambiguous.message
+    assert [o.send for o in ambiguous.options] == [
+        {"from_model": "requests"},
+        {"from_model": "shipments"},
+    ]
+    assert all(o.send["from_model"] in ambiguous.message for o in ambiguous.options)
+    assert ask(**reduced, **ambiguous.options[0].send).rows == [["North", "B", 2]]
+    assert ask(**reduced, **ambiguous.options[1].send).rows == [
+        ["North", "A", 1],
+        ["North", "B", 1],
+    ]
+    # A sort measure's own rows include a third depot. Sorting must preserve the selected groups.
+    assert ask(**reduced, order=["depot_rows desc"]).verdict == "more_than_one_meaning"
+    assert ask(**reduced, from_model="shipments", order=["depot_rows desc"]).rows == [
+        ["North", "A", 1],
+        ["North", "B", 1],
+    ]
+    assert ask(from_model="depots").verdict == "not_available"
+    assert ask(from_model="missing").reason == "not_defined"
+    # Only one candidate can enforce the caller's row condition.
+    view = CallerView(
+        row_conditions={"carrier": RowCondition(where="carrier = :c", params={"c": 1})}
+    )
+    scoped = query(package, {**call, **reduced}, caller_view=view, connection=warehouse.connection)
+    assert scoped.rows == [["North", "A", 1]], scoped.message

@@ -154,7 +154,10 @@ def _call_clocks(package: LoadedPackage, call: ParsedCall) -> list[str] | None:
         names += _formula_names(package, metric.formula)
     for entry in call.for_:
         names += _formula_names(package, NameRef(entry.measure))
-    clocks: list[str] = []
+    if call.needs_detail_model and call.from_model is None:
+        return None  # the inferred model's clocks will be checked during routing
+    anchor = package.models.get(call.from_model) if call.from_model else None
+    clocks = [clock.name for clock in anchor.clocks] if anchor else []
     for name in names:
         measure = package.measures.get(name)
         if measure is None:
@@ -162,7 +165,7 @@ def _call_clocks(package: LoadedPackage, call: ParsedCall) -> list[str] | None:
         for clock in package.models[measure.model].clocks:
             if clock.name not in clocks:
                 clocks.append(clock.name)
-    return clocks if names else None
+    return clocks if names or anchor else None
 
 
 def _formula_names(

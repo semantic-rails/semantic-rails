@@ -87,6 +87,25 @@ def test_verifier_candidates_live(verifier_warehouse):
     [first] = prefix["candidates"]
     assert (first["source_column"], first["target_model"]) == ("permit_no", "permits")
     assert first["namespace"] == "unverified"
+    # Without narrowing, the first comparison went to permit_no. Put the whole budget on
+    # choice, a lower-priority source, and evaluate ambiguity against every compatible target.
+    first = discover(source_column="choice", suggest_links=1)
+    assert (first["examined"], first["total"], first["truncated"]) == (1, 6, True)
+    assert [(c["source_column"], c["namespace"]) for c in first["candidates"]] == [
+        ("choice", "unverified")
+    ]
+    chosen = discover(source_column="choice")
+    assert (chosen["examined"], chosen["skipped"], chosen["total"], chosen["truncated"]) == (
+        3,
+        3,
+        6,
+        False,
+    )
+    assert chosen["candidates"] == [
+        c for c in found["candidates"] if c["source_column"] == "choice"
+    ]
+    # A declared key is still bound, including under an alias of the same physical table.
+    assert discover(source_column="linked")["total"] == 0
     warehouse.run(f"INSERT INTO {warehouse.schema}.card_history VALUES (NULL, NULL, '2000-01-01')")
     after = discover()
     assert not any(c["target_model"] == "card_history" for c in after["candidates"])

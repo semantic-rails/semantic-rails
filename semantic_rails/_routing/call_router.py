@@ -458,7 +458,7 @@ class _CallRouter:
         if isinstance(got, _Fail):
             self.fail_as_by(got, node, key, anchor)
             return None
-        self.composed[text] = (anchor, shown, got)
+        self.composed[text] = (anchor or self.call.metrics[key[1]].name, shown, got)
         return model
 
     def fail_as_by(
@@ -499,8 +499,14 @@ class _CallRouter:
         self.for_only.difference_update(plain)
         main = [name for name in self.uses if name in plain]
         self.converted_side(main)
+        if call.from_model is not None:
+            self.uses[""] = _Use("", call.from_model)
+            main.append("")
         for node, at in self.distinct:
-            model = self.distinct_model(node, at, main)
+            if call.from_model is None:
+                model = self.distinct_model(node, at, main)
+            else:
+                model = self.key_model(node, node.dimension, ("metrics", at), [""])
             if model is not None:
                 name = print_tree(node)
                 self.uses.setdefault(name, _Use(name, model))
@@ -510,7 +516,10 @@ class _CallRouter:
                 # measures of the table that date their rows by different clocks count different
                 # rows: no one of them anchors the count, which is then dated as before (and
                 # refused when the call does not say which clock), never by the order of the list
-                if len({self.package.measures[m].pinned_clock for m in beside}) == 1:
+                if (
+                    call.from_model is None
+                    and len({self.package.measures[m].pinned_clock for m in beside}) == 1
+                ):
                     self.anchor_of[name] = beside[0]
                 main.append(name)
         parent_keys = self.parent_keys()
@@ -530,7 +539,7 @@ class _CallRouter:
 
     def parent_keys(self) -> dict[str, set[Reference]]:
         """Keys required by measures that appear only inside at(). With no child measure
-        the parent inputs themselves also supply the child groups."""
+        and no separate detail model the parent inputs also supply the child groups."""
         if not any(isinstance(n, At) for m in self.call.metrics for n in _walk(m.formula)):
             return {}
         parents: dict[str, set[Reference]] = {}
@@ -553,7 +562,9 @@ class _CallRouter:
 
         for metric in self.call.metrics:
             visit(metric.formula, None)
-        return {name: keys for name, keys in parents.items() if child and name not in child}
+        if not child and self.call.from_model is None:
+            return {}
+        return {name: keys for name, keys in parents.items() if name not in child}
 
     def ask_call(self, use: _Use, by: set[Reference] | None = None) -> None:
         """Every `by` entry and every reference inside `where`, asked of one use."""
@@ -567,6 +578,8 @@ class _CallRouter:
                     (reference, "where", print_tree(reference), ("where", index), condition)
                 )
 
+        if by is not None and self.call.from_model is not None:
+            return
         attributes = {print_tree(ref): ref for ref in self.call.order_attributes}
         for index, sort in enumerate(self.call.order):
             if sort.column in attributes:
