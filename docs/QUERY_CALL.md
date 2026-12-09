@@ -252,6 +252,29 @@ Row conditions in the grammar's condition form, on the names `by` takes, with th
 and `not in` keep blank values unless the condition adds `and <name> is not null`.
 `IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
+**Where the condition sits decides which groups are listed.** A call's `where` drops rows before
+anything is grouped, so a group none of whose rows pass is not in the answer: there is no row to
+read `0` or blank. A `where` on one column (`{"bounced": "emails_sent where status = 'bounced'"}`,
+or one written in the measure's own line) filters that column only. Beside another column, every
+group the other column has rows in is still listed, and the filtered one reads there what it
+reads where no row matched; alone in the call, it lists only the groups it has rows in.
+
+**`0` or blank where no row matched.** With no `by`, a call always returns one row, whatever its
+`where` leaves. In that row, in a group listed for another column, and in a period `fill: zero`
+adds, a count, a distinct count and a sum that may be added up read `0`. A statistic, a snapshot
+balance and a sum that may not be added up read blank, unless the package sets `empty: zero` on
+the measure ([authoring](PACKAGE_AUTHORING.md#blank-or-0-where-no-row-matched)). `0` always means
+no row matched: where rows matched and every value of theirs is blank, a sum or a balance reads
+blank.
+
+**`conversion` is filtered by its base side.** A call's `where`, its `by`, its window, and a
+`where` after a conversion metric's name all pick base events; converted events keep only their
+own measure's condition. A condition only the converted table can read is `no_route`. A filter
+on an earlier new name that holds `conversion(...)` or `count_distinct(...)` is `invalid_request`
+([compositions](#compositions-that-build-on-each-other)): write the condition in the call's
+`where`, or on a measure. To filter the converted side, the package defines a filtered measure
+and the conversion names it.
+
 ## for
 
 Each entry keeps the entities whose measure passes a test:
@@ -288,6 +311,20 @@ With no `time` window at all the default scope is every row.
   `to` may differ in size.
 - Write both `from` and `to`, or neither; with a grain and no window, every period that has rows.
 - Days are in the package's `timezone:`, and a week starts on its `week_start`.
+- `fill: zero` shows every period of the window, from its first, up to the period of
+  `data_through`: the latest row at or before now of each dated table read, under the caller's
+  view and before the call's `where`; with several tables, the earliest of them. A period after
+  that is listed only if it has rows, and is never filled, so a window that runs into the future
+  stops where the data does. With no window the periods start at the first one that has a row.
+  With a `by`, each period is paired with every group the answer has a row for.
+- A filled period reads `0` for a count, a distinct count, a sum that may be added up and a
+  measure whose package sets `empty: zero`; every other column reads blank there, a snapshot
+  balance and a statistic among them. `time.empty_periods` in the reply counts the periods
+  `omitted` or `filled`.
+- A snapshot measure is read on each period's closing day, the last day in the period on which
+  its table holds any row. A `where` on anything but the snapshot's own clock chooses rows on that
+  day and never moves it ([the rule](PACKAGE_AUTHORING.md#snapshot)); `unmatched` counts the
+  members with no row that day.
 - A clock is named by its own name, never with a table; a borrowed clock as the table lists it.
   A measure that pins its clock (`count() by paid_at`) keeps it: a call naming another clock of
   that table is refused, and the reply offers the call with no `clock`. Several clocks, none pinned

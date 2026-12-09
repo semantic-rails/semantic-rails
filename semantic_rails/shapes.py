@@ -54,6 +54,7 @@ Reason = Literal[
 ]
 Grain = Literal["day", "week", "month", "quarter", "year"]
 Gaps = Literal["none", "carry_forward"]
+Empty = Literal["blank", "zero"]  # what a measure reads where no row of its matched
 Warehouse = Literal[
     "duckdb",
     "snowflake",

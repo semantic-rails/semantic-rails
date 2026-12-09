@@ -56,7 +56,7 @@ clickhouse.
 - schema: where a table: with no dots is read; it may be catalog.schema.
 - connection: the options that are not secret. A secret is never a value: name the environment \
 variable that holds it, password_env: PG_PASSWORD. DuckDB takes path, relative to the package \
-folder. PostgreSQL takes host, host_env, hostaddr, port, database, user, user_env, password_env, \
+folder, or path_env, a variable read when a call connects. PostgreSQL takes host, host_env, hostaddr, port, database, user, user_env, password_env, \
 password_file, sslmode, connect_timeout_seconds and read_timeout_seconds; database has no _env \
 form (database_env is unknown_key). A host that is not a socket folder needs user or user_env.
 - timezone (default UTC) and week_start (monday or sunday) set days, weeks and "now".
@@ -122,7 +122,9 @@ median(x), percentile(x, 0.9); then optional `where <condition>`, `by <clock>`, 
 calls such as coalesce(a, 0), if(cond, a, b), cast(x, 'double').
 
 The long form: `is: <line>` with description, internal: true (a helper no call may \
-name) and allow: [...] (narrows the operations; leaving out sum makes it not additive).
+name) and allow: [...] (narrows the operations; leaving out sum makes it not additive). On a \
+sum, last or first measure, empty: zero reads 0 where no row matched (a balance and a sum that \
+may not be added up read blank otherwise); rows whose values are all blank still read blank.
 
 ```yaml
 # models/credit_balances_daily.yml

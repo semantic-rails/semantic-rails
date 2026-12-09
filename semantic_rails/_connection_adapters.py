@@ -111,14 +111,24 @@ def open_adapter(
 
 
 def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) -> WarehouseAdapter:
-    """A DuckDB database file, read-only. A relative path in `package.yml` is relative to the
-    package folder; one in the argument, to the working folder. Only a regular file that
-    exists is handed to DuckDB; the message names no path."""
-    path = options.get("path", "")
+    """A DuckDB database file, read-only. `path` wins over `path_env`, whose variable is read
+    here, when the call connects. A relative path in `package.yml` is relative to the package
+    folder; one in the argument, to the working folder. Only a regular file that exists is
+    handed to DuckDB; the message names no path."""
+    from semantic_rails.db_parts.common import option_or_env
+
+    unset: list[str] = []
+    path = option_or_env(dict(options), "path", unset)
+    if unset:
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            f"The DuckDB connection.path_env names {unset[0]}, an environment variable that is "
+            "unset or blank: set it to the path of the .duckdb file.",
+        )
     if not path:
         raise SemanticLayerError(
             "INVALID_CONFIG",
-            "The DuckDB connection names no database file: give connection.path.",
+            "The DuckDB connection names no database file: give connection.path (or path_env).",
         )
     if "\0" in path:  # the file system would read the name only up to it
         raise SemanticLayerError(
@@ -134,8 +144,8 @@ def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) 
     if not regular:
         raise SemanticLayerError(
             "INVALID_CONFIG",
-            "The DuckDB connection.path names no database file that exists: give the path of "
-            "the .duckdb file.",
+            f"The DuckDB connection.{'path' if options.get('path') else 'path_env'} names no "
+            "database file that exists: give the path of the .duckdb file.",
         )
     return _attached_duckdb(str(file.absolute()), catalog)  # never read as `md:` or `sqlite:`
 

@@ -37,7 +37,7 @@ Pigeon's files, in [`examples/pigeon`](../examples/pigeon), are one.
 | `business_owner`, `technical_owner` | no | logical owner IDs used as independent package defaults |
 | `timezone` | no; `UTC` | an IANA zone such as `America/Denver`: days, weeks and "now" are taken in it; every reply states it |
 | `week_start` | no; `monday` | `monday` or `sunday` |
-| `fill.empty_periods` | no; `none` | `none` or `zero`, for periods with no rows; a call may ask for the other |
+| `fill.empty_periods` | no; `none` | `none` or `zero`, for periods with no rows; a call may ask for the other ([what `zero` fills](QUERY_CALL.md#time)) |
 | `fill.snapshot_gaps` | no; `none` | `none` or `carry_forward`, for a snapshot member with no row on a closing day |
 
 **connection**: a secret is never a value: name the environment variable that holds it,
@@ -46,7 +46,7 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 
 | Warehouse | `connection:` options |
 |---|---|
-| `duckdb` | `path`, relative to the package folder |
+| `duckdb` | `path`, `path_env` |
 | `postgres` | `host`, `host_env`, `hostaddr`, `port`, `database`, `user`, `user_env`, `password_env`, `password_file`, `sslmode`, `connect_timeout_seconds`, `read_timeout_seconds` |
 | `clickhouse` | `host`, `host_env`, `port`, `database`, `user`, `user_env`, `password_env`, `password_file`, `secure`, `connect_timeout_seconds`, `read_timeout_seconds` |
 | `snowflake` | `account`, `account_env`, `user`, `user_env`, `password_env`, `password_file`, `private_key_file`, `private_key_env`, `private_key_passphrase_env`, `private_key_passphrase_file`, `token_env`, `token_file`, `authenticator`, `database`, `warehouse`, `role`, `query_tag`, `cert_revocation_check_mode`, `use_high_precision`, `connect_timeout_seconds`, `read_timeout_seconds` |
@@ -58,6 +58,14 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 
 DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
 the adapter and its SQL dialect ship, and no test runs on a live one.
+
+DuckDB reads one database file. `path` names it; `path_env` names an environment variable that
+holds its path, read when a call opens the connection and never when the package loads, so one
+package folder serves each machine's own file. Either path may be absolute; a relative one is
+relative to the package folder. `path` wins when both are written. A variable that is unset or
+blank, or a path that names no file, is a `failed` reply whose `warehouse_error` says which. A
+file named only through `path_env` sits outside the package folder; inside it, it is
+`file_not_read`.
 
 `database` has no `_env` form: `database_env` is `unknown_key`, whose fix, as for any wrong key,
 lists the warehouse's own options. PostgreSQL needs `host` or `host_env`, and `user` or `user_env`
@@ -160,7 +168,8 @@ declared clocks exist.
 ### measures
 
 A measure line is `aggregate [where condition] [by clock] [as unit]` ([the grammar](#a-measure-line));
-the long form adds `description`, `internal: true`, `allow:` and `tags:` (a list of names, which
+the long form adds `description`, `internal: true`, `allow:`, `empty:`
+([blank or 0](#blank-or-0-where-no-row-matched)) and `tags:` (a list of names, which
 `catalog` shows with the entry; a metric's long form takes them too). A measure name is unique across the
 package, measures and metrics together. This file uses each suffix, the long form, a quoted column
 and a borrowed clock:
@@ -198,10 +207,50 @@ measures:
 | a dotted name in a measure's `where`, which reads only this table's columns | `measure_where_reads_other_table` | filter in a call's `for` or a metric's `for:` |
 | `emails_sent year to date` | `time_word` | `ytd(emails_sent)` in a metric or a call |
 | `additive:` or `caveat:` | `unknown_key` | `allow:` without `sum`; meaning goes in `description` |
+| `empty:` on a measure that is not a `sum`, `last` or `first` | `empty_not_summable` | remove `empty:` |
 
 `by <clock>` names a clock this table lists, as it is listed. `as <unit>` is `percent`, `ratio`,
 `count`, `number`, or a lower-case currency code (`usd`, `eur`): a label that never changes the
 value.
+
+### Blank or 0 where no row matched
+
+A filtered slice, a group beside another measure's rows, or a period that `fill: zero` adds may
+hold no row of a measure. There the measure reads:
+
+| Measure | Reads where no row matched |
+|---|---|
+| `count()`, `count_distinct(...)` | `0`, always |
+| `sum(x)` that may be added up | `0` |
+| `sum(x)` whose `allow:` leaves out `sum`; `last(x)`, `first(x)` | blank |
+| `avg`, `min`, `max`, `median`, `percentile` | blank, always |
+
+`empty:` in the long form of a `sum`, `last` or `first` measure says which: `empty: zero` reads
+`0`, `empty: blank` reads blank. A value other than those two is `bad_value`. A sum takes it the
+same way: `trial_credit_limit: {is: sum(credit_limit), allow: [], empty: zero}`.
+
+```yaml
+# models/credit_balances_daily.yml
+table: credit_balances_daily
+keys:
+  account_id: foreign account
+clocks: [balance_date]
+snapshot: {of: account, every: balance_date}
+measures:
+  credit_balance: {is: last(balance_usd) as usd, empty: zero}
+```
+
+- `0` means no row matched, and nothing else. Where rows matched and every value of theirs is
+  blank, the measure reads blank under either setting: a blank value is unknown, not zero.
+- The rows a measure matches are the ones the call's `where`, `for` and window leave, less the
+  ones the measure's own `where` (in its line, or after its name in a formula) drops. For a
+  snapshot measure they are the rows of the day read ([snapshot](#snapshot)).
+- `sum(m per <entity>)` reads `0` where no member has a row when every measure under it sets
+  `empty: zero`; otherwise it reads blank, as every `per` statistic does.
+- A `for` entry reads a member with no row the same way: `account with base_mrr = 0` keeps such a
+  member only when `base_mrr` reads `0` there.
+- `empty:` changes no row that is counted and no operation a measure allows.
+  [Where a call's `where` sits](QUERY_CALL.md#where) decides whether a group is listed at all.
 
 ### snapshot
 
@@ -217,6 +266,29 @@ are `last(col)`, `first(col)` or `count_distinct(...)`.
 - Here `sum(col)` is `snapshot_sum`, another statistic `snapshot_bare_statistic` (an average is a
   metric, `avg(credit_balance per account)`), `count()` `snapshot_count`. `last` and `first` off a
   snapshot table are `last_needs_snapshot`.
+
+How the day read is chosen, for each period of the call's grain (with no grain, the whole window):
+
+1. The closing day is the last day in the period on which the table holds any row at all (for
+   `first`, the opening day is the first such day). It is found under the window and the caller's
+   view only. A period after the table's last row has no closing day and no row.
+2. A `where` never moves that day, with one exception: a part that reads only the snapshot's own
+   clock (`balance_date <= '2026-01-30'`) limits the days searched. A filter on anything else
+   (`status = 'active'`, `account.plan = 'pro'`) chooses rows on the day already found, so a
+   member it drops that day adds nothing, and a period none of whose closing-day rows pass has no
+   row: blank, or `0` under `empty: zero`.
+3. `gaps: none` reads exactly the closing day's rows; a member with no row that day is left out.
+   `gaps: carry_forward` reads each member's last row in the period instead (first, for `first`).
+   Under it a call's `where` is applied before that row is picked, so the row read is the member's
+   last one that passes; a measure's own `where` is tested on the row picked, whatever it is. Two
+   measures of one table with different `gaps:` each keep their own.
+
+A condition compares a column with a literal, never with another column, and a `derived:` value
+is a row value, not a condition, so `credits_used > credit_limit` is `unknown_word` there too.
+Until a condition can compare two columns of one table, derive their difference and test its sign:
+`over_by: credits_used - credit_limit` under `derived:`, then
+`accounts_over_limit: count_distinct(account) where over_by > 0`. For equality,
+`differs: nullif(a, b)` is blank where the two are equal: `where differs is null and a is not null`.
 
 ### valid
 
@@ -335,7 +407,13 @@ metric    := formula [ as unit_label ]
 - `previous` may wrap one other time function (`previous(ytd(emails_sent), 1 year)`); no other
   nesting (`nested_time_function`).
 - `conversion`: both measures are `count()` on tables with a `primary` key
-  (`conversion_needs_primary`). The other forms are on the `guide("keywords")` card.
+  (`conversion_needs_primary`), and both are written by name alone: a `where` inside the brackets
+  is `bad_call`. A `where` on the metric or in a call picks base events only and never filters the
+  converted side, which keeps its own measure's condition. To count only some converted events,
+  define the filtered measure and convert to it: `paid_orders: count() where status = 'paid'`,
+  then `conversion(sessions, paid_orders per customer, within 7 days)`
+  ([what a call's `where` reaches](QUERY_CALL.md#where)). The other forms are on the
+  `guide("keywords")` card.
 - Names in a formula are measures or metrics, `internal` ones included, never columns
   (`raw_column`); an unknown name is `unknown_name`, with the closest names. One measure's name
   alone is the warning `pass_through_metric`; a loop of metrics is `metric_cycle`;
@@ -390,7 +468,7 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `count_distinct_undeclared_column`, `derived_reads_derived`, `derived_not_allowed_here`.
 - **Tables**: `primary_with_valid`, `role_on_primary`, `two_plain_keys`, `snapshot_sum`,
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
-  `snapshot_every_not_clock`, `gaps_not_snapshot`, `allow_cannot_widen`.
+  `snapshot_every_not_clock`, `gaps_not_snapshot`, `empty_not_summable`, `allow_cannot_widen`.
 - **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `repeated_key_column`,
   `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
   `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,

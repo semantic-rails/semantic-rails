@@ -12,7 +12,7 @@ from pydantic import (
 
 from semantic_rails.findings import Finding
 from semantic_rails.grammar import ForEntry, Governance, MeasureLine, Reference
-from semantic_rails.shapes import Gaps, Grain, Shape
+from semantic_rails.shapes import Empty, Gaps, Grain, Shape
 
 
 @dataclass(frozen=True)
@@ -96,6 +96,7 @@ class MeasureDef:
     business_owner: str | None = None
     technical_owner: str | None = None
     label: str | None = None
+    empty: Empty | None = None  # None: 0 for a sum that may be added up, blank otherwise
 
 
 @dataclass(frozen=True)

@@ -155,6 +155,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
             }
         measures = {
             n: [d.model, d.text, d.allow, d.internal, d.gaps, d.description, list(d.tags)]
+            + ([d.empty] if d.empty else [])  # a package that sets none keeps its revision
             for n, d in self.measures.items()
         }
         metrics = {

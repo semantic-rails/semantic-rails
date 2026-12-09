@@ -67,6 +67,7 @@ FORMAT_CODES = frozenset(
         "snapshot_every_not_clock",
         "unknown_clock",
         "gaps_not_snapshot",
+        "empty_not_summable",
         "measure_where_reads_other_table",
         "count_distinct_key_column",
         "count_distinct_undeclared_column",
