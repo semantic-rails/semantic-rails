@@ -102,6 +102,26 @@ _LONGEST_S = 2_147_483
 Status = Literal["ok", "stopped", "failed"]
 Key = Sequence[SqlExpr]
 
+MATCH_COUNTS = ("null_source", "zero_matches", "one_match", "multiple_matches")
+LINK_COUNTS = (
+    "rows",
+    "blank",
+    "matched",
+    "orphan_rows",
+    "orphan_keys",
+    "targets_reached",
+    "most_rows_per_target",
+    *MATCH_COUNTS,
+)
+UNIQUE_COUNTS = (
+    "rows",
+    "distinct_keys",
+    "blank_keys",
+    "repeated_keys",
+    "extra_rows",
+    *MATCH_COUNTS,
+)
+
 
 # ---------------------------------------------------------------- the typed results
 
@@ -158,19 +178,22 @@ class OrphanExample:
     member_key: Cell | list[Cell]
 
 
+@dataclass(frozen=True)
+class MemberLookup:
+    table: str
+    source_key: Key
+    member_key: Key
+    as_of: tuple[SqlExpr, SqlExpr, SqlExpr] | None = None
+
+
 @dataclass(frozen=True, kw_only=True)
 class LinkCounts(StatementRun):
     """`check_link`: do a table's key values reach the member table's key
     (`link_orphans` and `key_orphans`)? A count not reached is None."""
 
     read: ReadScope
-    rows: int | None
-    blank: int | None
-    matched: int | None
-    orphan_rows: int | None
-    orphan_keys: int | None
-    targets_reached: int | None
-    most_rows_per_target: int | None
+    counts: dict[str, int | None]
+    bridge: dict[str, Any] | None
     examples: tuple[OrphanExample, ...]
     tables_read: dict[str, list[str]]
 
@@ -809,10 +832,20 @@ def _grain_checks(
             continue
         seen.append(names)
         grouped: list[SqlExpr] = [_col("", name) for name in names]
+        declared = declared or names in listing.declared_keys
+        flags, support = [], []
+        if declared:
+            weight = _col("grain_groups", "row_count")
+            flags.append(_field(boolean_chain("AND", [_not_null(k) for k in grouped]), "populated"))
+            populated = _col("grain_groups", "populated")
+            support.append(_field(_sum_when(build_negation(populated), weight), "null_source"))
+            for alias, op in (("one_match", "="), ("multiple_matches", ">")):
+                matches = boolean_chain("AND", [populated, SqlBinary(weight, op, SqlLiteral(1))])
+                support.append(_field(_sum_when(matches, weight), alias))
         groups = SqlCte(
             "grain_groups",
             SqlSelect(
-                select=[_field(_count_all(), "row_count")],
+                select=[_field(_count_all(), "row_count"), *flags],
                 from_table=source,
                 group_by=grouped,
             ),
@@ -822,6 +855,7 @@ def _grain_checks(
                 select=[
                     _field(_count_all(), "group_count"),
                     _field(SqlCall("MAX", [_col("grain_groups", "row_count")]), "most"),
+                    *support,
                 ],
                 from_table=SqlTableRef("grain_groups"),
                 ctes=[*ctes, groups],
@@ -839,7 +873,10 @@ def _grain_checks(
                 groups=group_count,
                 most_rows_per_group=_int(row["most"]),
                 cells=cells,
-                declared=declared or names in listing.declared_keys,
+                declared=declared,
+                matches=({"zero_matches": 0} | {f.alias: _int(row[f.alias]) for f in support})
+                if declared
+                else None,
             )
         )
 
@@ -917,8 +954,7 @@ def _table_message(
     return f"{table}: {scope.rows or 0:,} rows, all read; {found}; {shape}."
 
 
-def _family(type_name: str) -> Literal["time", "text", "number", "boolean", "uuid"] | None:
-    """A catalog type's family, or None for a type with no order (lists, maps, JSON, blobs)."""
+def _unwrapped_type(type_name: str) -> str:
     head = type_name.strip().upper()
     wrapped = True
     while wrapped:  # ClickHouse nests these in either order
@@ -927,6 +963,12 @@ def _family(type_name: str) -> Literal["time", "text", "number", "boolean", "uui
             if head.startswith(wrapper) and head.endswith(")"):
                 head = head[len(wrapper) : -1].strip()
                 wrapped = True
+    return head
+
+
+def _family(type_name: str) -> Literal["time", "text", "number", "boolean", "uuid"] | None:
+    """A catalog type's family, or None for a type with no order (lists, maps, JSON, blobs)."""
+    head = _unwrapped_type(type_name)
     if head.endswith("[]") or head.startswith(("ARRAY", "MAP", "STRUCT", "TUPLE", "UNION")):
         return None
     if head.startswith(("DATE", "TIME", "INTERVAL")):
@@ -972,14 +1014,155 @@ def _key_like(name: str) -> bool:
 # ---------------------------------------------------------------- check_link
 
 
+def _member_counts(
+    name: str, lookup: MemberLookup, *, carry: Key = (), many: bool = False
+) -> SqlCte:
+    """Count physical matches per key, or each distinct any() membership once.
+    A scalar carried value is used only when frequency is exactly one."""
+    key = lookup.member_key
+    fields = [_field(expr, f"m{i}") for i, expr in enumerate(key)]
+    fields.extend(_field(e if many else SqlCall("MIN", [e]), f"e{i}") for i, e in enumerate(carry))
+    fields.append(_field(SqlLiteral(1) if many else _count_all(), "frequency"))
+    return SqlCte(
+        name,
+        SqlSelect(
+            fields,
+            SqlTableRef(lookup.table),
+            where=[*(_not_null(expr) for expr in key), *_valid_at(lookup.as_of)],
+            distinct=many,
+            group_by=[] if many else list(key),
+        ),
+    )
+
+
+def _link_totals(
+    weight: SqlExpr, valued: SqlExpr, frequency: SqlExpr, first: SqlExpr, per_key: SqlExpr
+) -> list[SqlField]:
+    """Weight counts source rows, first counts each distinct source key once."""
+    hit = _greater(frequency, SqlLiteral(0))
+    most = SqlCase([SqlCaseWhen(hit, per_key)], SqlLiteral(0))
+    return [
+        _field(SqlCall("SUM", [weight]), "row_count"),
+        _field(_sum_when(build_negation(valued), weight), "blank"),
+        _field(_sum_when(hit, weight), "matched"),
+        _field(_sum_when(_greater(frequency, SqlLiteral(1)), weight), "multiple"),
+        _field(_sum_when(valued, first), "valued_keys"),
+        _field(_sum_when(hit, first), "targets_reached"),
+        _field(SqlCall("MAX", [most]), "most"),
+    ]
+
+
+def _bridge_counts(
+    session: _Session, table: str, left: MemberLookup, right: MemberLookup, limit: int | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """At distinct resolved-pair grain, count the degree in each direction. A repeated
+    bridge pair contributes its row weight to coverage and counts once towards overlap."""
+
+    def refs(name: str, columns: Sequence[str]) -> list[SqlExpr]:
+        return [_col(name, col) for col in columns]
+
+    def project(name: str, columns: Sequence[str]) -> list[SqlField]:
+        return [_field(_col(name, col), col) for col in columns]
+
+    ends = (left, right)
+    parts = [[f"k{i}_{j}" for j in range(len(end.source_key))] for i, end in enumerate(ends)]
+    names = parts[0] + parts[1]
+    source_keys = [*left.source_key, *right.source_key]
+    fields = [_field(expr, col) for expr, col in zip(source_keys, names, strict=True)]
+    source = SqlCte("bridge_rows", SqlSelect(fields, SqlTableRef(table), limit=limit))
+    ctes = [source]
+    joins = []
+    unique = []
+    for i, end in enumerate(ends):
+        member = _member_counts(f"bridge_end{i}", end)
+        on = [_eq(_col(source.name, c), _col(member.name, f"m{j}")) for j, c in enumerate(parts[i])]
+        joins.append(SqlJoin("LEFT", SqlTableRef(member.name), boolean_chain("AND", on)))
+        unique.append(_eq(_col(member.name, "frequency"), SqlLiteral(1)))
+        ctes.append(member)
+    resolved = SqlCase([SqlCaseWhen(boolean_chain("AND", unique), SqlLiteral(1))], SqlLiteral(0))
+    frequency = SqlCall("COALESCE", [_col("bridge_end0", "frequency"), SqlLiteral(0)])
+    fields = [
+        *project(source.name, names),
+        _field(_count_all(), "weight"),
+        _field(resolved, "ok"),
+        _field(frequency, "frequency"),
+    ]
+    pairs = SqlSelect(
+        fields,
+        SqlTableRef(source.name),
+        joins=joins,
+        group_by=[*refs(source.name, names), resolved, frequency],
+    )
+    ctes.append(SqlCte("bridge_pairs", pairs))
+
+    degrees = project("bridge_pairs", [*names, "ok", "weight", "frequency"])
+    left_rows = SqlWindow(
+        SqlCall("SUM", [_col("bridge_pairs", "weight")]),
+        partition_by=refs("bridge_pairs", parts[0]),
+    )
+    degrees.append(_field(left_rows, "per_key"))
+    ranks = project(
+        "bridge_degrees", [*parts[0], "ok", "weight", "frequency", "per_key", "degree0", "degree1"]
+    )
+    good = _eq(_col("bridge_ranked", "ok"), SqlLiteral(1))
+    weight = _col("bridge_ranked", "weight")
+    valued = boolean_chain("AND", [_not_null(col) for col in refs("bridge_ranked", parts[0])])
+    first = SqlCase(
+        [SqlCaseWhen(_eq(_col("bridge_ranked", "rank0"), SqlLiteral(1)), SqlLiteral(1))],
+        SqlLiteral(0),
+    )
+    totals = _link_totals(
+        weight, valued, _col("bridge_ranked", "frequency"), first, _col("bridge_ranked", "per_key")
+    )
+    totals.append(_field(_sum_when(good, weight), "both_resolved"))
+    for i, columns in enumerate(parts):
+        opposite = f"degree{1 - i}"
+        degree = SqlWindow(
+            SqlCall("SUM", [_col("bridge_pairs", "ok")]), partition_by=refs("bridge_pairs", columns)
+        )
+        degrees.append(_field(degree, f"degree{i}"))
+        # One representative per entity. Prefer a resolved pair with the highest opposite
+        # degree, so the representative also records whether any opposite entity overlaps.
+        order = [SqlOrderTerm(col, "DESC") for col in refs("bridge_degrees", ["ok", opposite])]
+        rank = SqlWindow(SqlCall("ROW_NUMBER", []), refs("bridge_degrees", columns), order)
+        ranks.append(_field(rank, f"rank{i}"))
+        once = boolean_chain("AND", [good, _eq(_col("bridge_ranked", f"rank{i}"), SqlLiteral(1))])
+        totals.append(_field(_sum_when(once, SqlLiteral(1)), f"total{i}"))
+        for label, col in (("overlap", f"degree{i}"), ("touch", opposite)):
+            overlaps = _greater(_col("bridge_ranked", col), SqlLiteral(1))
+            totals.append(
+                _field(
+                    _sum_when(boolean_chain("AND", [once, overlaps]), SqlLiteral(1)), f"{label}{i}"
+                )
+            )
+    ctes.extend(
+        [
+            SqlCte("bridge_degrees", SqlSelect(degrees, SqlTableRef("bridge_pairs"))),
+            SqlCte("bridge_ranked", SqlSelect(ranks, SqlTableRef("bridge_degrees"))),
+        ]
+    )
+    row = session.one(SqlSelect(totals, SqlTableRef("bridge_ranked"), ctes=ctes))
+    counts: dict[str, Any] = {
+        "rows": _int(row["row_count"]),
+        "both_resolved": _int(row["both_resolved"]),
+    }
+    for i, side in enumerate(("left", "right")):
+        counts[side] = {
+            "entities": _int(row[f"total{i}"]),
+            "overlapping_entities": _int(row[f"overlap{i}"]),
+            "groups": _int(row[f"total{1 - i}"]),
+            "overlapping_groups": _int(row[f"touch{1 - i}"]),
+        }
+    return row, counts
+
+
 def check_link(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
     table: str,
-    key: Key,
-    member_table: str,
-    member_key: Key,
+    lookup: MemberLookup,
+    peer: MemberLookup | None = None,
     counts_only: bool = False,
     full: bool = False,
     timeout_s: float = 30.0,
@@ -995,33 +1178,29 @@ def check_link(
     table unqualified. `table` may be read as a sample of its first `max_rows` rows unless
     `full`; the member table is always read whole. Unless `counts_only`, up to 3 orphan keys
     with their rows, each beside one key value of the member table."""
+    key, member_key, member_table = lookup.source_key, lookup.member_key, lookup.table
     if not key or len(key) != len(member_key):
         raise ValueError("key and member_key hold one expression per key column, as many each")
     session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
-    reads: dict[str, list[SqlExpr]] = {}
-    reads.setdefault(table, []).extend(key)
-    reads.setdefault(member_table, []).extend(member_key)  # the same table on a self link
+    reads: dict[str, list[SqlExpr]] = {table: []}
+    for end in (lookup, peer):
+        if end is not None:
+            reads[table].extend(end.source_key)
+            reads.setdefault(end.table, []).extend([*end.member_key, *(end.as_of or ())[:2]])
     tables_read = _tables_read(reads)
-    counts: dict[str, int | None] = dict.fromkeys(
-        (
-            "rows",
-            "blank",
-            "matched",
-            "orphan_rows",
-            "orphan_keys",
-            "targets_reached",
-            "most_rows_per_target",
-        )
-    )
+    counts: dict[str, int | None] = dict.fromkeys(LINK_COUNTS)
     scope = ReadScope(rows=None, whole=None, sampled_rows=None)
     examples: list[OrphanExample] = []
+
+    bridge = None
 
     def result(status: Status, error: WarehouseError | None = None) -> LinkCounts:
         return LinkCounts(
             read=scope,
+            bridge=bridge,
             examples=tuple(examples),
             tables_read=tables_read,
-            **counts,  # type: ignore[arg-type]
+            counts=counts,
             **session.ended(status, error),
         )
 
@@ -1047,18 +1226,7 @@ def check_link(
                 group_by=[_col("keyed", f"k{i}") for i in width],
             ),
         )
-        members = SqlCte(
-            "member_keys",
-            SqlSelect(
-                select=[
-                    *[_field(expr, f"m{i}") for i, expr in zip(width, member_key, strict=True)],
-                    _field(SqlLiteral(1), "hit"),
-                ],
-                from_table=SqlTableRef(member_table),
-                where=[_not_null(expr) for expr in member_key],
-                distinct=True,
-            ),
-        )
+        members = _member_counts("member_keys", lookup)
         ctes = [source, grouped, members]
         join = SqlJoin(
             "LEFT",
@@ -1070,35 +1238,30 @@ def check_link(
         )
         group_rows = _col("key_groups", "row_count")
         valued = boolean_chain("AND", [_not_null(_col("key_groups", f"k{i}")) for i in width])
-        hit = _eq(SqlCall("COALESCE", [_col("member_keys", "hit"), SqlLiteral(0)]), SqlLiteral(1))
-        row = session.one(
-            SqlSelect(
-                select=[
-                    _field(SqlCall("SUM", [group_rows]), "row_count"),
-                    _field(_sum_when(build_negation(valued), group_rows), "blank"),
-                    _field(_sum_when(hit, group_rows), "matched"),
-                    _field(_sum_when(valued, SqlLiteral(1)), "valued_keys"),
-                    _field(_sum_when(hit, SqlLiteral(1)), "targets_reached"),
-                    _field(
-                        SqlCall("MAX", [SqlCase([SqlCaseWhen(hit, group_rows)], SqlLiteral(0))]),
-                        "most",
-                    ),
-                ],
-                from_table=SqlTableRef("key_groups"),
-                joins=[join],
-                ctes=ctes,
-            ),
-        )
+        frequency = SqlCall("COALESCE", [_col("member_keys", "frequency"), SqlLiteral(0)])
+        hit = _greater(frequency, SqlLiteral(0))
+        if peer is None:
+            totals = _link_totals(group_rows, valued, frequency, SqlLiteral(1), group_rows)
+            row = session.one(SqlSelect(totals, SqlTableRef("key_groups"), joins=[join], ctes=ctes))
+        else:
+            row, bridge = _bridge_counts(
+                session, table, lookup, peer, max_rows if sampled else None
+            )
         rows = _int(row["row_count"])
         scope = ReadScope(rows=rows, whole=not sampled, sampled_rows=rows if sampled else None)
         counts.update(
             rows=rows,
             blank=_int(row["blank"]),
             matched=_int(row["matched"]),
+            multiple_matches=_int(row["multiple"]),
             targets_reached=_int(row["targets_reached"]),
             most_rows_per_target=_int(row["most"]),
         )
-        counts["orphan_rows"] = rows - (counts["blank"] or 0) - (counts["matched"] or 0)
+        counts["null_source"] = counts["blank"]
+        counts["one_match"] = (counts["matched"] or 0) - (counts["multiple_matches"] or 0)
+        counts["orphan_rows"] = counts["zero_matches"] = (
+            rows - (counts["blank"] or 0) - (counts["matched"] or 0)
+        )
         counts["orphan_keys"] = _int(row["valued_keys"]) - (counts["targets_reached"] or 0)
         if not counts_only and counts["orphan_keys"]:
             orphans = session.run(
@@ -1125,7 +1288,7 @@ def check_link(
                         _field(expr, f"m{i}") for i, expr in zip(width, member_key, strict=True)
                     ],
                     from_table=SqlTableRef(member_table),
-                    where=[_not_null(expr) for expr in member_key],
+                    where=[*(_not_null(expr) for expr in member_key), *_valid_at(lookup.as_of)],
                     order_by=[SqlOrder(_col("", f"m{i}"), "ASC") for i in width],
                     limit=EXAMPLES,
                     distinct=True,
@@ -1311,14 +1474,10 @@ def compare_routes(
     return result("ok")
 
 
-def _hop_query(hop: RouteHop) -> SqlSelect:
-    """One row per hop key that leads to one value only: a key with two values does not
-    arrive, and is never guessed."""
-    lows = [SqlCall("MIN", [expr]) for expr in hop.to]
-    highs = [SqlCall("MAX", [expr]) for expr in hop.to]
+def _valid_at(as_of: tuple[SqlExpr, SqlExpr, SqlExpr] | None) -> list[SqlExpr]:
     current: list[SqlExpr] = []
-    if hop.as_of is not None:  # the version valid at the moment: a blank start or end is open
-        start, end, moment = hop.as_of
+    if as_of is not None:  # the version valid at the moment: a blank start or end is open
+        start, end, moment = as_of
         current = [
             boolean_chain(
                 "OR", [SqlBinary(start, "IS", SqlLiteral(None)), SqlBinary(start, "<=", moment)]
@@ -1327,6 +1486,14 @@ def _hop_query(hop: RouteHop) -> SqlSelect:
                 "OR", [SqlBinary(end, "IS", SqlLiteral(None)), SqlBinary(end, ">", moment)]
             ),
         ]
+    return current
+
+
+def _hop_query(hop: RouteHop) -> SqlSelect:
+    """One row per hop key that leads to one value only: a key with two values does not
+    arrive, and is never guessed."""
+    lows = [SqlCall("MIN", [expr]) for expr in hop.to]
+    highs = [SqlCall("MAX", [expr]) for expr in hop.to]
     return SqlSelect(
         select=[
             *[_field(expr, f"k{i}") for i, expr in enumerate(hop.key)],
@@ -1334,7 +1501,7 @@ def _hop_query(hop: RouteHop) -> SqlSelect:
             _field(SqlLiteral(1), "hit"),
         ],
         from_table=SqlTableRef(hop.table),
-        where=[*(_not_null(expr) for expr in [*hop.key, *hop.to]), *current],
+        where=[*(_not_null(expr) for expr in [*hop.key, *hop.to]), *_valid_at(hop.as_of)],
         group_by=list(hop.key),
         having=[_eq(low, high) for low, high in zip(lows, highs, strict=True)],
     )
@@ -1399,7 +1566,13 @@ def _table_counts(
     )
 
 
-def _keyed(table: str, key: Key, extra: Sequence[tuple[SqlExpr, str]] = ()) -> SqlCte:
+def _keyed(
+    table: str,
+    key: Key,
+    extra: Sequence[tuple[SqlExpr, str]] = (),
+    *,
+    where: Sequence[SqlExpr] = (),
+) -> SqlCte:
     """The table's key values as k0, k1, ... and any other expression under its alias."""
     return SqlCte(
         "check_keyed",
@@ -1409,6 +1582,7 @@ def _keyed(table: str, key: Key, extra: Sequence[tuple[SqlExpr, str]] = ()) -> S
                 *[_field(expr, alias) for expr, alias in extra],
             ],
             from_table=SqlTableRef(table),
+            where=list(where),
         ),
     )
 
@@ -1444,6 +1618,7 @@ def check_unique(
     *,
     table: str,
     key: Key,
+    as_of: tuple[SqlExpr, SqlExpr, SqlExpr] | None = None,
     counts_only: bool = False,
     full: bool = False,
     timeout_s: float = 30.0,
@@ -1457,7 +1632,7 @@ def check_unique(
         raise ValueError("key holds one expression per key column")
     session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
     width = len(key)
-    names = ("rows", "distinct_keys", "blank_keys", "repeated_keys", "extra_rows")
+    names = UNIQUE_COUNTS
 
     def run(counts: dict[str, Any], examples: list[dict[str, Any]]) -> int:
         _whole_table(session, table, full, max_rows)
@@ -1472,7 +1647,14 @@ def check_unique(
                 group_by=_keys("check_keyed", width),
             ),
         )
-        ctes = [_keyed(table, key), groups]
+        where = []
+        if as_of:
+            # An advisory anchor must be non-null across its history. Test uniqueness
+            # among current members, retaining every blank key as disqualifying evidence.
+            blank = build_negation(boolean_chain("AND", [_not_null(expr) for expr in key]))
+            active = boolean_chain("AND", _valid_at(as_of))
+            where = [boolean_chain("OR", [blank, active])]
+        ctes = [_keyed(table, key, where=where), groups]
         group_rows = _col("check_key_groups", "row_count")
         valued = _valued("check_key_groups", width)
         repeated = boolean_chain("AND", [valued, _greater(group_rows, SqlLiteral(1))])
@@ -1500,6 +1682,13 @@ def check_unique(
             repeated_keys=_int(row["repeated_total"]),
             extra_rows=_int(row["extra_total"]),
         )
+        # A populated row matches its own non-null key at least once.
+        counts.update(
+            null_source=counts["blank_keys"],
+            zero_matches=0,
+            one_match=counts["distinct_keys"] - counts["repeated_keys"],
+            multiple_matches=counts["extra_rows"] + counts["repeated_keys"],
+        )
         if not counts_only and counts["repeated_keys"]:
             found = session.run(
                 SqlSelect(
@@ -1526,7 +1715,7 @@ def check_unique(
             )
         return rows
 
-    return _table_counts(session, names, {table: list(key)}, run)
+    return _table_counts(session, names, {table: [*key, *(as_of or ())[:2]]}, run)
 
 
 def _pairs_ctes(table: str, key: Key, date: SqlExpr) -> list[SqlCte]:

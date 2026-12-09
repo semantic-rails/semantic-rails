@@ -126,6 +126,9 @@ class CheckSubject(Shape):
 
 
 class CheckRead(Shape):
+    tested_scope: Literal["complete", "bounded"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     rows: int | None
     whole: bool | None  # true when every row was read
     sampled_rows: int | None  # the block sample's size; null when whole
@@ -189,11 +192,28 @@ class CheckItem(DeclaredMetadata):
     technical_owner: str | None = None
 
 
+class Reachability(Shape):
+    measures: int
+    dimensions: int
+    reachable_pairs: int
+    possible_pairs: int
+    isolated_models: list[str]
+    unreachable_models: list[str]
+
+
 class CheckStatic(Shape):
+    reachability: Reachability | None = Field(default=None, exclude_if=lambda v: v is None)
     findings: list[Finding]
 
 
+class CheckEvidence(Shape):
+    package_revision: str
+    snapshot_id: str | None
+
+
 class CheckLive(Shape):
+    suggestions: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    evidence: CheckEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
     ran: bool
     reason: Literal["static", "package_error", "no_connection", "connection_failed"] | None
     seconds: float
@@ -299,13 +319,39 @@ class PackageTests(Shape):
     summary: TestsSummary
 
 
+class CompatibilityChange(Shape):
+    selector: str
+    kind: Literal[
+        "broken", "ambiguous", "physical_route_changed", "newly_enabled", "verdict_changed"
+    ]
+    before: dict[str, Any]
+    after: dict[str, Any]
+    data_evidence: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class RoutePatch(Shape):
+    routes: dict[str, str]
+    repaired: list[str]
+    remaining: list[str]
+    introduced: list[str]
+
+
+class Compatibility(Shape):
+    baseline_revision: str
+    candidate_revision: str
+    compared: int
+    changes: list[CompatibilityChange]
+    patch: RoutePatch
+    data: list[dict[str, Any]] | None = None
+
+
 class CheckReport(Shape):
     package: str
     revision: str | None  # null when the package did not load
     warehouse: str | None  # null when package.yml could not be read
     static: CheckStatic
     live: CheckLive
-    compare: Compare | None  # always null in 0.4.0: no check compares with a base revision
+    compare: Compatibility | Compare | None
     tests: PackageTests | None  # always null in 0.4.0: no package test is run
     summary: CheckSummary
 
@@ -355,6 +401,7 @@ class ColumnProfile(Shape):
 
 
 class GrainCheck(Shape):
+    matches: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
     columns: list[str]
     unique: bool | None
     groups: int | None

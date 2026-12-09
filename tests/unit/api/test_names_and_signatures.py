@@ -63,6 +63,10 @@ SIGNATURES = {
         ("timeout_s", KW, 30.0),
         ("max_rows", KW, 1_000_000),
         ("connection", KW, None),
+        ("against", KW, None),
+        ("calls", KW, None),
+        ("snapshot_id", KW, None),
+        ("suggest_links", KW, False),
     ],
     "catalog": [
         ("package", POK, NO),

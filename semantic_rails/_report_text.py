@@ -347,6 +347,8 @@ _NOT_RUN = {
 
 
 def check_text(report: CheckReport) -> str:
+    from semantic_rails.reports import Compatibility
+
     report = visible_result(report)
     loaded = (
         f"revision {report.revision}" if report.revision is not None else "the package did not load"
@@ -358,7 +360,30 @@ def check_text(report: CheckReport) -> str:
         f"{s.fail} fail, {s.warn} warn, {s.ok} ok, {s.not_measured} not measured,"
         f" {s.stopped} stopped, {s.failed} failed.",
     ]
+    reach = report.static.reachability
+    if reach:
+        head.append(
+            f"Catalog: {reach.reachable_pairs}/{reach.possible_pairs} measure-grouping pairs, "
+            f"{len(reach.isolated_models)} isolated models, {len(reach.unreachable_models)} outside catalog reach."
+        )
     body: list[str] = []
+    if suggestions := report.live.suggestions:
+        total = suggestions["total"] if suggestions["total"] is not None else "unknown"
+        head.append(
+            f"Advisory links: {len(suggestions['candidates'])} candidates, "
+            f"{suggestions['examined']}/{total} column pairs examined."
+        )
+    if isinstance(report.compare, Compatibility):
+        changes = report.compare.changes
+        patch = report.compare.patch
+        head.append(
+            f"Compared {report.compare.compared} selectors and calls: {len(changes)} changed. "
+            f"Proposed pins repair {len(patch.repaired)}, leave {len(patch.remaining)}, introduce {len(patch.introduced)} regressions."
+        )
+        for change in changes[:3]:
+            body.append(f"  {change.kind.replace('_', ' ')}: {change.selector}")
+        for key, value in list(patch.routes.items())[:3]:
+            body.append(f"  proposed pin: {key}: {value}")
     findings = report.static.findings
     if findings:
         body.append("")
@@ -380,7 +405,7 @@ def check_text(report: CheckReport) -> str:
         body.extend(_passing_groups(live.items))
         for item in live.items:
             body.extend(_item_lines(item))
-    if report.compare is not None:
+    if report.compare is not None and not isinstance(report.compare, Compatibility):
         body.append("")
         body.extend(_compare_lines(report.compare))
     if report.tests is not None:

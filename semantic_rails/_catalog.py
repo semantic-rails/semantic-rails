@@ -33,7 +33,7 @@ from semantic_rails.grammar import (
     names_in,
 )
 from semantic_rails.package_model import LoadedPackage, MeasureDef
-from semantic_rails.reports import CatalogEntry, MeasureEntry, MetricEntry
+from semantic_rails.reports import Catalog, CatalogEntry, MeasureEntry, MetricEntry, Reachability
 from semantic_rails.result import MayBeAddedUp
 from semantic_rails.routing import RoutedCall, route_call
 from semantic_rails.seam import condition_reach
@@ -364,3 +364,36 @@ def _visible_clocks(reach: _Reach, measure: str, hidden: frozenset[str]) -> list
         for clock, passed in reach.clocks[measure]
         if clock not in hidden and not passed & hidden
     ]
+
+
+def summarize_reachability(package: LoadedPackage, catalog: Catalog) -> Reachability:
+    from semantic_rails.routing import Reading, resolve_reference
+
+    measures = [entry for entry in catalog.entries if isinstance(entry, MeasureEntry)]
+    dimensions = {
+        entry.name
+        for entry in catalog.entries
+        if entry.kind in ("dimension", "attribute") or (entry.kind == "role" and "." in entry.name)
+    }
+    reached = {package.measures[m.name].model for m in measures}
+    for model, name in {
+        (package.measures[m.name].model, name) for m in measures for name in m.dimensions
+    }:
+        reading = resolve_reference(package, model, _spelled(name), place="by")
+        if isinstance(reading, Reading):
+            reached.add(reading.supplier)
+            if reading.way:
+                reached.update(hop.model for hop in reading.way.hops)
+    holders: dict[str, set[str]] = {}
+    for definition in package.models.values():
+        for key in definition.keys:
+            holders.setdefault(key.entity, set()).add(definition.name)
+    connected = {model for group in holders.values() if len(group) > 1 for model in group}
+    return Reachability(
+        measures=len(measures),
+        dimensions=len(dimensions),
+        reachable_pairs=sum(len(m.dimensions) for m in measures),
+        possible_pairs=len(measures) * len(dimensions),
+        isolated_models=sorted(package.models.keys() - connected),
+        unreachable_models=sorted(package.models.keys() - reached),
+    )

@@ -131,7 +131,13 @@ def _values(args: argparse.Namespace) -> int:
 
 def _check(args: argparse.Namespace) -> int:
     folder = _folder(args)
-    options: dict[str, Any] = {"live": not args.static}
+    options: dict[str, Any] = {
+        "live": not args.static,
+        "suggest_links": args.suggest_links,
+        "against": args.against,
+        "calls": [_call_text(value, "--call") for value in args.call] or None,
+        "snapshot_id": args.snapshot_id,
+    }
     if args.only:
         only = [name for given in args.only for name in _names(given)]
         if not only:
@@ -216,7 +222,9 @@ def _check_exit(report: CheckReport) -> int:
     tests_failed = report.tests is not None and (
         report.tests.summary.fail > 0 or report.tests.summary.failed > 0
     )
-    return 1 if package_error or report.summary.fail > 0 or tests_failed else 0
+    patch = getattr(report.compare, "patch", None)
+    regressions = patch and (patch.remaining or patch.repaired)
+    return 1 if package_error or report.summary.fail > 0 or tests_failed or regressions else 0
 
 
 # ---------------------------------------------------------------- output
@@ -272,14 +280,14 @@ def _shown(path: str) -> str:
     return path if len(path) <= PATH_SHOWN else path[: PATH_SHOWN - 3] + "..."
 
 
-def _call_text(given: str) -> str:
+def _call_text(given: str, option: str = "--query-json") -> str:
     """`--query-json`: the call as JSON text, or `@file` for a file that holds it."""
     if not given.startswith("@"):
         return given
     try:
         return Path(given[1:]).expanduser().read_text(encoding="utf-8")
     except (OSError, RuntimeError, ValueError):  # UnicodeDecodeError is a ValueError
-        _stderr(f"--query-json: cannot read the file {_shown(given[1:])} as UTF-8 text")
+        _stderr(f"{option}: cannot read the file {_shown(given[1:])} as UTF-8 text")
         raise SystemExit(1) from None
 
 
@@ -334,6 +342,12 @@ def _parser() -> argparse.ArgumentParser:
     json_flag(v)
 
     k = command("check", _check, "Check the package's files, then its claims on live rows.")
+    k.add_argument("--suggest-links", action="store_true", help="check advisory candidate keys")
+    k.add_argument("--against", help="baseline package folder to compare")
+    k.add_argument(
+        "--call", action="append", default=[], help="concrete call as JSON or @file (repeatable)"
+    )
+    k.add_argument("--snapshot-id", help="immutable data snapshot or load epoch for live evidence")
     k.add_argument("--static", action="store_true", help="the load findings only, no warehouse")
     k.add_argument("--only", action="append", default=[], help="check names, comma separated")
     k.add_argument("--model", action="append", default=[], help="one model (repeatable)")

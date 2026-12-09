@@ -112,12 +112,17 @@ def check_package(
     timeout_s: float = 30.0,
     max_rows: int = 1_000_000,
     connection: Mapping[str, Any] | SqlExecutor | None = None,
+    against: str | Path | Package | None = None,
+    calls: Sequence[Mapping[str, Any] | str] | None = None,
+    snapshot_id: str | None = None,
+    suggest_links: bool = False,
 ) -> CheckReport:
     _require_loaded(package)
     _check_connection_argument(package, connection)
     import time
     from contextlib import ExitStack
 
+    from semantic_rails._catalog import summarize_reachability
     from semantic_rails._connection import ConnectionFailed, opened_connection
     from semantic_rails._connection_executor import timed_out
     from semantic_rails._live_checks import CHECKS, live_items, summary_of
@@ -130,7 +135,26 @@ def check_package(
         readable_folder,
         static_identity,
     )
-    from semantic_rails.reports import CheckLive, CheckStatic, CheckSummary, PackageInvalid
+    from semantic_rails.reports import (
+        CheckEvidence,
+        CheckLive,
+        CheckStatic,
+        CheckSummary,
+        Compatibility,
+        PackageInvalid,
+    )
+    from semantic_rails.routing import EntityWay
+
+    if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id.strip()):
+        raise _invalid_argument(
+            "snapshot_id must identify a snapshot.", "supply a nonempty identifier"
+        )
+    if calls is not None and (
+        against is None or isinstance(calls, str) or not isinstance(calls, Sequence)
+    ):
+        raise _invalid_argument(
+            "calls requires a baseline and a sequence.", "pass against and a list of calls"
+        )
 
     def _texts_as_loaded(loaded_package: Package) -> dict[str, str] | None:
         """The package's texts, for the line each subject quotes, only while its folder still
@@ -147,6 +171,7 @@ def check_package(
         return texts
 
     _require_type(live, bool, "live is true or false")
+    _require_type(suggest_links, bool, "suggest_links is true or false")
     seconds = _read_bounds(full, counts_only, timeout_s, max_rows)
     for listed, what in ((only, "only"), (models, "models")):
         if listed is not None and (
@@ -198,14 +223,38 @@ def check_package(
             ]
         )
 
+    comparison = None
+    baseline = None
+    pairs: list[tuple[str, EntityWay, EntityWay]] = []
+    if against is not None and pkg is not None:
+        from semantic_rails._compatibility import compare_packages
+
+        baseline = against if isinstance(against, Package) else load_package(against)
+        _require_loaded(baseline)
+        reviewed = []
+        for call in calls or ():
+            data, errors = _read_call(call)
+            if data is None or errors:
+                raise _invalid_argument(
+                    "Invalid review call.", "supply one JSON object with distinct keys per call"
+                )
+            reviewed.append(data)
+        compared, pairs = compare_packages(baseline, pkg, reviewed)
+        comparison = Compatibility.model_validate(compared)
+
     def report(live_part: CheckLive, summary: CheckSummary) -> CheckReport:
         return CheckReport(
             package=name or shown,
             revision=pkg.revision if pkg is not None else None,
             warehouse=warehouse,
-            static=CheckStatic(findings=findings),
+            static=CheckStatic(
+                findings=findings,
+                reachability=summarize_reachability(pkg._loaded, catalog(pkg))
+                if pkg is not None
+                else None,
+            ),
             live=live_part,
-            compare=None,
+            compare=comparison,
             tests=None,
             summary=summary,
         )
@@ -220,7 +269,9 @@ def check_package(
         raise PackageInvalid(not_run("package_error"))
     if pkg is None or loaded is None:  # no live check on a package with an error
         return not_run("package_error")
-    if not live:
+    if not live or (
+        against is not None and connection is None and snapshot_id is None and not suggest_links
+    ):
         return not_run("static")
     started = time.monotonic()
     stack = ExitStack()
@@ -239,7 +290,7 @@ def check_package(
         if adapter is None:
             return not_run("no_connection")
 
-        adapters: list[object] = [adapter]
+        adapters: list[WarehouseAdapter] = [adapter]
 
         def reopen() -> WarehouseAdapter | None:
             # a new read-only session with the same options, after an item on a connection that
@@ -248,7 +299,8 @@ def check_package(
                 again = stack.enter_context(opened_connection(pkg, connection))
             except ConnectionFailed:
                 return None
-            adapters.append(again)
+            if again is not None:
+                adapters.append(again)
             return again
 
         # an executor's row that lacks a column fails its own item where the row is read
@@ -269,7 +321,22 @@ def check_package(
             item.model_copy(update={"warehouse_error": timed_out(item.warehouse_error, adapters)})
             for item in items
         ]
+        bounds: dict[str, Any] = dict(full=full, max_rows=max_rows, timeout_s=seconds)
+        if comparison is not None and baseline is not None:
+            from semantic_rails._compatibility_data import route_evidence
+
+            evidence = route_evidence(
+                baseline, pkg, pairs, adapters[-1], snapshot_id=snapshot_id, **bounds
+            )
+            comparison = comparison.model_copy(update={"data": evidence})
+        suggestions = None
+        if suggest_links:
+            from semantic_rails._link_suggestions import suggest_links as discover_links
+
+            suggestions = discover_links(loaded, adapters[-1], models=models, **bounds)
     ran = CheckLive(
+        suggestions=suggestions,
+        evidence=CheckEvidence(package_revision=pkg.revision, snapshot_id=snapshot_id),
         ran=True,
         reason=None,
         seconds=round(time.monotonic() - started, 3),
@@ -878,6 +945,10 @@ def _read_bounds(full: object, counts_only: object, timeout_s: object, max_rows:
             ]
         )
     return float(timeout_s) if timeout_s < 1e300 else float("inf")
+
+
+def _invalid_argument(problem: str, fix: str) -> ArgumentInvalid:
+    return ArgumentInvalid([_argument_fault(problem, fix)])
 
 
 def _argument_fault(problem: str, fix: str) -> Finding:
