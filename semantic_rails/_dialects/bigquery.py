@@ -52,6 +52,7 @@ class BigQueryDialect(SqlDialect):
     decimal_cast = False
 
     name: str = "bigquery"
+    offset_only_limit = "9223372036854775807"  # INT64_MAX covers every row index
 
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
         # BigQuery has no CONVERT_TIMEZONE. DATETIME(timestamp, tz) renders an instant as

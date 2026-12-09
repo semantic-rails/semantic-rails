@@ -91,6 +91,16 @@ def test_stream_csv_receipt(accounts, tmp_path):
     assert empty.columns == report.columns
 
 
+def test_export_offset_without_limit(accounts, tmp_path):
+    """Every row after the offset, with no row cap written by the caller."""
+    warehouse, package = accounts
+    target = tmp_path / "rest.csv"
+    report = export(package, {**CALL, "offset": 1}, target, connection=warehouse.connection)
+    assert report.verdict == "defined", report.message
+    assert (report.rows, report.preview) == (3, ROWS[1:])
+    assert target.read_bytes() == b"balance,label\r\n15,First\r\n9,Twin\r\n9,Twin\r\n"
+
+
 @pytest.mark.parametrize(("limit", "cap", "expected"), [(None, None, 65), (7, 4, 4), (2, 6, 2)])
 @pytest.mark.parametrize("fmt", ["parquet", "csv"])
 def test_export_row_bounds_and_native_parquet(duckdb_built, tmp_path, limit, cap, expected, fmt):

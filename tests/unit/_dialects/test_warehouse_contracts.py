@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, query
+from semantic_rails import CallerView, RowCondition, export, query
 from semantic_rails._view_slots import values_for
 from semantic_rails.call import Call, parse_call
 from semantic_rails.compiler import build_statements
@@ -256,3 +256,31 @@ def test_governed_ranked_projection_in_each_dialect(package_on, regional_view, w
     assert [field.expression.parts[-1] for field in page.select] == call.show
     assert ".account DESC NULLS LAST" in order
     assert [field.alias for field in page.select] == call.show
+
+
+INT64_MAX = 2**63 - 1
+OFFSET_ONLY = {
+    "athena": "OFFSET 3",
+    "bigquery": f"LIMIT {INT64_MAX}\nOFFSET 3",
+    "clickhouse": f"LIMIT {INT64_MAX}\nOFFSET 3",
+    "databricks": "LIMIT ALL\nOFFSET 3",
+    "duckdb": "OFFSET 3",
+    "ducklake": "OFFSET 3",
+    "motherduck": "OFFSET 3",
+    "postgres": "OFFSET 3",
+    "snowflake": "LIMIT NULL\nOFFSET 3",
+}
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_offset_without_limit_in_each_dialect(package_on, warehouse):
+    """An export pages past rows with no row cap. Where OFFSET cannot stand alone, the dialect
+    writes its unbounded LIMIT; a max_rows is written as given. A dry run writes no file."""
+    call = {"metrics": ["sms_sent"], "by": ["account"], "offset": 3, "dry_run": True}
+    report = export(package_on(warehouse), call, "rows.csv")
+    assert report.verdict == "defined" and report.sql is not None, report.message
+    paging = report.sql[report.sql.index("ORDER BY") :].split("\nSETTINGS")[0]
+    assert paging.endswith("NULLS LAST\n" + OFFSET_ONLY[warehouse])
+    capped = export(package_on(warehouse), call, "rows.csv", max_rows=7).sql
+    assert capped is not None and capped.count("LIMIT") == 1
+    assert ("OFFSET 3\nLIMIT 7" if warehouse == "athena" else "LIMIT 7\nOFFSET 3") in capped

@@ -288,6 +288,7 @@ jobs:
               expected += [f"{test}[{warehouse}]" for test in (
                   "test_show_identity_groups", "test_tied_winners_with_parent",
                   "test_stream_csv_receipt", "test_parquet_preserves_nullable_types",
+                  "test_export_offset_without_limit",
               )]
               for name in expected:
                   matches = [c for c in cases if c.attrib["name"] == name]

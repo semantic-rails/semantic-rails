@@ -78,6 +78,7 @@ class ClickHouseDialect(SqlDialect):
     date_diff_units = tuple(unit for unit in CONVERSION_WINDOW_UNITS if unit != "week")
 
     name: str = "clickhouse"
+    offset_only_limit = "9223372036854775807"  # INT64_MAX covers every row index
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         # An unmatched outer-join field reads its type's default (0 or '') unless the join
