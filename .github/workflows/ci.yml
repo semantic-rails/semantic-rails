@@ -279,6 +279,15 @@ jobs:
               for warehouse in ran:
                   if f"[{warehouse}" in case.attrib["name"]:
                       ran[warehouse] += 1
+          verifier = ["relationships", "missing_bridge", "declared_profile", "endpoints", "candidates"]
+          for warehouse in ran:
+              for scenario in verifier:
+                  name = f"test_verifier_{scenario}_live[{warehouse}]"
+                  matches = [c for c in cases if c.attrib["name"] == name]
+                  if len(matches) != 1 or any(matches[0].find(o) is not None
+                                              for o in ("skipped", "error", "failure")):
+                      raise SystemExit(f"Expected one passing verifier case: {name}")
+                  print(f"PASS {name} (0 skipped)")
           if unreached or not all(ran.values()):
               raise SystemExit(f"live tests that ran: {ran}; skipped for no server: {unreached}")
           print(f"live tests that ran, by warehouse: {ran}")

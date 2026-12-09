@@ -905,7 +905,7 @@ class _Run:
     # ------------------------------------------------------------ key_unique
 
     def key_unique(self) -> Iterator[CheckItem]:
-        names = ("rows", "distinct_keys", "blank_keys", "repeated_keys", "extra_rows")
+        names = _profiler.UNIQUE_COUNTS
         for name, defn in self.loaded.models.items():
             if not self.wanted(name) or defn.valid is not None:
                 continue
@@ -1074,6 +1074,12 @@ class _Run:
 
     # ------------------------------------------------------------ link_orphans, key_orphans
 
+    def _member(self, entity: str) -> str | None:
+        binding = self.loaded.graph.entities[entity]
+        if binding.primary_model is not None:
+            return binding.primary_model
+        return binding.unique_models[0] if len(binding.unique_models) == 1 else None
+
     def _links(self) -> Iterator[tuple[Any, str, KeyLine]]:
         """Each link's key lines tested by `link_orphans`: `a -> b: t` tests t's key of b; a
         `<->` bridge tests each of its two keys."""
@@ -1095,7 +1101,11 @@ class _Run:
                 f"{link.source} {link.arrow} {link.target}: {link.model}"
             )
             subject = CheckSubject(file="graph.yml", line=link.line, text=text)
-            item = self._orphans("link_orphans", link.model, key, target, subject)
+            peer = None
+            if link.arrow == "<->" and target == link.source:
+                keys = self.model(link.model).keys
+                peer = next((k for k in keys if k.entity == link.target and k.role is None), None)
+            item = self._orphans("link_orphans", link.model, key, subject, peer)
             yield item.model_copy(
                 update={"technical_owner": self.model(link.model).technical_owner}
             )
@@ -1106,69 +1116,78 @@ class _Run:
             if not self.wanted(name):
                 continue
             for key in defn.keys:
-                primary = self.loaded.graph.entities[key.entity].primary_model
-                if key.kind == "primary" or primary is None or primary == name:
+                primary = self._member(key.entity)
+                if key.kind == "primary" or primary in (None, name):
                     continue
                 if (name, id(key)) in linked:
                     continue
                 subject = self.key_subject(name, key)
-                yield self._orphans("key_orphans", name, key, key.entity, subject)
+                yield self._orphans("key_orphans", name, key, subject)
 
-    def _orphans(
-        self, check: str, model: str, key: KeyLine, entity: str, subject: CheckSubject
-    ) -> CheckItem:
-        names = (
-            "rows",
-            "blank",
-            "matched",
-            "orphan_rows",
-            "orphan_keys",
-            "targets_reached",
-            "most_rows_per_target",
-        )
-        primary = self.loaded.graph.entities[entity].primary_model
-        primary_key = self._primary_key(entity)
-        if primary is None or primary_key is None:
+    def _lookup(
+        self, model: str, key: KeyLine, check: str, subject: CheckSubject, names: Sequence[str]
+    ) -> _profiler.MemberLookup | CheckItem:
+        entity = key.entity
+        member = self._member(entity)
+        if member is None:
             return self.not_measured(
                 check,
                 subject,
                 "no_member_table",
                 names,
-                f"Not measured: no model holds {entity} as primary, so there is no member table "
-                "to look its keys up in.",
+                f"No unambiguous member table holds {entity}.",
             )
-        unread = self.unread(model, primary)
+        unread = self.unread(model, member)
         if unread is not None:
             return self._catalog_ended(check, subject, unread, names)
-        pairs = key_pairs(key.columns, primary_key.columns)
+        target = self.ctx.entity_key(member, entity)
+        assert target is not None
+        pairs = key_pairs(key.columns, target)
         if not pairs:
-            return self._missing(check, subject, names, [model, primary])
-        lacking = [
-            m
-            for m, columns in ((model, key.columns), (primary, primary_key.columns))
-            if self.missing(m, columns)
-        ]
+            return self._missing(check, subject, names, [model, member])
+        valid = self.model(member).valid
+        columns = ((model, key.columns), (member, (*target, *(valid or ()))))
+        lacking = [m for m, cols in columns if self.missing(m, cols)]
         if lacking:
             return self._missing(check, subject, names, lacking)
         try:
-            exprs = [self.expr(model, column) for column, _ in pairs]
-            member = [self.expr(primary, other) for _, other in pairs]
+            return _profiler.MemberLookup(
+                self.table(member).relation,
+                [self.expr(model, c) for c, _ in pairs],
+                [self.expr(member, c) for _, c in pairs],
+                self.as_of(member, valid) if valid else None,
+            )
         except _NotLowered as fault:
             return self._not_lowered(check, subject, names, fault)
+
+    def _orphans(
+        self,
+        check: str,
+        model: str,
+        key: KeyLine,
+        subject: CheckSubject,
+        peer_key: KeyLine | None = None,
+    ) -> CheckItem:
+        names = _profiler.LINK_COUNTS + (("bridge",) if peer_key is not None else ())
+        lookup = self._lookup(model, key, check, subject, names)
+        if isinstance(lookup, CheckItem):
+            return lookup
+        peer = None if peer_key is None else self._lookup(model, peer_key, check, subject, names)
         found = _profiler.check_link(
             self.adapter,
             self.loaded.warehouse,
             table=self.table(model).relation,
-            key=exprs,
-            member_table=self.table(primary).relation,
-            member_key=member,
+            lookup=lookup,
+            peer=peer if isinstance(peer, _profiler.MemberLookup) else None,
             counts_only=self.counts_only,
             full=self.full,
             timeout_s=self.timeout_s,
             max_rows=self.max_rows,
             time_zone=self.zone,
         )
-        counts = {name: getattr(found, name) for name in names}
+        counts: dict[str, Any] = dict(found.counts)
+        if peer_key is not None:
+            counts["bridge"] = found.bridge
         ended = self.ended(check, subject, found, names, counts, found.read, found.tables_read)
         if ended is not None:
             return ended
@@ -1177,7 +1196,9 @@ class _Run:
             | ({"member_key": e.member_key} if check == "key_orphans" else {})
             for e in found.examples
         ]
-        return self._orphan_item(check, subject, found, counts, examples, entity, primary)
+        member = self._member(key.entity)
+        assert member is not None
+        return self._orphan_item(check, subject, found, counts, examples, key.entity, member)
 
     def _orphan_item(
         self,
@@ -1204,6 +1225,15 @@ class _Run:
             "scope": found.read,
             "tables_read": found.tables_read,
         }
+        if counts["multiple_matches"]:
+            return self.item(
+                check,
+                subject,
+                status="fail",
+                message=f"{_count(counts['multiple_matches'], 'row')} reached multiple {entity} records in {primary_file}.",
+                fix="correct the duplicate member keys or overlapping versions",
+                **common,
+            )
         if orphans or blank:
             parts = []
             if orphans:

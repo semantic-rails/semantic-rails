@@ -238,6 +238,8 @@ TABLES: dict[str, Table] = {
 TYPES = {
     "duckdb": {
         "int": "INTEGER",
+        "bigint": "BIGINT",
+        "code": "VARCHAR(16)",
         "text": "VARCHAR",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
@@ -245,6 +247,8 @@ TYPES = {
     },
     "postgres": {
         "int": "INTEGER",
+        "bigint": "BIGINT",
+        "code": "VARCHAR(16)",
         "text": "TEXT",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
@@ -252,6 +256,8 @@ TYPES = {
     },
     "clickhouse": {
         "int": "Int32",
+        "bigint": "Int64",
+        "code": "LowCardinality(String)",
         "text": "String",
         "date": "Date",
         "timestamp": "DateTime",
@@ -588,7 +594,30 @@ def live_warehouse(
 ) -> Iterator[LiveWarehouse]:
     """One live warehouse for the module, with a schema (a database on ClickHouse) made under a
     unique name and dropped after the module, also when a test fails."""
-    warehouse: str = request.param
+    yield from _live_warehouse(request.param, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=["duckdb", *PREFIX])
+def verifier_warehouse(request, tmp_path_factory):
+    if request.param != "duckdb":
+        yield from _live_warehouse(request.param, tmp_path_factory)
+        return
+
+    import duckdb
+
+    path = str(tmp_path_factory.mktemp("verifier") / "data.duckdb")
+
+    def run(statement):
+        with duckdb.connect(path) as db:
+            return db.execute(statement).fetchall()
+
+    run("CREATE SCHEMA shop")
+    yield LiveWarehouse("duckdb", run, "shop", {"path": path}, tmp_path_factory)
+
+
+def _live_warehouse(
+    warehouse: str, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveWarehouse]:
     settings = _settings(warehouse)
     run, close = (_postgres if warehouse == "postgres" else _clickhouse)(settings)
     name = f"sr_query_{uuid.uuid4().hex[:12]}"

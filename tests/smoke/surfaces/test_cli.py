@@ -415,6 +415,14 @@ def test_check_on_pigeon_with_its_warehouse_finds_no_failing_claim(cli, run_cli,
     assert {i["check"] for i in live["items"]} <= CHECKS
     assert "fail" not in [i["status"] for i in live["items"]]
     assert done.json["summary"]["fail"] == 0
+    assert "suggestions" not in live
+
+
+def test_check_suggest_links_reports_an_advisory_inventory(run_cli, connected_pigeon):
+    done = run_cli("check", "--path", str(connected_pigeon), "--suggest-links", "2", "--json")
+    suggestions = done.json["live"]["suggestions"]
+    assert done.code == 0 and suggestions["advisory"]
+    assert 0 < suggestions["examined"] <= suggestions["limit"] == 2
 
 
 # ---------------------------------------------------------------- export-contract
@@ -456,3 +464,12 @@ def test_the_warehouse_rows_are_unchanged_by_the_commands(
         for t in pigeon_db.counts
     }
     assert now == pigeon_db.counts
+
+
+def test_check_against_reads_explicit_calls_offline(run_cli, connected_pigeon, tmp_path):
+    call = tmp_path / "call.json"
+    call.write_text(json.dumps(CALL_61))
+    path = str(connected_pigeon)
+    done = run_cli("check", "--path", path, "--against", path, "--call", f"@{call}", "--json")
+    assert done.code == 0 and done.json["live"]["reason"] == "static"
+    assert done.json["compare"]["changes"] == [] and done.json["compare"]["data"] is None
