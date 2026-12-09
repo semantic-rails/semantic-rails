@@ -89,11 +89,14 @@ def test_replay_clock_with_zoned_and_plain_timestamps(verifier_warehouse):
         models={
             "moments": """
 table: moments
+clocks: [plain_at]
 derived:
   replay: now()
   later: coalesce(now(), occurred_at)
   age_days: date_diff('day', occurred_at, now())
 measures:
+  latest_event: max(occurred_at)
+  latest_replay: max(replay) where occurred_at is not null
   before_instant: count() where occurred_at < replay
   before_timestamp: count() where replay > plain_at
   before_later: count() where occurred_at < later
@@ -117,3 +120,28 @@ measures:
         connection=wh.connection,
     )
     assert result.rows == [[2, 2, 2, 1]], (result.message, result.warehouse_error)
+    for condition, expected, window in (
+        ("latest_event < latest_replay", 0, {}),
+        ("latest_event > latest_replay", 1, {}),
+        (
+            "latest_event < latest_replay",
+            0,
+            {"from": "2026-01", "to": "2026-01", "grain": "day", "fill": "zero"},
+        ),
+        (
+            "latest_event > latest_replay",
+            1,
+            {"from": "2026-01", "to": "2026-01", "grain": "day", "fill": "zero"},
+        ),
+    ):
+        grouped = query(
+            package,
+            {
+                "metrics": ["latest_event", "latest_replay"],
+                "time": {"now": "2026-01-02T00:30:00Z", **window},
+                "having": [condition],
+            },
+            connection=wh.connection,
+        )
+        assert grouped.rows is not None, (grouped.message, grouped.warehouse_error)
+        assert len(grouped.rows) == expected

@@ -55,3 +55,46 @@ measures: {balance: last(amount)}
         assert "DATE_DIFF('day', CAST(TIMESTAMP '2025-01-01 23:59:00' AS DATE)" in result.sql
     if warehouse == "bigquery":
         assert "COALESCE(CAST('2025-01-02 03:04:05' AS DATETIME)," in result.sql
+
+
+def test_bigquery_replay_clock_compares_with_native_timestamps():
+    loaded = load_package_texts(
+        {
+            "package.yml": "package: moments\nwarehouse: bigquery\nschema: analytics",
+            "graph.yml": "entities: []",
+            "models/moments.yml": """
+table: moments
+derived:
+  replay: now()
+  later: coalesce(now(), occurred_at)
+measures:
+  before_replay: count() where occurred_at < replay
+  before_later: count() where occurred_at < later
+  last_seen: max(occurred_at)
+  last_replay: max(replay)
+""",
+        }
+    )
+    assert loaded.package is not None, loaded.findings
+    result = query(
+        loaded.package,
+        {
+            "metrics": ["before_replay", "before_later", "last_seen", "last_replay"],
+            "having": ["last_seen < last_replay"],
+            "time": {"now": "2025-01-02T03:04:05Z"},
+        },
+        dry_run=True,
+    )
+    assert result.verdict == "defined", result.message
+    instant = "CAST('2025-01-02 03:04:05' AS DATETIME)"
+
+    def utc_datetime(value):
+        return (
+            f"CAST(CASE WHEN TYPEOF({value}) = 'TIMESTAMP' "
+            f"THEN DATETIME(CAST({value} AS TIMESTAMP), 'UTC') ELSE CAST({value} AS DATETIME) END AS DATETIME)"
+        )
+
+    event = utc_datetime("moments_1.occurred_at")
+    assert f"{event} < {instant}" in result.sql
+    assert f"COALESCE({instant}, {event})" in result.sql
+    assert f"{utc_datetime('MAX(moments_1.occurred_at)')} <" in result.sql

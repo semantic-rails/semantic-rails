@@ -417,12 +417,14 @@ def _snowflake(
         return _from_registry("snowflake", kind, options)
     if kind == "snowflake_adbc":
         return _snowflake_adbc(options, secrets)
+    from semantic_rails.db_parts.common import option_or_env
     from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 
     credentials = {**secrets}
     for key in ("account", "user"):  # literal names, which only the credentials carry
         if options.get(key):
-            credentials[key] = options.pop(key)
+            credentials[key] = option_or_env(options, key)
+            del options[key]
 
     class LiteralSecrets:
         """A `ConnectionCredentialProvider` (`db_parts/base.py`) over the argument's own values."""

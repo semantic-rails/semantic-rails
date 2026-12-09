@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from semantic_rails.dialects import (
+    BigQueryDialect,
     ClickHouseDialect,
     DuckDbDialect,
     PostgresDialect,
@@ -62,29 +63,35 @@ _CLICKHOUSE_DAYS = "ClickHouse holds days from 1900-01-01 to 2299-12-31"
 
 
 class ReplayTimestamp(SqlCast):
-    """A replay-clock expression in UTC coordinates on a session-zone warehouse."""
+    """A UTC timestamp expression whose peers must also be read in UTC coordinates."""
 
     @staticmethod
     def together(values: list[SqlExpr]) -> list[SqlExpr]:
         """Read timestamp operands beside now() in UTC, including native zoned instants."""
-        if not any(isinstance(value, ReplayTimestamp) for value in values):
+        clock = next((v for v in values if isinstance(v, ReplayTimestamp)), None)
+        if clock is None:
             return values
 
         def utc(value: SqlExpr) -> SqlExpr:
             if isinstance(value, ReplayTimestamp):
                 return value
-            kind = SqlCast(SqlCall("PG_TYPEOF", [value]), "VARCHAR")
-            aware = SqlBinary(kind, "=", SqlLiteral("timestamp with time zone"))
-            instant = SqlCall("TIMEZONE", [SqlLiteral("UTC"), SqlCast(value, "TIMESTAMPTZ")])
-            return ReplayTimestamp(
-                SqlCase([SqlCaseWhen(aware, instant)], SqlCast(value, "TIMESTAMP")), "TIMESTAMP"
-            )
+            if clock.type_name == "DATETIME":  # BigQuery's TIMESTAMP is an instant
+                aware = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
+                instant = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral("UTC")])
+            else:
+                kind = SqlCast(SqlCall("PG_TYPEOF", [value]), "VARCHAR")
+                aware = SqlBinary(kind, "=", SqlLiteral("timestamp with time zone"))
+                instant = SqlCall("TIMEZONE", [SqlLiteral("UTC"), SqlCast(value, "TIMESTAMPTZ")])
+            wall = SqlCase([SqlCaseWhen(aware, instant)], SqlCast(value, clock.type_name))
+            return ReplayTimestamp(wall, clock.type_name)
 
         return [utc(value) for value in values]
 
     @staticmethod
-    def result(value: SqlExpr, like: SqlExpr) -> SqlExpr:
-        return ReplayTimestamp(value, "TIMESTAMP") if isinstance(like, ReplayTimestamp) else value
+    def result(value: SqlExpr, like: SqlExpr | None) -> SqlExpr:
+        return (
+            ReplayTimestamp(value, like.type_name) if isinstance(like, ReplayTimestamp) else value
+        )
 
 
 class Unsupported(Exception):
@@ -305,8 +312,8 @@ class Ctx:
         literal = self.day_literal(instant)
         if isinstance(self.dialect, ClickHouseDialect):
             return SqlCall("TO_DATE_TIME64", [literal, SqlLiteral(6), SqlLiteral("UTC")])
-        if isinstance(self.dialect, DuckDbDialect | PostgresDialect):
-            return ReplayTimestamp(literal, "TIMESTAMP")
+        if isinstance(self.dialect, BigQueryDialect | DuckDbDialect | PostgresDialect):
+            return ReplayTimestamp(literal, self.dialect.timestamp_type_name())
         return SqlCast(literal, self.dialect.timestamp_type_name())
 
     def now_literal(self) -> SqlLiteral:

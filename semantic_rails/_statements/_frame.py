@@ -44,6 +44,7 @@ from semantic_rails.sql_ast import (
 
 from ._context import (
     Ctx,
+    ReplayTimestamp,
     Unsupported,
     Window,
     all_of,
@@ -113,6 +114,21 @@ class Relation:
     additive: dict[Atom, bool]
     summed: frozenset[Atom] = frozenset()
 
+    @classmethod
+    def projected(cls, name: str, source: Grouped | Relation) -> Relation:
+        """References to the projected keys and atoms retain their temporal type."""
+
+        def column(alias: str, value: SqlExpr) -> SqlExpr:
+            return ReplayTimestamp.result(SqlIdentifier([name, alias]), value)
+
+        return cls(
+            name,
+            [column(f"k{i}", key) for i, key in enumerate(source.keys)],
+            {atom: column(f"a{j}", value) for j, (atom, value) in enumerate(source.atoms.items())},
+            dict(source.additive),
+            source.summed,
+        )
+
 
 def materialize(ctx: Ctx, grouped: Grouped, stem: str) -> tuple[list[SqlCte], Relation]:
     """The grouped read as a CTE of its own; its inner CTEs are listed before it."""
@@ -121,14 +137,7 @@ def materialize(ctx: Ctx, grouped: Grouped, stem: str) -> tuple[list[SqlCte], Re
     fields = [SqlField(expr, f"k{i}") for i, expr in enumerate(grouped.keys)]
     fields += [SqlField(grouped.atoms[atom], f"a{j}") for j, atom in enumerate(order)]
     query = grouped.select(fields, ctes=[])
-    relation = Relation(
-        name,
-        [SqlIdentifier([name, f"k{i}"]) for i in range(len(grouped.keys))],
-        {atom: SqlIdentifier([name, f"a{j}"]) for j, atom in enumerate(order)},
-        dict(grouped.additive),
-        grouped.summed,
-    )
-    return [*grouped.base.ctes, SqlCte(name, query)], relation
+    return [*grouped.base.ctes, SqlCte(name, query)], Relation.projected(name, grouped)
 
 
 def grouped(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
@@ -587,6 +596,7 @@ def aggregate(
     """One aggregate over the rows ``test`` keeps (all rows when it is None). ``whole`` says the
     values are whole numbers, so their sum is one on every warehouse; an average is a float on
     every warehouse."""
+    input_value = value
     if test is not None:
         value = SqlCase([SqlCaseWhen(test, value if value is not None else SqlLiteral(1))])
     if function == "count":
@@ -599,7 +609,8 @@ def aggregate(
     if function == "avg":
         return ctx.dialect.mean(SqlCall("AVG", [value]))
     if function in ("min", "max"):  # a text by code point, as it sorts
-        return SqlCall(_STATS[function], [ctx.dialect.orderable(value)])
+        result = SqlCall(_STATS[function], [ctx.dialect.orderable(value)])
+        return ReplayTimestamp.result(result, input_value)
     if function in _STATS:
         return SqlCall(_STATS[function], [value])
     if function == "median":
@@ -841,7 +852,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
-    keys = [col(source, f"k{i}") for i in range(len(reader.keys))]
+    keys = [ReplayTimestamp.result(col(source, f"k{i}"), k) for i, k in enumerate(reader.keys)]
     return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero))
 
 
@@ -941,9 +952,12 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             values, SqlSelect(select=fields, from_table=SqlTableRef(relation.name, relation.name))
         )
     )
-    group: list[SqlExpr] = [SqlIdentifier([values, f"k{i}"]) for i in range(len(shape.keys))]
+    group = [
+        ReplayTimestamp.result(SqlIdentifier([values, f"k{i}"]), key)
+        for i, key in enumerate(relation.keys[:-1])
+    ]
     member_key = SqlIdentifier([values, f"k{len(shape.keys)}"])
-    read = SqlIdentifier([values, "v"])
+    read = ReplayTimestamp.result(SqlIdentifier([values, "v"]), value)
     # A sum over members of measures that all set empty: zero reads 0 where no member has a row.
     zero = stat.stat == "sum" and all_zero
     found: dict[Atom, SqlExpr] = {}
@@ -1025,7 +1039,10 @@ def _stack(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         elif additive[atom]:
             atoms[atom] = SqlCall("COALESCE", [top, SqlLiteral(0)])
         else:
-            atoms[atom] = top
-    keys: list[SqlExpr] = [SqlIdentifier([stacked, f"k{i}"]) for i in range(len(shape.keys))]
+            atoms[atom] = ReplayTimestamp.result(top, built[owned[atom]].atoms[atom])
+    keys = [
+        ReplayTimestamp.result(SqlIdentifier([stacked, f"k{i}"]), key)
+        for i, key in enumerate(built[0].keys)
+    ]
     base = SqlSelect(select=[], from_table=SqlTableRef(stacked, stacked), ctes=ctes)
     return Grouped(base, keys, atoms, additive, summed)

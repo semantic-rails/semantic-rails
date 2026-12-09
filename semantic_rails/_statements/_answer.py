@@ -64,6 +64,7 @@ from semantic_rails.sql_ast import (
 
 from ._context import (
     Ctx,
+    ReplayTimestamp,
     Unsupported,
     Window,
     divide,
@@ -509,7 +510,10 @@ def project(ctx: Ctx, tree: SqlSelect, names: tuple[str, ...], filters: list[Any
         ctes=[],
         order_by=tree.order_by if tree.limit is not None or tree.offset else [],
     )
-    by_name: dict[str, SqlExpr] = {f.alias: SqlIdentifier([source, f.alias]) for f in fields}
+    by_name = {
+        f.alias: ReplayTimestamp.result(SqlIdentifier([source, f.alias]), f.expression)
+        for f in fields
+    }
     return SqlSelect(
         select=[SqlField(by_name[n], n) for n in names],
         ctes=[*tree.ctes, SqlCte(source, inner)],
@@ -680,6 +684,7 @@ def _calc_layer(
             )
             missing = SqlIsNull(SqlIdentifier([name, "at#row"]))
             computed = SqlCase([SqlCaseWhen(missing, none)], computed)
+        computed = ReplayTimestamp.result(computed, parent.tree.select[-1].expression)
         joins.append(_attach_groups(ctx, ctes, tree, name, matches))
     elif isinstance(node, Rank):
         raise Unsupported(node.function, "rank is read after having")
@@ -708,7 +713,8 @@ def _calc_layer(
             computed = ctx.dialect.whole_sum(computed)
     else:
         assert period is not None and keys[0].grain is not None
-        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, value_over(layer))
+        input_value = value_over(layer)
+        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, input_value)
         ctes.append(moved_cte)
         tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
         tests += [
@@ -717,6 +723,8 @@ def _calc_layer(
         ]
         joins.append(SqlJoin("LEFT", SqlTableRef(moved, moved), boolean_chain("AND", tests)))
         computed = SqlIdentifier([moved, "v"])
+        if node.function == "previous":
+            computed = ReplayTimestamp.result(computed, input_value)
     name = ctx.name("calc")
     fields = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys)]
     order = list(layer.atoms)
@@ -726,20 +734,20 @@ def _calc_layer(
     fields.append(SqlField(computed, f"c{len(carried)}"))
     query = SqlSelect(select=fields, from_table=SqlTableRef(layer.name, layer.name), joins=joins)
     ctes.append(SqlCte(name, query))
-    relation = Relation(
-        name,
-        [SqlIdentifier([name, f"k{i}"]) for i in range(len(layer.keys))],
-        {a: SqlIdentifier([name, f"a{j}"]) for j, a in enumerate(order)},
-        layer.additive,
-        layer.summed,
-    )
+    relation = Relation.projected(name, layer)
     for i, c in enumerate(carried):
-        done[c] = SqlIdentifier([name, f"c{i}"])
-    return ctes, relation, SqlIdentifier([name, f"c{len(carried)}"])
+        done[c] = ReplayTimestamp.result(SqlIdentifier([name, f"c{i}"]), done[c])
+    return (
+        ctes,
+        relation,
+        ReplayTimestamp.result(SqlIdentifier([name, f"c{len(carried)}"]), computed),
+    )
 
 
 def _moved(expr: SqlExpr, layer: Relation, relation: Relation) -> SqlExpr:
     """A calc column of ``layer``, read from ``relation`` (the same layer under another name)."""
+    if isinstance(expr, ReplayTimestamp):
+        return ReplayTimestamp.result(_moved(expr.expr, layer, relation), expr)
     if isinstance(expr, SqlIdentifier) and expr.parts[0] == layer.name:
         return SqlIdentifier([relation.name, *expr.parts[1:]])
     return expr
@@ -874,13 +882,7 @@ def _filled(
         select=fields, from_table=SqlTableRef(every, every), joins=joins, where=[kept]
     )
     ctes.append(SqlCte(name, query))
-    relation = Relation(
-        name,
-        [SqlIdentifier([name, f"k{i}"]) for i in range(len(layer.keys))],
-        {a: SqlIdentifier([name, f"a{j}"]) for j, a in enumerate(order)},
-        layer.additive,
-        layer.summed,
-    )
+    relation = Relation.projected(name, layer)
     return ctes, relation
 
 
