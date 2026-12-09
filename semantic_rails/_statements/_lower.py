@@ -92,7 +92,8 @@ def row_value(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
     if isinstance(value, If):
         test = condition(ctx, value.condition, _columns_only(column), None)
         yes, no = ReplayTimestamp.together(
-            [row_value(ctx, value.then, column), row_value(ctx, value.otherwise, column)]
+            ctx.dialect,
+            [row_value(ctx, value.then, column), row_value(ctx, value.otherwise, column)],
         )
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(test, yes)], no), yes)
     if isinstance(value, CallNode):
@@ -131,14 +132,15 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
         start = row_value(ctx, node.args[1], column)
         end = row_value(ctx, node.args[2], column)
         return dialect.scalar_call(
-            "DATE_DIFF", [SqlLiteral(_word(node.args[0])), *ReplayTimestamp.together([start, end])]
+            "DATE_DIFF",
+            [SqlLiteral(_word(node.args[0])), *ReplayTimestamp.together(dialect, [start, end])],
         )
     if name == "cast":
         value = row_value(ctx, node.args[0], column)
         return dialect.scalar_call("CAST", [value, SqlLiteral(_word(node.args[1]))])
     args = [row_value(ctx, arg, column) for arg in node.args]
     if name in {"coalesce", "nullif"}:
-        args = ReplayTimestamp.together(args)
+        args = ReplayTimestamp.together(dialect, args)
         return ReplayTimestamp.result(dialect.scalar_call(name.upper(), args), args[0])
     if name == "log":  # the logarithm to base 10 on every dialect
         ln = dialect.scalar_call("LN", args)
@@ -194,7 +196,7 @@ def _condition(
         expr, temporal = resolve(node.name)
         if isinstance(node.value, Reference):
             right, _ = resolve(node.value)
-            expr, right = ReplayTimestamp.together([expr, right])
+            expr, right = ReplayTimestamp.together(ctx.dialect, [expr, right])
             test: SqlExpr = SqlBinary(expr, "<>" if op == "!=" else op, right)
             if op in _ORDER:  # two texts compare by code point, as a text and a literal do
                 test = ctx.dialect.text_order(test, expr, op, right)

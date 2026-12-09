@@ -9,8 +9,8 @@ of `semantic_rails`'s public names and modules of this folder, nothing else of t
 - `--export-dir` enables local dataset export to the named directory.
 - `--typed` sends, for each call, one line and the typed result as `structuredContent`.
   Without it a reply is `render_text` of the typed result and nothing else.
-- `--timeout-s` and `--query-tag` are passed to every `query()` as `timeout_s` and `query_tag`.
-  Queries with engine-managed connections default to 30 seconds. Zero disables the timeout.
+- `--timeout-s` bounds engine-managed warehouse calls, including connection startup. The default
+  is 30 seconds and zero disables the bound. `--query-tag` tags query statements.
 - It serves stdio only. The package is loaded when a tool is first called and
   again when one of its files changes; a package that does not load makes each call a tool error
   that gives the count of its errors, and the check report goes to the operator's log (stderr).
@@ -47,7 +47,7 @@ def main(
         "--timeout-s",
         type=float,
         default=None,
-        help="query timeout in seconds (default 30, 0 disables)",
+        help="warehouse call timeout in seconds (default 30, 0 disables)",
     )
     parser.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
     parser.add_argument("--export-dir", type=Path, help="enable dataset export in this directory")

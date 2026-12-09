@@ -5,7 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..sql_ast import SqlAggregateFilter, SqlBinary, SqlCall, SqlCast, SqlDatePart, SqlLiteral
+from ..sql_ast import (
+    SqlAggregateFilter,
+    SqlBinary,
+    SqlCall,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCast,
+    SqlDatePart,
+    SqlIn,
+    SqlLiteral,
+)
 from ..sql_preparation import (
     PreparedQuery,
     float_nullif_divisions,
@@ -46,6 +56,16 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         sql = rewrite_double_quoted_identifiers(sql, backslash=True)
         return PreparedQuery(float_nullif_divisions(sql, backslash=True))
 
+    def replay_peer(self, value: Any) -> Any:
+        """Read an instant in UTC, preserving a plain timestamp's written coordinates."""
+        wall = SqlCast(value, "TIMESTAMP_NTZ")
+        kind = SqlCall("TYPEOF", [value])
+        aware = SqlIn(kind, [SqlLiteral("timestamp"), SqlLiteral("timestamp_ltz")])
+        # The offset at this instant distinguishes the two occurrences of a repeated hour.
+        offset = SqlCall("DATE_FORMAT", [SqlCast(value, "TIMESTAMP_LTZ"), SqlLiteral("xxxxx")])
+        instant = SqlCall("CONVERT_TIMEZONE", [offset, SqlLiteral("UTC"), wall])
+        return SqlCase([SqlCaseWhen(aware, instant)], wall)
+
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)
 
@@ -62,6 +82,36 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def last_value(self, expr: Any, order_expr: Any) -> Any:
         known = _value_and_key_known(expr, order_expr)
         return SqlAggregateFilter(SqlCall("MAX_BY", [expr, order_expr]), known)
+
+    def call_date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
+        if not all(
+            isinstance(v, SqlCast) and v.type_name == "TIMESTAMP_NTZ"
+            for v in (start_expr, end_expr)
+        ):
+            return self.date_diff(unit, start_expr, end_expr)
+
+        def boundary(value: Any) -> Any:
+            # DATE_TRUNC converts an NTZ value to session time, which may skip its hour.
+            day = SqlCast(value, "DATE")
+            if unit in {"month", "quarter", "year"}:
+                year = SqlCall("YEAR", [day])
+                if unit == "year":
+                    return year
+                return SqlBinary(
+                    SqlBinary(year, "*", SqlLiteral(4 if unit == "quarter" else 12)),
+                    "+",
+                    SqlCall(unit.upper(), [day]),
+                )
+            days = SqlCast(SqlCall("UNIX_DATE", [day]), "BIGINT")
+            if unit in {"week", "day"}:
+                return days
+            hours = SqlBinary(SqlBinary(days, "*", SqlLiteral(24)), "+", SqlCall("HOUR", [value]))
+            if unit == "hour":
+                return hours
+            return SqlBinary(SqlBinary(hours, "*", SqlLiteral(60)), "+", SqlCall("MINUTE", [value]))
+
+        delta = SqlBinary(boundary(end_expr), "-", boundary(start_expr))
+        return SqlCast(SqlBinary(delta, "/", SqlLiteral(7)), "BIGINT") if unit == "week" else delta
 
     def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         """Boundary-crossing date difference matching DuckDB ``DATE_DIFF``.

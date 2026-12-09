@@ -40,7 +40,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -56,6 +56,7 @@ from semantic_rails._arguments import (
     timeout_fault,
 )
 from semantic_rails._connection_adapters import binds_parameters, connection_kind, open_adapter
+from semantic_rails._connection_deadline import active_deadline
 from semantic_rails._connection_executor import ExecutorAdapter, ExecutorFailed, is_executor
 from semantic_rails._warehouse_errors import (
     ConnectionFailed,
@@ -455,7 +456,13 @@ class WarehouseConnection:
 
         self._running = ended
         threading.Thread(target=work, name="semantic-rails-statement", daemon=True).start()
-        if not ended.wait(wait / 1000 + _GRACE_S):
+        deadline = active_deadline.get()
+        wait_s = (
+            wait / 1000 + _GRACE_S
+            if deadline is None
+            else min(wait / 1000 + _GRACE_S, deadline.remaining)
+        )
+        if not ended.wait(wait_s):
             raise _Overran
         if "fault" in outcome:
             raise outcome["fault"]
@@ -555,11 +562,20 @@ def opened(
     if plan is None:
         yield None
         return
-    opened_one = _open(plan, timeout_s=timeout_s, query_tag=query_tag, time_zone=time_zone)
-    try:
+    deadline = active_deadline.get()
+
+    def dial() -> WarehouseConnection:
+        return _open(plan, timeout_s=timeout_s, query_tag=query_tag, time_zone=time_zone)
+
+    def close_when_idle(conn: WarehouseConnection) -> None:
+        if conn._running is not None:
+            conn._running.wait()
+        conn.close()
+
+    with deadline.opened(dial, close_when_idle) if deadline else closing(dial()) as opened_one:
+        if deadline is not None:
+            opened_one._timeout_s = deadline.remaining
         yield opened_one
-    finally:
-        opened_one.close()
 
 
 @contextmanager

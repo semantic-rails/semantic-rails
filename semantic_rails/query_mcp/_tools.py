@@ -32,7 +32,8 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ from semantic_rails import (
     query,
     values,
 )
+from semantic_rails._connection_deadline import connection_deadline
 
 from ._serve import Refused, Repeats, Reply, Tool, text_of
 
@@ -147,8 +149,15 @@ class Operator:
     query_tag: str | None
     connection_factory: ConnectionFactory | None = None
 
+    opening: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
     def connection(self) -> Connection | None:
         return self.connection_factory() if self.connection_factory is not None else None
+
+    def deadline(self) -> AbstractContextManager[None]:
+        return connection_deadline(
+            self.timeout_s if self.timeout_s is not None else 30, self.opening
+        )
 
     def timeout(self, connection: Connection | None) -> float | None:
         if self.timeout_s is not None:
@@ -241,14 +250,16 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
         )
         if refused is not None:
             return refused
-        page = values(
-            loaded.package(),
-            arguments["name"],
-            search=arguments.get("search"),
-            limit=arguments.get("limit", 50),
-            offset=arguments.get("offset", 0),
-            connection=operator.connection(),
-        )
+        package = loaded.package()
+        with operator.deadline():
+            page = values(
+                package,
+                arguments["name"],
+                search=arguments.get("search"),
+                limit=arguments.get("limit", 50),
+                offset=arguments.get("offset", 0),
+                connection=operator.connection(),
+            )
         if page.refusal is not None:
             line = f"values: {page.refusal.code}"
         elif page.warehouse_error is not None:
@@ -269,14 +280,15 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             else repeats.text(leave_out=("include",))
         )
         package = loaded.package()
-        connection = None if arguments.get("dry_run") is True else operator.connection()
-        result = query(
-            package,
-            call,
-            connection=connection,
-            timeout_s=operator.timeout(connection),
-            query_tag=operator.query_tag,
-        )
+        with operator.deadline():
+            connection = None if arguments.get("dry_run") is True else operator.connection()
+            result = query(
+                package,
+                call,
+                connection=connection,
+                timeout_s=operator.timeout(connection),
+                query_tag=operator.query_tag,
+            )
         return typed_or_text(result, verdict_line(result), include)
 
     text = {"type": "string"}

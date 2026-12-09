@@ -405,7 +405,9 @@ def _parser() -> argparse.ArgumentParser:
     stdio.add_argument("--path", default=None, help="the package folder")
     stdio.add_argument("--typed", action="store_true", help="send the typed result too")
     stdio.add_argument(
-        "--timeout-s", default=None, help="query timeout in seconds (default 30, 0 disables)"
+        "--timeout-s",
+        default=None,
+        help="warehouse call timeout in seconds (default 30, 0 disables)",
     )
     stdio.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
     stdio.add_argument("--export-dir", help="enable dataset export inside this directory")

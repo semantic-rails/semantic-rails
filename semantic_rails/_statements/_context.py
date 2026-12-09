@@ -18,8 +18,10 @@ from zoneinfo import ZoneInfo
 from semantic_rails.dialects import (
     BigQueryDialect,
     ClickHouseDialect,
+    DatabricksDialect,
     DuckDbDialect,
     PostgresDialect,
+    SnowflakeDialect,
     SqlDialect,
     dialect_for_warehouse,
 )
@@ -66,7 +68,7 @@ class ReplayTimestamp(SqlCast):
     """A UTC timestamp expression whose peers must also be read in UTC coordinates."""
 
     @staticmethod
-    def together(values: list[SqlExpr]) -> list[SqlExpr]:
+    def together(dialect: SqlDialect, values: list[SqlExpr]) -> list[SqlExpr]:
         """Read timestamp operands beside now() in UTC, including native zoned instants."""
         clock = next((v for v in values if isinstance(v, ReplayTimestamp)), None)
         if clock is None:
@@ -75,6 +77,8 @@ class ReplayTimestamp(SqlCast):
         def utc(value: SqlExpr) -> SqlExpr:
             if isinstance(value, ReplayTimestamp):
                 return value
+            if isinstance(dialect, DatabricksDialect | SnowflakeDialect):
+                return ReplayTimestamp(dialect.replay_peer(value), clock.type_name)
             if clock.type_name == "DATETIME":  # BigQuery's TIMESTAMP is an instant
                 aware = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
                 instant = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral("UTC")])
@@ -255,7 +259,7 @@ class Ctx:
             return dialect.wall_time(clock, self.zone)
         if self.zone == "UTC":
             return clock
-        stamped = dialect.timestamp_cast(clock)
+        stamped = clock if isinstance(clock, ReplayTimestamp) else dialect.timestamp_cast(clock)
         naive = dialect.convert_timezone("UTC", self.zone, stamped)
         if not isinstance(dialect, DuckDbDialect | PostgresDialect):
             return naive
@@ -312,6 +316,8 @@ class Ctx:
         literal = self.day_literal(instant)
         if isinstance(self.dialect, ClickHouseDialect):
             return SqlCall("TO_DATE_TIME64", [literal, SqlLiteral(6), SqlLiteral("UTC")])
+        if isinstance(self.dialect, DatabricksDialect | SnowflakeDialect):
+            return ReplayTimestamp(literal, "TIMESTAMP_NTZ")
         if isinstance(self.dialect, BigQueryDialect | DuckDbDialect | PostgresDialect):
             return ReplayTimestamp(literal, self.dialect.timestamp_type_name())
         return SqlCast(literal, self.dialect.timestamp_type_name())

@@ -49,3 +49,71 @@ def test_operator_connection_factory(shop, monkeypatch, use_executor, flag, expe
 
     assert len(supplied) == 2
     assert seen_timeout[-1] == expected_timeout
+
+
+@pytest.mark.parametrize(
+    ("name", "phase"), [("query", "open"), ("values", "open"), ("query", "statement")]
+)
+def test_stdio_deadline_bounds_stalled_warehouse(shop, monkeypatch, name, phase):
+    import threading
+    from types import SimpleNamespace
+
+    from semantic_rails import _connection
+
+    started = threading.Event()
+    resume = threading.Event()
+    closed = threading.Event()
+    attempts = []
+
+    def blocked(*args, **kwargs):
+        attempts.append(1)
+        started.set()
+        assert resume.wait(5)
+        return SimpleNamespace(close=closed.set)
+
+    def invoke(server, version, instructions, tools, *, typed):
+        catalog, values, run_query = tools
+        tool, args = (
+            (run_query, {"metrics": ["orders"]})
+            if name == "query"
+            else (values, {"name": "customer.tier"})
+        )
+        with monkeypatch.context() as patch:
+            if phase == "open":
+                patch.setattr(_connection, "open_adapter", blocked)
+            else:
+
+                def stalled_statement(*args):
+                    blocked()
+                    return []
+
+                close = _connection.WarehouseConnection.close
+
+                def finish(conn):
+                    close(conn)
+                    closed.set()
+
+                patch.setattr(_connection.WarehouseConnection, "_send", stalled_statement)
+                patch.setattr(_connection.WarehouseConnection, "close", finish)
+            try:
+                result = tool.run(args, None).structured
+                assert started.is_set() and not closed.is_set()
+                assert result["warehouse_error"]["kind"] == "timeout"
+                assert (
+                    run_query.run({"metrics": ["orders"]}, None).structured["warehouse_error"][
+                        "kind"
+                    ]
+                    == "timeout"
+                )
+                assert len(attempts) == 1
+                assert catalog.run({}, None).structured["total"] > 0
+            finally:
+                resume.set()
+            assert closed.wait(3)
+        assert run_query.run({"metrics": ["orders"]}, None).structured["verdict"] == "defined"
+
+    monkeypatch.setattr(query_mcp, "serve", invoke)
+    query_mcp.main(
+        ["--path", str(shop.folder), "--typed", "--timeout-s", "0.4"],
+        connection_factory=lambda: shop.connection,
+    )

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..sql_ast import SqlCall, SqlDatePart, SqlLiteral
+from ..sql_ast import SqlCall, SqlCase, SqlCaseWhen, SqlCast, SqlDatePart, SqlIn, SqlLiteral
 from ..sql_preparation import PreparedQuery, float_nullif_divisions
 from .base import SqlDialect
 from .expressions import (
@@ -45,6 +45,14 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
 
     def timestamp_type_name(self) -> str:
         return "TIMESTAMP_NTZ"
+
+    def replay_peer(self, value: Any) -> Any:
+        kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [value])])
+        aware = SqlIn(kind, [SqlLiteral("TIMESTAMP_LTZ"), SqlLiteral("TIMESTAMP_TZ")])
+        utc = SqlCall("CONVERT_TIMEZONE", [SqlLiteral("UTC"), value])
+        return SqlCase(
+            [SqlCaseWhen(aware, SqlCast(utc, "TIMESTAMP_NTZ"))], SqlCast(value, "TIMESTAMP_NTZ")
+        )
 
     def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         return SqlCall(

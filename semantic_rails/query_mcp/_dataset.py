@@ -76,6 +76,7 @@ def dataset_tool(loaded: Loaded, operator: Operator, directory: Path, stack: Exi
             _, workspace = _pin(Path(scratch), opened)
             staged = workspace / ("dataset" + Path(name).suffix)
             package = loaded.package()
+            opened.enter_context(operator.deadline())
             connection = operator.connection()
             if connection is not None and not isinstance(connection, Mapping):
                 raise Refused(
