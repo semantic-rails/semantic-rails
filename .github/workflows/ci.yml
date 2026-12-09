@@ -46,7 +46,6 @@ jobs:
               - "SECURITY.md"
               - "SUPPORT.md"
               - "data/**"
-              - "comparisons/semantic_layers/cube/**"
               - "comparisons/semantic_layers/malloy/**"
               - "docker-compose.warehouses.yml"
               - "docs/**"
@@ -293,6 +292,7 @@ jobs:
                   "test_groups_with_no_row_beside_other_tables",
                   "test_where_on_the_call_or_on_the_measure",
                   "test_filled_periods_and_each_measures_own_gaps",
+                  "test_total_after_data_through",
               )]
               for name in expected:
                   matches = [c for c in cases if c.attrib["name"] == name]
@@ -346,8 +346,6 @@ jobs:
         run: |
           npm ci --prefix comparisons/semantic_layers/malloy
           npm audit --prefix comparisons/semantic_layers/malloy --audit-level=high
-      - name: Verify captured Cube evidence (offline, no npm install)
-        run: python3 comparisons/semantic_layers/cube/scripts/verify_evidence.py
 
   all-checks:
     name: All checks pass

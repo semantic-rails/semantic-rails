@@ -57,7 +57,7 @@ metricflow:
       doc: https://docs.getdbt.com/docs/build/simple
 
 cube:
-  model: [cube/model]
+  archived_model: https://github.com/semantic-rails/semantic-rails/tree/60ff2ca3dc0927e4db533062f70e788d7b52de94/comparisons/semantic_layers/cube/model
   sha256: eff21c7eaa5b7233b32c922dc051f1bf3db7ff40e5ecd377e81b333e868aa138
   interface: >-
     REST queries (members, filters and time dimensions), and SQL API queries sent to /v1/cubesql,

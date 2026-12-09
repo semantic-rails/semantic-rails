@@ -197,6 +197,23 @@ def test_defined_and_composed_print_what_was_computed_and_the_window(query_reply
         assert m["clock"] in text
 
 
+@pytest.mark.parametrize(
+    ("through", "future"),
+    [
+        ("2025-12-31", True),
+        ("2026-01-01", False),
+        ("2026-03-31", False),
+        (None, False),
+    ],
+)
+def test_future_total_note_uses_a_strict_start_boundary(query_reply, through, future):
+    data = query_reply("6.1 defined")
+    data["time"]["data_through"] = through
+    for measure in data["time"]["measures"]:
+        measure["data_through"] = through
+    assert ("window lies after" in render_text(QueryResult.model_validate(data))) is future
+
+
 # ---------------------------------------------------------------- row 5: rows and numbers
 @pytest.mark.parametrize("name", ["6.1 defined", "6.2 composed", "6.8 paging", "6.8 snapshot"])
 def test_every_row_of_the_page_is_on_a_line_of_its_own(query_reply, name):

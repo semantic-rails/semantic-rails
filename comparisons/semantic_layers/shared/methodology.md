@@ -57,5 +57,5 @@ The scale-up counts intentionally focus on authored semantic model/config files 
 - Snowflake Semantic Views are executed through the Snowflake CLI connection `semantic_views_trial`.
 - For Snowflake, `q01`-`q07` must execute through `SEMANTIC_VIEW(...)`. q08-q16 execute as SQL on the Snowflake comparison tables, so the rubric labels them `workaround`, or `precomputed` where they read a declared rollup column (q11, q12).
 - Snowflake Semantic Views is a stale April capture: its account is unavailable, so it is neither re-run nor re-authored.
-- Cube Core 1.7.45 runs locally without Docker, from its locked npm install, with Node's and DuckDB's time zones pinned to UTC.
+- The Cube Core 1.7.45 capture used UTC for Node and DuckDB.
 - KtX is executed through its Python semantic layer (`ktx-sl`), taken from the wheel that the `@kaelio/ktx` npm package bundles and pinned by its sha256. The benchmark does not score KtX's broader context ingestion, wiki/search, daemon, or MCP flows.

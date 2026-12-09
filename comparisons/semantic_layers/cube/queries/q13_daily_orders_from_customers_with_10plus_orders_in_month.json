@@ -1,7 +1,0 @@
-{
-  "measures": ["orders.orders_from_customers_with_10plus_orders_in_month"],
-  "timeDimensions": [
-    { "dimension": "orders.ordered_at", "granularity": "day" }
-  ],
-  "order": { "orders.ordered_at": "asc" }
-}

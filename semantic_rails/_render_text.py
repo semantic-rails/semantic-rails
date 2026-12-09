@@ -222,6 +222,12 @@ def _what(r: QueryResult) -> list[str]:
     t = r.time
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
+        if t.grain is None and t.data_through is not None and t.first_day > t.data_through:
+            dated = [
+                m.measure for m in t.measures if m.measure and m.data_through == t.data_through
+            ]
+            scope = " for " + ", ".join(dated) if dated and len(dated) < len(t.measures) else ""
+            parts.append(f"The window lies after the data's last day ({t.data_through}){scope}.")
     else:
         parts = ["No window: every row is read."]
     for m in t.measures:

@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 import pytest
 
-from semantic_rails import query
+from semantic_rails import query, render_text
 
 GRAPH = "entities: [account]\n"
 MODELS = {
@@ -97,11 +97,15 @@ def _number(value):
 
 
 @pytest.fixture(scope="module")
-def saas(verifier_warehouse, plain):
-    package = verifier_warehouse.build(graph=GRAPH, models=MODELS, tables=TABLES, metrics=METRICS)
+def saas_package(verifier_warehouse):
+    return verifier_warehouse.build(graph=GRAPH, models=MODELS, tables=TABLES, metrics=METRICS)
+
+
+@pytest.fixture(scope="module")
+def saas(verifier_warehouse, saas_package, plain):
 
     def rows(call):
-        result = query(package, call, connection=verifier_warehouse.connection)
+        result = query(saas_package, call, connection=verifier_warehouse.connection)
         assert result.verdict in ("defined", "composed"), (result.message, result.warehouse_error)
         # PostgreSQL sums a bigint to a numeric, which a reply writes as text: read as a number.
         return plain([[_number(value) for value in row] for row in result.rows])
@@ -127,6 +131,38 @@ def test_empty_totals_read_zero_only_where_no_row_matched(saas):
     assert saas({"metrics": [*SUMS, *BALANCES, *PER]}) == [
         [19, 19, 19, 2, 130, 130, 130, 50, 130, 130, 19]  # opens on account 2's first day
     ]
+
+
+def test_total_after_data_through(verifier_warehouse, saas_package):
+    call = {
+        "metrics": ["events", "credits_zero", "credits_blank"],
+        "time": {"from": "2026-04", "to": "2026-04"},
+    }
+    reply = query(saas_package, call, connection=verifier_warehouse.connection)
+    assert reply.verdict == "defined", (reply.message, reply.warehouse_error)
+    assert [[_number(v) for v in row] for row in reply.rows] == [[0, 0, None]]
+    assert str(reply.time.data_through) == "2026-03-03"
+    assert [(str(p.period), p.why) for p in reply.time.partial_periods] == [
+        ("2026-04-01", "data_not_through")
+    ]
+    assert "window lies after the data's last day (2026-03-03)" in render_text(reply)
+
+    # A window ending on the last day is covered. Starting there and ending later is partial.
+    for end, marked in (("2026-03-03", False), ("2026-03-04", True)):
+        window = {"from": "2026-03-03", "to": end}
+        reply = query(
+            saas_package, {**call, "time": window}, connection=verifier_warehouse.connection
+        )
+        assert [p.why for p in reply.time.partial_periods] == (
+            ["data_not_through"] if marked else []
+        )
+        assert "window lies after" not in render_text(reply)
+
+    # Usage ends on March 3 but the balance table already has its March 31 row.
+    call = {"metrics": ["events", "base_mrr"], "time": {"from": "2026-03-31", "to": "2026-03-31"}}
+    reply = query(saas_package, call, connection=verifier_warehouse.connection)
+    assert [[_number(v) for v in row] for row in reply.rows] == [[0, 130]]
+    assert "last day (2026-03-03) for events." in render_text(reply)
 
 
 def test_groups_with_no_row_beside_other_tables(saas):

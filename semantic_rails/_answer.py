@@ -1567,7 +1567,7 @@ class _Read:
                 first is not None
                 and last is not None
                 and data_through is not None
-                and first <= data_through < last
+                and data_through < last
             ):
                 out.append(PartialPeriod(period=first, why="data_not_through"))
             return out

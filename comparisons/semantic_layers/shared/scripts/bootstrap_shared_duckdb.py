@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from semantic_rails.db import Database, load_csv_dir_to_duckdb
+import duckdb
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DB_PATH = (
@@ -65,16 +65,21 @@ def dataset_fingerprint() -> str:
 
 def main() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    load_csv_dir_to_duckdb(str(DB_PATH), str(CSV_DIR), str(POST_SQL))
     fingerprint = dataset_fingerprint()
-    db = Database.connect(str(DB_PATH))
-    try:
-        db.execute_script(COMPARISON_VIEWS_SQL)
-        db.execute_script(
-            f"CREATE OR REPLACE TABLE comparison_dataset AS SELECT '{fingerprint}' AS fingerprint;"
+    with duckdb.connect(str(DB_PATH)) as db:
+        db.begin()
+        for path in sorted(CSV_DIR.glob("*.csv")):
+            table = path.stem.replace('"', '""')
+            db.execute(
+                f'CREATE OR REPLACE TABLE "{table}" AS SELECT * FROM read_csv(?, header=true)',
+                [str(path)],
+            )
+        db.execute(POST_SQL.read_text(encoding="utf-8"))
+        db.execute(COMPARISON_VIEWS_SQL)
+        db.execute(
+            "CREATE OR REPLACE TABLE comparison_dataset AS SELECT ? AS fingerprint", [fingerprint]
         )
-    finally:
-        db.close()
+        db.commit()
     print(f"Built shared comparison DuckDB at {DB_PATH} (dataset {fingerprint[:12]})")
 
 

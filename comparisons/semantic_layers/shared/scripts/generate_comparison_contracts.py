@@ -431,7 +431,7 @@ LAYER_META: dict[str, dict[str, Any]] = {
         "version": "1.7.45",
         "captured": UNRECORDED_CAPTURE,
         "setup_status": "executed",
-        "comparison_type": "runnable",
+        "comparison_type": "archived",
         "summary_path": RESULTS_ROOT / "cube" / "summary.json",
         "unsupported_path": RESULTS_ROOT / "cube" / "unsupported.json",
         "strengths": [
@@ -440,95 +440,8 @@ LAYER_META: dict[str, dict[str, Any]] = {
         ],
         "weaknesses": [
             "q11 counts a duplicate `orders.order_count` measure: Cube 1.7.45's Tesseract planner renders invalid SQL when a query selects a measure and filters on a subquery dimension over that same measure.",
-            "Its `@cubejs-backend/native` package downloads a prebuilt binary from Cube's GitHub releases at install time, outside the lockfile's integrity hashes; Cube 1.7 doesn't start without it, so the pack pins the installed package by sha256 and runs only on darwin-arm64 for now.",
         ],
-        "scale": {
-            "baseline_files": [
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "orders.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "order_items.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "customers.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "stores.yml",
-            ],
-            "stretch_files": [
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "orders.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "order_items.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "customers.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "stores.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "customer_history.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "order_lifecycle.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "storefront_sessions.yml",
-                COMPARISON_ROOT / "cube" / "model" / "cubes" / "same_store_orders.yml",
-            ],
-            # The joins declared in the baseline files, like the line count.
-            "baseline_relationships": 5,
-            "stretch_relationships": 9,
-        },
-        "snippets": {
-            "q01_orders_by_month": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: orders",
-            ),
-            "q02_revenue_by_store_by_month": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: revenue_usd",
-            ),
-            "q03_item_revenue_by_product_type_by_month": (
-                "comparisons/semantic_layers/cube/model/cubes/order_items.yml",
-                "- name: item_revenue_usd",
-            ),
-            "q04_aov_by_store": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: aov_usd",
-            ),
-            "q05_orders_and_item_revenue_by_store_by_month": (
-                "comparisons/semantic_layers/cube/queries/q05_orders_and_item_revenue_by_store_by_month.json",
-                '"measures"',
-            ),
-            "q06_new_customer_orders_by_month": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: new_customer_orders",
-            ),
-            "q07_delivered_revenue_by_month": (
-                "comparisons/semantic_layers/cube/model/cubes/order_lifecycle.yml",
-                "- name: delivered_revenue",
-            ),
-            "q08_revenue_by_customer_segment_as_of_order_time": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: customer_history",
-            ),
-            "q09_session_to_order_conversion_7d": (
-                "comparisons/semantic_layers/cube/model/cubes/storefront_sessions.yml",
-                "- name: orders",
-            ),
-            "q10_orders_from_customers_with_10plus_orders_in_month": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: customer_month_orders",
-            ),
-            "q11_repeat_customer_orders_by_store_by_month": (
-                "comparisons/semantic_layers/cube/model/cubes/customers.yml",
-                "- name: lifetime_orders",
-            ),
-            "q12_orders_by_month_with_lifetime_spend_500_filter": (
-                "comparisons/semantic_layers/cube/model/cubes/customers.yml",
-                "- name: lifetime_spend_usd",
-            ),
-            "q13_daily_orders_from_customers_with_10plus_orders_in_month": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: orders_from_customers_with_10plus_orders_in_month",
-            ),
-            "q14_revenue_from_customers_with_10plus_orders_same_store_month": (
-                "comparisons/semantic_layers/cube/model/cubes/orders.yml",
-                "- name: customer_store_month_orders",
-            ),
-            "q15_same_store_session_to_order_conversion_7d": (
-                "comparisons/semantic_layers/cube/model/cubes/storefront_sessions.yml",
-                "- name: same_store_orders",
-            ),
-            "q16_revenue_by_customer_segment_as_of_delivered_time": (
-                "comparisons/semantic_layers/cube/model/cubes/order_lifecycle.yml",
-                "- name: customer_history",
-            ),
-        },
+        "snippets": {},
         "notes": {
             "q05_orders_and_item_revenue_by_store_by_month": "One query for the order count and item revenue: Cube aggregates each measure on its own cube and joins the results, so neither fans out.",
             "q19_trailing_3_month_revenue_by_month": "An SQL API moving sum (`ROWS BETWEEN 2 PRECEDING`) over monthly revenue; it steps over month rows, which equals the rule's calendar months only because every month in this data has orders.",
@@ -1449,7 +1362,7 @@ def build_contracts() -> tuple[dict[str, Any], dict[str, Any]]:
                 "answered_with_model_frozen": answered_with_model_frozen(
                     [status_map[qid] for qid in slice_ids.get(FROZEN, [])]
                 ),
-                "scale": layer_scale(layer_id),
+                "scale": summary.get("model_scale") or layer_scale(layer_id),
                 "questions": question_entries,
             }
         )
