@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any
 
 from ..dialects import CLICKHOUSE_CONNECTION_OPTIONS
@@ -88,6 +89,26 @@ def _server_parameters(
     if len(bound) != len(values):
         raise parameters_denied("parameter_placeholder_mismatch")
     return sql, bound
+
+
+def _export_type(native: Any, arrow: Any) -> Any:
+    """Use the native logical type, including under Nullable and LowCardinality."""
+    if arrow is None:
+        return native.name
+    kind = native.base_type
+    if kind in ("Date", "Date32"):
+        return arrow.date32()
+    if kind in ("DateTime", "DateTime64"):
+        return arrow.timestamp("us", tz=str(native.tzinfo) if native.tzinfo else None)
+    if native.python_type is Decimal:
+        decimal_type = arrow.decimal128 if native.prec <= 38 else arrow.decimal256
+        return decimal_type(native.prec, native.scale)
+    if kind in ("UUID", "Enum8", "Enum16"):
+        return arrow.string()
+    try:
+        return arrow.type_for_alias(kind.lower())
+    except ValueError:
+        return native.name  # the writer infers other driver values across chunks
 
 
 class ClickHouseAdapter(WarehouseAdapter):
@@ -218,24 +239,12 @@ class ClickHouseAdapter(WarehouseAdapter):
                     # The native HTTP driver otherwise puts small binds in the request URL.
                     client.form_encode_query_params = True
                 if sink := (limits or {}).get("export_sink"):
-                    if sink.arrow is not None:
-                        # ArrowStream carries its schema before the first row, including
-                        # for an empty SELECT where Native may omit the first block.
-                        arrow_settings = {
-                            **(settings or {}),
-                            "output_format_arrow_string_as_string": 1,
-                        }
-                        with client.raw_stream(
-                            sql, parameters=bound, settings=arrow_settings, fmt="ArrowStream"
-                        ) as source:
-                            sink.arrow_stream(source)
-                        return []
                     stream = client.query_row_block_stream(sql, parameters=bound, settings=settings)
                     with stream as blocks:
                         columns = list(
                             zip(
                                 stream.source.column_names,
-                                (t.name for t in stream.source.column_types),
+                                (_export_type(t, sink.arrow) for t in stream.source.column_types),
                                 strict=True,
                             )
                         )
@@ -247,7 +256,12 @@ class ClickHouseAdapter(WarehouseAdapter):
                         metadata = client.query(
                             f"DESCRIBE TABLE ({sql})", parameters=bound, settings=settings
                         )
-                        sink.describe((row[0], row[1]) for row in metadata.result_rows)
+                        from clickhouse_connect.datatypes.registry import get_from_name
+
+                        sink.describe(
+                            (name, _export_type(get_from_name(sql_type), sink.arrow))
+                            for name, sql_type, *_ in metadata.result_rows
+                        )
                     return []
                 result = (
                     client.query(sql, parameters=bound, settings=settings)

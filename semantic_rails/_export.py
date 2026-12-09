@@ -135,12 +135,15 @@ def export(
             timed_out = isinstance(fault, TimeoutError) or (
                 isinstance(fault, StatementFailed) and fault.error.kind == "timeout"
             )
+            message = "The dataset could not be exported."
+            if timed_out:
+                message = "The export timed out."
+            elif caller_view is None and isinstance(fault, (StatementFailed, ConnectionFailed)):
+                message = fault.error.message or message
             return report.model_copy(
                 update=dict(
                     verdict="failed",
-                    message="The export timed out."
-                    if timed_out
-                    else "The dataset could not be exported.",
+                    message=message,
                     seconds=time.monotonic() - started,
                 )
             )
@@ -189,7 +192,7 @@ class _Sink:
             self.writer = csv.writer(self.text)
             self.writer.writerow(self.names)
 
-    def describe(self, description: Iterable[Sequence[Any]], *, exact: bool = False) -> None:
+    def describe(self, description: Iterable[Sequence[Any]]) -> None:
         fields = list(description)
         if len(set(c[0] for c in fields)) != len(self.names) or len(fields) != len(self.names):
             raise ValueError("warehouse columns differ from the governed answer")
@@ -207,24 +210,21 @@ class _Sink:
                 "timestamp": pa.timestamp("us"),
                 "string": pa.string(),
             }
-            for field in fields:
-                native = field[1]
-                typ = (
-                    native
-                    if exact
-                    or (
-                        isinstance(native, pa.DataType)
-                        and not isinstance(native, pa.BaseExtensionType)
-                    )
-                    else defaults[_type_word(getattr(native, "type_name", str(native)))]
-                )
-                self.empty_types.append(typ)
-            if exact or all(
-                isinstance(field[1], pa.DataType)
-                and not isinstance(field[1], pa.BaseExtensionType)
-                and not pa.types.is_interval(field[1])
-                for field in fields
-            ):
+            self.known_types = [
+                native
+                if isinstance(native, pa.DataType)
+                and not isinstance(native, pa.BaseExtensionType)
+                and not pa.types.is_interval(native)
+                else None
+                for _, native, *_ in fields
+            ]
+            self.empty_types = [
+                known
+                if known is not None
+                else defaults[_type_word(getattr(field[1], "type_name", str(field[1])))]
+                for field, known in zip(fields, self.known_types, strict=True)
+            ]
+            if all(known is not None for known in self.known_types):
                 self.schema = pa.schema(list(zip(self.names, self.empty_types, strict=True)))
                 self.row_groups = self.stack.enter_context(
                     self.parquet.ParquetWriter(self.temp, self.schema)
@@ -235,20 +235,6 @@ class _Sink:
             ExportColumn(name=name, type=str(c[1]))
             for name, c in zip(self.names, fields, strict=True)
         ]
-
-    def arrow_stream(self, source: Any) -> None:
-        with self.arrow.ipc.open_stream(source) as reader:
-            self.describe(((field.name, field.type) for field in reader.schema), exact=True)
-            for batch in reader:
-                for start in range(0, batch.num_rows, self.chunk_size):
-                    self.check_time()
-                    part = batch.slice(start, self.chunk_size).rename_columns(self.names)
-                    self.row_groups.write_batch(part.cast(self.schema))
-                    sample = part.slice(0, 5 - len(self.preview))
-                    self.preview.extend(
-                        [_cell(v) for v in row.values()] for row in sample.to_pylist()
-                    )
-                    self.count += part.num_rows
 
     def cursor(self, cursor: Any) -> None:
         self.describe(cursor.description)
@@ -284,7 +270,7 @@ class _Sink:
                 arrays = [
                     self.arrow.array(
                         [str(v) if isinstance(v, uuid.UUID) else v for v in col],
-                        type=self.schema.types[i] if self.row_groups is not None else None,
+                        type=self.known_types[i],
                     )
                     for i, col in enumerate(zip(*chunk, strict=True))
                 ]
