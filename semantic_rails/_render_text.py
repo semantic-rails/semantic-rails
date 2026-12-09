@@ -220,6 +220,7 @@ def _what(r: QueryResult) -> list[str]:
     if r.time is None:
         return lines
     t = r.time
+    listing = next((m for m in t.measures if not m.measure), None)
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
         declared = any(m.declared_through for m in t.measures)
@@ -235,11 +236,15 @@ def _what(r: QueryResult) -> list[str]:
     else:
         parts = ["No window: every row is read."]
         if t.as_of is not None:
-            parts.append(f"Data as of {t.as_of} (declared by the model).")
+            sources = (listing,) if listing is not None else t.measures
+            models = dict.fromkeys(m.coverage_model for m in sources if m.coverage_model)
+            source = f"declared by {', '.join(models)}" if models else "model declaration"
+            parts.append(f"Data as of {t.as_of} ({source}).")
     for m in t.measures:
-        if m.declared_through is not None and t.as_of is None:
+        if m.declared_through is not None and (t.as_of is None or (listing and m.measure)):
+            source = f" (model {m.coverage_model})" if m.coverage_model else ""
             parts.append(
-                f"{m.measure or 'Listed rows'}: declared coverage through {m.declared_through}."
+                f"{m.measure or 'Listed rows'}: declared coverage through {m.declared_through}{source}."
             )
         if not m.measure:  # a listing: its rows, no measure
             if m.clock is not None:  # none set: no clock, several, or one the caller cannot see

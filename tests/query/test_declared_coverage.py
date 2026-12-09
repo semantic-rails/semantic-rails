@@ -2,7 +2,7 @@
 
 import pytest
 
-from semantic_rails import query, render_text
+from semantic_rails import CallerView, query, render_text
 
 
 @pytest.fixture(scope="module")
@@ -23,8 +23,22 @@ measures:
         timezone="America/New_York",
         models={
             "entries": model,
-            "status": "table: entries\nas_of: '2026-01-05'\nmeasures: {statuses: count()}",
-            "events": "table: entries\nclocks: [recorded_on]\nmeasures: {events: count()}",
+            "status": """table: entries
+as_of: '2026-01-05'
+derived: {stage: kind}
+dimensions: [stage]
+measures: {statuses: count()}""",
+            "events": """table: entries
+keys: {account_id: foreign account}
+clocks: [recorded_on]
+derived: {category: kind}
+dimensions: [category]
+measures: {events: count()}""",
+            "confirmed": """table: entries
+as_of: 2026-01-03
+keys: {account_id: foreign account}
+clocks: [recorded_on]
+measures: {confirmed: count()}""",
             "pending": "table: pending\nclocks: [recorded_on]\nmeasures: {pending: count()}",
             "renewals": """table: renewals
 as_of: 2025-12-31
@@ -32,6 +46,11 @@ keys: {renewal_id: primary renewal, account_id: foreign account}
 clocks: [renewed_on]
 measures: {renewals: count()}
 """,
+            "games": """table: games
+as_of: 2026-01-10
+clocks: [played_on]
+dimensions: [team]
+measures: {games: count()}""",
             "balances": """table: entries
 keys: {account_id: foreign account}
 clocks: [recorded_on]
@@ -42,6 +61,10 @@ measures:
 """,
         },
         tables={
+            "games": (
+                [("played_on", "date"), ("team", "text")],
+                [("2026-01-29", "red"), ("2026-02-06", "blue")],
+            ),
             "entries": (
                 [
                     ("recorded_on", "date"),
@@ -65,8 +88,10 @@ measures:
         },
     )
 
-    def run(**call):
-        reply = query(package, call, connection=verifier_warehouse.connection)
+    def run(*, caller_view=None, **call):
+        reply = query(
+            package, call, connection=verifier_warehouse.connection, caller_view=caller_view
+        )
         assert reply.verdict in ("defined", "composed"), (reply.message, reply.warehouse_error)
         return reply
 
@@ -78,12 +103,48 @@ def test_declared_as_of_and_fill_coverage(recorded):
     assert reply.rows == [[4]]
     assert str(reply.time.as_of) == "2026-01-05"
     assert "Data as of 2026-01-05" in render_text(reply)
+    for dimension, model, date in (
+        ("stage", "status", "2026-01-05"),
+        ("kind", "entries", "2026-01-06"),
+    ):
+        listing = recorded(by=[dimension])
+        assert listing.rows == [["paid"], ["trial"]]
+        assert str(listing.time.as_of) == date
+        (source,) = listing.time.measures
+        assert (source.measure, source.coverage_model, str(source.declared_through)) == (
+            "",
+            model,
+            date,
+        )
+        assert source.clock is None and source.clock_set_by is None
+        assert f"Data as of {date} (declared by {model})" in render_text(listing)
+        restricted = recorded(by=[dimension], caller_view=CallerView(sees_sql=False))
+        assert str(restricted.time.as_of) == date
+        assert restricted.time.measures[0].coverage_model is None
+        assert restricted.null_reasons["time.measures[].coverage_model"] == "withheld_from_caller"
+        assert f"Data as of {date} (model declaration)" in render_text(restricted)
+        assert model not in render_text(restricted)
+    cohort = {"for": ["account with renewals > 0 over 2025"]}
+    for dimension, date in (("kind", "2026-01-06"), ("category", None)):
+        listing = recorded(by=[dimension], **cohort)
+        assert listing.rows == [["paid"], ["trial"]]
+        assert (listing.time.as_of.isoformat() if listing.time.as_of else None) == date
+        text = render_text(listing)
+        if date:
+            assert f"Data as of {date} (declared by entries)." in text
+        else:
+            assert "Data as of" not in text
+        source = next(m for m in listing.time.measures if m.measure == "renewals")
+        assert (str(source.declared_through), source.coverage_model) == ("2025-12-31", "renewals")
+        assert "renewals: declared coverage through 2025-12-31 (model renewals)." in text
     mixed = recorded(metrics=["statuses", "entries"])
     assert mixed.time.as_of is None
     assert {m.measure: str(m.declared_through) for m in mixed.time.measures} == {
         "statuses": "2026-01-05",
         "entries": "2026-01-06",
     }
+    assert "statuses: declared coverage through 2026-01-05 (model status)." in render_text(mixed)
+    assert "entries: declared coverage through 2026-01-06 (model entries)." in render_text(mixed)
     window = {
         "from": "2026-01-04",
         "to": "2026-01-08",
@@ -127,7 +188,63 @@ def test_per_grain_empty_measure_periods(recorded, verifier_warehouse):
     assert recorded(metrics=metrics).rows == [[float(reference[0][0]), 6, 6]] == [[2, 6, 6]]
     assert recorded(metrics=metrics, where=["kind = 'trial'"]).rows == [[6, 6, 6]]
     filled = recorded(metrics=metrics, time={"grain": "month", "fill": "zero"})
-    assert filled.rows == [["2026-01-01", 2, 2, 6]]
+    # The missing 5th and 6th are covered, while the matching NULL on the 4th stays blank.
+    assert filled.rows == [["2026-01-01", 1.2, 1.2, 6]]
+    assert [column.per.members for column in filled.columns[1:]] == [6, 6, 2]
+
+    # Retain the two paid days, filling the gap between them. Replay and declared
+    # coverage bound both the inner statistic and the corresponding daily series.
+    period = {
+        "from": "2026-01-01",
+        "to": "2026-01-31",
+        "now": "2026-01-04T12:00:00Z",
+        "fill": "zero",
+    }
+    paid = {"where": ["kind = 'paid'"]}
+    daily = recorded(metrics=["entries"], time={**period, "grain": "day"}, **paid)
+    assert [n for _, n in daily.rows] == [1, 0, 1, 0]
+    average = recorded(
+        metrics=[{"daily": "avg(entries per day)"}], time={**period, "grain": "month"}, **paid
+    )
+    assert average.rows == [["2026-01-01", sum(n for _, n in daily.rows) / len(daily.rows)]]
+    assert average.columns[-1].per.members == 4
+
+    # Weeks can cross months. The overlapping part belongs to each output month's
+    # own statistic, including the two covered weeks with no rows in December.
+    weekly = recorded(
+        metrics=[{"weekly": "avg(entries per week)"}],
+        by=["kind"],
+        time={"from": "2025-12-27", "to": "2026-01-06", "grain": "month", "fill": "zero"},
+    )
+    assert weekly.rows == [
+        ["2025-12-01", "paid", 0],
+        ["2025-12-01", "trial", 0],
+        ["2026-01-01", "paid", 1],
+        ["2026-01-01", "trial", 1],
+    ]
+    assert weekly.time.empty_periods.filled == 2
+    past_coverage = {"from": "2026-01-20", "to": "2026-01-25", "grain": "month", "fill": "zero"}
+    metric = {"daily": "avg(entries per day)"}
+    assert recorded(metrics=[metric], time=past_coverage).rows == [["2026-01-01", None]]
+    assert recorded(metrics=[metric, "entries"], time=past_coverage).rows == [
+        ["2026-01-01", None, 0]
+    ]
+    for bounds in ({}, {"from": "2026-01-25", "to": "2026-02-10"}):
+        grouped = recorded(
+            metrics=[{"daily": "avg(games per day)"}],
+            by=["team"],
+            time={**bounds, "grain": "month", "fill": "zero"},
+        )
+        assert grouped.rows == [
+            ["2026-01-01", "blue", None],
+            ["2026-01-01", "red", 1],
+            ["2026-02-01", "blue", 1],
+        ]
+    mixed = recorded(
+        metrics=[{"daily": "avg(entries per day)"}, "entries"],
+        time={"grain": "month", "fill": "zero"},
+    )
+    assert mixed.rows == [["2026-01-01", 4 / 6, 4]]
     combined = recorded(
         metrics=[
             {"mixed": "avg(trials + trials_plain per day)"},
@@ -140,9 +257,27 @@ def test_per_grain_empty_measure_periods(recorded, verifier_warehouse):
         metrics=[{"zeroed": "avg(trial_balance per day)"}, {"plain": "avg(plain_balance per day)"}]
     )
     assert balances.rows == [[2, 6]]
+    snapshot = recorded(
+        metrics=[{"zeroed": "avg(trial_balance per day)"}, {"plain": "avg(plain_balance per day)"}],
+        time={**period, "from": "2025-12-30", "grain": "month"},
+    )
+    assert snapshot.rows == [["2025-12-01", 0, None], ["2026-01-01", 2, 6]]
 
 
 def test_cohort_and_conversion_coverage(recorded):
+    # The selected source can contain newer rows than its owner has declared complete.
+    # An older, independently scoped cohort source cannot change that declaration.
+    total = recorded(
+        metrics=["confirmed"],
+        time={"from": "2026-01-04", "to": "2026-01-04"},
+        **{"for": ["account with renewals > 0 over 2025"]},
+    )
+    assert total.rows == [[1]] and str(total.time.coverage_through) == "2026-01-03"
+    observed = next(m for m in total.time.measures if m.measure == "confirmed")
+    assert str(observed.data_through) == "2026-01-04"
+    assert [p.why for p in total.time.partial_periods] == ["data_not_through"]
+    assert "2026-01-03" in render_text(total)
+
     window = {"from": "2026-01-04", "to": "2026-01-06", "grain": "day", "fill": "zero"}
     for scope in ("2025", "all time"):
         reply = recorded(

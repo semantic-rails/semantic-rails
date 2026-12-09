@@ -62,8 +62,11 @@ the adapter and its SQL dialect ship, and no test runs on a live one.
 DuckDB reads one database file. `path` names it; `path_env` names an environment variable that
 holds its path, read when a call opens the connection and never when the package loads, so one
 package folder serves each machine's own file. Either path may be absolute; a relative one is
-relative to the package folder. For all locator options, a nonblank `<option>_env` variable
-overrides the written `<option>` default. An unset or whitespace-only variable uses the default.
+relative to the package folder. When the connector accepts both forms of a locator, a nonblank
+`<option>_env` variable overrides the written `<option>` default. An unset or whitespace-only
+variable uses the default. On Snowflake, the ADBC connector accepts literal `account` and
+`user` defaults. Packages using native token authentication name them with `account_env`
+and `user_env`.
 A missing path or a path that names no file gives a `failed` reply with a `warehouse_error`. A
 file named only through `path_env` sits outside the package folder; inside it, it is
 `file_not_read`.
@@ -233,8 +236,9 @@ same way: `trial_credit_limit: {is: sum(credit_limit), allow: [], empty: zero}`.
 
 For a statistic such as `avg(trial_credits per day)`, a day with source rows but no row
 matching the measure's condition contributes zero when `empty: zero` is set. The same
-applies under `fill: zero` to a measure that reads zero in a missing group. A matched
-day containing only blank amounts still contributes a blank. The call's own filters
+applies under `fill: zero` to a measure that reads zero in a missing group. With fill
+enabled, covered days with no source rows also contribute zero, up to the same horizon
+as a daily series. A matched day containing only blank amounts still contributes a blank. The call's own filters
 select the rows before these days are counted.
 For a statistic of a formula with several measures, every input must set `empty: zero`
 to include a day none of them matched, unless the call fills with zero.

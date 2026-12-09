@@ -327,7 +327,10 @@ With no `time` window at all the default scope is every row.
   Each `coverage_model` names the model file supplying that declaration. A caller whose
   view withholds SQL sees the declared day with the model name withheld.
   An unwindowed, ungrained call also returns and prints `time.as_of` when all its measures
-  declare the same day. With different declarations, read each measure's date.
+  declare the same day. A listing with no measures uses the declaration of the model
+  supplying the listed rows. A cohort filter on the listing reports its own measure's date
+  separately. Each date describes that model's load. Check a joined attribute's
+  source model separately for its freshness. With different declarations, read each measure's date.
   For a dated call, `time.data_through` still describes the last observed rows. A declared
   model uses its coverage date for filling, up to the call's local day. The earliest of
   these bounds and the other dated models' last rows is `time.coverage_through`.
@@ -553,10 +556,14 @@ It returns one page: `name` as asked; `count_of`, the entity whose members each 
 word whose lower case differs from one warehouse to another (`Straße`) is refused, `unsupported`,
 and nothing is sent. `values` takes no `timeout_s`.
 
-The Query MCP bounds warehouse time on engine-managed queries and dataset exports to 30 seconds
-by default. Set `--timeout-s 120` for a longer query or `--timeout-s 0` to disable the bound.
+The Query MCP gives engine-managed `query` and `values` calls 30 seconds to open the connection
+and run their statements. Set `--timeout-s 120` for a longer call or `--timeout-s 0` to disable
+the bound. After a timeout, the server waits for connection cleanup before starting another
+managed warehouse call. Dataset exports use the same opening deadline and a warehouse-side streaming
+timeout.
 A Python embedder can start stdio with
 `semantic_rails.query_mcp.main(["--path", folder], connection_factory=factory)`.
 The zero-argument factory supplies an options map or a borrowed `SqlExecutor` per warehouse call.
-The embedder owns the executor's lifetime, timeout and tagging. Dataset export needs a streaming
+The factory runs on the calling thread. The embedder owns its execution time and the borrowed
+executor's lifetime, timeout and tagging. Dataset export needs a streaming
 connection map.

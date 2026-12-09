@@ -84,6 +84,7 @@ class Shape:
     grain: str | None
     for_: tuple[ForEntry, ...]
     filters: bool = True  # whether the call's where entries apply (not to a for entry's measure)
+    fill_members: bool = True  # false for the count of observed period/group pairs
     keep_empty_periods: bool = False  # the inner grain of a per-period statistic counts zeros
 
 
@@ -99,6 +100,8 @@ class Grouped:
     # The additive atoms that are sums: they read blank where their rows' values are all blank,
     # so a 0 of theirs needs a group they have no row in.
     summed: frozenset[Atom] = frozenset()
+
+    periods_filled: bool = False
 
     def select(self, fields: list[SqlField], **changes: Any) -> SqlSelect:
         return replace(self.base, select=fields, group_by=list(self.keys), **changes)
@@ -915,6 +918,49 @@ def _gaps(ctx: Ctx, leaves: list[Leaf], table_gaps: str | None) -> str:
 
 
 # ---------------------------------------------------------------- per statistics
+def _filled_members(
+    ctx: Ctx, inner: Grouped, shape: Shape, per: str
+) -> tuple[list[SqlCte], Relation]:
+    """Fill the inner time grain before reducing its values. Two period keys describe
+    their intersection, which is identified by its first day. This also holds for a
+    week split across two months."""
+    from ._answer import fill_periods
+
+    outer = shape.keys[0].grain if shape.keys and shape.keys[0].kind == "period" else None
+    grain_order = ("day", "week", "month", "quarter", "year")
+    grains = {per, outer} if outer else {per}
+    grain = next(g for g in grain_order if g in grains)
+    other_keys = inner.keys[1:-1] if outer else inner.keys[:-1]
+    period = inner.keys[-1]
+    split_week = grain == "week" and len(grains) == 2
+
+    def intersection(first: SqlExpr, second: SqlExpr) -> SqlExpr:
+        return SqlCase([SqlCaseWhen(SqlBinary(first, ">", second), first)], second)
+
+    def split(day: SqlExpr) -> SqlExpr:
+        assert outer is not None
+        return intersection(ctx.bucket(outer, day), ctx.bucket(per, day))
+
+    if split_week:
+        period = intersection(inner.keys[0], period)
+    elif grain == outer:
+        period = inner.keys[0]
+    ctes, layer = materialize(ctx, replace(inner, keys=[period, *other_keys]), "per_member")
+    filled, layer = fill_periods(
+        ctx,
+        layer,
+        "day" if split_week else grain,
+        shape.window,
+        period_key=split if split_week else None,
+    )
+    anchor = layer.keys[0]
+    keys = list(layer.keys[1:])
+    if outer is not None:
+        keys.insert(0, ctx.bucket(outer, anchor))
+    keys.append(ctx.bucket(per, anchor))
+    return ctes + filled, replace(layer, keys=keys)
+
+
 def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     """A statistic over members or periods: each one's value, then the statistic of them."""
     first = atoms[0]
@@ -940,7 +986,16 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         keep_empty_periods=isinstance(stat.per, str) and (all_zero or ctx.fill_zero),
     )
     inner = grouped(ctx, inner_shape, inner_atoms)
-    ctes, relation = materialize(ctx, inner, "per_member")
+    periods_filled = (
+        ctx.fill_zero
+        and shape.fill_members
+        and (shape.grain is not None or any(inner.additive.values()))
+    )
+    if isinstance(stat.per, str) and periods_filled:
+        ctes, relation = _filled_members(ctx, inner, shape, stat.per)
+    else:
+        ctes, relation = materialize(ctx, inner, "per_member")
+        periods_filled = False
     value = evaluate(
         ctx, stat.input, lambda atom: relation.atoms[atom], where=stat.where, for_=stat.for_
     )
@@ -977,7 +1032,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         ctes=ctes,
     )
     sums = frozenset(atom for atom in atoms if zero and isinstance(atom, PerStat))
-    return Grouped(base, group, found, {atom: atom in sums for atom in atoms}, sums)
+    return Grouped(base, group, found, {atom: atom in sums for atom in atoms}, sums, periods_filled)
 
 
 # ---------------------------------------------------------------- side by side
@@ -1045,4 +1100,4 @@ def _stack(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         for i, key in enumerate(built[0].keys)
     ]
     base = SqlSelect(select=[], from_table=SqlTableRef(stacked, stacked), ctes=ctes)
-    return Grouped(base, keys, atoms, additive, summed)
+    return Grouped(base, keys, atoms, additive, summed, all(p.periods_filled for p in built))

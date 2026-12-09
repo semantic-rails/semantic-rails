@@ -17,6 +17,7 @@ the call's window. ``"fill": "zero"`` crosses the window's periods, up to the ea
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -180,7 +181,7 @@ def build_answer(
     for calc in calcs:
         _check_calc(ctx, calc, grain, keys)
     read_window = _widened(ctx, window, grain, calcs)
-    shape = Shape(keys, read_window, grain, ctx.call.for_)
+    shape = Shape(keys, read_window, grain, ctx.call.for_, fill_members=fill_allowed)
     if detail:
         reader = Reader(ctx, shape, ctx.measure(""))
         reader.prepare(())
@@ -188,6 +189,18 @@ def build_answer(
     else:
         frame = grouped(ctx, shape, atoms)
     fill = grain is not None and fill_allowed and ctx.fill_zero
+    if fill and frame.periods_filled and grain is not None:
+        # The inner calendar ordinarily covers every output period. If the window
+        # starts partway through its first output period, coverage can end earlier
+        # in that same period: the outer period still qualifies even with no inner days.
+        first_day = read_window.start
+        # With no start, the first observed date can also be past coverage and belong
+        # to just one group while other groups first appear in later periods.
+        fill = (
+            len(keys) > 1
+            if first_day is None
+            else period_start(grain, first_day, ctx.package.week_start) != first_day
+        )
     names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
     extra = _member_fields(ctx, columns) if members else []
     if not calcs and not fill and read_window == window:
@@ -204,7 +217,7 @@ def build_answer(
     ctes, layer = materialize(ctx, frame, "grouped")
     if fill:
         assert grain is not None
-        fill_ctes, layer = _filled(ctx, layer, keys, grain, read_window)
+        fill_ctes, layer = fill_periods(ctx, layer, grain, read_window)
         ctes += fill_ctes
     calc_names: dict[Calc, SqlExpr] = {}
     for calc in calcs:
@@ -808,16 +821,22 @@ def _moved_rows(
 
 
 # ---------------------------------------------------------------- fill
-def _filled(
-    ctx: Ctx, layer: Relation, keys: tuple[Key, ...], grain: str, window: Window
+def fill_periods(
+    ctx: Ctx,
+    layer: Relation,
+    grain: str,
+    window: Window,
+    *,
+    period_key: Callable[[SqlExpr], SqlExpr] | None = None,
 ) -> tuple[list[SqlCte], Relation]:
     """Every period of the window up to the earliest data_through, crossed with the groups seen,
     each count and sum 0 where the group has no rows."""
     periods = ctx.name("periods")
     through_ctes, through = through_period(ctx, grain)
     spine_ctes, spine = _spine(ctx, layer, grain, window, through)
+    period = SqlIdentifier([periods, "k0"])
     spine_query = SqlSelect(
-        select=[SqlField(SqlIdentifier([periods, "k0"]), "k0")],
+        select=[SqlField(period_key(period) if period_key else period, "k0")],
         from_table=SqlTableRef(periods, periods),
         joins=[SqlJoin("CROSS", SqlTableRef(through, through))],
         where=[SqlBinary(SqlIdentifier([periods, "k0"]), "<=", SqlIdentifier([through, "p"]))],

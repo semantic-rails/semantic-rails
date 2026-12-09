@@ -10,6 +10,7 @@ variables; no secret is printed or written into a test's name or message.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import pytest
@@ -51,6 +52,24 @@ CALLS = {
         "by": ["customer.tier"],
     },
 }
+
+
+def test_connection_locator_defaults(live, monkeypatch):
+    package, connection = live
+    call = {"metrics": ["orders"]}
+    expected = query(package, call, connection=connection)
+    assert expected.verdict == "defined"
+    # A nonblank variable wins even when the literal would point at a different server.
+    overridden = dict(connection, host="127.0.0.99", user="unused_account")
+    actual = query(package, call, connection=overridden)
+    assert actual.rows == expected.rows
+
+    defaults = dict(connection)
+    for name in ("host", "user"):
+        variable = connection[f"{name}_env"]
+        defaults[name] = os.environ[variable]
+        monkeypatch.setenv(variable, " \t")
+    assert query(package, call, connection=defaults).rows == expected.rows
 
 
 @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)

@@ -804,13 +804,18 @@ class _Shape:
         )
         measures = [self._measure_time(m, got) for m in self.routed.measures]
         listed = self.routed.listing
-        if listed is not None and listed.moments:  # a listing says when it read a dated table
+        if listed is not None and (listed.moments or self.loaded.models[listed.model].as_of):
             measures.append(self._measure_time(listed, got))
         dated = [m.data_through for m in measures if m.data_through is not None]
         asked = first is not None or grain is not None
         data_through = min(dated) if dated and asked else None
         declarations = {m.declared_through for m in measures}
-        as_of = next(iter(declarations)) if not asked and len(declarations) == 1 else None
+        as_of = None
+        if not asked:
+            if listed is not None:
+                as_of = self.loaded.models[listed.model].as_of
+            elif len(declarations) == 1:
+                as_of = next(iter(declarations))
         coverage = None
         through = data_through
         if asked and any(declarations):
@@ -856,12 +861,14 @@ class _Shape:
         dated = measure.clock is not None and bool(measure.name)
         through = got.data_through(measure.name) if dated else None
         declared = self.loaded.models[measure.model].as_of
+        # A listing can carry its model's declaration without using a clock to read its rows.
+        clock = measure.clock if measure.name or measure.moments else None
         return MeasureTime(
             measure=self._shown(measure.name),
             declared_through=declared,
             coverage_model=measure.model if declared is not None else None,
-            clock=measure.clock,
-            clock_set_by=measure.clock_set_by,
+            clock=clock,
+            clock_set_by=measure.clock_set_by if clock else None,
             window_applied=window_applied,
             data_through=through,
             data_through_from=None if through is None else "last_row",

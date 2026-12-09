@@ -201,6 +201,23 @@ def test_no_spine_when_fill_is_not_asked(sql_env, call):
     assert not any(isinstance(n, SqlTableFunction) for n in sql_nodes(answer))
 
 
+@pytest.mark.parametrize("warehouse", WAREHOUSES)
+def test_per_statistic_fills_its_inner_grain_from_package_or_call(sql_env, warehouse):
+    call = {
+        "metrics": [{"daily": "avg(emails_sent per day)"}],
+        "time": {"from": "2026-01-01", "to": "2026-01-03", "grain": "month"},
+    }
+    explicit = {**call, "time": {**call["time"], "fill": "zero"}}
+    answer = sql_env.build(explicit, warehouse=warehouse).answer
+    assert answer == sql_env.build(call, warehouse=warehouse, variant="fill_zero").answer
+    sql = render_statement(answer, warehouse).sql
+    assert "2026-01-02" in sql and sql.index("filled AS") < sql.index("per_values AS")
+    assert (
+        "filled AS"
+        not in render_statement(sql_env.build(call, warehouse=warehouse).answer, warehouse).sql
+    )
+
+
 def test_no_spine_when_the_call_turns_off_a_package_default_of_zero(sql_env):
     call = {
         "metrics": ["emails_sent"],
