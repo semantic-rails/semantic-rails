@@ -218,17 +218,36 @@ class ClickHouseAdapter(WarehouseAdapter):
                     # The native HTTP driver otherwise puts small binds in the request URL.
                     client.form_encode_query_params = True
                 if sink := (limits or {}).get("export_sink"):
+                    if sink.arrow is not None:
+                        # ArrowStream carries its schema before the first row, including
+                        # for an empty SELECT where Native may omit the first block.
+                        arrow_settings = {
+                            **(settings or {}),
+                            "output_format_arrow_string_as_string": 1,
+                        }
+                        with client.raw_stream(
+                            sql, parameters=bound, settings=arrow_settings, fmt="ArrowStream"
+                        ) as source:
+                            sink.arrow_stream(source)
+                        return []
                     stream = client.query_row_block_stream(sql, parameters=bound, settings=settings)
                     with stream as blocks:
-                        sink.describe(
+                        columns = list(
                             zip(
                                 stream.source.column_names,
                                 (t.name for t in stream.source.column_types),
                                 strict=True,
                             )
                         )
+                        if columns:
+                            sink.describe(columns)
                         for block in blocks:
                             sink.write(block)
+                    if not columns:
+                        metadata = client.query(
+                            f"DESCRIBE TABLE ({sql})", parameters=bound, settings=settings
+                        )
+                        sink.describe((row[0], row[1]) for row in metadata.result_rows)
                     return []
                 result = (
                     client.query(sql, parameters=bound, settings=settings)

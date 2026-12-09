@@ -81,6 +81,14 @@ def test_stream_csv_receipt(accounts, tmp_path):
     assert all(col.type for col in report.columns)
     assert report.preview == ROWS
 
+    empty = export(
+        package, {**CALL, "where": ["account > 4"]}, target, connection=warehouse.connection
+    )
+    assert empty.verdict == "defined", empty.message
+    assert empty.rows == 0 and empty.preview == []
+    assert target.read_bytes() == b"balance,label\r\n"
+    assert empty.columns == report.columns
+
 
 @pytest.mark.parametrize(("limit", "cap", "expected"), [(None, None, 65), (7, 4, 4), (2, 6, 2)])
 @pytest.mark.parametrize("fmt", ["parquet", "csv"])
@@ -184,14 +192,18 @@ def test_parquet_preserves_nullable_types(verifier_warehouse, tmp_path):
         (["sample > 3"], []),
     ]:
         target = tmp_path / "days.parquet"
+        selected = {**call, "where": filters}
+        answer = query(package, selected, connection=warehouse.connection)
+        assert answer.verdict == "defined", (filters, answer.message, answer.warehouse_error)
+        assert answer.rows_total == len(expected)
         result = export(
             package,
-            {**call, "where": filters},
+            selected,
             target,
             connection=warehouse.connection,
             row_chunk_size=1,
         )
-        assert result.verdict == "defined", result.message
+        assert result.verdict == "defined", (filters, result.message)
         with duckdb.connect() as db:
             rows = db.execute("SELECT * FROM read_parquet(?)", [str(target)])
             assert str(rows.description[0][1]) == "DATE"

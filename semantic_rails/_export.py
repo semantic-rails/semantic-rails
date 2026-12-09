@@ -189,7 +189,7 @@ class _Sink:
             self.writer = csv.writer(self.text)
             self.writer.writerow(self.names)
 
-    def describe(self, description: Iterable[Sequence[Any]]) -> None:
+    def describe(self, description: Iterable[Sequence[Any]], *, exact: bool = False) -> None:
         fields = list(description)
         if len(set(c[0] for c in fields)) != len(self.names) or len(fields) != len(self.names):
             raise ValueError("warehouse columns differ from the governed answer")
@@ -211,12 +211,15 @@ class _Sink:
                 native = field[1]
                 typ = (
                     native
-                    if isinstance(native, pa.DataType)
-                    and not isinstance(native, pa.BaseExtensionType)
+                    if exact
+                    or (
+                        isinstance(native, pa.DataType)
+                        and not isinstance(native, pa.BaseExtensionType)
+                    )
                     else defaults[_type_word(getattr(native, "type_name", str(native)))]
                 )
                 self.empty_types.append(typ)
-            if all(
+            if exact or all(
                 isinstance(field[1], pa.DataType)
                 and not isinstance(field[1], pa.BaseExtensionType)
                 and not pa.types.is_interval(field[1])
@@ -232,6 +235,20 @@ class _Sink:
             ExportColumn(name=name, type=str(c[1]))
             for name, c in zip(self.names, fields, strict=True)
         ]
+
+    def arrow_stream(self, source: Any) -> None:
+        with self.arrow.ipc.open_stream(source) as reader:
+            self.describe(((field.name, field.type) for field in reader.schema), exact=True)
+            for batch in reader:
+                for start in range(0, batch.num_rows, self.chunk_size):
+                    self.check_time()
+                    part = batch.slice(start, self.chunk_size).rename_columns(self.names)
+                    self.row_groups.write_batch(part.cast(self.schema))
+                    sample = part.slice(0, 5 - len(self.preview))
+                    self.preview.extend(
+                        [_cell(v) for v in row.values()] for row in sample.to_pylist()
+                    )
+                    self.count += part.num_rows
 
     def cursor(self, cursor: Any) -> None:
         self.describe(cursor.description)
