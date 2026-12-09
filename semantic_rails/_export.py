@@ -100,7 +100,7 @@ def export(
             raise TimeoutError
 
     with ExitStack() as stack:
-        sink = _Sink(path, report, row_chunk_size, stack, package.warehouse == "duckdb", check_time)
+        sink = _Sink(path, report, row_chunk_size, stack, package.warehouse, check_time)
         try:
             with opened(
                 package, connection, timeout_s=timeout_s, time_zone=package._loaded.timezone
@@ -156,10 +156,11 @@ class _Sink:
         report: ExportReport,
         chunk_size: int,
         stack: ExitStack,
-        native: bool,
+        warehouse: str,
         check_time: Callable[[], None],
     ) -> None:
         self.chunk_size = chunk_size
+        self.warehouse = warehouse
         self.check_time = check_time
         self.stack = stack
         self.row_groups: Any = None
@@ -173,7 +174,7 @@ class _Sink:
         self.schema: Any = None
         self.empty_types: list[Any] = []
         self.arrow: Any = None
-        if report.format == "parquet" and not native:
+        if report.format == "parquet" and warehouse != "duckdb":
             try:
                 self.arrow = import_module("pyarrow")
                 self.parquet = import_module("pyarrow.parquet")
@@ -237,7 +238,25 @@ class _Sink:
         ]
 
     def cursor(self, cursor: Any) -> None:
-        self.describe(cursor.description)
+        fields = cursor.description
+        if self.warehouse == "snowflake":
+            names = import_module("snowflake.connector.constants").FIELD_ID_TO_NAME
+
+            def snow_type(field: Sequence[Any]) -> Any:
+                kind = names[field[1]]
+                pa = self.arrow
+                if kind == "FIXED":
+                    p, s = field[4:6]
+                    return pa.decimal128(p, s) if pa else f"NUMBER({p},{s})"
+                if pa and kind.startswith("TIMESTAMP"):
+                    tz = "UTC" if kind.endswith(("_LTZ", "_TZ")) else None
+                    return pa.timestamp("ns", tz=tz)
+                if pa and kind in {"TIME", "BINARY"}:
+                    return pa.time64("ns") if kind == "TIME" else pa.binary()
+                return kind
+
+            fields = [(f[0], snow_type(f)) for f in fields]
+        self.describe(fields)
         while rows := cursor.fetchmany(self.chunk_size):
             self.write(rows)
 

@@ -239,6 +239,7 @@ class ClickHouseAdapter(WarehouseAdapter):
                     # The native HTTP driver otherwise puts small binds in the request URL.
                     client.form_encode_query_params = True
                 if sink := (limits or {}).get("export_sink"):
+                    settings = {**(settings or {}), "max_block_size": sink.chunk_size}
                     stream = client.query_row_block_stream(sql, parameters=bound, settings=settings)
                     with stream as blocks:
                         columns = list(

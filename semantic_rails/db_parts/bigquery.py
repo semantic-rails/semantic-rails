@@ -24,6 +24,7 @@ Connection contract:
 from __future__ import annotations
 
 from contextlib import suppress
+from itertools import islice
 from typing import Any
 
 from ..dialects import BIGQUERY_CONNECTION_OPTIONS, dialect_for_warehouse
@@ -51,6 +52,34 @@ from .common import (
 _ENGINE = "bigquery"
 _KIND = "bigquery_native"
 _LABEL = "BigQuery"
+
+
+def _export_type(field: Any, arrow: Any) -> Any:
+    name = field.field_type.upper()
+    if arrow is None:
+        return name
+    if name in {"NUMERIC", "BIGNUMERIC"}:
+        wide = name == "BIGNUMERIC"
+        decimal = arrow.decimal256 if wide else arrow.decimal128
+        # NUMERIC(P) has scale zero; unparameterized types use their full scale.
+        scale = (field.scale or 0) if field.precision is not None else (38 if wide else 9)
+        typ = decimal(field.precision or (76 if wide else 38), scale)
+    elif name == "TIMESTAMP":
+        typ = arrow.timestamp("us", tz="UTC")
+    else:
+        aliases = {
+            "INTEGER": "int64",
+            "FLOAT": "float64",
+            "DATE": "date32",
+            "DATETIME": "timestamp[us]",
+            "TIME": "time64[us]",
+            "BYTES": "binary",
+        }
+        try:
+            typ = arrow.type_for_alias(aliases.get(name, name.lower()))
+        except ValueError:
+            return name
+    return arrow.list_(typ) if field.mode == "REPEATED" else typ
 
 
 class BigQueryNativeAdapter(WarehouseAdapter):
@@ -173,9 +202,10 @@ class BigQueryNativeAdapter(WarehouseAdapter):
             try:
                 if sink := (limits or {}).get("export_sink"):
                     result = job.result(timeout=read_timeout, page_size=sink.chunk_size)
-                    sink.describe((f.name, f.field_type) for f in result.schema)
-                    for page in result.pages:
-                        sink.write([tuple(row.values()) for row in page])
+                    sink.describe((f.name, _export_type(f, sink.arrow)) for f in result.schema)
+                    row_iter = (tuple(row.values()) for row in result)
+                    while chunk := list(islice(row_iter, sink.chunk_size)):
+                        sink.write(chunk)
                     return []
                 rows = [dict(row.items()) for row in job.result(timeout=read_timeout)]
             except TimeoutError:

@@ -493,14 +493,14 @@ class AdbcAdapter(WarehouseAdapter):
             for batch in reader:
                 if cap is not None:
                     batch = batch.slice(0, max(0, cap + 1 - len(rows)))
-                if profile == POSTGRES_PROFILE:
-                    _check_postgres_result_values(batch, reader.schema)
-                elif profile == SNOWFLAKE_PROFILE and data_types:
-                    batch = _snowflake_temporal_batch(batch)
                 for start in range(
                     0, batch.num_rows, sink.chunk_size if sink else max(batch.num_rows, 1)
                 ):
                     part = batch.slice(start, sink.chunk_size) if sink else batch
+                    if profile == POSTGRES_PROFILE:
+                        _check_postgres_result_values(part, reader.schema)
+                    elif profile == SNOWFLAKE_PROFILE and data_types:
+                        part = _snowflake_temporal_batch(part)
                     for row in part.to_pylist():
                         for key, value in row.items():
                             if profile == POSTGRES_PROFILE:

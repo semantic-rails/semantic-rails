@@ -7,6 +7,7 @@ import duckdb
 import pytest
 
 from semantic_rails import ArgumentInvalid, CallerView, ExportReport, RowCondition, export, query
+from semantic_rails.dialects import supported_warehouses
 
 GRAPH = "entities: [account]\n"
 MODELS = {
@@ -221,17 +222,20 @@ def test_export_timeout_preserves_destination(shop, tmp_path):
     assert list(tmp_path.iterdir()) == [target]
 
 
-def test_remote_parquet_without_arrow(shop_for, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "warehouse", [w for w in supported_warehouses() if w != "duckdb"], ids="offline-{}".format
+)
+def test_remote_parquet_without_arrow(shop_for, tmp_path, monkeypatch, warehouse):
     from semantic_rails import _export
 
-    package = shop_for(tmp_path / "package", "postgres", "shop")
+    package = shop_for(tmp_path / "package", warehouse, "shop")
 
     def missing_arrow(name):
         assert name == "pyarrow"
         raise ImportError
 
     monkeypatch.setattr(_export, "import_module", missing_arrow)
-    with pytest.raises(ArgumentInvalid, match="pyarrow"):
+    with pytest.raises(ArgumentInvalid, match='pyarrow.*format="csv"'):
         export(package, {"by": ["customer"]}, tmp_path / "answer.parquet")
     assert list(tmp_path.iterdir()) == [tmp_path / "package"]
 
