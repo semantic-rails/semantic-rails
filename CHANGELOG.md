@@ -8,6 +8,57 @@ All notable changes to this project are documented in this file. The format is b
 
 Pending changes live as fragments in [`changelog.d/`](changelog.d/) until the next release.
 
+## 0.4.1 — 2026-12-09 — Column comparisons, governed exports, and package verification
+
+### Added
+
+- Compare columns in row and result filters, measure conditions, and `if()` expressions.
+  Both operands follow the same routing and visibility rules, and `a != b` keeps a row where
+  either value is blank.
+- Select and reorder answer columns with `show` and keep tied winners with a rank filter in `having`.
+- Export governed rows to CSV or Parquet from Python, the CLI, or a Query MCP server started with
+  `--export-dir`. Each completed export includes a checksum and row count.
+- Query compositions can attach a measure at a parent grouping or overall, and rank grouped
+  results. A call with parent values only groups the rows a listing of the same `by` reads.
+  Listings can filter by entity cohorts, sort on unprojected keys, and preserve repeated
+  observations with `distinct: false`. Null predicates accept upper- and lowercase keywords.
+- A `sum`, `last` or `first` measure can set `empty: zero` or `empty: blank` to say what it reads
+  where no row matched. `0` is read only where no row matched: rows whose values are all blank
+  still read blank.
+- DuckDB packages can name their database file through `connection.path_env`, an environment
+  variable read when a call connects.
+- Packages, models, measures, and metrics can declare business and technical owners, and measures
+  and metrics a display `label`: each one line of at most 200 characters. The catalog, query
+  definitions, and package checks carry the resolved owners, and the catalog's text shows a
+  label. Each of these keys is written in a reply only when it has a value, so a reply for a
+  package that declares none is, key for key, the reply 0.4.0 gave.
+- Package checks report declared key and bridge cardinalities and catalog reachability.
+  Opt in to advisory key discovery with `--suggest-links`. Use `semantic-rails check --against`
+  to review caller changes, proposed route pins and optional same-snapshot endpoint counts.
+- The Architect check reports models with no entity keys and can suggest advisory column pairs
+  for an author to review. Focus on a source column and page through candidates with match counts.
+- ClickHouse accepts parameterized caller row conditions for queries and value listings.
+  Injected executors that support parameters can use their package's SQL dialect for these calls.
+
+### Changed
+
+- Minimum dependency versions rise to the ones the release is tested with: `anyio` 4.16.0 and
+  `pyparsing` 3.3.3, and in the extras `clickhouse-connect` 1.14.0 and `pyathena` 4.4.0.
+
+### Fixed
+
+- Dated lookups count overlapping versions once per affected row and full composite key.
+  Lookup counts also resolve derived key columns.
+- DuckDB handles long filter conjunctions: a `WHERE` of more than 256 conditions is written as
+  `CASE` arms there, and a narrower one is the `AND` it was. Result column types scale to wider
+  queries.
+- The loader reports an informational finding when a composite key repeats a column.
+  Existing declarations continue to load and use the column order as written.
+- A total whose window starts after the last day of data now identifies the window in
+  `time.partial_periods` and names that last day in the text reply.
+- Two snapshot measures of one table with different `gaps:` settings each keep their own when one
+  call reads both. Before, the first measure's setting was used for both.
+
 ## 0.4.0 — 2026-12-08 — A new engine: YAML packages, one JSON call, typed answers
 
 **Upgrading from 0.3.8:** 0.4.0 is a new engine, and nothing written for 0.3 runs on it
