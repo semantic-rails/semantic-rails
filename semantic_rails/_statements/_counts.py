@@ -38,6 +38,7 @@ from semantic_rails.routing import (
     Reading,
     RoutedMeasure,
     UnmatchedCheck,
+    answer_measures,
     unmatched_checks,
 )
 from semantic_rails.sql_ast import (
@@ -86,7 +87,7 @@ def total_coverage(ctx: Ctx) -> list[SqlField]:
     """One mark per source in the summaries of an ungrouped total. An unwindowed
     call only probes for existence; call and measure conditions do not limit history."""
     fields = []
-    for index, measures in enumerate(coverage_sources(ctx.routed.measures)):
+    for index, measures in enumerate(coverage_sources(answer_measures(ctx.package, ctx.routed))):
         measure = measures[0]
         source = Source(ctx, measure.model)
         clock = clock_of(ctx, source, measure)

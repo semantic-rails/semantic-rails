@@ -110,6 +110,13 @@ def build(
             statements[0] = replace(statements[0], tree=project(ctx, statements[0].tree, names, []))
         types = comparison_types(ctx.fresh())
         if types is not None:
+            if isinstance(ctx.dialect, ClickHouseDialect):
+                types = replace(
+                    types,
+                    tree=equal_joins(
+                        types.tree, ctx.dialect, scoped=bool(view and view.conditions)
+                    ),
+                )
             statements.insert(0, types)
     except InvalidPresentation as fault:
         return Refusal(

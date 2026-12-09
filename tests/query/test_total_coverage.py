@@ -100,3 +100,59 @@ def test_default_limit_warns_about_remaining_periods(verifier_warehouse, history
     )
     assert (last.rows, last.next_offset) == ([["2025-02-20", 1]], None)
     assert "Row limit" not in render_text(last)
+
+
+def test_total_coverage_follows_answer_measures(verifier_warehouse):
+    package = verifier_warehouse.build(
+        graph="entities: [account, invoice]",
+        models={
+            "accounts": """\
+table: accounts
+keys: {id: primary account}
+clocks: [opened_at]
+measures: {accounts: count()}
+""",
+            "invoices": """\
+table: invoices
+keys: {id: primary invoice, account_id: foreign account}
+clocks: [billed_at]
+measures: {invoices: count()}
+""",
+        },
+        tables={
+            "accounts": ([("id", "int"), ("opened_at", "date")], [(1, "2025-01-31")]),
+            "invoices": (
+                [("id", "int"), ("account_id", "int"), ("billed_at", "date")],
+                [(1, 1, "2025-02-01"), (2, 1, "2026-02-01")],
+            ),
+        },
+    )
+
+    def total(metrics, **call):
+        reply = query(
+            package,
+            {
+                "metrics": metrics,
+                "time": {"from": "2025-01", "to": "2025-01", "now": "2026-04-01"},
+                **call,
+            },
+            connection=verifier_warehouse.connection,
+        )
+        assert reply.verdict in ("composed", "defined"), (reply.message, reply.warehouse_error)
+        return reply
+
+    for scope in ("2026", "all time"):
+        reply = total(["accounts"], **{"for": [f"account with invoices > 0 over {scope}"]})
+        assert reply.rows == [[1]]
+        assert reply.time.partial_periods == []
+
+    conversion = {"converted": "conversion(accounts, invoices per account, within 7 days)"}
+    reply = total([conversion])
+    assert reply.rows == [[1.0]]
+    assert reply.time.partial_periods == []
+    # Once also requested as a January total, invoices has no history in that window.
+    reply = total([conversion, "invoices"])
+    assert reply.rows == [[1.0, 0]]
+    assert [(p.why, p.measures) for p in reply.time.partial_periods] == [
+        ("before_first_row", ["invoices"])
+    ]

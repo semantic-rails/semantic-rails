@@ -2,7 +2,7 @@
 
 import pytest
 
-from semantic_rails import check_package, query
+from semantic_rails import check_package, export, query
 
 GRAPH = "entities: [contract, label]"
 MODELS = {
@@ -111,6 +111,7 @@ def test_compare_result_columns(verifier_warehouse, package):
         {**call, "having": ["credits > capacity"]},
         connection=verifier_warehouse.connection,
     )
+    assert reply.verdict == "defined", (reply.message, reply.warehouse_error)
     assert [r[0] for r in reply.rows] == [1]
     ranked = {
         **call,
@@ -119,6 +120,7 @@ def test_compare_result_columns(verifier_warehouse, package):
     reply = query(
         package, {**ranked, "having": ["r1 < r2"]}, connection=verifier_warehouse.connection
     )
+    assert reply.verdict == "composed", (reply.message, reply.warehouse_error)
     # Among the blanks, only shipment 3's credits have a better rank than its capacity.
     assert [r[0] for r in reply.rows] == [3]
     for mixed in ("r1 > credits", "credits < r1"):
@@ -197,7 +199,7 @@ measures:
     assert query(package, cohort, connection=wh.connection).rows == [[7]]
 
 
-def test_comparison_types_and_order(verifier_warehouse):
+def test_comparison_types_and_order(verifier_warehouse, tmp_path):
     wh = verifier_warehouse
     model = """table: changes
 dimensions: [row_id, state, approved, observed, cutoff, local_day, written, expected]
@@ -244,6 +246,10 @@ measures: {changes: count()}
             refused.warehouse_error
         )
         assert "text and boolean" in refused.message
+        path = tmp_path / "changes.csv"
+        report = export(package, call, path, connection=wh.connection)
+        assert (report.verdict, report.reason) == ("not_available", "unsupported")
+        assert "text and boolean" in report.message and not path.exists()
     bad = wh.build(
         graph="entities: []",
         tables={},
@@ -281,3 +287,84 @@ measures: {changes: count()}
     assert check.live.items[0].status == "fail"
     assert "state with approved" in check.live.items[0].message
     assert "compatible" in check.live.items[0].fix
+
+
+def test_scoped_comparison_lookup(verifier_warehouse):
+    from semantic_rails import CallerView, RowCondition
+
+    wh = verifier_warehouse
+    package = wh.build(
+        graph="entities: [org, product]",
+        models={
+            "purchases": """table: purchases
+keys: {org_id: foreign org, product_id: foreign product}
+dimensions: [billed_currency]
+measures: {purchases: count()}
+""",
+            "orgs": "table: orgs\nkeys: {id: primary org}",
+            "products": "table: products\nkeys: {id: primary product}\ndimensions: [currency]",
+        },
+        tables={
+            "orgs": ([("id", "int")], [(1,), (2,)]),
+            "products": ([("id", "int"), ("currency", "text")], [(1, "usd")]),
+            "purchases": (
+                [("org_id", "int"), ("product_id", "int"), ("billed_currency", "text")],
+                [(1, 1, "usd"), (2, 1, "usd")],
+            ),
+        },
+    )
+    view = CallerView(row_conditions={"org": RowCondition(where="id = :org", params={"org": 1})})
+    call = {"metrics": ["purchases"], "where": ["billed_currency = product.currency"]}
+    result = query(package, call, caller_view=view, connection=wh.connection)
+    assert result.verdict == "defined", (result.message, result.warehouse_error, result.errors)
+    assert result.rows == [[1]]
+
+
+def test_enum_time_and_snapshot_results(tmp_path, duckdb_built):
+    import duckdb
+
+    built = duckdb_built(
+        tmp_path,
+        graph="entities: [account]",
+        tables={},
+        models={
+            "readings": """table: readings
+clocks: [observed]
+keys: {id: foreign account}
+snapshot: {of: account, every: observed}
+derived: {late: "date_add('hour', 1, pickup)"}
+dimensions: [cutoff, cutoff_ok, status, enabled]
+measures:
+  enabled_accounts: last(enabled)
+  capacity: last(amount)
+  observed_amount: last(amount) where late < cutoff
+""",
+            "events": """table: readings
+dimensions: [cutoff, status, enabled]
+measures:
+  last_pickup: max(date_add('hour', 1, pickup))
+  records: count()
+""",
+        },
+    )
+    with duckdb.connect(built.connection["path"]) as db:
+        db.execute("""
+            CREATE TYPE status_label AS ENUM ('false', 'true');
+            CREATE TABLE shop.readings AS SELECT 1 AS id, DATE '2025-01-01' AS observed,
+                TIME '08:00:00' AS pickup, TIME '10:00:00' AS cutoff, 0 AS cutoff_ok, 0 AS amount,
+                true AS enabled, 'true'::status_label AS status;
+        """)
+
+    def read(metrics, **call):
+        return query(built.package, {"metrics": metrics, **call}, connection=built.connection)
+
+    checked = check_package(built.package, only=["columns_exist"], connection=built.connection)
+    assert all(item.status == "ok" for item in checked.live.items), checked.live.items
+    snap = read(
+        ["enabled_accounts", "capacity"], by=["cutoff_ok"], having=["enabled_accounts > capacity"]
+    )
+    assert snap.rows == [[0, 1, 0]], (snap.message, snap.warehouse_error)
+    shifted = read(["last_pickup"], by=["cutoff"], having=["last_pickup < cutoff"])
+    assert shifted.rows == [["10:00:00", "09:00:00"]], (shifted.message, shifted.warehouse_error)
+    mismatch = read(["records"], where=["status = enabled"])
+    assert mismatch.reason == "unsupported" and "text and boolean" in mismatch.message

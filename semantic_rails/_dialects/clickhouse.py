@@ -273,15 +273,21 @@ class ClickHouseDialect(SqlDialect):
 
     def text_order(self, test: Any, value: Any, op: str, other: Any) -> Any:
         # An Enum compares by its number here: as its text, as every text compares.
-        is_enum = SqlBinary(
-            SqlCall("POSITION", [SqlCall("TO_TYPE_NAME", [value]), SqlLiteral("Enum")]),
-            ">",
-            SqlLiteral(0),
-        )
+        def is_enum(operand: Any) -> Any:
+            return SqlBinary(
+                SqlCall("POSITION", [SqlCall("TO_TYPE_NAME", [operand]), SqlLiteral("Enum")]),
+                ">",
+                SqlLiteral(0),
+            )
+
+        enum = is_enum(value)
+        other_text = other
         if not isinstance(other, SqlLiteral):
-            return SqlBinary(self.orderable(value), op, self.orderable(other))
-        as_text = SqlBinary(SqlCall("TO_STRING", [value]), op, other)
-        return SqlCase([SqlCaseWhen(is_enum, as_text)], test)
+            enum = SqlBinary(enum, "OR", is_enum(other))
+            other_text = SqlCall("TO_STRING", [other])
+        # Switch between two predicates. CAST's type argument cannot depend on a HAVING aggregate.
+        as_text = SqlBinary(SqlCall("TO_STRING", [value]), op, other_text)
+        return SqlCase([SqlCaseWhen(enum, as_text)], test)
 
     def wall_time(self, clock: Any, zone: str) -> Any:
         """A clock as its wall time in ``zone``, a DateTime64 with no zone of its own.

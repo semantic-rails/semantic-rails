@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from semantic_rails._comparison_types import column_family, column_pairs, mismatch
 from semantic_rails._grammar.classification import row_family
 from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
 from semantic_rails.grammar import At, MetricLine, NameRef, Reference, Statistic, TimeFunction
+from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
     SqlCall,
     SqlCte,
@@ -73,7 +75,7 @@ def result_operand(ctx: Ctx, ref: Reference) -> tuple[str, str] | None:
             break
     if isinstance(node, NameRef) and (definition := ctx.package.measures.get(node.name)):
         tree = definition.tree
-        if tree.function in {"min", "max", "last", "first"}:
+        if tree.function in {"min", "max"}:  # first/last snapshot outputs sum the selected rows
             if isinstance(tree.argument, Reference):
                 return definition.model, tree.argument.steps[0].name
             kind = row_family(
@@ -88,25 +90,52 @@ def comparison_types(ctx: Ctx) -> Statement | None:
     """One schema-only statement, even for comparisons across different models.
     Each operand's type exists on an empty table. No row values leave the database."""
     from ._answer import _with_types
-    from ._source import Source
+    from ._frame import Reader, Shape
 
     if not ctx.comparisons or not isinstance(
         ctx.dialect, DuckDbDialect | PostgresDialect | ClickHouseDialect
     ):
         return None
-    by_model: dict[str, dict[str, int]] = {}
-    for pair in ctx.comparisons:
-        for model, column in pair:
-            if model:
-                indices = by_model.setdefault(model, {})
-                indices.setdefault(column, len(indices))
+    leads = list(ctx.routed.measures)
+    if ctx.routed.listing is not None:
+        leads.append(ctx.routed.listing)
+    anchors = {lead.model: lead for lead in leads}
+    lookups = [(lead, r) for lead in leads for r in lead.readings if r.way]
+    groups: dict[RoutedMeasure, dict[tuple[str, str], Reading | None]] = {}
+    for model, column in dict.fromkeys(operand for pair in ctx.comparisons for operand in pair):
+        if not model:
+            continue
+        origin = anchors.get(model)
+        reading = None
+        if origin is None:
+            # The supplier can be visible only through a keyed lookup from the counted rows.
+            for lead, read in lookups:
+                if read.supplier != model:
+                    continue
+                if read.columns == (column,):
+                    origin, reading = lead, read
+                    break
+                if read.reads == "attribute":
+                    # A derived attribute may compare physical columns of the same supplier.
+                    origin, reading = lead, replace(read, columns=(column,))
+            if origin is None:
+                raise Unsupported(column, "the comparison has no routed read of this column")
+        groups.setdefault(origin, {})[model, column] = reading
     ctes = []
     tables = []
     types = {}
-    for model, indices in by_model.items():
-        source = Source(ctx, model)
-        source.apply_view(ctx.now_literal())
-        values = [SqlField(source.column(c), f"v{i}") for c, i in indices.items()]
+    for lead, operands in groups.items():
+        reader = Reader(ctx, Shape((), ctx.call_window(), None, ()), lead)
+        source = reader.source
+        source.apply_view(reader.local)
+        values = []
+        for i, ((_, column), path) in enumerate(operands.items()):
+            expr = (
+                source.column(column)
+                if path is None
+                else source.reading(path, reader.moment(lead, path.reference))
+            )
+            values.append(SqlField(expr, f"v{i}"))
         name = ctx.name("operand_columns")
         empty = SqlCte(name, source.select(values, where=[SqlLiteral(False)]))
         relation = ctx.name("operand_types")
@@ -115,12 +144,12 @@ def comparison_types(ctx: Ctx) -> Statement | None:
             [SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "n")],
             name,
             empty,
-            [(i, f"v{i}") for i in indices.values()],
+            [(i, f"v{i}") for i in range(len(values))],
         )
         ctes.append(SqlCte(relation, typed))
         tables.append(SqlTableRef(relation, relation))
-        for column, i in indices.items():
-            types[model, column] = SqlIdentifier([relation, f"c{i}_type"])
+        for i, operand in enumerate(operands):
+            types[operand] = SqlIdentifier([relation, f"c{i}_type"])
     fields = [
         SqlField(
             types.get(

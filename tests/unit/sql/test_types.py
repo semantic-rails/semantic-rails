@@ -47,12 +47,13 @@ def select(**fields):
     return SqlSelect(**values)
 
 
-def test_the_seven_purposes_are_the_ones_drawn():
+def test_statement_purposes():
     assert set(typing.get_args(Purpose)) == {
         "answer",
         "page",
         "rows_total",
         "column_summaries",
+        "comparison_types",
         "total",
         "data_through",
         "unmatched",
@@ -115,3 +116,11 @@ def test_sql_nodes_reaches_a_query_inside_a_cte():
     nodes = list(sql_nodes(outer))
     assert any(n is inner for n in nodes)
     assert [n for n in nodes if isinstance(n, SqlSelect)][0] is outer
+
+
+@pytest.mark.parametrize("clock", ["TIME", "time with time zone", "TIME(6)", "TIMETZ"])
+def test_a_time_of_day_requires_a_calendar_date_to_compare_with_a_timestamp(clock):
+    from semantic_rails._comparison_types import family, mismatch
+
+    assert mismatch(family(clock), family("TIMESTAMP")) is not None
+    assert mismatch(family("DATE"), family("TIMESTAMP")) is None

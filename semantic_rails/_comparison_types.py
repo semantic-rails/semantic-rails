@@ -31,7 +31,10 @@ def column_family(
 
 
 def family(raw: str) -> str | None:
-    if _unwrapped_type(raw).startswith(("ENUM8(", "ENUM16(")):
+    name = _unwrapped_type(raw)
+    if name.startswith("TIME") and not name.startswith("TIMESTAMP"):
+        return "time-of-day"
+    if name.startswith(("ENUM(", "ENUM8(", "ENUM16(")):
         return "text"
     return _family(raw)
 
@@ -39,4 +42,14 @@ def family(raw: str) -> str | None:
 def mismatch(left: str | None, right: str | None) -> str | None:
     if left and right and left != right:
         return f"Cannot compare {left} and {right} columns. Compare columns of compatible types."
+    return None
+
+
+def probe_problem(rows: tuple[tuple[Any, ...], ...]) -> str | None:
+    if len(rows) != 1 or not rows[0] or len(rows[0]) % 2:
+        raise ValueError("The warehouse returned an unreadable column type check.")
+    types = [family(str(raw)) for raw in rows[0]]
+    for left, right in zip(types[::2], types[1::2], strict=True):
+        if problem := mismatch(left, right):
+            return problem
     return None

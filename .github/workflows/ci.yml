@@ -283,7 +283,7 @@ jobs:
                            f"test_rank_after_having_parent_before_paging[{warehouse}]"]
               expected += [f"{test}[{warehouse}]" for test in (
                   "test_compare_row_columns", "test_compare_result_columns", "test_check_comparison_columns",
-                  "test_compare_text_columns_by_code_point",
+                  "test_compare_text_columns_by_code_point", "test_scoped_comparison_lookup",
               )]
               expected += [f"test_listing_operations_live[{warehouse}-{scenario}]" for scenario in
                            ("null_predicates", "hidden_attribute", "hidden_measure", "cohort", "observation_rows",
@@ -297,6 +297,7 @@ jobs:
                   "test_where_on_the_call_or_on_the_measure",
                   "test_filled_periods_and_each_measures_own_gaps",
                   "test_total_after_data_through", "test_total_before_or_without_data",
+                  "test_total_coverage_follows_answer_measures",
                   "test_temporal_extrema_governance", "test_default_limit_warns_about_remaining_periods",
                   "test_snapshot_and_for_column_conditions", "test_comparison_types_and_order",
               )]

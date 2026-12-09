@@ -106,7 +106,9 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         sql, values = call.args
         assert sql.count("?") == len(values)
         assert sql.index(".region END = ?") < sql.index(".plan END = ?")
-        assert tuple(values) == ("O'Brien region", "subscriber-plan")
+        expected = {"region": "O'Brien region", "plan": "subscriber-plan"}
+        slots = re.findall(r"\.(region|plan) END = \?", sql)
+        assert tuple(values) == tuple(expected[slot] for slot in slots)
         assert all(value not in sql for value in values)
 
 

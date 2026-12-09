@@ -74,7 +74,13 @@ from semantic_rails.result import (
     run_null_reasons,
     withhold_from_caller,
 )
-from semantic_rails.routing import RoutedCall, RoutedMeasure, UnmatchedCheck, unmatched_checks
+from semantic_rails.routing import (
+    RoutedCall,
+    RoutedMeasure,
+    UnmatchedCheck,
+    answer_measures,
+    unmatched_checks,
+)
 from semantic_rails.seam import BoundView, not_permitted_message, verify_statement
 from semantic_rails.sql_ast import Statement, StatementSet
 
@@ -186,7 +192,7 @@ def answer(
     shape = _Shape(package, loaded, call, routed, built, now, lineage, view_echo)
     dry = shape.reply(None)
     if prepare_export is not None:
-        prepare_export(call, built.answer)
+        prepare_export(call, built)
     if dry_run or prepare_export is not None:
         # a dry run gives the verdict a run would: an executor that binds nothing is read for
         # it, and `execute` is never called
@@ -354,19 +360,18 @@ def _run(
                     conditioned = reads_conditioned(loaded, statement.tree, bound)
                     raise _Failed(fault.error, conditioned=conditioned) from None
                 if "comparison_types" in statement.purposes:
-                    from semantic_rails._comparison_types import family, mismatch
+                    from semantic_rails._comparison_types import probe_problem
 
-                    if len(got.rows) != 1:
+                    try:
+                        problem = probe_problem(got.rows)
+                    except ValueError:
                         raise _Failed(
                             WarehouseError(
                                 kind="warehouse_error", message=UNREADABLE_VALUE, code=None
                             )
-                        )
-                    types = [family(str(t)) for t in got.rows[0]]
-                    for left, right in zip(types[::2], types[1::2], strict=True):
-                        problem = mismatch(left, right)
-                        if problem:
-                            raise _IncompatibleColumns(problem)
+                        ) from None
+                    if problem:
+                        raise _IncompatibleColumns(problem)
                 ran.rows[index] = (names, got.rows)
                 if "page" in statement.purposes:
                     page_rows = len(got.rows)
@@ -1602,7 +1607,7 @@ class _Read:
         out: list[PartialPeriod] = []
         if grain is None:
             summary = self._summary_row or {}
-            groups = coverage_sources(self.shape.routed.measures)
+            groups = coverage_sources(answer_measures(self.shape.loaded, self.shape.routed))
             for reason in ("empty_source", "before_first_row"):
                 affected = [
                     self.shape._shown(m.name)

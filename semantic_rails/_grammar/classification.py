@@ -98,7 +98,10 @@ def row_family(node: Any, resolve: Callable[[str], str | None]) -> str | None:
                 if isinstance(node.args[1], Lit) and node.args[1].value == "varchar"
                 else "number"
             )
-        if node.name in {"date_add", "date_trunc"}:
+        if node.name == "date_add":
+            kind = row_family(node.args[2], resolve)
+            return kind if kind in {"time", "time-of-day"} else None
+        if node.name == "date_trunc":
             return "time"
         if node.name in {"concat", "lower", "upper", "trim", "replace", "substr", "substring"}:
             return "text"

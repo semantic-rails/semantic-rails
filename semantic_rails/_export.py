@@ -16,6 +16,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 
 from semantic_rails._answer import _cell, _type_word
+from semantic_rails._comparison_types import probe_problem
 from semantic_rails._connection import ConnectionFailed, StatementFailed, opened
 from semantic_rails._view_slots import values_for
 from semantic_rails.call import Call
@@ -24,7 +25,7 @@ from semantic_rails.dialects import DuckDbDialect
 from semantic_rails.package_model import Package
 from semantic_rails.renderer import render_statement
 from semantic_rails.reports import ExportColumn, ExportReport
-from semantic_rails.sql_ast import RenderedStatement, SqlSelect
+from semantic_rails.sql_ast import RenderedStatement, StatementSet
 from semantic_rails.sql_identifiers import quote_identifier
 
 
@@ -63,16 +64,20 @@ def export(
         )
     started = time.monotonic()
     statement: RenderedStatement | None = None
+    type_check: RenderedStatement | None = None
     dry_run = False
 
-    def prepare(read: Call, tree: SqlSelect) -> None:
-        nonlocal statement, dry_run
+    def prepare(read: Call, built: StatementSet) -> None:
+        nonlocal statement, type_check, dry_run
         dry_run = read.dry_run
         limits = [read.limit] if "limit" in read.model_fields_set else []
         if max_rows is not None:
             limits.append(max_rows)
-        tree = replace(tree, limit=min(limits, default=None), offset=read.offset)
+        tree = replace(built.answer, limit=min(limits, default=None), offset=read.offset)
         statement = render_statement(tree, package.warehouse)
+        for check in built.statements:
+            if "comparison_types" in check.purposes:
+                type_check = render_statement(check.tree, package.warehouse)
 
     result = _query(
         package,
@@ -109,6 +114,19 @@ def export(
             ) as conn:
                 if conn is None:
                     raise ValueError("no warehouse connection")
+                if type_check is not None:
+                    params = values_for(caller_view, type_check.parameters) if caller_view else ()
+                    problem = probe_problem(conn.run(type_check, params).rows)
+                    if problem:
+                        return report.model_copy(
+                            update=dict(
+                                verdict="not_available",
+                                reason="unsupported",
+                                message=problem,
+                                sql=None,
+                                seconds=time.monotonic() - started,
+                            )
+                        )
                 bound = values_for(caller_view, statement.parameters) if caller_view else ()
                 conn.run(statement, bound, export_sink=sink)
             sink.finish()

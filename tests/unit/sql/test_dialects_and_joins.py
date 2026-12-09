@@ -47,9 +47,15 @@ WAREHOUSES = (
 @pytest.mark.parametrize("warehouse", WAREHOUSES)
 def test_ungrouped_source_coverage_sql(sql_env, warehouse):
     for time in ({}, {"from": "2026-01", "to": "2026-02"}):
-        built = sql_env.build({"metrics": ["emails_sent"], "time": time}, warehouse=warehouse)
+        call = {
+            "metrics": ["emails_sent"],
+            "time": time,
+            "for": ["account with sms_sent > 0 over all time"],
+        }
+        built = sql_env.build(call, warehouse=warehouse)
         summaries = next(s.tree for s in built.statements if "column_summaries" in s.purposes)
         sql = render_statement(summaries, warehouse).sql
+        assert "coverage0" in sql and "coverage1" not in sql
         assert "empty_source" in sql and "NOT EXISTS" in sql
         assert ("before_first_row" in sql) is bool(time)
 
