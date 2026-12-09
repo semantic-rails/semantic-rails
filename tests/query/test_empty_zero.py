@@ -145,7 +145,7 @@ def test_total_after_data_through(verifier_warehouse, saas_package):
     assert [(str(p.period), p.why) for p in reply.time.partial_periods] == [
         ("2026-04-01", "data_not_through")
     ]
-    assert "window lies after the data's last day (2026-03-03)" in render_text(reply)
+    assert "last day (2026-03-03) for events, credits_zero, credits_blank." in render_text(reply)
 
     # A window ending on the last day is covered. Starting there and ending later is partial.
     for end, marked in (("2026-03-03", False), ("2026-03-04", True)):

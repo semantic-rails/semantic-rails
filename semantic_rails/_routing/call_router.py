@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from semantic_rails._comparison_types import column_pairs
 from semantic_rails.call import ParsedCall, ParsedTime
 from semantic_rails.grammar import (
     Arithmetic,
@@ -875,6 +876,19 @@ class _CallRouter:
             if key[0] in ("by", "where", "for", "metrics", "order")
             else key[0]
         )
+
+        if (
+            fail.refusal.reason == "not_defined"
+            and len(reference.steps) == 1
+            and any(right is reference for _, right in column_pairs(condition))
+        ):
+            name = reference.steps[0].name.replace("'", "''")
+            hint = Instead(
+                send=None, means=f"quote a text literal with single quotes, e.g. '{name}'"
+            )
+            fail = replace(
+                fail, refusal=_replace_refusal(fail.refusal, instead=(*fail.refusal.instead, hint))
+            )
 
         def send(new: str) -> dict[str, Any]:
             if key[0] == "by":

@@ -100,6 +100,28 @@ def _no_calc(calc: Calc) -> SqlExpr:
     raise Unsupported(None, "a time function or share is not read here")
 
 
+def require_numeric(ctx: Ctx, formula: Any) -> None:
+    """Check the type carried through extrema, previous, and parent-level reads.
+    Arithmetic and numeric statistics check their own inputs when evaluated; rank returns a number."""
+    while True:
+        if isinstance(formula, NameRef):
+            metric = ctx.package.metrics.get(formula.name)
+            if metric is not None:
+                formula = metric.tree
+                continue
+            measure = ctx.package.measures.get(formula.name)
+            if measure and measure.governance.numeric is None:
+                ctx.numeric_inputs[formula.name] = None
+            elif measure and measure.governance.numeric is False:
+                raise Unsupported(formula.name, "This operation requires a numeric min/max input.")
+        elif isinstance(formula, At | TimeFunction) or (
+            isinstance(formula, Statistic) and formula.stat in {"min", "max"}
+        ):
+            formula = formula.input
+            continue
+        return
+
+
 def evaluate(
     ctx: Ctx,
     formula: Any,
@@ -114,10 +136,13 @@ def evaluate(
     if isinstance(formula, Lit):
         return literal(formula)
     if isinstance(formula, Negative):
+        require_numeric(ctx, formula.operand)
         return SqlBinary(
             SqlLiteral(0), "-", evaluate(ctx, formula.operand, atom, calc, where, for_)
         )
     if isinstance(formula, Arithmetic):
+        require_numeric(ctx, formula.left)
+        require_numeric(ctx, formula.right)
         left = evaluate(ctx, formula.left, atom, calc, where, for_)
         right = evaluate(ctx, formula.right, atom, calc, where, for_)
         if formula.op == "/":
@@ -132,6 +157,8 @@ def evaluate(
     if isinstance(formula, DistinctCount):
         return atom(_distinct(formula, where, for_))
     if isinstance(formula, Statistic):
+        if formula.stat in {"avg", "median", "percentile"}:
+            require_numeric(ctx, formula.input)
         return atom(_statistic(ctx, formula, where, for_))
     if isinstance(formula, TimeFunction | Share | At | Rank):
         return calc(Calc(formula, where, for_))

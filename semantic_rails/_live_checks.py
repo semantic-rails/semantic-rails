@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, get_args
 from zoneinfo import ZoneInfo
 
 from semantic_rails import _profiler
+from semantic_rails._comparison_types import column_family, column_pairs, mismatch
 from semantic_rails._profiler import (
     LinkCounts,
     Listing,
@@ -654,6 +655,25 @@ class _Run:
             fixes.append(
                 f"correct each name in {file} to a column of the table, or add the column: {listed}"
             )
+        declarations = [(d.line, d.value) for d in defn.derived.values()]
+        declarations.extend(
+            (m.line, m.tree) for m in (self.loaded.measures[n] for n in defn.measures)
+        )
+        incompatible = False
+        for line, expression in declarations:
+            for left, right in column_pairs(expression):
+                lhs, rhs = left.steps[0].name, right.steps[0].name
+                problem = mismatch(
+                    column_family(defn, lhs, table.type_of), column_family(defn, rhs, table.type_of)
+                )
+                if problem:
+                    incompatible = True
+                    lines.append(line)
+                    problems.append(f"Line {line} compares {lhs} with {rhs}. {problem}")
+                elif any(m["column"] == rhs for m in missing):
+                    fixes.append(f"if {rhs} is text, write it as a single-quoted literal")
+        if incompatible:
+            fixes.append("compare compatible columns or cast a derived value to their common type")
         if shadows:
             first_shadow = min(shadows, key=lambda s: s["line"])
             derived = defn.derived[first_shadow["name"]]
@@ -695,7 +715,7 @@ class _Run:
             return self.item(
                 "columns_exist",
                 at(lines[0]),
-                status="fail" if missing or shadows else "warn",
+                status="fail" if missing or shadows or incompatible else "warn",
                 counts=counts,
                 runs=runs,
                 message=" ".join(problems),

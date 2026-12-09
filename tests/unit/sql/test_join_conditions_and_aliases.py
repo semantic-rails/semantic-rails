@@ -12,10 +12,12 @@ Packages: Pigeon, Pigeon with the dated user-to-account mapping, Pigeon with a c
 from __future__ import annotations
 
 import re
+from typing import get_args
 
 import pytest
 
 from semantic_rails.renderer import render_statement
+from semantic_rails.shapes import Warehouse
 from semantic_rails.sql_ast import SqlTableRef, sql_nodes
 
 WINDOW = {"from": "2026-01", "to": "2026-03"}
@@ -174,6 +176,16 @@ def test_on_clickhouse_a_dated_lookup_still_holds_join_use_nulls(sql_env, name):
 
 
 # ---------------------------------------------------------------- aliases
+@pytest.mark.parametrize("warehouse", get_args(Warehouse))
+def test_generated_aliases_leave_conversion_output_names_free(sql_env, warehouse):
+    names = {"converted", "converted_2"}
+    call = {"metrics": [{"converted": "purchase_rate"}, {"converted_2": "purchase_rate"}]}
+    built = sql_env.build(call, variant="conversion", warehouse=warehouse)
+    assert set(built.column_names) == names
+    aliases = {n.alias for n in sql_nodes(built.answer) if isinstance(n, SqlTableRef)}
+    assert names.isdisjoint(aliases)
+
+
 ALIAS_CALLS = {
     "S2a by account.plan": (
         {"metrics": ["emails_sent"], "by": ["account.plan"], "time": WINDOW},

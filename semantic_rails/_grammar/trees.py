@@ -320,6 +320,11 @@ class Governance:
     allows: frozenset[str]  # the Operation names with at least one allowed form, after allow:
     across_groups: bool  # may the bare measure be added up across groups
     across_periods: bool  # and across periods
+    numeric: bool | None = True  # None: the warehouse must establish an extremum's input type
+
+    @property
+    def advertised(self) -> frozenset[str]:
+        return self.allows if self.numeric else self.allows & {"min", "max", "previous"}
 
 
 @dataclass(frozen=True)

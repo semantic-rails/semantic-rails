@@ -50,7 +50,9 @@ too); a list holding one string sends one entry. There is no `routes` key: a pre
 and `caller_view` are arguments of `query()`, never keys of the call.
 
 Each page runs the call again; nothing is kept between calls. A reply is never refused for its
-size: it gives `rows_total` and `next_offset`. A dry run (`"dry_run": true`, or `dry_run=True` on
+size: it gives `rows_total` and `next_offset`. When another page exists, `render_text` warns
+that the row limit clipped this page. The default order returns older periods first, so use
+`next_offset` to reach the newest periods or request descending period order. A dry run (`"dry_run": true`, or `dry_run=True` on
 `query()`) reads the call, chooses the ways, builds the SQL and makes no warehouse call; it returns
 the same typed result with `rows` and every field that needs the warehouse null, the reason in
 `null_reasons`, and its text prints the SQL. A refusal needing no data is the same either way.
@@ -66,6 +68,12 @@ the same typed result with `rows` and every field that needs the warehouse null,
 Every result column has its own name. A call with no metric lists the values of its `by` entries
 ([below](#listings-with-no-metric)); a call with neither a metric nor a `by` entry is
 `invalid_request` at `metrics`.
+
+With `by: ["account.plan"]`, `share(emails_sent across account.plan)` gives each plan’s fraction
+of the total for its period. Other grouping keys stay fixed. A `where` on plan limits the rows
+in the denominator. A `having` on the computed share hides result rows afterward, so the visible
+shares may sum to less than one. At day grain, `rolling(emails_sent, 7 days)` sums each trailing
+seven-day window, and `running(emails_sent)` accumulates from the window start.
 
 In a call composition, `at(emails_sent, account.plan)` computes the measure independently at
 the named grouping. Use `at(emails_sent)` for the grand total. Each grouping argument must
@@ -255,7 +263,9 @@ and `not in` keep blank values unless the condition adds `and <name> is not null
 Compare two columns with `=`, `!=`, `<`, `<=`, `>` or `>=`, for example
 `"shipped_at > order.promised_at"`. Each name follows its own route from the rows being filtered.
 `a != b` keeps rows with either or both values blank. Equality and ordered comparisons require
-both values to be present. A missing member on a required lookup still leaves the filter untested.
+both values to be present. If a required lookup has no matching member, the filter excludes the row even for
+`!=`. A measure reports the untested row under `unmatched`. Quote a text value, as in
+`state = 'active'`. Without quotes, `active` names another column.
 `IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
 **Where the condition sits decides which groups are listed.** A call's `where` drops rows before
@@ -300,7 +310,11 @@ entry rewritten.
 | `over all time` | every row the table holds |
 | `over 2025-12` | a period of its own, written as a `time` literal |
 
-With no `time` window at all the default scope is every row.
+With no `time` window at all the default scope is every row. A date after `over` covers one
+calendar day, including when the call groups by week. Use a year, quarter, month or date here.
+`over all time` removes date bounds from the entry but still resolves its measure’s clock. On a
+model with multiple clocks, pin the measure (`count() by paid_at`) or set `time.clock` to a
+clock on that model. An ambiguous choice returns `more_than_one_meaning`.
 
 ## time
 
@@ -316,6 +330,8 @@ With no `time` window at all the default scope is every row.
   quarter `2026-Q1`, a month `2026-06` or a day `2026-06-30` (a week: its first day); `from` and
   `to` may differ in size.
 - Write both `from` and `to`, or neither; with a grain and no window, every period that has rows.
+- The output period column takes the grain’s name and holds the period’s first day. At month
+  grain, order by `month desc` or include `month` in `show`.
 - Days are in the package's `timezone:`, and a week starts on its `week_start`.
 - With no declared coverage, `fill: zero` shows every period of the window, from its first, up to the period of
   `data_through`: the latest row at or before now of each dated table read, under the caller's
@@ -339,9 +355,15 @@ With no `time` window at all the default scope is every row.
   A cohort filter can read its own interval, and a conversion follows the base events'
   clock. Check the converted model's date separately when judging follow-up completeness.
 - For a window with no grain, `time.partial_periods` lists the window's first day with
-  `why: "data_not_through"` when the window ends after its coverage (by default, `data_through`). If the window
-  starts after that day, the text names the last day of data. Each measure keeps its usual
-  value for the rows it matched.
+  `why: "data_not_through"` when the window ends after coverage (by default, `data_through`). If the window
+  starts after that day, the text gives the coverage date for each affected measure. A measure used
+  only to qualify a cohort or match a conversion keeps its own data date. Its history does
+  not mark the selected total as incomplete.
+  An ungrouped total also marks `before_first_row` when its whole window precedes a source's
+  first dated row, and `empty_source` when a source has no visible rows. Both list the affected
+  `measures`. An unwindowed empty-source mark has `period: null`. These marks describe history
+  visible to the caller before the call’s filters. Each measure keeps its value for the rows
+  it matched.
 - A filled period reads `0` for a count, a distinct count, a sum that may be added up and a
   measure whose package sets `empty: zero`; every other column reads blank there, a snapshot
   balance and a statistic among them. `time.empty_periods` in the reply counts the periods

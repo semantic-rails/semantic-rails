@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Collection, Sequence
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from semantic_rails._report_text import (
     catalog_text,
@@ -224,15 +225,18 @@ def _what(r: QueryResult) -> list[str]:
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
         declared = any(m.declared_through for m in t.measures)
-        if t.grain is None and t.coverage_through is not None and t.first_day > t.coverage_through:
-            parts.append(f"The window lies after the common coverage date ({t.coverage_through}).")
         late: dict[dt.date, list[str]] = {}
-        for m in t.measures if t.grain is None and not declared else ():
-            if m.data_through is not None and t.first_day > m.data_through:
-                late.setdefault(m.data_through, []).append(m.measure)
+        incomplete = next((p for p in t.partial_periods or () if p.why == "data_not_through"), None)
+        today = t.now.astimezone(ZoneInfo(t.timezone)).date()
+        for m in t.measures if t.grain is None else ():
+            if incomplete and (not incomplete.measures or m.measure in incomplete.measures):
+                day = m.effective_through(today)
+                if day is not None and t.first_day > day:
+                    late.setdefault(day, []).append(m.measure)
         for day, names in sorted(late.items()):
-            scope = " for " + ", ".join(names) if len(names) < len(t.measures) else ""
-            parts.append(f"The window lies after the data's last day ({day}){scope}.")
+            scope = " for " + ", ".join(names) if len(t.measures) > 1 else ""
+            what = "coverage date" if declared else "data's last day"
+            parts.append(f"The window lies after the {what} ({day}){scope}.")
     else:
         parts = ["No window: every row is read."]
         if t.as_of is not None:
@@ -240,6 +244,12 @@ def _what(r: QueryResult) -> list[str]:
             models = dict.fromkeys(m.coverage_model for m in sources if m.coverage_model)
             source = f"declared by {', '.join(models)}" if models else "model declaration"
             parts.append(f"Data as of {t.as_of} ({source}).")
+    for partial in t.partial_periods or ():
+        affected = ", ".join(partial.measures)
+        if partial.why == "empty_source":
+            parts.append(f"No source rows are visible for {affected}.")
+        elif partial.why == "before_first_row":
+            parts.append(f"The window lies before the first source row for {affected}.")
     for m in t.measures:
         if m.declared_through is not None and (t.as_of is None or (listing and m.measure)):
             source = f" (model {m.coverage_model})" if m.coverage_model else ""
@@ -306,7 +316,16 @@ def _rows_line(r: QueryResult) -> list[str]:
         return ["Rows: none."] if r.rows_total == 0 else [f"Rows: none on this page, of {total}."]
     order = ", ".join(o[: -len(" asc")] if o.endswith(" asc") else o for o in r.order)
     in_order = f", in order of {order}" if order else ""
-    return [f"Rows: {r.offset + 1:,} to {r.offset + len(r.rows):,} of {total}{in_order}."]
+    lines = [f"Rows: {r.offset + 1:,} to {r.offset + len(r.rows):,} of {total}{in_order}."]
+    if r.next_offset is not None:
+        grain = _grain(r)
+        detail = (
+            " Later periods may be on the next page."
+            if grain and r.order[:1] == [f"{grain} asc"]
+            else ""
+        )
+        lines.append(f"Row limit {r.limit:,} reached. More rows follow this page.{detail}")
+    return lines
 
 
 # ---------------------------------------------------------------- row 5: the rows

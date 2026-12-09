@@ -106,7 +106,9 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         sql, values = call.args
         assert sql.count("?") == len(values)
         assert sql.index(".region END = ?") < sql.index(".plan END = ?")
-        assert tuple(values) == ("O'Brien region", "subscriber-plan")
+        expected = {"region": "O'Brien region", "plan": "subscriber-plan"}
+        slots = re.findall(r"\.(region|plan) END = \?", sql)
+        assert tuple(values) == tuple(expected[slot] for slot in slots)
         assert all(value not in sql for value in values)
 
 
@@ -245,7 +247,9 @@ def test_governed_ranked_projection_in_each_dialect(package_on, regional_view, w
     assert sql.count("?") == len(bindings) and all(v not in sql for v in bindings)
     assert sql.count("GROUP BY") == 2
     assert re.search(r"GROUP BY\s+sms_sends_\d+\.account_id,", sql)
-    join = next(line for line in sql.splitlines() if line.startswith("LEFT JOIN parent AS"))
+    # The grouped CTE leaves "parent" free for the selected result column.
+    assert "parent_2 AS (" in sql
+    join = next(line for line in sql.splitlines() if line.startswith("LEFT JOIN parent_2 AS"))
     null_equality = {"snowflake": "EQUAL_NULL(", "databricks": "<=>", "clickhouse": "<=>"}
     assert null_equality.get(warehouse, "IS NOT DISTINCT FROM") in join
     ranks = sql.index("RANK() OVER")
@@ -310,3 +314,63 @@ def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on
     assert plain.verdict == zero.verdict == "defined", (plain.message, zero.message)
     assert plain.sql is not None and zero.sql is not None
     assert "= 0 THEN 0" in zero.sql and "= 0 THEN 0" not in plain.sql
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_unknown_extremum_requires_a_numeric_warehouse_type(warehouse):
+    loaded = load_package_texts(
+        {
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": "table: orders\nmeasures: {peak: 'max(amount)'}",
+        }
+    )
+    assert loaded.package, loaded.findings
+    executor = Mock(supports_parameters=True)
+    executor.execute.return_value = [{"numeric0": "timestamp"}]
+    result = query(loaded.package, {"metrics": [{"value": "peak * 2"}]}, connection=executor)
+    assert result.reason == "forbidden_by_rule" and result.warehouse_error is None
+    sql, _ = executor.execute.call_args.args
+    assert executor.execute.call_count == 1
+    function = {
+        "postgres": "PG_TYPEOF",
+        "duckdb": "PG_TYPEOF",
+        "ducklake": "PG_TYPEOF",
+        "motherduck": "PG_TYPEOF",
+        "clickhouse": "toTypeName",
+        "snowflake": "SYSTEM$TYPEOF",
+    }.get(warehouse, "TYPEOF")
+    assert function + "(" in sql and "FALSE" in sql.upper()
+    if warehouse == "postgres":
+        assert "PG_TYPEOF(CASE WHEN TRUE THEN" in sql and "ELSE NULL END)" in sql
+        assert "'pg_catalog.int8'" in sql and "'pg_catalog.numeric'" in sql
+
+
+@pytest.mark.parametrize(
+    ("warehouse_type", "numeric"),
+    [
+        ("Nullable(Decimal(20, 3))", True),
+        ("NUMBER(38,0)[SB16]", True),
+        ("FLOAT[DOUBLE]", True),
+        ("DECFLOAT", True),
+        ("DECFLOAT(38)", True),
+        ("BIGNUM", False),
+        ("BIGNUMERIC", True),
+        ("int64", True),
+        ("DOUBLE PRECISION", True),
+        ("UInt128", True),
+        ("float64", True),
+        ("INTERVAL", False),
+        ("INTEGER[3]", False),
+        ("integer_code", False),
+        ("ARRAY<INT64>", False),
+        ("variant", False),
+        ("bool", False),
+        ("VARCHAR", False),
+        (None, False),
+    ],
+)
+def test_only_recognized_numeric_types_pass_an_extremum_probe(warehouse_type, numeric):
+    from semantic_rails._comparison_types import probe_problem
+
+    assert (probe_problem(((warehouse_type,),), ("numeric0",)) is None) is numeric

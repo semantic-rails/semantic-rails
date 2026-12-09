@@ -120,6 +120,13 @@ measures:
         connection=wh.connection,
     )
     assert result.rows == [[2, 2, 2, 1]], (result.message, result.warehouse_error)
+    temporal_average = query(
+        package,
+        {"metrics": [{"mean": "avg(latest_replay per day)"}]},
+        connection=wh.connection,
+    )
+    assert temporal_average.reason == "forbidden_by_rule"
+    assert temporal_average.warehouse_error is None
     for condition, expected, window in (
         ("latest_event < latest_replay", 0, {}),
         ("latest_event > latest_replay", 1, {}),

@@ -19,6 +19,7 @@ from functools import cached_property
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from semantic_rails._statements._counts import coverage_sources
 from semantic_rails._statements._for_counts import (
     FAILING,
     FOR_COLUMNS,
@@ -90,13 +91,17 @@ _MESSAGES = {
 }
 # The order of sql_also.
 _ALSO: tuple[
-    Literal["rows_total", "total", "data_through", "unmatched", "column_summaries"], ...
+    Literal[
+        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+    ],
+    ...,
 ] = (
     "rows_total",
     "total",
     "data_through",
     "unmatched",
     "column_summaries",
+    "comparison_types",
 )
 _TO_DATE_FUNCTIONS = {"ytd", "qtd", "mtd", "running", "rolling"}
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
@@ -119,6 +124,11 @@ class _OutOfDays(Exception):
     """A row ClickHouse cannot hold as a moment or a period start (before 1900-01-01 or after
     2299-12-31): the statement stopped where the engine's own guard met it, and the call is
     refused, never answered with a day wrapped or clamped."""
+
+
+class _IncompatibleColumns(Exception):
+    def __init__(self, refusal: Refusal) -> None:
+        self.refusal = refusal
 
 
 class _NoCount(Exception):
@@ -184,7 +194,7 @@ def answer(
     shape = _Shape(package, loaded, call, routed, built, now, lineage, view_echo)
     dry = shape.reply(None)
     if prepare_export is not None:
-        prepare_export(call, built.answer)
+        prepare_export(call, built)
     if dry_run or prepare_export is not None:
         # a dry run gives the verdict a run would: an executor that binds nothing is read for
         # it, and `execute` is never called
@@ -195,6 +205,8 @@ def answer(
         return dry
     try:
         ran = _run(package, loaded, built, timeout_s, query_tag, connection, parsed, view, bound)
+    except _IncompatibleColumns as fault:
+        return fault.refusal
     except _Unbound:
         return Refusal("not_available", "unsupported", None, _UNBOUND)
     except _OutOfDays:
@@ -349,6 +361,19 @@ def _run(
                         raise _OutOfDays from None
                     conditioned = reads_conditioned(loaded, statement.tree, bound)
                     raise _Failed(fault.error, conditioned=conditioned) from None
+                if "comparison_types" in statement.purposes:
+                    from semantic_rails._comparison_types import probe_problem
+
+                    try:
+                        problem = probe_problem(got.rows, names)
+                    except ValueError:
+                        raise _Failed(
+                            WarehouseError(
+                                kind="warehouse_error", message=UNREADABLE_VALUE, code=None
+                            )
+                        ) from None
+                    if problem:
+                        raise _IncompatibleColumns(problem)
                 ran.rows[index] = (names, got.rows)
                 if "page" in statement.purposes:
                     page_rows = len(got.rows)
@@ -451,7 +476,15 @@ class _Shape:
         sql_also = [entry for _, _, entry in sorted(also, key=lambda item: item[:2])]
         null_reasons: dict[str, str] = {}
         if ran is None:
-            null_reasons = dict(run_null_reasons(columns, time, for_entries, "dry_run"))
+            null_reasons = dict(
+                run_null_reasons(
+                    columns,
+                    time,
+                    for_entries,
+                    "dry_run",
+                    ungrouped_total=bool(call.metrics and not call.by),
+                )
+            )
         result = QueryResult.model_validate(
             {
                 "verdict": verdict,
@@ -818,18 +851,18 @@ class _Shape:
                 as_of = next(iter(declarations))
         coverage = None
         through = data_through
+        names = {m.name for m in answer_measures(self.loaded, self.routed) if m.clock}
+        today = self.now.astimezone(ZoneInfo(self.loaded.timezone)).date()
+        bounds = {
+            m.measure: m.effective_through(today)
+            for route, m in zip(self.routed.measures, measures, strict=False)
+            if route.name in names and route.window_applied is not False
+        }
         if asked and any(declarations):
-            names = {m.name for m in answer_measures(self.loaded, self.routed) if m.clock}
-            today = self.now.astimezone(ZoneInfo(self.loaded.timezone)).date()
-            bounds = [
-                m.declared_through or m.data_through
-                for route, m in zip(self.routed.measures, measures, strict=False)
-                if route.name in names and route.window_applied is not False
-            ]
-            if bounds and None not in bounds:
-                coverage = min([today, *(day for day in bounds if day is not None)])
+            if bounds and None not in bounds.values():
+                coverage = min(day for day in bounds.values() if day is not None)
             through = coverage
-        partial = got.partial_periods(first, last, grain, through) if asked else None
+        partial = got.partial_periods(first, last, grain, through, bounds)
         omitted, filled = got.empty_periods(fill, first, last, grain, through)
         return ResultTime.model_validate(
             {
@@ -1047,7 +1080,12 @@ def _one_per_filter(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _purpose(
     statement: Statement,
-) -> Literal["rows_total", "total", "data_through", "unmatched", "column_summaries"] | None:
+) -> (
+    Literal[
+        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+    ]
+    | None
+):
     if "page" in statement.purposes or "answer" in statement.purposes:
         return None
     for purpose in _ALSO:
@@ -1590,6 +1628,7 @@ class _Read:
         last: dt.date | None,
         grain: str | None,
         data_through: dt.date | None,
+        bounds: Mapping[str, dt.date | None],
     ) -> list[PartialPeriod] | None:
         """The periods not wholly covered: cut by the window, or past data_through."""
         if self.ran is None:
@@ -1597,13 +1636,25 @@ class _Read:
         week_start = self.shape.loaded.week_start
         out: list[PartialPeriod] = []
         if grain is None:
-            if (
-                first is not None
-                and last is not None
-                and data_through is not None
-                and data_through < last
-            ):
-                out.append(PartialPeriod(period=first, why="data_not_through"))
+            summary = self._summary_row or {}
+            groups = coverage_sources(answer_measures(self.shape.loaded, self.shape.routed))
+            for reason in ("empty_source", "before_first_row"):
+                affected = [
+                    self.shape._shown(m.name)
+                    for index, measures in enumerate(groups)
+                    if summary.get(f"coverage{index}") == reason
+                    for m in measures
+                ]
+                if affected:
+                    out.append(PartialPeriod(period=first, why=reason, measures=affected))
+            if first is None:
+                return out or None
+            if last is not None:
+                affected = [name for name, day in bounds.items() if day is not None and day < last]
+                if affected:
+                    out.append(
+                        PartialPeriod(period=first, why="data_not_through", measures=affected)
+                    )
             return out
         span = self._answer_span(first, last, grain, data_through)
         if span is None:

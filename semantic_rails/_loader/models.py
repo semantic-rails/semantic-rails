@@ -110,13 +110,19 @@ class _ModelDefinitions(_LoadState):
                 or (self.package.technical_owner if self.package else None),
             )
             has_primary = any(key.kind == "primary" for key in keys)
+            derived_values = {name: column.value for name, column in derived.items()}
             for name, entry in spec.measures.items():
                 tree = parse(measure_text(entry), "measure_line", warehouse=warehouse)
                 assert isinstance(tree, MeasureLine)
                 long = entry if isinstance(entry, MeasureLong) else None
                 allow = None if long is None or long.allow is None else tuple(long.allow)
                 governance = classify_measure(
-                    tree, on_snapshot=snapshot is not None, has_primary_key=has_primary, allow=allow
+                    tree,
+                    on_snapshot=snapshot is not None,
+                    has_primary_key=has_primary,
+                    allow=allow,
+                    derived=derived_values,
+                    clocks=tuple(spec.clocks),
                 )
                 model.trees[name] = tree
                 measure = MeasureDef(

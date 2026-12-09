@@ -27,6 +27,8 @@ from semantic_rails.grammar import (
     Arithmetic,
     At,
     CallNode,
+    Comparison,
+    InList,
     Lit,
     NameRef,
     Negative,
@@ -35,6 +37,7 @@ from semantic_rails.grammar import (
     Share,
     Statistic,
     TimeFunction,
+    _walk,
 )
 from semantic_rails.package_files import references_in
 from semantic_rails.refusal import CallError
@@ -63,6 +66,7 @@ from semantic_rails.sql_ast import (
     sql_nodes,
 )
 
+from ._comparison import check_pairs, result_operand
 from ._context import (
     Ctx,
     ReplayTimestamp,
@@ -76,8 +80,8 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._counts import through_period
-from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts
+from ._counts import through_period, total_coverage
+from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts, require_numeric
 from ._frame import Grouped, Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
 from ._lower import condition
 from ._source import _own_table, conditions_on
@@ -537,6 +541,16 @@ def project(ctx: Ctx, tree: SqlSelect, names: tuple[str, ...], filters: list[Any
 
 
 def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
+    check_pairs(ctx, node, lambda ref: result_operand(ctx, ref))
+    for part in _walk(node):
+        if not isinstance(part, Comparison | InList):
+            continue
+        values = (part.value,) if isinstance(part, Comparison) else part.values
+        if any(isinstance(value, Lit) and value.kind == "number" for value in values):
+            metric = next((m for m in ctx.call.metrics if m.name == written(part.name)), None)
+            if metric is not None:
+                require_numeric(ctx, metric.formula)
+
     def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
         name = written(reference)
         if name not in by_name and reference in ctx.call.by:
@@ -1055,6 +1069,8 @@ def column_summaries(
             # number or blank, so the summary never fails the call.
             median = ctx.dialect.median(ctx.dialect.number_or_blank(value))
             fields.append(SqlField(some(median), f"c{i}_median"))
+    if not keys:
+        fields.extend(total_coverage(ctx))
     typed = [i for i in range(len(names)) if i >= len(keys) or keys[i].kind != "period"]
     query = _with_types(ctx, fields, name, cte, [(i, names[i]) for i in typed])
     if unfilled is not None:
@@ -1063,7 +1079,13 @@ def column_summaries(
 
 
 def _with_types(
-    ctx: Ctx, fields: list[SqlField], name: str, cte: SqlCte, typed: list[tuple[int, str]]
+    ctx: Ctx,
+    fields: list[SqlField],
+    name: str,
+    cte: SqlCte,
+    typed: list[tuple[int, str]],
+    *,
+    probe: bool = False,
 ) -> SqlSelect:
     """The summaries over the answer, with ``c<i>_type`` for each column of ``typed``: the
     warehouse's own name of the column's type, read from the column and not from its values, so
@@ -1071,8 +1093,8 @@ def _with_types(
 
     DuckDB and PostgreSQL name the type of a blank of the column: one row (``SELECT 1``) left
     joined to the answer on a condition that never holds. ClickHouse names the type of the
-    column's minimum, which keeps the column's type over no rows. Other warehouses send no type
-    column."""
+    column's minimum, which keeps the column's type over no rows. On other warehouses, only
+    a type probe reads the type of the blank."""
     table = SqlTableRef(name, name)
     if isinstance(ctx.dialect, ClickHouseDialect):
         fields = fields + [
@@ -1083,19 +1105,27 @@ def _with_types(
             for i, column in typed
         ]
         return SqlSelect(select=fields, from_table=table, ctes=[cte])
-    if not typed or not isinstance(ctx.dialect, DuckDbDialect | PostgresDialect):
+    pg_type = isinstance(ctx.dialect, DuckDbDialect | PostgresDialect)
+    if not typed or (not probe and not pg_type):
         return SqlSelect(select=fields, from_table=table, ctes=[cte])
     summary = ctx.name("summary")
     one = ctx.name("one_row")
     types = ctx.name("column_types")
     blank = ctx.name("blank")
-    type_fields = [
-        SqlField(
-            SqlCast(SqlCall("PG_TYPEOF", [SqlIdentifier([blank, column])]), "VARCHAR"),
-            f"c{i}_type",
-        )
-        for i, column in typed
-    ]
+
+    def type_name(column: str) -> SqlExpr:
+        expr = SqlIdentifier([blank, column])
+        if probe and isinstance(ctx.dialect, PostgresDialect):
+            # An untyped ELSE resolves even nested domains to the underlying type. Keep the
+            # regtype here: the numeric gate compares type identities after this projection.
+            base = SqlCase([SqlCaseWhen(SqlLiteral(True), expr)], SqlLiteral(None))
+            return SqlCall("PG_TYPEOF", [base])
+        if pg_type:
+            return SqlCast(SqlCall("PG_TYPEOF", [expr]), "VARCHAR")
+        function = "SYSTEM$TYPEOF" if ctx.package.warehouse == "snowflake" else "TYPEOF"
+        return SqlCall(function, [expr])
+
+    type_fields = [SqlField(type_name(column), f"c{i}_type") for i, column in typed]
     never = SqlBinary(SqlLiteral(1), "=", SqlLiteral(0))
     type_query = SqlSelect(
         select=type_fields,

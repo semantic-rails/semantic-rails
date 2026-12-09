@@ -416,6 +416,13 @@ CASES = [
         "account",
     ),
     (
+        "snapshot member has a composite key",
+        (CB, "account_id: foreign account", "account_id + region_id: foreign account"),
+        "snapshot_composite_key",
+        "snapshot:",
+        "one column",
+    ),
+    (
         "snapshot every not a clock",
         (CB, "every: balance_date}", "every: balance_day}"),
         "snapshot_every_not_clock",

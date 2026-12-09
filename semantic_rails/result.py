@@ -95,8 +95,9 @@ class ColumnSummary(Shape):
 
 
 class PartialPeriod(Shape):
-    period: dt.date
-    why: Literal["data_not_through", "window_cuts_it"]
+    period: dt.date | None  # no period on an unwindowed total over an empty source
+    why: Literal["data_not_through", "window_cuts_it", "empty_source", "before_first_row"]
+    measures: list[str] = Field(default_factory=list, exclude_if=lambda names: not names)
 
 
 class EmptyPeriods(Shape):
@@ -123,6 +124,10 @@ class MeasureTime(Shape):
     data_through: dt.date | None
     data_through_from: Literal["last_row"] | None
     moments: list[Moment]
+
+    def effective_through(self, today: dt.date) -> dt.date | None:
+        """Last day covered for this measure at the call's local day."""
+        return min(self.declared_through, today) if self.declared_through else self.data_through
 
 
 class ResultTime(Shape):
@@ -212,9 +217,9 @@ class WarehouseError(Shape):
 
 
 class OtherStatement(Shape):  # one sql_also entry
-    for_: Literal["rows_total", "total", "data_through", "unmatched", "column_summaries"] = Field(
-        alias="for"
-    )
+    for_: Literal[
+        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+    ] = Field(alias="for")
     sql: str  # its text, bound values kept as parameters, no query_tag comment
 
 
@@ -277,14 +282,16 @@ def run_null_reasons(
     time: ResultTime | None,
     for_entries: Sequence[ForResult],
     why: Literal["dry_run", "failed"],
+    *,
+    ungrouped_total: bool,
 ) -> dict[str, NullReason]:
     """The paths of every field that needs the warehouse, for a reply the warehouse did not fill.
 
     A path with `[]` covers every entry whose field is null; it is listed when one such entry can
     exist: a column whose type the definitions do not fix (null on the column the assembler
     passes), a value column's total, a `per` column's members, a measure with a clock. Fields that
-    do not apply are left out: `data_through` and `partial_periods` with no window and no grain,
-    the empty-period counts with no grain. A listing (no value column) checks no lookup, so its
+    do not apply are left out: `data_through` with no window or grain, and empty-period counts
+    with no grain. An unwindowed total can report an empty source under `partial_periods`. A listing (no value column) checks no lookup, so its
     `unmatched` is `[]` with or without a run, and its own `time.measures` entry (`measure: ""`)
     has no `data_through`.
     """
@@ -299,6 +306,8 @@ def run_null_reasons(
     if time is not None:
         if time.first_day is not None or time.grain is not None:
             paths += ["time.data_through", "time.partial_periods"]
+        elif ungrouped_total:
+            paths.append("time.partial_periods")
         if any(m.clock is not None and m.measure for m in time.measures):
             paths += ["time.measures[].data_through", "time.measures[].data_through_from"]
         if time.grain is not None:

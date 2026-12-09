@@ -279,8 +279,30 @@ def test_cohort_and_conversion_coverage(recorded):
     assert total.rows == [[1]] and str(total.time.coverage_through) == "2026-01-03"
     observed = next(m for m in total.time.measures if m.measure == "confirmed")
     assert str(observed.data_through) == "2026-01-04"
-    assert [p.why for p in total.time.partial_periods] == ["data_not_through"]
-    assert "2026-01-03" in render_text(total)
+    assert [(p.why, p.measures) for p in total.time.partial_periods] == [
+        ("data_not_through", ["confirmed"])
+    ]
+    assert "coverage date (2026-01-03) for confirmed" in render_text(total)
+
+    # Replay during January 2 in New York. Both measures are selected, but only the
+    # later declaration is clipped by the replay day. Each warning names its own date.
+    local_window = {"from": "2026-01-04", "to": "2026-01-04", "now": "2026-01-03T01:00:00Z"}
+    replay = recorded(metrics=["confirmed", "renewals"], time=local_window)
+    assert str(replay.time.coverage_through) == "2025-12-31"
+    assert [(p.why, p.measures) for p in replay.time.partial_periods] == [
+        ("data_not_through", ["confirmed", "renewals"])
+    ]
+    text = render_text(replay)
+    assert "coverage date (2026-01-02) for confirmed" in text
+    assert "coverage date (2025-12-31) for renewals" in text
+
+    # One source has unknown coverage; the other's declaration still marks its total.
+    empty = recorded(metrics=["confirmed", "pending"], time=local_window)
+    assert empty.time.coverage_through is None
+    assert [(p.why, p.measures) for p in empty.time.partial_periods] == [
+        ("empty_source", ["pending"]),
+        ("data_not_through", ["confirmed"]),
+    ]
 
     window = {"from": "2026-01-04", "to": "2026-01-06", "grain": "day", "fill": "zero"}
     for scope in ("2025", "all time"):
