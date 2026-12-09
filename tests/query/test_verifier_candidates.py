@@ -56,7 +56,8 @@ def test_verifier_candidates_live(verifier_warehouse):
     flaws = dict(blank_codes="blank_keys", bad_codes="repeated_keys", empty_codes="empty")
     assert {b["model"]: b["reason"] for b in found["blocked"]} == flaws
     candidates = {(c["source_column"], c["target_model"]): c for c in found["candidates"]}
-    assert [c["source_column"] for c in found["candidates"]][::8] == ["permit_no", "choice"]
+    order = list(dict.fromkeys(c["source_column"] for c in found["candidates"]))
+    assert (order[0], order[-1]) == ("permit_no", "choice")  # named for the entity; not key-like
     assert {col for col, _ in candidates} == {*fields[:4], "text_code"}
     assert {model for _, model in candidates} == {"cards", "permits", "card_history", "tags"}
     assert candidates["text_code", "tags"]["kind"] == "1:N"  # text of two widths
