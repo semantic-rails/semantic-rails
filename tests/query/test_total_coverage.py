@@ -266,10 +266,25 @@ measures: {reviews: count()}
     ]
     assert "last day (2024-03-01) for reviews" in render_text(reply)
 
+    # A cohort counted over the call's own window ends with that window's data.
+    for scope in ("", " over window"):
+        reply = total(["accounts"], **{"for": [f"account with reviews > 0{scope}"]})
+        assert reply.rows == [[0]]
+        assert [(p.why, p.measures) for p in reply.time.partial_periods] == [
+            ("data_not_through", ["reviews"])
+        ]
+        assert "last day (2024-03-01) for reviews" in render_text(reply)
+
     conversion = {"converted": "conversion(accounts, invoices per account, within 7 days)"}
     reply = total([conversion])
     assert reply.rows == [[1.0]]
     assert reply.time.partial_periods == []
+    # The matched measure's data ends before the window does: the conversion is incomplete.
+    late = {"matched": "conversion(invoices, accounts per account, within 7 days)"}
+    reply = total([late], time={"from": "2025-02", "to": "2025-02", "now": "2026-04-01"})
+    assert [(p.why, p.measures) for p in reply.time.partial_periods] == [
+        ("data_not_through", ["accounts"])
+    ]
     # Once also requested as a January total, invoices has no history in that window.
     reply = total([conversion, "invoices"])
     assert reply.rows == [[1.0, 0]]

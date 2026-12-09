@@ -202,8 +202,8 @@ measures:
 def test_comparison_types_and_order(verifier_warehouse, tmp_path):
     wh = verifier_warehouse
     model = """table: changes
-dimensions: [row_id, state, approved, observed, cutoff, local_day, written, expected]
-derived: {local_day: "date_trunc('day', observed)"}
+dimensions: [row_id, state, approved, observed, cutoff, local_day, tag, written, expected]
+derived: {local_day: "date_trunc('day', observed)", tag: "concat(state, '-')"}
 measures: {changes: count()}
 """
     package = wh.build(
@@ -237,6 +237,9 @@ measures: {changes: count()}
     assert kept("written < expected") == [[2]]
     assert kept("observed > cutoff") == [[1], [2]]
     assert kept("local_day < cutoff") == [[1]]
+    # Two operands the package itself types are refused before any statement is sent.
+    known = query(package, {"metrics": ["changes"], "where": ["tag < local_day"]}, dry_run=True)
+    assert known.reason == "unsupported" and "text and time" in known.message
     for call in (
         {"metrics": ["changes"], "where": ["state = approved"]},
         {"metrics": ["changes"], "by": ["state", "approved"], "having": ["state = approved"]},

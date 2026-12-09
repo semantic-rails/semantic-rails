@@ -1621,11 +1621,20 @@ class _Read:
             if first is None:
                 return out or None
             if last is not None and data_through is not None and data_through < last:
+                shape = self.shape
+                # The window also bounds a conversion's matches and a cohort counted over it.
+                bounded = {
+                    m.name for m in answer_measures(shape.loaded, shape.routed, converted=True)
+                }
+                for entry in for_entries(shape.loaded, shape.call):
+                    if entry.scope in (None, "window"):
+                        bounded.update(shape._names_in(NameRef(entry.measure)))
                 affected = [
-                    self.shape._shown(m.name)
-                    for measures in groups
-                    for m in measures
-                    if (day := self.data_through(m.name)) is not None and day < last
+                    shape._shown(m.name)
+                    for m in shape.routed.measures
+                    if m.name in bounded
+                    and (day := self.data_through(m.name)) is not None
+                    and day < last
                 ]
                 if affected:
                     out.append(
