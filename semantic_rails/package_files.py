@@ -14,6 +14,7 @@ it are not made.
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 import zoneinfo
 from collections.abc import Iterator
@@ -372,7 +373,7 @@ def _reserved(name: str, what: str, loc: Loc, other: str) -> Issue:
 
 # ---------------------------------------------------------------- a model file
 class Snapshot(StrictShape):  # a model's snapshot:
-    of: Name
+    of: Name | None = None
     every: ColumnName
     gaps: Gaps | None = None
 
@@ -399,6 +400,7 @@ class Rollup(StrictShape):  # one entry of a model's rollups:; used by no call i
 
 class ModelFile(OwnerFields):  # models/<name>.yml
     table: WarehouseName  # a name
+    as_of: dt.date | None = None
     derived: dict[Name, str] = {}  # new column -> row value (validator: parse row_value)
     keys: dict[str, str] = {}  # column(s) -> "<kind> <entity>[ as <role>]"; each column of
     # the key is a ColumnName, checked
@@ -411,6 +413,25 @@ class ModelFile(OwnerFields):  # models/<name>.yml
     shared: bool = False
     rollups: dict[str, Rollup] = {}  # key: the rollup table's own name; used by no call yet
     description: Text | None = None
+
+    @field_validator("as_of", mode="before")
+    @classmethod
+    def coverage_day(cls, value: object) -> dt.date | None:
+        if value is None or type(value) is dt.date:
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            try:
+                return dt.date.fromisoformat(value)
+            except ValueError:
+                pass
+        raise PydanticCustomError(
+            "bad_value",
+            "{problem}",
+            {
+                "problem": "as_of needs a calendar date.",
+                "fix": "write the last covered day as YYYY-MM-DD, such as 2026-01-31",
+            },
+        )
 
     @model_validator(mode="after")
     def _one_file_rules(self, info: ValidationInfo) -> ModelFile:
@@ -665,7 +686,7 @@ class ModelRules:
             return
         plain = self.plain_entities()
         # with no key line read, the plain keys are not known
-        if (self.keys or not self.m.keys) and snapshot.of not in plain:
+        if snapshot.of is not None and (self.keys or not self.m.keys) and snapshot.of not in plain:
             self.add(
                 "snapshot_of_not_held",
                 ("snapshot", "of"),
@@ -760,17 +781,22 @@ class ModelRules:
         loc: Loc = ("measures", name)
         argument = print_tree(line.argument) if line.argument is not None else ""
         unit = f" as {line.unit}" if line.unit else ""
-        of = self.m.snapshot.of if self.m.snapshot is not None else "<entity>"
+        of = self.m.snapshot.of if self.m.snapshot is not None else None
         if fault.code == "snapshot_sum":
             return Issue(fault.code, at, fault.problem, f"{name}: last({argument}){unit}")
         if fault.code == "snapshot_bare_statistic":
             fix = (
                 f"{name}: last({argument}){unit}, or {name}: first({argument}){unit}; for an average, "
-                f"a metric avg({name} per {of}) or avg({name} per day)"
+                f"a metric avg({name} per day)" + (f" or avg({name} per {of})" if of else "")
             )
             return Issue(fault.code, at, fault.problem, fix)
         if fault.code == "snapshot_count":
-            return Issue(fault.code, at, fault.problem, f"{name}: count_distinct({of})")
+            fix = (
+                f"{name}: count_distinct({of})"
+                if of
+                else "read the level with first(column) or last(column)"
+            )
+            return Issue(fault.code, at, fault.problem, fix)
         if fault.code == "allow_cannot_widen":
             return Issue(fault.code, (*loc, "allow"), fault.problem, fault.fix)
         return _grammar_issue(fault, at)

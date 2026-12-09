@@ -1,0 +1,73 @@
+"""Opening and closing levels and a replayable clock on a table with one row per day."""
+
+import pytest
+
+from semantic_rails import check_package, query
+
+
+@pytest.fixture(scope="module")
+def levels(verifier_warehouse):
+    return verifier_warehouse.build(
+        graph="entities: []",
+        models={
+            "levels": """
+table: levels
+clocks: [on_day]
+snapshot: {every: on_day}
+derived:
+  replay_day: date_trunc('day', now())
+  age_days: date_diff('day', on_day, now())
+dimensions: [replay_day]
+measures:
+  opening: first(amount)
+  closing: last(amount)
+  age_at_close: last(age_days)
+  carried: {is: last(amount), gaps: carry_forward}
+"""
+        },
+        timezone="America/Los_Angeles",
+        tables={
+            "levels": (
+                [("on_day", "timestamp"), ("amount", "int")],
+                [
+                    ("2026-01-05 15:00:00", 2),
+                    ("2026-01-18 15:00:00", 8),
+                    ("2026-02-05 15:00:00", 3),
+                ],
+            )
+        },
+    )
+
+
+def test_entityless_snapshot_and_replay_clock(verifier_warehouse, levels):
+    connection = verifier_warehouse.connection
+    for hour, day in (("06", "2026-03-01"), ("10", "2026-03-02")):
+        result = query(
+            levels,
+            {
+                "metrics": ["opening", "closing", "carried", "age_at_close"],
+                "by": ["replay_day"],
+                "time": {"from": "2026-01", "to": "2026-01", "now": f"2026-03-02T{hour}:00:00Z"},
+            },
+            connection=connection,
+        )
+        assert result.verdict == "defined", (result.message, result.warehouse_error)
+        (row,) = result.rows
+        assert row[0] == day and [int(n) for n in row[1:]] == [2, 8, 8, 43]
+        assert [str(col.read_on[0].day) for col in result.columns[1:]] == [
+            "2026-01-05",
+            "2026-01-18",
+            "2026-01-18",
+            "2026-01-18",
+        ]
+
+    def check_grain():
+        report = check_package(levels, only=["snapshot_grain"], connection=connection)
+        (item,) = report.live.items
+        return item.status, item.counts["repeated_pairs"]
+
+    assert check_grain() == ("ok", 0)
+    verifier_warehouse.run(
+        f"INSERT INTO {verifier_warehouse.schema}.levels VALUES ('2026-01-05 22:00:00', 12)"
+    )
+    assert check_grain() == ("fail", 1)

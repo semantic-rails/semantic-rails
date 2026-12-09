@@ -372,6 +372,7 @@ _KEYS: dict[str, tuple[str, ...]] = {
     "LinkLong": ("model", "description"),
     "ModelFile": (
         "table",
+        "as_of",
         "derived",
         "keys",
         "clocks",

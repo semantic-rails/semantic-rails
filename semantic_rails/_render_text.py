@@ -224,14 +224,24 @@ def _what(r: QueryResult) -> list[str]:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
         late: dict[dt.date, list[str]] = {}
         for m in t.measures if t.grain is None else ():
-            if m.data_through is not None and t.first_day > m.data_through:
+            if (
+                m.declared_through is None
+                and m.data_through is not None
+                and t.first_day > m.data_through
+            ):
                 late.setdefault(m.data_through, []).append(m.measure)
         for day, names in sorted(late.items()):
             scope = " for " + ", ".join(names) if len(names) < len(t.measures) else ""
             parts.append(f"The window lies after the data's last day ({day}){scope}.")
     else:
         parts = ["No window: every row is read."]
+        if t.as_of is not None:
+            parts.append(f"Data as of {t.as_of} (declared by the model).")
     for m in t.measures:
+        if m.declared_through is not None and t.as_of is None:
+            parts.append(
+                f"{m.measure or 'Listed rows'}: declared coverage through {m.declared_through}."
+            )
         if not m.measure:  # a listing: its rows, no measure
             if m.clock is not None:  # none set: no clock, several, or one the caller cannot see
                 parts.append(f"The rows listed are dated by {m.clock}.")
@@ -407,6 +417,16 @@ def _empty_periods(r: QueryResult) -> list[str]:
         return []
     lines = [f"{e.filled:,} of them are {periods} with no rows, shown as 0 (fill: zero, {set_by})."]
     if e.omitted:
+        if r.time.coverage_through is not None:
+            lines.append(
+                f"{e.omitted:,} {periods} after the coverage date ({r.time.coverage_through}) are not shown."
+            )
+            return lines
+        if any(m.declared_through and m.clock for m in r.time.measures):
+            lines.append(
+                f"Coverage is unknown for some measures. {e.omitted:,} empty {periods} are not shown."
+            )
+            return lines
         through = r.time.data_through.isoformat() if r.time.data_through is not None else "unknown"
         lines.append(
             f"{e.omitted:,} {periods} after the data's last day ({through}) are not shown."

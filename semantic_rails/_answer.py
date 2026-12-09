@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import cached_property
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from semantic_rails._statements._for_counts import (
     FAILING,
@@ -796,14 +797,29 @@ class _Shape:
             else self.loaded.empty_periods_set_by
         )
         measures = [self._measure_time(m, got) for m in self.routed.measures]
+        covered = [
+            m
+            for route, m in zip(self.routed.measures, measures, strict=True)
+            if route.clock is not None and route.window_applied is not False
+        ]
         listed = self.routed.listing
         if listed is not None and listed.moments:  # a listing says when it read a dated table
             measures.append(self._measure_time(listed, got))
         dated = [m.data_through for m in measures if m.data_through is not None]
         asked = first is not None or grain is not None
         data_through = min(dated) if dated and asked else None
-        partial = got.partial_periods(first, last, grain, data_through) if asked else None
-        omitted, filled = got.empty_periods(fill, first, last, grain, data_through)
+        declarations = {m.declared_through for m in measures}
+        as_of = next(iter(declarations)) if not asked and len(declarations) == 1 else None
+        coverage = None
+        through = data_through
+        if asked and any(m.declared_through for m in covered):
+            today = self.now.astimezone(ZoneInfo(self.loaded.timezone)).date()
+            bounds = [m.declared_through or m.data_through for m in covered]
+            if None not in bounds:
+                coverage = min([today, *(day for day in bounds if day is not None)])
+            through = coverage
+        partial = got.partial_periods(first, last, grain, through) if asked else None
+        omitted, filled = got.empty_periods(fill, first, last, grain, through)
         return ResultTime.model_validate(
             {
                 "from": None if raw is None else raw.from_,
@@ -816,6 +832,8 @@ class _Shape:
                 "timezone": self.loaded.timezone,
                 "now": self.now,
                 "data_through": data_through,
+                "as_of": as_of,
+                "coverage_through": coverage,
                 "partial_periods": partial,
                 "empty_periods": EmptyPeriods(
                     fill=fill, set_by=set_by, omitted=omitted, filled=filled
@@ -831,8 +849,11 @@ class _Shape:
         # a listing (no measure name) counts nothing, so no statement reads its last row
         dated = measure.clock is not None and bool(measure.name)
         through = got.data_through(measure.name) if dated else None
+        declared = self.loaded.models[measure.model].as_of
         return MeasureTime(
             measure=self._shown(measure.name),
+            declared_through=declared,
+            coverage_model=measure.model if declared is not None else None,
             clock=measure.clock,
             clock_set_by=measure.clock_set_by,
             window_applied=window_applied,

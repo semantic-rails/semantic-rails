@@ -21,8 +21,7 @@ What each tool takes, and how it replies:
   as `values()` reads it: refused, never coerced.
 - A reply is `render_text` of the typed result, compact by default; with `--typed` it is one line and the typed result
   as `structuredContent`, never both.
-- The server passes `caller_view=None`, no `connection` (the package's own map is the
-  fallback), and the operator's `timeout_s` and `query_tag` to every `query()`.
+- The operator may supply a connection factory for warehouse tools and set the query timeout and tag.
 - A package that does not load is a tool error that gives the count of its errors; the check
   report, which names model files, goes to the operator's log.
 """
@@ -32,7 +31,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +42,7 @@ from semantic_rails import (
     Package,
     PackageInvalid,
     QueryResult,
+    SqlExecutor,
     Values,
     catalog,
     load_package,
@@ -134,6 +134,10 @@ VALUES_DESCRIPTION = (
 )
 
 
+Connection = Mapping[str, Any] | SqlExecutor
+ConnectionFactory = Callable[[], Connection]
+
+
 @dataclass(frozen=True)
 class Operator:
     """What the operator set at start: never an agent's."""
@@ -141,6 +145,16 @@ class Operator:
     typed: bool
     timeout_s: float | None
     query_tag: str | None
+    connection_factory: ConnectionFactory | None = None
+
+    def connection(self) -> Connection | None:
+        return self.connection_factory() if self.connection_factory is not None else None
+
+    def timeout(self, connection: Connection | None) -> float | None:
+        if self.timeout_s is not None:
+            return self.timeout_s or None  # zero disables the bound
+        # Borrowed executors own their deadlines. Explicit options reach query for validation.
+        return 30.0 if connection is None or isinstance(connection, Mapping) else None
 
 
 class Loaded:
@@ -233,6 +247,7 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             search=arguments.get("search"),
             limit=arguments.get("limit", 50),
             offset=arguments.get("offset", 0),
+            connection=operator.connection(),
         )
         if page.refusal is not None:
             line = f"values: {page.refusal.code}"
@@ -253,10 +268,13 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             if repeats is None
             else repeats.text(leave_out=("include",))
         )
+        package = loaded.package()
+        connection = operator.connection()
         result = query(
-            loaded.package(),
+            package,
             call,
-            timeout_s=operator.timeout_s,
+            connection=connection,
+            timeout_s=operator.timeout(connection),
             query_tag=operator.query_tag,
         )
         return typed_or_text(result, verdict_line(result), include)

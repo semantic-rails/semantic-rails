@@ -93,6 +93,7 @@ class _ModelDefinitions(_LoadState):
                 name=model.name,
                 file=model.file,
                 table=spec.table,
+                as_of=spec.as_of,
                 keys=tuple(keys),
                 derived=MappingProxyType(derived),
                 clocks=clocks,

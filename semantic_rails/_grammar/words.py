@@ -38,6 +38,7 @@ _ROW_CALL_FORMS: dict[str, str] = {
     "replace": "replace(t, from, to)",
     "substr": "substr(t, start) or substr(t, start, length)",
     "substring": "substring(t, start) or substring(t, start, length)",
+    "now": "now(), the call's UTC timestamp",
     "date_diff": "date_diff('<unit>', start, end), the unit one of 'minute', 'hour', 'day', 'week', "
     "'month', 'quarter', 'year'",
     "date_trunc": "date_trunc('<grain>', x), the grain one of 'day', 'week', 'month', 'quarter', 'year'",
@@ -124,7 +125,7 @@ RESERVED: frozenset[str] = frozenset(
         "like",
         "ilike",
     }  # fmt: skip
-    | set(ROW_CALLS)
+    | (set(ROW_CALLS) - {"now"})  # now() and a column named now are unambiguous
     | set(MEASURE_FUNCTIONS)
     | set(FORMULA_FUNCTIONS)
     | set(GRAINS)
@@ -319,7 +320,7 @@ _DIFF_UNITS_DROPPED = {
     "snowflake": frozenset({"week"}),
     "bigquery": frozenset({"week"}),
     "clickhouse": frozenset({"week"}),
-    "athena": frozenset(_DIFF_UNITS),
+    "athena": frozenset(_DIFF_UNITS) - {"day"},
 }
 _NO_DECIMAL_CAST = frozenset({"bigquery"})
 

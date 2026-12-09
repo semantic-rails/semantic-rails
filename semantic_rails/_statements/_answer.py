@@ -126,7 +126,7 @@ def _by_key(ctx: Ctx, reference: Reference) -> Key:
 # The calls whose value is a number or a date, and those whose value is text.
 _NOT_TEXT_CALLS = {
     "abs", "ceil", "ceiling", "floor", "exp", "ln", "sqrt", "log", "round", "power", "length",
-    "date_diff", "date_trunc", "date_add",
+    "date_diff", "date_trunc", "date_add", "now",
 }  # fmt: skip
 _TEXT_CALLS = {"concat", "lower", "upper", "trim", "replace", "substr", "substring"}
 
@@ -186,7 +186,7 @@ def build_answer(
         frame = Grouped(reader.source.select([]), reader.keys, {})
     else:
         frame = grouped(ctx, shape, atoms)
-    fill = grain is not None and fill_allowed and _fill(ctx)
+    fill = grain is not None and fill_allowed and ctx.fill_zero
     names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
     extra = _member_fields(ctx, columns) if members else []
     if not calcs and not fill and read_window == window:
@@ -466,12 +466,6 @@ def _fields(
     fields = [SqlField(expr, key.name) for key, expr in zip(keys, key_exprs, strict=True)]
     names = [c.name for c in columns] + [f"{name}#members" for _, name in extra]
     return fields + [SqlField(v, n) for v, n in zip(values, names, strict=True)]
-
-
-def _fill(ctx: Ctx) -> bool:
-    time = ctx.call.time
-    asked = time.fill if time is not None else None
-    return (asked or ctx.package.empty_periods) == "zero"
 
 
 class InvalidPresentation(Exception):

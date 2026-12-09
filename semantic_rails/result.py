@@ -115,6 +115,8 @@ class Moment(Shape):
 
 class MeasureTime(Shape):
     measure: str
+    declared_through: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
+    coverage_model: str | None = Field(default=None, exclude_if=lambda v: v is None)
     clock: str | None
     clock_set_by: Literal["only_clock", "measure_pin", "call"] | None
     window_applied: bool | None
@@ -124,6 +126,8 @@ class MeasureTime(Shape):
 
 
 class ResultTime(Shape):
+    as_of: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
+    coverage_through: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
     from_: str | None = Field(alias="from")
     to: str | None
     grain: Grain | None
@@ -341,7 +345,7 @@ def failed_result(dry_run_reply: QueryResult, error: WarehouseError) -> QueryRes
 
 
 def withhold_from_caller(result: QueryResult) -> QueryResult:
-    """The six table-naming fields null, each with reason `withheld_from_caller`.
+    """Withhold table names, including the model that supplied an optional coverage date.
 
     `sql`, `sql_also`, `tables_read`, `physical_lineage`, every `routing[].to_set_one` and
     `warehouse_error.message`. The caller's `caller_view` echo is the assembler's to set.
@@ -359,6 +363,10 @@ def withhold_from_caller(result: QueryResult) -> QueryResult:
     if data["warehouse_error"] is not None:
         data["warehouse_error"]["message"] = None
     reasons["warehouse_error.message"] = _WITHHELD
+    if data["time"] is not None:
+        for measure in data["time"]["measures"]:
+            if measure.pop("coverage_model", None) is not None:
+                reasons["time.measures[].coverage_model"] = _WITHHELD
     data["null_reasons"] = reasons
     return QueryResult.model_validate(data)
 

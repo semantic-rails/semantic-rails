@@ -126,8 +126,16 @@ def data_through(ctx: Ctx) -> list[Statement]:
 
 
 def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
-    """A one-row CTE whose ``p`` is the period of the earliest data_through."""
-    reads = [_latest(ctx, measures[0], grain) for measures in _dated(ctx).values()]
+    """The common coverage for filling periods, declared per model or read from its clock."""
+    reads: list[SqlSelect] = []
+    dated = _dated(ctx)
+    for (model, _clock), measures in dated.items():
+        declared = ctx.model(model).as_of
+        if declared is None:
+            reads.append(_latest(ctx, measures[0], grain))
+        else:
+            day = ctx.day_literal(min(declared, ctx.now_local().date()))
+            reads.append(SqlSelect(select=[SqlField(ctx.bucket(grain, day), "p")]))
     if not reads:
         raise Unsupported("fill", "fill needs a table with a clock")
     if len(reads) == 1:
@@ -135,8 +143,14 @@ def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
         return [SqlCte(name, reads[0])], name
     each = ctx.name("data_through_each")
     name = ctx.name("data_through")
+    period = SqlIdentifier([each, "p"])
+    bound: SqlExpr = SqlCall("MIN", [period])
+    if any(ctx.model(model).as_of for model, _clock in dated):
+        # With a declared horizon, an undeclared empty source cannot vouch for any period.
+        known = SqlBinary(SqlCall("COUNT", [period]), "=", SqlLiteral(len(reads)))
+        bound = SqlCase([SqlCaseWhen(known, bound)])
     earliest = SqlSelect(
-        select=[SqlField(SqlCall("MIN", [SqlIdentifier([each, "p"])]), "p")],
+        select=[SqlField(bound, "p")],
         from_table=SqlTableRef(each, each),
     )
     return [SqlCte(each, SqlSetQuery("UNION ALL", reads)), SqlCte(name, earliest)], name
@@ -511,11 +525,7 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
     rows = ctx.name(f"unmatched_rows_{measure.model}")
     if snapshot is None or reader.local is None:
         return [SqlCte(rows, source.select(fields))], rows
-    member = ctx.foreign_key(measure.model, snapshot.of) or ctx.entity_key(
-        measure.model, snapshot.of
-    )
-    if member is None or len(member) != 1:
-        raise Unsupported(measure.name, f"a snapshot names its {snapshot.of} by one column")
+    member = source.snapshot_member(snapshot.of)
     period = ctx.bucket(ctx.grain, reader.local) if ctx.grain is not None else SqlLiteral(1)
     # Only a where part that reads nothing but the snapshot's clock moves the closing day; the
     # call's other filters choose among that day's rows.
@@ -528,7 +538,7 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
     fields += [
         SqlField(ctx.bucket("day", reader.local), "sd"),
         SqlField(period, "sp"),
-        SqlField(source.column(member[0]), "sm"),
+        SqlField(member, "sm"),
         SqlField(_flag(all_of(on_clock)), "sc"),
     ]
     first = _pick_of(ctx, measure) == "first"
@@ -1059,12 +1069,9 @@ def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
             if names and names <= {measure.clock}:
                 source.where.append(condition(ctx, part, lambda _: (local, True), None))
     source.apply_view(local)
-    member = ctx.foreign_key(measure.model, model.snapshot.of) or ctx.entity_key(
-        measure.model, model.snapshot.of
-    )
-    assert member is not None
+    member = source.snapshot_member(model.snapshot.of)
     grain = ctx.grain
-    fields = [SqlField(source.column(member[0]), "mk"), SqlField(ctx.bucket("day", local), "d")]
+    fields = [SqlField(member, "mk"), SqlField(ctx.bucket("day", local), "d")]
     if grain is not None:
         fields.insert(0, SqlField(ctx.bucket(grain, local), "p"))
     rows = ctx.name("snapshot_seen")

@@ -1493,8 +1493,7 @@ class _Run:
         subject = CheckSubject(
             file=file,
             line=snapshot.line,
-            text=self.lines.text(file, snapshot.line)
-            or f"snapshot: {{of: {snapshot.of}, every: {snapshot.every}}}",
+            text=self.lines.text(file, snapshot.line) or f"snapshot: {{every: {snapshot.every}}}",
         )
         grain_names = (
             "rows",
@@ -1525,7 +1524,8 @@ class _Run:
         unread = self.unread(name)
         if unread is not None:
             return self._catalog_ended(check, subject, unread, names, facts)
-        if key is None or self.missing(name, [*key.columns, snapshot.every]):
+        columns = key.columns if key else ()
+        if (snapshot.of is not None and not key) or self.missing(name, [*columns, snapshot.every]):
             return self._missing(check, subject, names, [name], facts)
         clock_type = self.table(name).type_of(snapshot.every)
         if (
@@ -1544,10 +1544,12 @@ class _Run:
                 counts=facts,
             )
         try:
-            exprs = [self.expr(name, column) for column in key.columns]
+            exprs = [self.expr(name, column) for column in columns] or [SqlLiteral(1)]
         except _NotLowered as fault:
             return self._not_lowered(check, subject, names, fault)
         date = self.clock(name, snapshot.every)
+        if snapshot.of is None and self.kind(name, snapshot.every) in {"instant", "naive"}:
+            date = SqlCast(date, self.dialect.date_type_name)
         statement = (
             _profiler.check_snapshot_grain
             if check == "snapshot_grain"
@@ -1591,7 +1593,7 @@ class _Run:
             "scope": found.read,
             "tables_read": found.tables_read,
         }
-        entity, every = snapshot.of, snapshot.every
+        entity, every = snapshot.of or "level", snapshot.every
         if check == "snapshot_grain":
             if counts["repeated_pairs"]:
                 return self.item(

@@ -278,6 +278,10 @@ jobs:
           verifier = ["relationships", "missing_bridge", "declared_profile", "endpoints", "candidates"]
           for warehouse in ran:
               expected = [f"test_verifier_{scenario}_live[{warehouse}]" for scenario in verifier]
+              expected += [f"{test}[{warehouse}]" for test in (
+                  "test_declared_as_of_and_fill_coverage", "test_per_grain_empty_measure_periods",
+                  "test_entityless_snapshot_and_replay_clock",
+              )]
               expected += [f"test_independent_parent_reads[{warehouse}]",
                            f"test_parent_only_detail_anchor[{warehouse}]",
                            f"test_rank_after_having_parent_before_paging[{warehouse}]"]

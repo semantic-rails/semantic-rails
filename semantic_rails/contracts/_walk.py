@@ -402,6 +402,8 @@ class _Walker:
         if snapshot is None:
             return []
         values = [source.column(snapshot.every)]
+        if snapshot.of is None:
+            return values
         key = self.ctx.foreign_key(source.model, snapshot.of) or self.ctx.entity_key(
             source.model, snapshot.of
         )

@@ -78,15 +78,17 @@ def env_value(name: str, missing_env: list[str] | None = None) -> str:
 def option_or_env(options: dict[str, str], name: str, missing_env: list[str] | None = None) -> str:
     """Resolve the ``<name>`` / ``<name>_env`` connection-option pair.
 
-    A literal option wins; otherwise the companion ``<name>_env``
-    variable is resolved through :func:`env_value` (recording unset
-    variables in ``missing_env`` when given). This is the canonical
-    non-secret locator convention (host, user, region, project, …).
+    A nonblank environment value overrides the written default. Record the variable
+    as missing only if the caller has neither a value nor a default.
     """
-    value = options.get(name, "")
-    if value:
-        return value
-    return env_value(options.get(f"{name}_env", ""), missing_env)
+    variable = options.get(f"{name}_env", "").strip()
+    override = os.environ.get(variable, "")
+    if override.strip():
+        return override
+    default = options.get(name, "")
+    if variable and not default and missing_env is not None:
+        missing_env.append(variable)
+    return default
 
 
 def secret_value(

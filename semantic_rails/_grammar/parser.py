@@ -234,7 +234,7 @@ _parse_long = functools.lru_cache(maxsize=256)(_parse_once.__wrapped__)
 def _check_warehouse(tree: Any, warehouse: str, text: str) -> None:
     """A call the package's warehouse cannot take is bad_call at load."""
     for node in _walk(tree):
-        if not isinstance(node, CallNode):
+        if not isinstance(node, CallNode) or node.name == "now":
             continue
         where = max(text.find(node.name + "("), 0)
         first, last = node.args[0], node.args[-1]

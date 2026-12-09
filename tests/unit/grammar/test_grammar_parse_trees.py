@@ -174,6 +174,8 @@ ROW_VALUES = [
         CallNode("date_add", (text("day"), num(7), ref("created_at"))),
     ),
     ("round(cost_usd)", CallNode("round", (ref("cost_usd"),))),
+    ("now()", CallNode("now", ())),
+    ("now", ref("now")),
     ("power(a, b)", CallNode("power", (ref("a"), ref("b")))),
     ("concat(a, b, c)", CallNode("concat", (ref("a"), ref("b"), ref("c")))),
     ("replace(t, 'a', 'b')", CallNode("replace", (ref("t"), text("a"), text("b")))),

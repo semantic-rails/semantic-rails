@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,13 +75,20 @@ def dataset_tool(loaded: Loaded, operator: Operator, directory: Path, stack: Exi
         with TemporaryDirectory(prefix=".export-", dir=anchor) as scratch, ExitStack() as opened:
             _, workspace = _pin(Path(scratch), opened)
             staged = workspace / ("dataset" + Path(name).suffix)
+            package = loaded.package()
+            connection = operator.connection()
+            if connection is not None and not isinstance(connection, Mapping):
+                raise Refused(
+                    "Dataset export requires a streaming connection map.", "invalid_connection"
+                )
             report = export(
-                loaded.package(),
+                package,
                 arguments["call"],
                 staged,
                 format=fmt,
                 max_rows=arguments.get("max_rows"),
-                timeout_s=operator.timeout_s,
+                connection=connection,
+                timeout_s=operator.timeout(connection),
             )
             if report.path is None:
                 summary = report.model_dump(

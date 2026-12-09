@@ -111,7 +111,7 @@ def open_adapter(
 
 
 def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) -> WarehouseAdapter:
-    """A DuckDB database file, read-only. `path` wins over `path_env`, whose variable is read
+    """A DuckDB database file, read-only. `path_env` can override `path`. The variable is read
     here, when the call connects. A relative path in `package.yml` is relative to the package
     folder; one in the argument, to the working folder. Only a regular file that exists is
     handed to DuckDB; the message names no path."""
@@ -142,9 +142,10 @@ def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) 
     except OSError:  # a name too long, or a folder that cannot be read
         regular = False
     if not regular:
+        option = "path_env" if options.get("path_env") and path != options.get("path") else "path"
         raise SemanticLayerError(
             "INVALID_CONFIG",
-            f"The DuckDB connection.{'path' if options.get('path') else 'path_env'} names no "
+            f"The DuckDB connection.{option} names no "
             "database file that exists: give the path of the .duckdb file.",
         )
     return _attached_duckdb(str(file.absolute()), catalog)  # never read as `md:` or `sqlite:`

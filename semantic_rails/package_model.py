@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -41,7 +42,7 @@ class ClockDef:  # one entry of a model's clocks:
 
 @dataclass(frozen=True)
 class SnapshotDef:  # a model's snapshot:
-    of: str
+    of: str | None
     every: str
     gaps: Gaps | None  # None: the package's fill.snapshot_gaps
     line: int
@@ -75,6 +76,7 @@ class ModelDef:  # one model file
     description: str | None
     business_owner: str | None = None
     technical_owner: str | None = None
+    as_of: dt.date | None = None
 
 
 @dataclass(frozen=True)

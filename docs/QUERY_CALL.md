@@ -317,14 +317,23 @@ With no `time` window at all the default scope is every row.
   `to` may differ in size.
 - Write both `from` and `to`, or neither; with a grain and no window, every period that has rows.
 - Days are in the package's `timezone:`, and a week starts on its `week_start`.
-- `fill: zero` shows every period of the window, from its first, up to the period of
+- With no declared coverage, `fill: zero` shows every period of the window, from its first, up to the period of
   `data_through`: the latest row at or before now of each dated table read, under the caller's
   view and before the call's `where`; with several tables, the earliest of them. A period after
   that is listed only if it has rows, and is never filled, so a window that runs into the future
   stops where the data does. With no window the periods start at the first one that has a row.
   With a `by`, each period is paired with every group the answer has a row for.
+- A model's `as_of` declaration appears on its measures as `time.measures[].declared_through`.
+  Each `coverage_model` names the model file supplying that declaration. A caller whose
+  view withholds SQL sees the declared day with the model name withheld.
+  An unwindowed, ungrained call also returns and prints `time.as_of` when all its measures
+  declare the same day. With different declarations, read each measure's date.
+  For a dated call, `time.data_through` still describes the last observed rows. A declared
+  model uses its coverage date for filling, up to the call's local day. The earliest of
+  these bounds and the other dated models' last rows is `time.coverage_through`.
+  If one of those other models has no dated rows, there is no common fill horizon.
 - For a window with no grain, `time.partial_periods` lists the window's first day with
-  `why: "data_not_through"` when the window ends after `data_through`. If the window
+  `why: "data_not_through"` when the window ends after its coverage (by default, `data_through`). If the window
   starts after that day, the text names the last day of data. Each measure keeps its usual
   value for the rows it matched.
 - A filled period reads `0` for a count, a distinct count, a sum that may be added up and a
@@ -539,5 +548,12 @@ It returns one page: `name` as asked; `count_of`, the entity whose members each 
 `limit` as used; `refusal` and `warehouse_error`, null unless the page could not be listed, its
 `values` then empty. `search` keeps the values whose text holds the word, letter case ignored; a
 word whose lower case differs from one warehouse to another (`Straße`) is refused, `unsupported`,
-and nothing is sent. `values` takes no `timeout_s`, and the Query server's `--timeout-s` bounds its
-`query` tool only.
+and nothing is sent. `values` takes no `timeout_s`.
+
+The Query MCP bounds warehouse time on engine-managed queries and dataset exports to 30 seconds
+by default. Set `--timeout-s 120` for a longer query or `--timeout-s 0` to disable the bound.
+A Python embedder can start stdio with
+`semantic_rails.query_mcp.main(["--path", folder], connection_factory=factory)`.
+The zero-argument factory supplies an options map or a borrowed `SqlExecutor` per warehouse call.
+The embedder owns the executor's lifetime, timeout and tagging. Dataset export needs a streaming
+connection map.

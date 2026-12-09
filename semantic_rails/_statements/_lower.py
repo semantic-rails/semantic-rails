@@ -118,6 +118,8 @@ def _word(value: Any) -> str:
 def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     dialect = ctx.dialect
     name = node.name
+    if name == "now":
+        return ctx.utc_now()
     if name == "date_trunc":  # a date, since every grain is a day or coarser
         moment = ctx.local(row_value(ctx, node.args[1], column))
         return SqlCast(ctx.bucket(_word(node.args[0]), moment), dialect.date_type_name)

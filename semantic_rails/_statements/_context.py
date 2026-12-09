@@ -124,6 +124,11 @@ class Ctx:
     def call(self) -> ParsedCall:
         return self.routed.call
 
+    @property
+    def fill_zero(self) -> bool:
+        time = self.call.time
+        return ((time.fill if time else None) or self.package.empty_periods) == "zero"
+
     # ------------------------------------------------------------ names
     def fresh(self) -> Ctx:
         """This build, with every name free again: each statement names its own."""
@@ -267,6 +272,14 @@ class Ctx:
             known = SqlBinary(clock, "IS NOT", SqlLiteral(None))
             return SqlCase([SqlCaseWhen(known, SqlLiteral(op == "<"))])
         return SqlBinary(clock, op, self.day_literal(after))
+
+    def utc_now(self) -> SqlExpr:
+        """The row value now() in the same UTC coordinates as a stored timestamp."""
+        instant = self.now.astimezone(dt.UTC).replace(tzinfo=None) if self.now.tzinfo else self.now
+        literal = self.day_literal(instant)
+        if isinstance(self.dialect, ClickHouseDialect):
+            return SqlCall("TO_DATE_TIME64", [literal, SqlLiteral(6), SqlLiteral("UTC")])
+        return self.dialect.timestamp_cast(literal)
 
     def now_literal(self) -> SqlLiteral:
         return self.day_literal(self.now_local().replace(microsecond=0))

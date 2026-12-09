@@ -205,7 +205,13 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     leaves = [a for a in atoms if isinstance(a, Leaf)]
     conditions = leaf_conditions(reader, leaves)
     aggregates = {leaf: reader.aggregate(leaf, conditions[leaf]) for leaf in leaves}
-    if all(c is not None for c in conditions.values()) and conditions:
+    # A statistic over periods must see an observed period in which only the measure's
+    # own condition failed when that period contributes zero.
+    keep_periods = any(k.kind == "per" and k.grain for k in shape.keys) and any(
+        additive and (_empty(ctx, leaf) == "zero" or ctx.fill_zero)
+        for leaf, (_, additive) in aggregates.items()
+    )
+    if not keep_periods and all(c is not None for c in conditions.values()) and conditions:
         either = [c for c in conditions.values() if c is not None]
         reader.source.where.append(boolean_chain("OR", either))
     base = reader.source.select([])
@@ -216,7 +222,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             summed.add(leaf)
             # The rows this measure counts: the statement's own, unless the measure keeps fewer
             # of them than its neighbours in this SELECT (its own condition, or a metric's).
-            test = conditions[leaf] if len(leaves) > 1 else None
+            test = conditions[leaf] if keep_periods or len(leaves) > 1 else None
             counted = SqlCase([SqlCaseWhen(test, SqlLiteral(1))]) if test else SqlLiteral(1)
             if test is not None or not reader.keys:
                 value = zero_where_no_row(value, no_row(SqlCall("COUNT", [counted])))
@@ -757,12 +763,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     reader.prepare(leaves[0].for_)
     if reader.local is None:
         raise Unsupported(lead.name, "a snapshot is read by its clock")
-    member_columns = ctx.foreign_key(lead.model, snapshot.of) or ctx.entity_key(
-        lead.model, snapshot.of
-    )
-    if member_columns is None or len(member_columns) != 1:
-        raise Unsupported(lead.name, f"a snapshot names its {snapshot.of} by one column")
-    member = reader.source.column(member_columns[0])
+    member = reader.source.snapshot_member(snapshot.of)
     day = ctx.bucket("day", reader.local)
     # The closing day is the last day of the finest period read: a per-grain statistic's own
     # period, else the call's.

@@ -62,8 +62,9 @@ the adapter and its SQL dialect ship, and no test runs on a live one.
 DuckDB reads one database file. `path` names it; `path_env` names an environment variable that
 holds its path, read when a call opens the connection and never when the package loads, so one
 package folder serves each machine's own file. Either path may be absolute; a relative one is
-relative to the package folder. `path` wins when both are written. A variable that is unset or
-blank, or a path that names no file, is a `failed` reply whose `warehouse_error` says which. A
+relative to the package folder. For all locator options, a nonblank `<option>_env` variable
+overrides the written `<option>` default. An unset or whitespace-only variable uses the default.
+A missing path or a path that names no file gives a `failed` reply with a `warehouse_error`. A
 file named only through `path_env` sits outside the package folder; inside it, it is
 `file_not_read`.
 
@@ -132,6 +133,7 @@ A model file describes one table; its name is the file's name.
 | Key | Value |
 |---|---|
 | `table` | required: the table or view; a name with dots overrides `schema` |
+| `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. |
 | `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link |
 | `derived`, `keys`, `clocks`, `measures`, `snapshot`, `valid` | below |
 | `dimensions` | the columns a call may split or filter by; one not listed is a raw column to a caller and refused; a measure line may read any column of its own table |
@@ -229,6 +231,12 @@ hold no row of a measure. There the measure reads:
 `0`, `empty: blank` reads blank. A value other than those two is `bad_value`. A sum takes it the
 same way: `trial_credit_limit: {is: sum(credit_limit), allow: [], empty: zero}`.
 
+For a statistic such as `avg(trial_credits per day)`, a day with source rows but no row
+matching the measure's condition contributes zero when `empty: zero` is set. The same
+applies under `fill: zero` to a measure that reads zero in a missing group. A matched
+day containing only blank amounts still contributes a blank. The call's own filters
+select the rows before these days are counted.
+
 ```yaml
 # models/credit_balances_daily.yml
 table: credit_balances_daily
@@ -256,7 +264,9 @@ measures:
 
 One row per member per date, `snapshot: {of: account, every: count_date, gaps: carry_forward}`:
 `of` is an entity this table holds a plain key of; `every` is one of its own clocks. Its measures
-are `last(col)`, `first(col)` or `count_distinct(...)`.
+are `last(col)`, `first(col)` or `count_distinct(...)`. For a table holding a single level per day,
+write `snapshot: {every: count_date}` and omit the member key. The opening and closing values come
+from the first and last recorded days of the period. The live `snapshot_grain` check detects repeated days.
 
 - `last(col)` is each member's value on the period's closing day, the last day in the period with
   any row; `first(col)` on its opening day. Both add up across members, never across days.
@@ -342,7 +352,8 @@ the list is `unknown_function`; `try_cast` names `cast`.
 | `coalesce(a, b, ...)`, `concat(a, b, ...)` | two or more values |
 | `replace(t, from, to)` | three values |
 | `substr(t, start[, length])`, `substring` the same | `start` counts from 1 |
-| `date_diff('<unit>', start, end)` | a unit (`minute` to `year`), then two values |
+| `now()` | the call's UTC timestamp, fixed once per call. Set `time.now` to replay it. For a package-local calendar day use `date_trunc('day', now())`. |
+| `date_diff('<unit>', start, end)` | a unit (`minute` to `year`), then two values. Athena supports `day`, counting crossed midnight boundaries. |
 | `date_trunc('<grain>', x)` | a grain (`day` to `year`), then one value; a week starts on `week_start` |
 | `date_add('<unit>', n, date)` | a unit, a number, then a value |
 | `cast(x, '<type>')` | `double`, `integer`, `bigint`, `varchar`, `decimal(p,s)` |

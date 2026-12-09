@@ -112,6 +112,17 @@ class Source:
             return SqlIdentifier([alias, name])
         return row_value(self.ctx, derived.value, lambda real: SqlIdentifier([alias, real]))
 
+    def snapshot_member(self, entity: str | None) -> SqlExpr:
+        """A snapshot without an entity holds one level on each recorded day."""
+        if entity is None:
+            return SqlLiteral(1)
+        columns = self.ctx.foreign_key(self.model, entity) or self.ctx.entity_key(
+            self.model, entity
+        )
+        if columns is None or len(columns) != 1:
+            raise Unsupported(self.model, f"a snapshot names its {entity} by one column")
+        return self.column(columns[0])
+
     # ------------------------------------------------------------ lookups
     def look_up(
         self,
