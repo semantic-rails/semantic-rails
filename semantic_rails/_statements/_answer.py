@@ -17,6 +17,7 @@ the call's window. ``"fill": "zero"`` crosses the window's periods, up to the ea
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -68,6 +69,7 @@ from semantic_rails.sql_ast import (
 from ._comparison import check_pairs, result_operand
 from ._context import (
     Ctx,
+    ReplayTimestamp,
     Unsupported,
     Window,
     divide,
@@ -130,7 +132,7 @@ def _by_key(ctx: Ctx, reference: Reference) -> Key:
 # The calls whose value is a number or a date, and those whose value is text.
 _NOT_TEXT_CALLS = {
     "abs", "ceil", "ceiling", "floor", "exp", "ln", "sqrt", "log", "round", "power", "length",
-    "date_diff", "date_trunc", "date_add",
+    "date_diff", "date_trunc", "date_add", "now",
 }  # fmt: skip
 _TEXT_CALLS = {"concat", "lower", "upper", "trim", "replace", "substr", "substring"}
 
@@ -183,14 +185,26 @@ def build_answer(
     for calc in calcs:
         _check_calc(ctx, calc, grain, keys)
     read_window = _widened(ctx, window, grain, calcs)
-    shape = Shape(keys, read_window, grain, ctx.call.for_)
+    shape = Shape(keys, read_window, grain, ctx.call.for_, fill_members=fill_allowed)
     if detail:
         reader = Reader(ctx, shape, ctx.measure(""))
         reader.prepare(())
         frame = Grouped(reader.source.select([]), reader.keys, {})
     else:
         frame = grouped(ctx, shape, atoms)
-    fill = grain is not None and fill_allowed and _fill(ctx)
+    fill = grain is not None and fill_allowed and ctx.fill_zero
+    if fill and frame.periods_filled and grain is not None:
+        # The inner calendar ordinarily covers every output period. If the window
+        # starts partway through its first output period, coverage can end earlier
+        # in that same period: the outer period still qualifies even with no inner days.
+        first_day = read_window.start
+        # With no start, the first observed date can also be past coverage and belong
+        # to just one group while other groups first appear in later periods.
+        fill = (
+            len(keys) > 1
+            if first_day is None
+            else period_start(grain, first_day, ctx.package.week_start) != first_day
+        )
     names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
     extra = _member_fields(ctx, columns) if members else []
     if not calcs and not fill and read_window == window:
@@ -207,7 +221,7 @@ def build_answer(
     ctes, layer = materialize(ctx, frame, "grouped")
     if fill:
         assert grain is not None
-        fill_ctes, layer = _filled(ctx, layer, keys, grain, read_window)
+        fill_ctes, layer = fill_periods(ctx, layer, grain, read_window)
         ctes += fill_ctes
     calc_names: dict[Calc, SqlExpr] = {}
     for calc in calcs:
@@ -472,12 +486,6 @@ def _fields(
     return fields + [SqlField(v, n) for v, n in zip(values, names, strict=True)]
 
 
-def _fill(ctx: Ctx) -> bool:
-    time = ctx.call.time
-    asked = time.fill if time is not None else None
-    return (asked or ctx.package.empty_periods) == "zero"
-
-
 class InvalidPresentation(Exception):
     def __init__(self, at: str, problem: str, fix: str) -> None:
         super().__init__(problem)
@@ -519,7 +527,10 @@ def project(ctx: Ctx, tree: SqlSelect, names: tuple[str, ...], filters: list[Any
         ctes=[],
         order_by=tree.order_by if tree.limit is not None or tree.offset else [],
     )
-    by_name: dict[str, SqlExpr] = {f.alias: SqlIdentifier([source, f.alias]) for f in fields}
+    by_name = {
+        f.alias: ReplayTimestamp.result(SqlIdentifier([source, f.alias]), f.expression)
+        for f in fields
+    }
     return SqlSelect(
         select=[SqlField(by_name[n], n) for n in names],
         ctes=[*tree.ctes, SqlCte(source, inner)],
@@ -700,6 +711,7 @@ def _calc_layer(
             )
             missing = SqlIsNull(SqlIdentifier([name, "at#row"]))
             computed = SqlCase([SqlCaseWhen(missing, none)], computed)
+        computed = ReplayTimestamp.result(computed, parent.tree.select[-1].expression)
         joins.append(_attach_groups(ctx, ctes, tree, name, matches))
     elif isinstance(node, Rank):
         raise Unsupported(node.function, "rank is read after having")
@@ -728,7 +740,8 @@ def _calc_layer(
             computed = ctx.dialect.whole_sum(computed)
     else:
         assert period is not None and keys[0].grain is not None
-        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, value_over(layer))
+        input_value = value_over(layer)
+        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, input_value)
         ctes.append(moved_cte)
         tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
         tests += [
@@ -737,6 +750,8 @@ def _calc_layer(
         ]
         joins.append(SqlJoin("LEFT", SqlTableRef(moved, moved), boolean_chain("AND", tests)))
         computed = SqlIdentifier([moved, "v"])
+        if node.function == "previous":
+            computed = ReplayTimestamp.result(computed, input_value)
     name = ctx.name("calc")
     fields = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys)]
     order = list(layer.atoms)
@@ -746,20 +761,20 @@ def _calc_layer(
     fields.append(SqlField(computed, f"c{len(carried)}"))
     query = SqlSelect(select=fields, from_table=SqlTableRef(layer.name, layer.name), joins=joins)
     ctes.append(SqlCte(name, query))
-    relation = Relation(
-        name,
-        [SqlIdentifier([name, f"k{i}"]) for i in range(len(layer.keys))],
-        {a: SqlIdentifier([name, f"a{j}"]) for j, a in enumerate(order)},
-        layer.additive,
-        layer.summed,
-    )
+    relation = Relation.projected(name, layer)
     for i, c in enumerate(carried):
-        done[c] = SqlIdentifier([name, f"c{i}"])
-    return ctes, relation, SqlIdentifier([name, f"c{len(carried)}"])
+        done[c] = ReplayTimestamp.result(SqlIdentifier([name, f"c{i}"]), done[c])
+    return (
+        ctes,
+        relation,
+        ReplayTimestamp.result(SqlIdentifier([name, f"c{len(carried)}"]), computed),
+    )
 
 
 def _moved(expr: SqlExpr, layer: Relation, relation: Relation) -> SqlExpr:
     """A calc column of ``layer``, read from ``relation`` (the same layer under another name)."""
+    if isinstance(expr, ReplayTimestamp):
+        return ReplayTimestamp.result(_moved(expr.expr, layer, relation), expr)
     if isinstance(expr, SqlIdentifier) and expr.parts[0] == layer.name:
         return SqlIdentifier([relation.name, *expr.parts[1:]])
     return expr
@@ -820,16 +835,22 @@ def _moved_rows(
 
 
 # ---------------------------------------------------------------- fill
-def _filled(
-    ctx: Ctx, layer: Relation, keys: tuple[Key, ...], grain: str, window: Window
+def fill_periods(
+    ctx: Ctx,
+    layer: Relation,
+    grain: str,
+    window: Window,
+    *,
+    period_key: Callable[[SqlExpr], SqlExpr] | None = None,
 ) -> tuple[list[SqlCte], Relation]:
     """Every period of the window up to the earliest data_through, crossed with the groups seen,
     each count and sum 0 where the group has no rows."""
     periods = ctx.name("periods")
     through_ctes, through = through_period(ctx, grain)
     spine_ctes, spine = _spine(ctx, layer, grain, window, through)
+    period = SqlIdentifier([periods, "k0"])
     spine_query = SqlSelect(
-        select=[SqlField(SqlIdentifier([periods, "k0"]), "k0")],
+        select=[SqlField(period_key(period) if period_key else period, "k0")],
         from_table=SqlTableRef(periods, periods),
         joins=[SqlJoin("CROSS", SqlTableRef(through, through))],
         where=[SqlBinary(SqlIdentifier([periods, "k0"]), "<=", SqlIdentifier([through, "p"]))],
@@ -894,13 +915,7 @@ def _filled(
         select=fields, from_table=SqlTableRef(every, every), joins=joins, where=[kept]
     )
     ctes.append(SqlCte(name, query))
-    relation = Relation(
-        name,
-        [SqlIdentifier([name, f"k{i}"]) for i in range(len(layer.keys))],
-        {a: SqlIdentifier([name, f"a{j}"]) for j, a in enumerate(order)},
-        layer.additive,
-        layer.summed,
-    )
+    relation = Relation.projected(name, layer)
     return ctes, relation
 
 

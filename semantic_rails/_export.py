@@ -157,7 +157,8 @@ def export(
         except (ConnectionFailed, StatementFailed, ValueError, TimeoutError) as fault:
             message = "The dataset could not be exported."
             if isinstance(fault, TimeoutError) or (
-                isinstance(fault, StatementFailed) and fault.error.kind == "timeout"
+                isinstance(fault, (StatementFailed, ConnectionFailed))
+                and fault.error.kind == "timeout"
             ):
                 message = "The export timed out."
             elif caller_view is None and isinstance(fault, (StatementFailed, ConnectionFailed)):

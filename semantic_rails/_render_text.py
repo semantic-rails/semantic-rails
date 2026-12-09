@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Collection, Sequence
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from semantic_rails._report_text import (
     catalog_text,
@@ -220,23 +221,29 @@ def _what(r: QueryResult) -> list[str]:
     if r.time is None:
         return lines
     t = r.time
+    listing = next((m for m in t.measures if not m.measure), None)
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
+        declared = any(m.declared_through for m in t.measures)
         late: dict[dt.date, list[str]] = {}
         incomplete = next((p for p in t.partial_periods or () if p.why == "data_not_through"), None)
+        today = t.now.astimezone(ZoneInfo(t.timezone)).date()
         for m in t.measures if t.grain is None else ():
-            if (
-                incomplete is not None
-                and (not incomplete.measures or m.measure in incomplete.measures)
-                and m.data_through is not None
-                and t.first_day > m.data_through
-            ):
-                late.setdefault(m.data_through, []).append(m.measure)
+            if incomplete and (not incomplete.measures or m.measure in incomplete.measures):
+                day = m.effective_through(today)
+                if day is not None and t.first_day > day:
+                    late.setdefault(day, []).append(m.measure)
         for day, names in sorted(late.items()):
             scope = " for " + ", ".join(names) if len(t.measures) > 1 else ""
-            parts.append(f"The window lies after the data's last day ({day}){scope}.")
+            what = "coverage date" if declared else "data's last day"
+            parts.append(f"The window lies after the {what} ({day}){scope}.")
     else:
         parts = ["No window: every row is read."]
+        if t.as_of is not None:
+            sources = (listing,) if listing is not None else t.measures
+            models = dict.fromkeys(m.coverage_model for m in sources if m.coverage_model)
+            source = f"declared by {', '.join(models)}" if models else "model declaration"
+            parts.append(f"Data as of {t.as_of} ({source}).")
     for partial in t.partial_periods or ():
         affected = ", ".join(partial.measures)
         if partial.why == "empty_source":
@@ -244,6 +251,11 @@ def _what(r: QueryResult) -> list[str]:
         elif partial.why == "before_first_row":
             parts.append(f"The window lies before the first source row for {affected}.")
     for m in t.measures:
+        if m.declared_through is not None and (t.as_of is None or (listing and m.measure)):
+            source = f" (model {m.coverage_model})" if m.coverage_model else ""
+            parts.append(
+                f"{m.measure or 'Listed rows'}: declared coverage through {m.declared_through}{source}."
+            )
         if not m.measure:  # a listing: its rows, no measure
             if m.clock is not None:  # none set: no clock, several, or one the caller cannot see
                 parts.append(f"The rows listed are dated by {m.clock}.")
@@ -428,6 +440,16 @@ def _empty_periods(r: QueryResult) -> list[str]:
         return []
     lines = [f"{e.filled:,} of them are {periods} with no rows, shown as 0 (fill: zero, {set_by})."]
     if e.omitted:
+        if r.time.coverage_through is not None:
+            lines.append(
+                f"{e.omitted:,} {periods} after the coverage date ({r.time.coverage_through}) are not shown."
+            )
+            return lines
+        if any(m.declared_through for m in r.time.measures):
+            lines.append(
+                f"Coverage is unknown for some measures. {e.omitted:,} empty {periods} are not shown."
+            )
+            return lines
         through = r.time.data_through.isoformat() if r.time.data_through is not None else "unknown"
         lines.append(
             f"{e.omitted:,} {periods} after the data's last day ({through}) are not shown."

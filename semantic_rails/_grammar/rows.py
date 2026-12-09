@@ -84,6 +84,8 @@ def _build_call(s: str, loc: int, toks: pp.ParseResults) -> Any:
             fix = f"write cast(x, '<type>') in place of try_cast. {fix}"
         _fail("unknown_function", f"{name}(...) is not a call the grammar has.", fix, s, loc)
     count = len(args)
+    if name == "now" and count:
+        _bad_call(name, "takes no arguments.", s, loc)
     if name == "if":
         if count != 3:
             _bad_call(name, f"takes a condition and two values, not {count} arguments.", s, loc)

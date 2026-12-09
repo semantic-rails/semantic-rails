@@ -87,6 +87,7 @@ ROW_CALLS = [
     "date_diff",
     "date_trunc",
     "date_add",
+    "now",
     "cast",
     "if",
 ]
@@ -270,7 +271,7 @@ def test_count_of_an_entity_names_count_distinct_of_that_entity_in_its_fix(line)
         "ROUND(cost_usd, 2)",
         "try_cast(amount, 'integer')",
         "md5(name)",
-        "now()",
+        "current_time()",
     ],
 )
 def test_a_row_value_call_outside_the_closed_list_is_unknown_function(value):
@@ -282,6 +283,10 @@ def test_unknown_function_in_a_row_value_lists_every_call_the_grammar_has_there(
     fix = raised("regexp_replace(name, 'a', 'b')", "row_value").fix
     missing = [name for name in ROW_CALLS if not names_word(fix, name)]
     assert missing == []
+
+
+def test_now_takes_no_arguments():
+    assert raised("now(sent_at)", "row_value").code == "bad_call"
 
 
 def test_try_cast_is_unknown_function_whose_fix_names_cast():

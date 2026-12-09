@@ -245,6 +245,7 @@ TYPES = {
         "priority": "VARCHAR",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
+        "instant": "TIMESTAMPTZ",
         "money": "DECIMAL(10, 2)",
     },
     "postgres": {
@@ -256,6 +257,7 @@ TYPES = {
         "priority": "TEXT",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
+        "instant": "TIMESTAMPTZ",
         "money": "NUMERIC(10, 2)",
     },
     "clickhouse": {
@@ -267,6 +269,7 @@ TYPES = {
         "priority": "Enum8('z' = 1, 'a' = 2)",
         "date": "Date",
         "timestamp": "DateTime",
+        "instant": "DateTime64(6, 'UTC')",
         "money": "Decimal(10, 2)",
     },
 }

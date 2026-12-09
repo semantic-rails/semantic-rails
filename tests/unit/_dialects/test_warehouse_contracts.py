@@ -132,7 +132,10 @@ def test_timeout_and_tag_belong_to_the_executor(package_on, warehouse):
     executor.execute.assert_not_called()
 
 
-def test_snowflake_native_applies_session_tag_and_scopes_timeout(package_on, monkeypatch):
+@pytest.mark.parametrize("with_defaults", [False, True])
+def test_snowflake_native_applies_session_tag_and_scopes_timeout(
+    package_on, monkeypatch, with_defaults
+):
     cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
     cursor.fetchone.return_value = ("STATEMENT_TIMEOUT_IN_SECONDS", "29")
     connection = Mock(_network_timeout=60, _socket_timeout=60)
@@ -151,9 +154,14 @@ def test_snowflake_native_applies_session_tag_and_scopes_timeout(package_on, mon
             "account_env": "SR_TEST_ACCOUNT",
             "user_env": "SR_TEST_USER",
             "authenticator": "externalbrowser",
+            **(
+                {"account": "local", "user": "default", "token": "example"} if with_defaults else {}
+            ),
         },
     )
     assert out.verdict == "defined", out.warehouse_error
+    assert connector.connect.call_args.kwargs["account"] == "example"
+    assert connector.connect.call_args.kwargs["user"] == "reader"
     assert connector.connect.call_args.kwargs["session_parameters"]["QUERY_TAG"] == TAG
     statements = [call.args[0] for call in cursor.execute.call_args_list]
     assert statements[:2] == [

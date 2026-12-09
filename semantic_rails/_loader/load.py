@@ -131,6 +131,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
         for m in self.defs():
             models[m.name] = {
                 "table": m.table,
+                **({"as_of": m.as_of.isoformat()} if m.as_of else {}),
                 "keys": sorted([list(k.columns), k.kind, k.entity, k.role] for k in m.keys),
                 "derived": {n: print_tree(d.value) for n, d in m.derived.items()},
                 "clocks": [c.name for c in m.clocks],

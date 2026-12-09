@@ -46,7 +46,7 @@ from semantic_rails.sql_ast import (
     build_filter_condition,
 )
 
-from ._context import Ctx, Unsupported, divide, literal, period_of, written
+from ._context import Ctx, ReplayTimestamp, Unsupported, divide, literal, period_of, written
 
 # The column a name of a row value reads, given the name.
 Column = Callable[[str], SqlExpr]
@@ -91,10 +91,11 @@ def row_value(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
         return SqlBinary(left, value.op, right)
     if isinstance(value, If):
         test = condition(ctx, value.condition, _columns_only(column), None)
-        return SqlCase(
-            [SqlCaseWhen(test, row_value(ctx, value.then, column))],
-            row_value(ctx, value.otherwise, column),
+        yes, no = ReplayTimestamp.together(
+            ctx.dialect,
+            [row_value(ctx, value.then, column), row_value(ctx, value.otherwise, column)],
         )
+        return ReplayTimestamp.result(SqlCase([SqlCaseWhen(test, yes)], no), yes)
     if isinstance(value, CallNode):
         return _call(ctx, value, column)
     raise Unsupported(None, "a part of this row value cannot be read here")
@@ -118,20 +119,29 @@ def _word(value: Any) -> str:
 def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     dialect = ctx.dialect
     name = node.name
+    if name == "now":
+        return ctx.utc_now()
     if name == "date_trunc":  # a date, since every grain is a day or coarser
         moment = ctx.local(row_value(ctx, node.args[1], column))
         return SqlCast(ctx.bucket(_word(node.args[0]), moment), dialect.date_type_name)
     if name == "date_add":
         amount = row_value(ctx, node.args[1], column)
-        return dialect.date_add(_word(node.args[0]), amount, row_value(ctx, node.args[2], column))
+        start = row_value(ctx, node.args[2], column)
+        return ReplayTimestamp.result(dialect.date_add(_word(node.args[0]), amount, start), start)
     if name == "date_diff":
         start = row_value(ctx, node.args[1], column)
         end = row_value(ctx, node.args[2], column)
-        return dialect.scalar_call("DATE_DIFF", [SqlLiteral(_word(node.args[0])), start, end])
+        return dialect.scalar_call(
+            "DATE_DIFF",
+            [SqlLiteral(_word(node.args[0])), *ReplayTimestamp.together(dialect, [start, end])],
+        )
     if name == "cast":
         value = row_value(ctx, node.args[0], column)
         return dialect.scalar_call("CAST", [value, SqlLiteral(_word(node.args[1]))])
     args = [row_value(ctx, arg, column) for arg in node.args]
+    if name in {"coalesce", "nullif"}:
+        args = ReplayTimestamp.together(dialect, args)
+        return ReplayTimestamp.result(dialect.scalar_call(name.upper(), args), args[0])
     if name == "log":  # the logarithm to base 10 on every dialect
         ln = dialect.scalar_call("LN", args)
         return SqlBinary(ln, "/", dialect.scalar_call("LN", [SqlLiteral(10)]))
@@ -186,6 +196,7 @@ def _condition(
         expr, temporal = resolve(node.name)
         if isinstance(node.value, Reference):
             right, _ = resolve(node.value)
+            expr, right = ReplayTimestamp.together(ctx.dialect, [expr, right])
             test: SqlExpr = SqlBinary(expr, "<>" if op == "!=" else op, right)
             if op in _ORDER:  # two texts compare by code point, as a text and a literal do
                 test = ctx.dialect.text_order(test, expr, op, right)

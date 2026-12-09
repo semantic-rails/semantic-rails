@@ -21,8 +21,7 @@ What each tool takes, and how it replies:
   as `values()` reads it: refused, never coerced.
 - A reply is `render_text` of the typed result, compact by default; with `--typed` it is one line and the typed result
   as `structuredContent`, never both.
-- The server passes `caller_view=None`, no `connection` (the package's own map is the
-  fallback), and the operator's `timeout_s` and `query_tag` to every `query()`.
+- The operator may supply a connection factory for warehouse tools and set the query timeout and tag.
 - A package that does not load is a tool error that gives the count of its errors; the check
   report, which names model files, goes to the operator's log.
 """
@@ -32,8 +31,9 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -43,12 +43,14 @@ from semantic_rails import (
     Package,
     PackageInvalid,
     QueryResult,
+    SqlExecutor,
     Values,
     catalog,
     load_package,
     query,
     values,
 )
+from semantic_rails._connection_deadline import connection_deadline, deadline_scope
 
 from ._serve import Refused, Repeats, Reply, Tool, text_of
 
@@ -134,6 +136,10 @@ VALUES_DESCRIPTION = (
 )
 
 
+Connection = Mapping[str, Any] | SqlExecutor
+ConnectionFactory = Callable[[], Connection]
+
+
 @dataclass(frozen=True)
 class Operator:
     """What the operator set at start: never an agent's."""
@@ -141,6 +147,24 @@ class Operator:
     typed: bool
     timeout_s: float | None
     query_tag: str | None
+    connection_factory: ConnectionFactory | None = None
+
+    opening: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def connection(self) -> Connection | None:
+        with deadline_scope(None):
+            return self.connection_factory() if self.connection_factory is not None else None
+
+    def deadline(self) -> AbstractContextManager[None]:
+        return connection_deadline(
+            self.timeout_s if self.timeout_s is not None else 30, self.opening
+        )
+
+    def timeout(self, connection: Connection | None) -> float | None:
+        if self.timeout_s is not None:
+            return self.timeout_s or None  # zero disables the bound
+        # Borrowed executors own their deadlines. Explicit options reach query for validation.
+        return 30.0 if connection is None or isinstance(connection, Mapping) else None
 
 
 class Loaded:
@@ -227,13 +251,16 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
         )
         if refused is not None:
             return refused
-        page = values(
-            loaded.package(),
-            arguments["name"],
-            search=arguments.get("search"),
-            limit=arguments.get("limit", 50),
-            offset=arguments.get("offset", 0),
-        )
+        package = loaded.package()
+        with operator.deadline():
+            page = values(
+                package,
+                arguments["name"],
+                search=arguments.get("search"),
+                limit=arguments.get("limit", 50),
+                offset=arguments.get("offset", 0),
+                connection=operator.connection(),
+            )
         if page.refusal is not None:
             line = f"values: {page.refusal.code}"
         elif page.warehouse_error is not None:
@@ -253,12 +280,16 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             if repeats is None
             else repeats.text(leave_out=("include",))
         )
-        result = query(
-            loaded.package(),
-            call,
-            timeout_s=operator.timeout_s,
-            query_tag=operator.query_tag,
-        )
+        package = loaded.package()
+        with operator.deadline():
+            connection = None if arguments.get("dry_run") is True else operator.connection()
+            result = query(
+                package,
+                call,
+                connection=connection,
+                timeout_s=operator.timeout(connection),
+                query_tag=operator.query_tag,
+            )
         return typed_or_text(result, verdict_line(result), include)
 
     text = {"type": "string"}

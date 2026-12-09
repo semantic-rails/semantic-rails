@@ -112,5 +112,9 @@ def unmatched_checks(package: LoadedPackage, routed: RoutedCall) -> tuple[Unmatc
             add(UnmatchedCheck(measure.name, measure.clock, "blank_clock", None))
         snapshot = package.models[measure.model].snapshot
         if snapshot is not None:
-            add(UnmatchedCheck(measure.name, snapshot.of, "snapshot_missing", None))
+            add(
+                UnmatchedCheck(
+                    measure.name, snapshot.of or snapshot.every, "snapshot_missing", None
+                )
+            )
     return tuple(out)

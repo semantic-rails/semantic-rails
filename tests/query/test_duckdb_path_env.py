@@ -42,7 +42,7 @@ def test_path_env_is_read_when_the_call_connects(by_env, shop, monkeypatch):
     assert query(shop.package, CALL, connection={"path_env": "OTHER_DB"}).rows == expected
 
 
-@pytest.mark.parametrize("value", [None, ""])
+@pytest.mark.parametrize("value", [None, "", " \t"])
 def test_an_unset_or_blank_variable_fails_and_names_it(by_env, monkeypatch, value):
     load, _, _ = by_env
     package = load()
@@ -62,6 +62,10 @@ def test_a_path_that_names_no_file_and_path_beside_path_env(by_env, monkeypatch)
     missing = query(load(), CALL)
     assert missing.verdict == "failed"
     assert "connection.path_env names no database file" in missing.warehouse_error.message
-    # A written path wins over the variable, as a literal does on every warehouse.
     both = load(f"{{path: '{data}', path_env: SHOP_DB}}")
+    assert query(both, CALL).verdict == "failed"
+    for value in ("", " \t", str(data)):
+        monkeypatch.setenv("SHOP_DB", value)
+        assert query(both, CALL).verdict == "defined"
+    monkeypatch.delenv("SHOP_DB")
     assert query(both, CALL).verdict == "defined"

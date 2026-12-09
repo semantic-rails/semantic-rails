@@ -28,8 +28,8 @@ class AthenaDialect(SqlDialect):
     The portable defaults already match Trino for ``date_trunc``
     (``DATE_TRUNC('month', CAST(.. AS TIMESTAMP))``), null-safe equality
     (``IS NOT DISTINCT FROM``), and the conditional aggregate CASE form.
-    Native ``date_diff`` counts complete elapsed units, so authored
-    portable ``DATE_DIFF`` calls are refused by the scalar-call guard.
+    Native ``date_diff`` counts complete elapsed units. The authored day
+    unit compares dates to count midnight boundaries.
     Overrides cover ``DATE_ADD('unit', n, ts)``
     (Trino rejects the INTERVAL form), ``MIN_BY``/``MAX_BY``, and the
     percentile family — Trino has NO exact ``PERCENTILE_CONT``
@@ -44,7 +44,15 @@ class AthenaDialect(SqlDialect):
     offset_before_limit = True
     boolean_bounds = ("BOOL_AND", "BOOL_OR")
     call_names = PORTABLE_CALL_NAMES | {"DATE_TRUNC", "JSON_EXTRACT", "SPLIT"}
-    date_diff_units = ()  # its native date_diff counts complete elapsed units
+    date_diff_units = ("day",)
+
+    def call_date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
+        def day(value: Any) -> Any:
+            if isinstance(value, SqlLiteral) and isinstance(value.value, str):
+                value = SqlLiteral(value.value, temporal=True)
+            return SqlCast(value, "DATE")
+
+        return SqlCall("DATE_DIFF", [SqlLiteral(unit), day(start_expr), day(end_expr)])
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         return PreparedQuery(float_nullif_divisions(sql, cast_type="DOUBLE"))

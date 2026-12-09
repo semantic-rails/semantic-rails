@@ -69,6 +69,7 @@ SQL_CAST_TYPE_NAMES = frozenset(
         "TIMESTAMP",
         "TIMESTAMPTZ",
         "TIMESTAMP_NTZ",
+        "TIMESTAMP_LTZ",
         "VARCHAR",
     }
 )
@@ -153,6 +154,16 @@ SQL_FUNCTION_NAMES = frozenset(
         "PG_TYPEOF",
         "SYSTEM$TYPEOF",
         "TYPEOF",
+        "TO_VARIANT",
+        "SUBSTRING_INDEX",
+        "UNIX_MICROS",
+        "MAKE_DT_INTERVAL",
+        "UNIX_DATE",
+        "HOUR",
+        "MINUTE",
+        "MONTH",
+        "QUARTER",
+        "YEAR",
         # ClickHouse exact quantiles (case-sensitive — see canonical map).
         "QUANTILE_EXACT",
         "QUANTILE_EXACT_INCLUSIVE",

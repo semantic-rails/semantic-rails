@@ -40,7 +40,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -56,6 +56,13 @@ from semantic_rails._arguments import (
     timeout_fault,
 )
 from semantic_rails._connection_adapters import binds_parameters, connection_kind, open_adapter
+from semantic_rails._connection_deadline import (
+    ConnectionDeadline,
+    ConnectionWorker,
+    DeadlineExpired,
+    active_deadline,
+    deadline_scope,
+)
 from semantic_rails._connection_executor import ExecutorAdapter, ExecutorFailed, is_executor
 from semantic_rails._warehouse_errors import (
     ConnectionFailed,
@@ -287,6 +294,7 @@ class WarehouseConnection:
         # closes the adapter when it ends.
         self._lock = threading.Lock()
         self._running: threading.Event | None = None
+        self._managed: ConnectionWorker | None = None
 
     @property
     def binds_parameters(self) -> bool:
@@ -332,6 +340,8 @@ class WarehouseConnection:
             limits["time_zone"] = self._time_zone  # the adapter's session time-zone step
         if self._timeout_s is not None:
             left = self._timeout_s - self._spent
+            if self._managed is not None:
+                left = min(left, self._managed.deadline.remaining)
             if left <= 0:
                 raise StatementFailed(
                     warehouse_error(
@@ -347,8 +357,18 @@ class WarehouseConnection:
         try:
             # A streaming writer owns its cursor and file until it returns. Use the
             # adapter's native timeout and join before publishing or removing the file.
-            send = self._send_within if export_sink is None else self._send
-            found = send(prepared, bound, limits)
+            if self._managed is not None:
+                found = self._managed.call(
+                    lambda: self._send(prepared, bound, limits), streaming=export_sink is not None
+                )
+            else:
+                send = self._send_within if export_sink is None else self._send
+                found = send(prepared, bound, limits)
+        except DeadlineExpired:
+            self._spent += time.monotonic() - started
+            raise StatementFailed(
+                warehouse_error("timeout", "The warehouse call deadline expired.")
+            ) from None
         except _Overran:
             self._spent += time.monotonic() - started
             raise StatementFailed(self._overran(hidden)) from None
@@ -454,7 +474,11 @@ class WarehouseConnection:
                         self.adapter.close()
 
         self._running = ended
-        threading.Thread(target=work, name="semantic-rails-statement", daemon=True).start()
+        try:
+            threading.Thread(target=work, name="semantic-rails-statement", daemon=True).start()
+        except RuntimeError:
+            ended.set()
+            raise
         if not ended.wait(wait / 1000 + _GRACE_S):
             raise _Overran
         if "fault" in outcome:
@@ -539,7 +563,8 @@ def opened(
     if is_executor(connection):
         if timeout_s is not None or query_tag is not None:
             raise ArgumentInvalid(executor_argument_faults(timeout_s, query_tag))
-        yield executor_connection(package, connection)
+        with deadline_scope(None):
+            yield executor_connection(package, connection)
         return
     faults = [
         _finding("bad_value", problem, fix)
@@ -555,11 +580,21 @@ def opened(
     if plan is None:
         yield None
         return
-    opened_one = _open(plan, timeout_s=timeout_s, query_tag=query_tag, time_zone=time_zone)
-    try:
-        yield opened_one
-    finally:
-        opened_one.close()
+    deadline = active_deadline.get()
+
+    def dial() -> WarehouseConnection:
+        return _open(plan, timeout_s=timeout_s, query_tag=query_tag, time_zone=time_zone)
+
+    if deadline is None:
+        with closing(dial()) as conn:
+            yield conn
+        return
+    if timeout_s is not None and timeout_s < deadline.remaining:
+        deadline = ConnectionDeadline(time.monotonic() + timeout_s, deadline.slot)
+    with deadline.opened(dial, WarehouseConnection.close) as (conn, worker):
+        conn._managed = worker
+        conn._timeout_s = deadline.remaining
+        yield conn
 
 
 @contextmanager

@@ -16,9 +16,12 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from semantic_rails.dialects import (
+    BigQueryDialect,
     ClickHouseDialect,
+    DatabricksDialect,
     DuckDbDialect,
     PostgresDialect,
+    SnowflakeDialect,
     SqlDialect,
     dialect_for_warehouse,
 )
@@ -59,6 +62,40 @@ if TYPE_CHECKING:
 _CLICKHOUSE_FIRST_DAY = dt.date(1900, 1, 1)
 _CLICKHOUSE_DAY_AFTER_LAST = dt.date(2300, 1, 1)
 _CLICKHOUSE_DAYS = "ClickHouse holds days from 1900-01-01 to 2299-12-31"
+
+
+class ReplayTimestamp(SqlCast):
+    """A UTC timestamp expression whose peers must also be read in UTC coordinates."""
+
+    @staticmethod
+    def together(dialect: SqlDialect, values: list[SqlExpr]) -> list[SqlExpr]:
+        """Read timestamp operands beside now() in UTC, including native zoned instants."""
+        clock = next((v for v in values if isinstance(v, ReplayTimestamp)), None)
+        if clock is None:
+            return values
+
+        def utc(value: SqlExpr) -> SqlExpr:
+            if isinstance(value, ReplayTimestamp):
+                return value
+            if isinstance(dialect, DatabricksDialect | SnowflakeDialect):
+                return ReplayTimestamp(dialect.replay_peer(value), clock.type_name)
+            if clock.type_name == "DATETIME":  # BigQuery's TIMESTAMP is an instant
+                aware = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
+                instant = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral("UTC")])
+            else:
+                kind = SqlCast(SqlCall("PG_TYPEOF", [value]), "VARCHAR")
+                aware = SqlBinary(kind, "=", SqlLiteral("timestamp with time zone"))
+                instant = SqlCall("TIMEZONE", [SqlLiteral("UTC"), SqlCast(value, "TIMESTAMPTZ")])
+            wall = SqlCase([SqlCaseWhen(aware, instant)], SqlCast(value, clock.type_name))
+            return ReplayTimestamp(wall, clock.type_name)
+
+        return [utc(value) for value in values]
+
+    @staticmethod
+    def result(value: SqlExpr, like: SqlExpr | None) -> SqlExpr:
+        return (
+            ReplayTimestamp(value, like.type_name) if isinstance(like, ReplayTimestamp) else value
+        )
 
 
 class Unsupported(Exception):
@@ -130,6 +167,11 @@ class Ctx:
     @property
     def call(self) -> ParsedCall:
         return self.routed.call
+
+    @property
+    def fill_zero(self) -> bool:
+        time = self.call.time
+        return ((time.fill if time else None) or self.package.empty_periods) == "zero"
 
     # ------------------------------------------------------------ names
     def reserve_columns(self, names: Sequence[str]) -> None:
@@ -234,7 +276,7 @@ class Ctx:
             return dialect.wall_time(clock, self.zone)
         if self.zone == "UTC":
             return clock
-        stamped = dialect.timestamp_cast(clock)
+        stamped = clock if isinstance(clock, ReplayTimestamp) else dialect.timestamp_cast(clock)
         naive = dialect.convert_timezone("UTC", self.zone, stamped)
         if not isinstance(dialect, DuckDbDialect | PostgresDialect):
             return naive
@@ -284,6 +326,18 @@ class Ctx:
             known = SqlBinary(clock, "IS NOT", SqlLiteral(None))
             return SqlCase([SqlCaseWhen(known, SqlLiteral(op == "<"))])
         return SqlBinary(clock, op, self.day_literal(after))
+
+    def utc_now(self) -> SqlExpr:
+        """The row value now() in the same UTC coordinates as a stored timestamp."""
+        instant = self.now.astimezone(dt.UTC).replace(tzinfo=None) if self.now.tzinfo else self.now
+        literal = self.day_literal(instant)
+        if isinstance(self.dialect, ClickHouseDialect):
+            return SqlCall("TO_DATE_TIME64", [literal, SqlLiteral(6), SqlLiteral("UTC")])
+        if isinstance(self.dialect, DatabricksDialect | SnowflakeDialect):
+            return ReplayTimestamp(literal, "TIMESTAMP_NTZ")
+        if isinstance(self.dialect, BigQueryDialect | DuckDbDialect | PostgresDialect):
+            return ReplayTimestamp(literal, self.dialect.timestamp_type_name())
+        return SqlCast(literal, self.dialect.timestamp_type_name())
 
     def now_literal(self) -> SqlLiteral:
         return self.day_literal(self.now_local().replace(microsecond=0))
