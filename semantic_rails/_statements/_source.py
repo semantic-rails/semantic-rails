@@ -38,6 +38,7 @@ from semantic_rails.sql_ast import (
     boolean_chain,
 )
 
+from ._comparison import check_pairs
 from ._context import Ctx, Unsupported, all_of, paired, written
 from ._lower import condition, row_value
 
@@ -110,6 +111,7 @@ class Source:
         derived = self.ctx.model(model).derived.get(name)
         if derived is None:
             return SqlIdentifier([alias, name])
+        check_pairs(self.ctx, derived.value, lambda ref: (model, ref.steps[0].name))
         return row_value(self.ctx, derived.value, lambda real: SqlIdentifier([alias, real]))
 
     # ------------------------------------------------------------ lookups

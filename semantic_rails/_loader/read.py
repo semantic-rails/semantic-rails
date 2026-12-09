@@ -52,6 +52,7 @@ _ONLY = (
 _READS_ALSO: dict[str, tuple[str, ...]] = {
     "keys": (
         "snapshot_of_not_held",
+        "snapshot_composite_key",
         "count_distinct_key_column",
         "count_distinct_undeclared_column",
         "rollup_not_in_model",

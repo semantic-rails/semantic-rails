@@ -510,6 +510,13 @@ def test_sql_also_is_never_printed(ex):
     assert "sql_also_data_through_statement" not in text
 
 
+def test_a_row_limit_warning_appears_only_when_another_page_exists(ex):
+    data = ex.reply_paging()
+    assert f"Row limit {data['limit']} reached" in text_of(data)
+    data["next_offset"] = None
+    assert "Row limit" not in text_of(data)
+
+
 def test_the_next_page_line_gives_the_offset_to_send(ex):
     """Row 16: 'Next page: the same query with "offset": <next_offset>.'"""
     j = ex.reply_paging()

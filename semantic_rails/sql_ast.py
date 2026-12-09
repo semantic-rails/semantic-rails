@@ -991,7 +991,14 @@ def sql_nodes(node: Any, *, descend_into_queries: bool = True) -> Iterator[Any]:
 # ---------------------------------------------------------------- the statements of one call
 # What build_statements returns and render_statement gives back.
 Purpose = Literal[
-    "answer", "page", "rows_total", "column_summaries", "total", "data_through", "unmatched"
+    "comparison_types",
+    "answer",
+    "page",
+    "rows_total",
+    "column_summaries",
+    "total",
+    "data_through",
+    "unmatched",
 ]
 
 

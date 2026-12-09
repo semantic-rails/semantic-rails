@@ -279,7 +279,7 @@ class ClickHouseDialect(SqlDialect):
             SqlLiteral(0),
         )
         if not isinstance(other, SqlLiteral):
-            return test
+            return SqlBinary(self.orderable(value), op, self.orderable(other))
         as_text = SqlBinary(SqlCall("TO_STRING", [value]), op, other)
         return SqlCase([SqlCaseWhen(is_enum, as_text)], test)
 

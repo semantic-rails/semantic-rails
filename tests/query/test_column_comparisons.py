@@ -157,3 +157,127 @@ def test_rhs_route_refusals(shop):
     ]
     unreachable = query(shop.package, {**call, "where": ["status = sensor.kind"]}, dry_run=True)
     assert (unreachable.verdict, unreachable.reason) == ("not_available", "no_route")
+
+
+def test_missing_rhs_suggests_quoted_literal(shop):
+    result = query(shop.package, {"metrics": ["orders"], "where": ["status = trial"]}, dry_run=True)
+    assert result.reason == "not_defined"
+    assert any("'trial'" in hint.means for hint in result.instead)
+
+
+def test_snapshot_and_for_column_conditions(verifier_warehouse):
+    wh = verifier_warehouse
+    package = wh.build(
+        graph="entities: [member]",
+        models={
+            "levels": """table: levels
+keys: {member_id: foreign member}
+snapshot: {of: member, every: collected}
+clocks: [collected]
+dimensions: [used, quota]
+measures:
+  closing: last(used)
+  excess: last(used) where used > quota
+"""
+        },
+        tables={
+            "levels": (
+                [("member_id", "int"), ("collected", "date"), ("used", "int"), ("quota", "int")],
+                [(1, "2026-01-01", 12, 10), (1, "2026-01-02", 2, 10), (2, "2026-01-02", 7, 6)],
+            )
+        },
+    )
+    call = {"metrics": ["excess"], "time": {"from": "2026-01", "to": "2026-01"}}
+    assert query(package, call, connection=wh.connection).rows == [[7]]
+    cohort = {
+        **call,
+        "metrics": ["closing"],
+        "for": ["member with (closing where used > quota) > 0 over window"],
+    }
+    assert query(package, cohort, connection=wh.connection).rows == [[7]]
+
+
+def test_comparison_types_and_order(verifier_warehouse):
+    wh = verifier_warehouse
+    model = """table: changes
+dimensions: [row_id, state, approved, observed, cutoff, local_day, written, expected]
+derived: {local_day: "date_trunc('day', observed)"}
+measures: {changes: count()}
+"""
+    package = wh.build(
+        graph="entities: []",
+        models={"changes": model},
+        timezone="America/Denver",
+        tables={
+            "changes": (
+                [
+                    ("row_id", "int"),
+                    ("state", "text"),
+                    ("approved", "bool"),
+                    ("observed", "timestamp"),
+                    ("cutoff", "date"),
+                    ("written", "priority"),
+                    ("expected", "priority"),
+                ],
+                [
+                    (1, "true", True, "2026-02-01 01:00:00", "2026-02-01", "z", "a"),
+                    (2, "trial", False, "2026-02-01 12:00:00", "2026-02-01", "a", "z"),
+                ],
+            )
+        },
+    )
+
+    def kept(condition):
+        result = query(package, {"by": ["row_id"], "where": [condition]}, connection=wh.connection)
+        assert result.verdict == "defined", (result.message, result.warehouse_error)
+        return result.rows
+
+    assert kept("written < expected") == [[2]]
+    assert kept("observed > cutoff") == [[1], [2]]
+    assert kept("local_day < cutoff") == [[1]]
+    for call in (
+        {"metrics": ["changes"], "where": ["state = approved"]},
+        {"metrics": ["changes"], "by": ["state", "approved"], "having": ["state = approved"]},
+    ):
+        refused = query(package, call, connection=wh.connection)
+        assert (refused.verdict, refused.reason) == ("not_available", "unsupported"), (
+            refused.warehouse_error
+        )
+        assert "text and boolean" in refused.message
+    bad = wh.build(
+        graph="entities: []",
+        tables={},
+        models={
+            "changes": model.replace("changes: count()", "changes: count() where state = approved")
+        },
+    )
+    conditional = wh.build(
+        graph="entities: []",
+        tables={},
+        models={
+            "changes": model.replace(
+                "changes: count()", 'changes: "sum(if(state = approved, 1, 0))"'
+            )
+        },
+    )
+    result = query(conditional, {"metrics": ["changes"]}, connection=wh.connection)
+    assert result.reason == "unsupported" and "text and boolean" in result.message
+    extrema = wh.build(
+        graph="entities: []",
+        tables={},
+        models={
+            "changes": model.replace(
+                "changes: count()", """first_day: "min(date_trunc('day', observed))" """.strip()
+            )
+        },
+    )
+    result = query(
+        extrema,
+        {"metrics": ["first_day"], "by": ["approved"], "having": ["first_day = approved"]},
+        connection=wh.connection,
+    )
+    assert result.reason == "unsupported" and "time and boolean" in result.message
+    check = check_package(bad, only=["columns_exist"], connection=wh.connection)
+    assert check.live.items[0].status == "fail"
+    assert "state with approved" in check.live.items[0].message
+    assert "compatible" in check.live.items[0].fix

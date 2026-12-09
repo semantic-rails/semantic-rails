@@ -31,6 +31,7 @@ from ._answer import (
     sorted_answer,
     total,
 )
+from ._comparison import comparison_types
 from ._context import Ctx, Unsupported
 from ._counts import data_through, unmatched
 from ._equi import equal_joins
@@ -107,6 +108,9 @@ def build(
             before_show = answer_tree
             answer_tree = project(ctx, before_show, names, [])
             statements[0] = replace(statements[0], tree=project(ctx, statements[0].tree, names, []))
+        types = comparison_types(ctx.fresh())
+        if types is not None:
+            statements.insert(0, types)
     except InvalidPresentation as fault:
         return Refusal(
             "invalid_request", None, None, "the call could not be read", errors=(fault.error,)

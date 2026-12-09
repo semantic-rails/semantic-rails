@@ -62,6 +62,7 @@ from semantic_rails.sql_ast import (
     sql_nodes,
 )
 
+from ._comparison import check_pairs, result_operand
 from ._context import (
     Ctx,
     Unsupported,
@@ -74,7 +75,7 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._counts import through_period
+from ._counts import through_period, total_coverage
 from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts
 from ._frame import Grouped, Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
 from ._lower import condition
@@ -526,6 +527,8 @@ def project(ctx: Ctx, tree: SqlSelect, names: tuple[str, ...], filters: list[Any
 
 
 def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
+    check_pairs(ctx, node, lambda ref: result_operand(ctx, ref))
+
     def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
         name = written(reference)
         if name not in by_name and reference in ctx.call.by:
@@ -1040,6 +1043,8 @@ def column_summaries(
             # number or blank, so the summary never fails the call.
             median = ctx.dialect.median(ctx.dialect.number_or_blank(value))
             fields.append(SqlField(some(median), f"c{i}_median"))
+    if not keys:
+        fields.extend(total_coverage(ctx))
     typed = [i for i in range(len(names)) if i >= len(keys) or keys[i].kind != "period"]
     query = _with_types(ctx, fields, name, cte, [(i, names[i]) for i in typed])
     if unfilled is not None:

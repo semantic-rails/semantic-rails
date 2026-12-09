@@ -227,10 +227,16 @@ def _what(r: QueryResult) -> list[str]:
             if m.data_through is not None and t.first_day > m.data_through:
                 late.setdefault(m.data_through, []).append(m.measure)
         for day, names in sorted(late.items()):
-            scope = " for " + ", ".join(names) if len(names) < len(t.measures) else ""
+            scope = " for " + ", ".join(names) if len(t.measures) > 1 else ""
             parts.append(f"The window lies after the data's last day ({day}){scope}.")
     else:
         parts = ["No window: every row is read."]
+    for partial in t.partial_periods or ():
+        affected = ", ".join(partial.measures)
+        if partial.why == "empty_source":
+            parts.append(f"No source rows are visible for {affected}.")
+        elif partial.why == "before_first_row":
+            parts.append(f"The window lies before the first source row for {affected}.")
     for m in t.measures:
         if not m.measure:  # a listing: its rows, no measure
             if m.clock is not None:  # none set: no clock, several, or one the caller cannot see
@@ -292,7 +298,16 @@ def _rows_line(r: QueryResult) -> list[str]:
         return ["Rows: none."] if r.rows_total == 0 else [f"Rows: none on this page, of {total}."]
     order = ", ".join(o[: -len(" asc")] if o.endswith(" asc") else o for o in r.order)
     in_order = f", in order of {order}" if order else ""
-    return [f"Rows: {r.offset + 1:,} to {r.offset + len(r.rows):,} of {total}{in_order}."]
+    lines = [f"Rows: {r.offset + 1:,} to {r.offset + len(r.rows):,} of {total}{in_order}."]
+    if r.next_offset is not None:
+        grain = _grain(r)
+        detail = (
+            " Later periods may be on the next page."
+            if grain and r.order[:1] == [f"{grain} asc"]
+            else ""
+        )
+        lines.append(f"Row limit {r.limit:,} reached. More rows follow this page.{detail}")
+    return lines
 
 
 # ---------------------------------------------------------------- row 5: the rows

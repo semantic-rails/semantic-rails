@@ -293,6 +293,15 @@ class _Checker:
     def check_operations(self, formula: Any) -> None:
         """Each operation against the class and the allow: of every measure under it."""
         for node, _ in self.nodes(formula):
+            if isinstance(node, Arithmetic | Negative) and self.fold(
+                "unknown_numeric", self.opened(node), self.unknown_numeric
+            ):
+                self.refuse(
+                    "forbidden_by_rule",
+                    print_tree(node),
+                    "Arithmetic needs numeric measures. Cast a numeric min/max input in its definition.",
+                    self.forms_of(node),
+                )
             if isinstance(node, Conversion):
                 self.check_conversion(node)
             elif isinstance(node, Statistic):
@@ -328,6 +337,13 @@ class _Checker:
                 self.check_summable(node)
                 self.check_cells(node, "share", "share", None)
 
+    def unknown_numeric(self, node: Any, below: list[bool]) -> bool:
+        if isinstance(node, Rank):
+            return False
+        if isinstance(node, NameRef) and node.name in self.measures:
+            return not self.measures[node.name].governance.numeric
+        return any(below)
+
     def check_summable(self, node: TimeFunction | Share) -> None:
         """The window rule: a summing window or a share reads sums and counts only."""
         if self.fold("unsummable", self.opened(node.input), _unsummable):
@@ -361,6 +377,8 @@ class _Checker:
                     if cell != "F"
                     else _WHY[governance.measure_class]
                 )
+                if not governance.numeric and operation in {"avg", "median", "percentile"}:
+                    why = f"{operation} needs a numeric input; cast a numeric column in its min/max definition"
                 self.refuse(
                     "forbidden_by_rule",
                     print_tree(node),

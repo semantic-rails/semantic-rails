@@ -107,6 +107,9 @@ class Ctx:
     now: dt.datetime
     view: BoundView | None
     dialect: SqlDialect = field(init=False)
+    comparisons: dict[tuple[tuple[str, str], tuple[str, str]], None] = field(
+        default_factory=dict, init=False
+    )
     _used: dict[str, int] = field(default_factory=dict, init=False)
     # every part of the package's schema and of each model's table name, in lower case: no name
     # of the builder's own may be one of them

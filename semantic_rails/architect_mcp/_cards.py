@@ -80,7 +80,7 @@ caveats.yml. A tests/ folder is noted and not read. The revision is a hash of th
 comments, formatting and connection do not change it."""
 
 MODELS = """\
-A model file describes one table. Its name is the file's name.
+Two model files may read one table for different purposes, such as version history and event counts.
 
 ```yaml
 # models/accounts.yml
@@ -139,7 +139,8 @@ measures:
 
 snapshot: one row per member per date. Its measures are last(col), first(col) or \
 count_distinct(...); a sum or avg of a balance is an error. valid: [valid_from, valid_to] marks \
-versioned rows.
+versioned rows. snapshot.of needs a single-column key. Grouping a balance by its member can show \
+rows its own where excludes, with a blank or empty: zero balance.
 
 Look at the sampled text values of dimensions as well as keys for a prefix or other noise (such \
 as EU-), and clean them with a derived: column.
@@ -227,7 +228,7 @@ week, month, quarter, year): avg(credit_balance per account). percentile(m per a
 - Time: ytd(m), qtd(m), mtd(m), previous(m), previous(m, 1 year), running(m), \
 rolling(m, 7 days), share(m), share(m across <by column>).
 - conversion(base, converted per <entity>, within 7 days): both event counts on tables with a \
-primary key.
+primary key. The converted event may occur at the base event time and must precede that time plus seven days.
 - Long form keys: is, description, internal, for: [account with sms_sent > 1 over window].
 - Which operations a measure allows follows from its function (a count may be summed over time; \
 a snapshot may not); catalog lists them as allows. A refusal names the allowed form."""
@@ -249,7 +250,9 @@ and last date, and on each month's closing day.
 
 Parameters: only (check names), models (model names), full (read whole tables above max_rows), \
 counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness is then not \
-measured. Without a connection in package.yml only the file checks run.
+measured. Read the reason for each “not measured” item. If an entity only appears as foreign keys,
+leave its primary model absent. Its IDs still support grouping.
+Without a connection in package.yml only the file checks run.
 Use suggest_links: true to probe undeclared links. Restrict probes with models and source_column.
 Review target entities and match counts alongside isolated and entityless models. Use suggestion_offset for more.
 
@@ -279,9 +282,10 @@ keys). Use distinct: false for repeated observations from one anchor. where and 
 - show lists output columns in order and preserves each grouped or listed row.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.
-- where: row conditions; for: entity filters by a measure; having: conditions on result columns.
+- where compares rows, for filters entities, having compares result columns. A word on the
+right names a column (credits_used > credit_limit). Quote a text value (status = 'active').
 - time: from and to are periods, both included (2026, 2026-Q1, 2026-06, 2026-06-30); grain day \
-to year; clock; fill none or zero; now.
+to year; clock; fill none or zero; now. The period column takes the grain’s name, such as month.
 - dry_run: true returns the SQL and the verdict, and runs nothing.
 - include, beside the call: ["definitions", "lineage", "sql"] adds those sections to the text.
 
@@ -325,13 +329,15 @@ a grain. busiest_day is the most emails sent on one day.
 - previous: the value one period of the call's grain earlier; previous(m, 1 year) a year earlier.
 - rolling: the sum over the trailing n units (day to year), ending with each period.
 - ytd / qtd / mtd: the running total within each year, quarter or month.
-- share: the fraction of the total across the call's groups; across one column, within the others.
+- share: each group’s fraction of the period total. Across one by column holds the others fixed.
+where restricts the denominator. having hides groups after their shares are computed.
 - running: the running total from the window's first day; add over all time to start at the \
 first row.
 - conversion: the fraction of base events followed, within the time given, by a converted event \
 of the same member of the per entity.
 - for ... over: keep the members whose measure passes the test; over window, over all time or \
-over a period sets where that measure is counted.
+over a period sets where that measure is counted. A date means one day. Even over all time,
+a measure on a multi-clock model needs a clock pin or time.clock.
 
 A call groups by an attribute of any one of many members with any():
 

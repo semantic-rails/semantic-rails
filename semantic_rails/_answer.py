@@ -18,6 +18,7 @@ from decimal import Decimal
 from functools import cached_property
 from typing import Any, Literal
 
+from semantic_rails._statements._counts import coverage_sources
 from semantic_rails._statements._for_counts import (
     FAILING,
     FOR_COLUMNS,
@@ -83,13 +84,17 @@ _MESSAGES = {
 }
 # The order of sql_also.
 _ALSO: tuple[
-    Literal["rows_total", "total", "data_through", "unmatched", "column_summaries"], ...
+    Literal[
+        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+    ],
+    ...,
 ] = (
     "rows_total",
     "total",
     "data_through",
     "unmatched",
     "column_summaries",
+    "comparison_types",
 )
 _TO_DATE_FUNCTIONS = {"ytd", "qtd", "mtd", "running", "rolling"}
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
@@ -112,6 +117,10 @@ class _OutOfDays(Exception):
     """A row ClickHouse cannot hold as a moment or a period start (before 1900-01-01 or after
     2299-12-31): the statement stopped where the engine's own guard met it, and the call is
     refused, never answered with a day wrapped or clamped."""
+
+
+class _IncompatibleColumns(Exception):
+    """The type check found incompatible operands."""
 
 
 class _NoCount(Exception):
@@ -188,6 +197,8 @@ def answer(
         return dry
     try:
         ran = _run(package, loaded, built, timeout_s, query_tag, connection, parsed, view, bound)
+    except _IncompatibleColumns as fault:
+        return Refusal("not_available", "unsupported", None, str(fault))
     except _Unbound:
         return Refusal("not_available", "unsupported", None, _UNBOUND)
     except _OutOfDays:
@@ -342,6 +353,20 @@ def _run(
                         raise _OutOfDays from None
                     conditioned = reads_conditioned(loaded, statement.tree, bound)
                     raise _Failed(fault.error, conditioned=conditioned) from None
+                if "comparison_types" in statement.purposes:
+                    from semantic_rails._comparison_types import family, mismatch
+
+                    if len(got.rows) != 1:
+                        raise _Failed(
+                            WarehouseError(
+                                kind="warehouse_error", message=UNREADABLE_VALUE, code=None
+                            )
+                        )
+                    types = [family(str(t)) for t in got.rows[0]]
+                    for left, right in zip(types[::2], types[1::2], strict=True):
+                        problem = mismatch(left, right)
+                        if problem:
+                            raise _IncompatibleColumns(problem)
                 ran.rows[index] = (names, got.rows)
                 if "page" in statement.purposes:
                     page_rows = len(got.rows)
@@ -444,7 +469,15 @@ class _Shape:
         sql_also = [entry for _, _, entry in sorted(also, key=lambda item: item[:2])]
         null_reasons: dict[str, str] = {}
         if ran is None:
-            null_reasons = dict(run_null_reasons(columns, time, for_entries, "dry_run"))
+            null_reasons = dict(
+                run_null_reasons(
+                    columns,
+                    time,
+                    for_entries,
+                    "dry_run",
+                    ungrouped_total=bool(call.metrics and not call.by),
+                )
+            )
         result = QueryResult.model_validate(
             {
                 "verdict": verdict,
@@ -802,7 +835,7 @@ class _Shape:
         dated = [m.data_through for m in measures if m.data_through is not None]
         asked = first is not None or grain is not None
         data_through = min(dated) if dated and asked else None
-        partial = got.partial_periods(first, last, grain, data_through) if asked else None
+        partial = got.partial_periods(first, last, grain, data_through)
         omitted, filled = got.empty_periods(fill, first, last, grain, data_through)
         return ResultTime.model_validate(
             {
@@ -1013,7 +1046,12 @@ def _one_per_filter(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _purpose(
     statement: Statement,
-) -> Literal["rows_total", "total", "data_through", "unmatched", "column_summaries"] | None:
+) -> (
+    Literal[
+        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+    ]
+    | None
+):
     if "page" in statement.purposes or "answer" in statement.purposes:
         return None
     for purpose in _ALSO:
@@ -1563,12 +1601,20 @@ class _Read:
         week_start = self.shape.loaded.week_start
         out: list[PartialPeriod] = []
         if grain is None:
-            if (
-                first is not None
-                and last is not None
-                and data_through is not None
-                and data_through < last
-            ):
+            summary = self._summary_row or {}
+            groups = coverage_sources(self.shape.routed.measures)
+            for reason in ("empty_source", "before_first_row"):
+                affected = [
+                    self.shape._shown(m.name)
+                    for index, measures in enumerate(groups)
+                    if summary.get(f"coverage{index}") == reason
+                    for m in measures
+                ]
+                if affected:
+                    out.append(PartialPeriod(period=first, why=reason, measures=affected))
+            if first is None:
+                return out or None
+            if last is not None and data_through is not None and data_through < last:
                 out.append(PartialPeriod(period=first, why="data_not_through"))
             return out
         span = self._answer_span(first, last, grain, data_through)

@@ -42,6 +42,7 @@ from semantic_rails.sql_ast import (
     boolean_chain,
 )
 
+from ._comparison import check_pairs
 from ._context import (
     Ctx,
     Unsupported,
@@ -324,6 +325,12 @@ class Reader:
                 return self.source.column(name), name in clocks
             raise Unsupported(name, f"{measure.name} has no reading of {name}")
 
+        def operand(reference: Reference) -> tuple[str, str]:
+            name = written(reference)
+            reading = reading_for(measure, name, places)
+            return (reading.supplier, reading.columns[0]) if reading else (measure.model, name)
+
+        check_pairs(self.ctx, node, operand)
         test = condition(self.ctx, node, resolve, None)
         return boolean_chain("AND", [test, *found]) if found else test
 
@@ -426,6 +433,8 @@ class Reader:
         return pieces
 
     def own_condition(self, node: Any) -> SqlExpr:
+        check_pairs(self.ctx, node, lambda ref: (self.lead.model, ref.steps[0].name))
+
         def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
             name = written(reference)
             clocks = {c.name for c in self.ctx.model(self.lead.model).clocks}
@@ -472,6 +481,7 @@ class Reader:
             if reading is None:
                 return "count_distinct", self.source.column(name)
             return "count_distinct", self.source.reading(reading, self.moment(measure, name))
+        check_pairs(self.ctx, line.argument, lambda ref: (measure.model, ref.steps[0].name))
         return line.function, row_value(self.ctx, line.argument, self.source.column)
 
     def aggregate(self, leaf: Leaf, test: SqlExpr | None) -> tuple[SqlExpr, bool]:
