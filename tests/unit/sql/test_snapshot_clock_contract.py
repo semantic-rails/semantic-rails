@@ -110,8 +110,12 @@ measures:
                 )
                 assert f"CONVERT_TIMEZONE('UTC', {value})" in result.sql
             else:
-                assert f"TYPEOF({value}) IN ('timestamp', 'timestamp_ltz')" in result.sql
-                assert f"DATE_FORMAT(CAST({value} AS TIMESTAMP_LTZ), 'xxxxx'), 'UTC'" in result.sql
+                assert (
+                    f"SUBSTRING_INDEX(LOWER(TYPEOF({value})), '(', 1) IN ('timestamp', 'timestamp_ltz')"
+                    in result.sql
+                )
+                assert f"UNIX_MICROS(CAST({value} AS TIMESTAMP_LTZ))" in result.sql
+                assert "MAKE_DT_INTERVAL(" in result.sql
             assert f"ELSE CAST({value} AS TIMESTAMP_NTZ)" in result.sql
         return
     instant = "CAST('2025-01-02 03:04:05' AS DATETIME)"

@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from semantic_rails import export
+from semantic_rails._connection_deadline import DeadlineExpired, active_deadline
 
 from ._serve import Refused, Repeats, Reply, Tool
 from ._tools import CALL_PROPERTIES, Loaded, Operator, repeat_refused
@@ -58,6 +59,8 @@ def _publish(fd: int, relative: Path, staged: Path) -> None:
         for part in relative.parent.parts:
             fd = os.open(part, flags, dir_fd=fd)
             stack.callback(os.close, fd)
+        if (deadline := active_deadline.get()) is not None:
+            deadline.check()
         os.replace(staged, relative.name, dst_dir_fd=fd)
 
 
@@ -91,20 +94,31 @@ def dataset_tool(loaded: Loaded, operator: Operator, directory: Path, stack: Exi
                 connection=connection,
                 timeout_s=operator.timeout(connection),
             )
+            if report.path is not None:
+                try:
+                    if not os.path.samestat(root.stat(), os.fstat(root_fd)):
+                        raise OSError("export directory changed")
+                    if (deadline := active_deadline.get()) is not None:
+                        deadline.check()
+                    _publish(root_fd, target.relative_to(root), staged)
+                except DeadlineExpired:
+                    report = report.model_copy(
+                        update={
+                            "path": None,
+                            "verdict": "failed",
+                            "message": "The export timed out.",
+                        }
+                    )
+                except OSError:
+                    raise Refused(
+                        "Cannot publish the file inside the export directory.", "invalid_path"
+                    ) from None
             if report.path is None:
                 summary = report.model_dump(
                     mode="json", include={"verdict", "reason", "message", "errors", "dry_run"}
                 )
                 line: str = report.verdict
             else:
-                try:
-                    if not os.path.samestat(root.stat(), os.fstat(root_fd)):
-                        raise OSError("export directory changed")
-                    _publish(root_fd, target.relative_to(root), staged)
-                except OSError:
-                    raise Refused(
-                        "Cannot publish the file inside the export directory.", "invalid_path"
-                    ) from None
                 summary = report.model_dump(
                     mode="json", include={"format", "rows", "bytes", "sha256", "columns", "preview"}
                 )

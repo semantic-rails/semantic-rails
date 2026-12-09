@@ -137,6 +137,10 @@ def test_declared_as_of_and_fill_coverage(recorded):
         source = next(m for m in listing.time.measures if m.measure == "renewals")
         assert (str(source.declared_through), source.coverage_model) == ("2025-12-31", "renewals")
         assert "renewals: declared coverage through 2025-12-31 (model renewals)." in text
+    private = recorded(by=["kind"], caller_view=CallerView(sees_sql=False), **cohort)
+    assert all(m.coverage_model is None for m in private.time.measures)
+    assert "Data as of 2026-01-06 (model declaration)." in render_text(private)
+    assert "renewals: declared coverage through 2025-12-31." in render_text(private)
     mixed = recorded(metrics=["statuses", "entries"])
     assert mixed.time.as_of is None
     assert {m.measure: str(m.declared_through) for m in mixed.time.measures} == {

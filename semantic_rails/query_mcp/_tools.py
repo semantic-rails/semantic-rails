@@ -50,7 +50,7 @@ from semantic_rails import (
     query,
     values,
 )
-from semantic_rails._connection_deadline import connection_deadline
+from semantic_rails._connection_deadline import connection_deadline, deadline_scope
 
 from ._serve import Refused, Repeats, Reply, Tool, text_of
 
@@ -152,7 +152,8 @@ class Operator:
     opening: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def connection(self) -> Connection | None:
-        return self.connection_factory() if self.connection_factory is not None else None
+        with deadline_scope(None):
+            return self.connection_factory() if self.connection_factory is not None else None
 
     def deadline(self) -> AbstractContextManager[None]:
         return connection_deadline(

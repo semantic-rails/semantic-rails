@@ -59,11 +59,18 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def replay_peer(self, value: Any) -> Any:
         """Read an instant in UTC, preserving a plain timestamp's written coordinates."""
         wall = SqlCast(value, "TIMESTAMP_NTZ")
-        kind = SqlCall("TYPEOF", [value])
+        kind = SqlCall(
+            "SUBSTRING_INDEX",
+            [SqlCall("LOWER", [SqlCall("TYPEOF", [value])]), SqlLiteral("("), SqlLiteral(1)],
+        )
         aware = SqlIn(kind, [SqlLiteral("timestamp"), SqlLiteral("timestamp_ltz")])
-        # The offset at this instant distinguishes the two occurrences of a repeated hour.
-        offset = SqlCall("DATE_FORMAT", [SqlCast(value, "TIMESTAMP_LTZ"), SqlLiteral("xxxxx")])
-        instant = SqlCall("CONVERT_TIMEZONE", [offset, SqlLiteral("UTC"), wall])
+        # Epoch microseconds identify both occurrences of a repeated hour without a date parser.
+        micros = SqlCall("UNIX_MICROS", [SqlCast(value, "TIMESTAMP_LTZ")])
+        seconds = SqlBinary(micros, "*", SqlCast(SqlLiteral("0.000001"), "DECIMAL(7,6)"))
+        duration = SqlCall(
+            "MAKE_DT_INTERVAL", [SqlLiteral(0), SqlLiteral(0), SqlLiteral(0), seconds]
+        )
+        instant = SqlBinary(SqlCast(SqlLiteral("1970-01-01"), "TIMESTAMP_NTZ"), "+", duration)
         return SqlCase([SqlCaseWhen(aware, instant)], wall)
 
     def cast_type_name(self, logical_type: str) -> str:
