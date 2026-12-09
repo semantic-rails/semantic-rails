@@ -258,6 +258,8 @@ CONDITIONS = [
     # Unknown and blank values
     ("region is null", IsNull(ref("region"))),
     ("region is not null", IsNull(ref("region"), negated=True)),
+    ("region IS NULL", IsNull(ref("region"))),
+    ("region iS NoT NuLl", IsNull(ref("region"), negated=True)),
     # The text words
     (
         "account.account_name contains 'Otter'",

@@ -35,7 +35,7 @@ def _bucket(type_name: str) -> str | None:
     return "text" if family == "text" else family and head
 
 
-def _inventory(run: _Run, models: Sequence[str] | None, deadline: float):
+def _inventory(run: _Run, models: Sequence[str] | None, source_column: str | None, deadline: float):
     targets: dict[str | None, list[_Target]] = defaultdict(list)
     bound: dict[str, set[str]] = defaultdict(set)
     tables = {}
@@ -70,7 +70,10 @@ def _inventory(run: _Run, models: Sequence[str] | None, deadline: float):
     for model, table in tables.items():
         if models is not None and model not in models:
             continue
-        for column in sorted(table.columns.keys() - bound[table.relation]):
+        columns = table.columns.keys() - bound[table.relation]
+        if source_column is not None:
+            columns.intersection_update([source_column])
+        for column in sorted(columns):
             kind = _bucket(table.columns[column])
             count = len(targets[kind]) - same[kind, table.relation]
             if count:
@@ -98,6 +101,7 @@ def suggest_links(
     models: Sequence[str] | None,
     limit: int | None = None,
     *,
+    source_column: str | None = None,
     timeout_s: float,
     max_rows: int,
     full: bool,
@@ -109,7 +113,7 @@ def suggest_links(
     report: dict[str, Any] = dict(
         advisory=True, limit=limit, examined=0, skipped=0, total=None, truncated=True
     )
-    sources, targets, tables, inventoried = _inventory(run, models, deadline)
+    sources, targets, tables, inventoried = _inventory(run, models, source_column, deadline)
     if inventoried:
         report["total"] = sum(count for _, count in sources.values())
     limits = dict(counts_only=True, full=full, max_rows=max_rows, time_zone=run.zone)

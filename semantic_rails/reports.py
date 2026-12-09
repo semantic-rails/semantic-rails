@@ -196,6 +196,8 @@ class Reachability(Shape):
     possible_pairs: int
     isolated_models: list[str]
     unreachable_models: list[str]
+    entityless_models: list[str] = Field(default_factory=list)
+    models_without_measures: list[str] = Field(default_factory=list)
 
 
 class CheckStatic(Shape):

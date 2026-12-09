@@ -22,7 +22,17 @@ from .atoms import (
 )
 from .literals import _LONGEST_WHOLE, _fail
 from .rows import _call_fallback
-from .trees import Conversion, DistinctCount, NameRef, Reference, Share, Statistic, TimeFunction
+from .trees import (
+    At,
+    Conversion,
+    DistinctCount,
+    NameRef,
+    Rank,
+    Reference,
+    Share,
+    Statistic,
+    TimeFunction,
+)
 from .words import _CONVERSION_UNITS, _FORMULA_FORMS, _IDENT, _STATS, _TIME_UNITS, GRAINS
 
 
@@ -161,6 +171,17 @@ def _formula(allow_distinct: bool) -> pp.ParserElement:
     )
     calls = stat | pct | to_date | running | previous | rolling | share | conversion
     if allow_distinct:
+        at = (
+            _skw("at") + _LP + formula + pp.ZeroOrMore(_COMMA + _reference()) + _RP
+        ).set_parse_action(lambda s, loc, toks: At(toks[0], tuple(toks[1:])))
+        rank = (
+            pp.one_of(["rank", "dense_rank"], as_keyword=True)
+            + _LP
+            + formula
+            + pp.one_of(["asc", "desc"], as_keyword=True)
+            + _RP
+        ).set_parse_action(lambda s, loc, toks: Rank(toks[0], toks[1], toks[2]))
+        calls = at | rank | calls
 
         def distinct(s: str, loc: int, toks: pp.ParseResults) -> DistinctCount:
             ref: Reference = toks[0]

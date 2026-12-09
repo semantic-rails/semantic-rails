@@ -8,6 +8,7 @@ from typing import Any
 from .printer import _print_reference
 from .trees import (
     Arithmetic,
+    At,
     Conversion,
     DistinctCount,
     Formula,
@@ -15,6 +16,7 @@ from .trees import (
     MetricLine,
     NameRef,
     Negative,
+    Rank,
     Share,
     Statistic,
     TimeFunction,
@@ -36,7 +38,7 @@ def names_in(formula: Formula, metrics: Mapping[str, Formula] | None = None) -> 
                 found.setdefault(node.name)
             elif isinstance(node, Arithmetic):
                 nodes += [node.right, node.left]
-            elif isinstance(node, Statistic | TimeFunction | Share):
+            elif isinstance(node, Statistic | TimeFunction | Share | At | Rank):
                 nodes.append(node.input)
             elif isinstance(node, MetricLine):
                 nodes.append(node.formula)
@@ -82,7 +84,7 @@ def names_in(formula: Formula, metrics: Mapping[str, Formula] | None = None) -> 
             stack += [("visit", item.converted), ("visit", item.base)]
         elif isinstance(item, DistinctCount):
             found.setdefault(_print_reference(item.dimension))
-        elif isinstance(item, Statistic | TimeFunction | Share):
+        elif isinstance(item, Statistic | TimeFunction | Share | At | Rank):
             stack.append(("walk", item.input))
         elif isinstance(item, Arithmetic):
             stack += [("walk", item.right), ("walk", item.left)]

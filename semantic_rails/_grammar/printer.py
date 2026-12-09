@@ -9,6 +9,7 @@ from .literals import _show_number
 from .trees import (
     And,
     Arithmetic,
+    At,
     CallNode,
     Comparison,
     Conversion,
@@ -29,6 +30,7 @@ from .trees import (
     OrderEntry,
     Parameter,
     Period,
+    Rank,
     Reference,
     RouteKey,
     RouteValue,
@@ -157,6 +159,10 @@ def _print_formula(node: Any) -> str:
         if node.count is not None and node.unit is not None:
             inner += f", {_units(node.count, node.unit)}"
         return f"{node.function}({inner})"
+    if isinstance(node, At):
+        return f"at({', '.join([_print_formula(node.input), *map(_print_reference, node.by)])})"
+    if isinstance(node, Rank):
+        return f"{node.function}({_print_formula(node.input)} {node.direction})"
     if isinstance(node, Share):
         across = f" across {_print_reference(node.across)}" if node.across is not None else ""
         return f"share({_print_formula(node.input)}{across})"
@@ -201,7 +207,9 @@ def print_tree(tree: Tree) -> str:
         return _print_condition(tree)
     if isinstance(tree, Reference | CallNode | If):
         return _print_row(tree)
-    if isinstance(tree, NameRef | Statistic | TimeFunction | Share | Conversion | DistinctCount):
+    if isinstance(
+        tree, NameRef | Statistic | TimeFunction | Share | At | Rank | Conversion | DistinctCount
+    ):
         return _print_formula(tree)
     if isinstance(tree, Lit | Arithmetic | Negative):
         return _print_formula(tree) if _is_formula(tree) else _print_row(tree)

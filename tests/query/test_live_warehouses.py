@@ -97,3 +97,63 @@ def test_a_live_warehouse_refuses_a_dated_listing_of_two_clocks(live):
         "unsupported",
         "customer.level",
     )
+
+
+LISTING_OPERATIONS = {
+    "null_predicates": (
+        {
+            "metrics": ["orders"],
+            "by": ["status"],
+            "where": ["promo IS NULL"],
+            "having": ["orders IS NOT NULL"],
+        },
+        [["paid", 2]],
+    ),
+    "hidden_attribute": (
+        {"by": ["customer.tier"], "order": ["region.name desc"]},
+        [["basic"], ["gold"], [None]],
+    ),
+    "hidden_measure": (
+        {"by": ["status"], "order": ["revenue_per_order asc"], "limit": 1},
+        [["void"]],
+    ),
+    "cohort": (
+        {"by": ["customer"], "for": ["customer with (orders where status = 'paid') > 1"]},
+        [[10]],
+    ),
+    "observation_rows": (
+        {"by": ["status"], "distinct": False, "order": ["customer desc"], "limit": 4},
+        [["paid"], ["void"], ["paid"], ["paid"]],
+    ),
+    "hidden_attribute_grouped": (
+        {"metrics": ["orders"], "by": ["status"], "order": ["customer.tier asc"]},
+        [["paid", 4], ["void", 1]],
+    ),
+    "hidden_metric_population": (
+        {"metrics": ["orders"], "by": ["customer"], "order": ["customers asc"]},
+        [[10, 2], [11, 1], [12, 1], [13, 1]],
+    ),
+    "hidden_measure_ties": (
+        {"by": ["customer"], "order": ["orders desc"], "limit": 2, "offset": 2},
+        [[12], [13]],
+    ),
+}
+
+
+def _check_listing(package, connection, call, expected):
+    answer = query(package, call, connection=connection)
+    assert answer.verdict == "defined", (answer.message, answer.errors)
+    assert answer.rows == expected
+    assert [c.name for c in answer.columns] == call["by"] + call.get("metrics", [])
+    if call.get("distinct") is False or call.get("offset") == 2:
+        assert answer.rows_total == 5
+
+
+@pytest.mark.parametrize(("call", "expected"), LISTING_OPERATIONS.values(), ids=LISTING_OPERATIONS)
+def test_listing_operations_live(live, call, expected):
+    _check_listing(*live, call, expected)
+
+
+@pytest.mark.parametrize(("call", "expected"), LISTING_OPERATIONS.values(), ids=LISTING_OPERATIONS)
+def test_listing_operations_duckdb(shop, call, expected):
+    _check_listing(shop.package, shop.connection, call, expected)

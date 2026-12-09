@@ -431,7 +431,7 @@ def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPer
     filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
     if not hidden and not filtered:
         return None
-    anchor = None if call.metrics else listing_anchor(package, call)
+    anchor = call.detail_model if call.metrics else listing_anchor(package, call)
     if not call.metrics and anchor is None:
         judged = [
             _judged(package, call, view, hidden, filtered, model)
@@ -534,7 +534,7 @@ def members_counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str,
         if own is not None:
             out.append((entry.entity, own))
     formulas = {name: m.tree for name, m in package.metrics.items()}
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         written: list[tuple[str, Any]] = (
             [(n.name, n) for n in _nodes(metric.formula) if isinstance(n, NameRef)]
             if metric.composed
@@ -557,7 +557,7 @@ def _queried(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     """Each table the call counts or lists, with the name the call wrote that brings it: what
     it counts (`_counted`), and the anchor of a call with no metric, which lists the groups of
     its rows."""
-    anchor = None if call.metrics else listing_anchor(package, call)
+    anchor = call.detail_model if call.metrics else listing_anchor(package, call)
     return _counted(package, call) + _listed_tables(call, anchor)
 
 
@@ -573,7 +573,7 @@ def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     attribute counts. (The member table a `for` entry's own statement counts is
     `bind_view`'s to hold: the tables listed here are this decision's.)"""
     out: list[tuple[str, str]] = []
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         if not metric.composed:
             out += [(metric.name, m) for m in _measure_models(package, metric.formula)]
             continue
@@ -584,7 +584,11 @@ def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
                 for name in (node.base, node.converted):
                     out += [(name, m) for m in _measure_models(package, NameRef(name))]
             elif isinstance(node, DistinctCount):
-                supplier = _attribute_supplier(package, node.dimension)
+                supplier = (
+                    call.detail_model
+                    if call.needs_detail_model
+                    else _attribute_supplier(package, node.dimension)
+                )
                 if supplier is not None:
                     out.append((print_tree(node.dimension), supplier))
     for entry in call.for_:

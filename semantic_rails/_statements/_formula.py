@@ -17,12 +17,14 @@ from typing import Any
 
 from semantic_rails.grammar import (
     Arithmetic,
+    At,
     Conversion,
     DistinctCount,
     ForEntry,
     Lit,
     NameRef,
     Negative,
+    Rank,
     Reference,
     Share,
     Statistic,
@@ -45,6 +47,7 @@ class Leaf:
     # count_distinct(...) composed in a call: what it counts, as written (a dimension, or an
     # entity, role or chain whose key is counted)
     distinct: str | None = None
+    sort_attribute: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +73,7 @@ class Members:
 class Calc:
     """A time function or a share, computed over the groups after they are read."""
 
-    node: TimeFunction | Share
+    node: TimeFunction | Share | At | Rank
     where: tuple[Any, ...] = ()
     for_: tuple[ForEntry, ...] = ()
 
@@ -106,6 +109,8 @@ def evaluate(
     for_: tuple[ForEntry, ...] = (),
 ) -> SqlExpr:
     """The formula as one expression over its atoms' and calcs' values."""
+    if isinstance(formula, Leaf):  # internal sort value over the same governed rows
+        return atom(formula)
     if isinstance(formula, Lit):
         return literal(formula)
     if isinstance(formula, Negative):
@@ -128,7 +133,7 @@ def evaluate(
         return atom(_distinct(formula, where, for_))
     if isinstance(formula, Statistic):
         return atom(_statistic(ctx, formula, where, for_))
-    if isinstance(formula, TimeFunction | Share):
+    if isinstance(formula, TimeFunction | Share | At | Rank):
         return calc(Calc(formula, where, for_))
     if isinstance(formula, Conversion):
         for name in (formula.base, formula.converted):
@@ -158,7 +163,12 @@ def _statistic(
 
 
 def parts(
-    ctx: Ctx, formula: Any, where: tuple[Any, ...] = (), for_: tuple[ForEntry, ...] = ()
+    ctx: Ctx,
+    formula: Any,
+    where: tuple[Any, ...] = (),
+    for_: tuple[ForEntry, ...] = (),
+    *,
+    inside_parents: bool = False,
 ) -> Iterator[Atom | Calc]:
     """Every atom and calc the formula reads, each once, inner calcs before the calc around
     them; the atoms of a calc's input are read too."""
@@ -170,7 +180,8 @@ def parts(
         return SqlLiteral(0)
 
     def calc(item: Calc) -> SqlExpr:
-        evaluate(ctx, item.node.input, atom, calc, item.where, item.for_)
+        if inside_parents or not isinstance(item.node, At):
+            evaluate(ctx, item.node.input, atom, calc, item.where, item.for_)
         if item not in found:
             found.append(item)
         return SqlLiteral(0)

@@ -283,7 +283,8 @@ class Reader:
     def key(self, key: Key) -> SqlExpr:
         if key.kind == "period" or (key.kind == "per" and key.grain is not None):
             if self.local is None:
-                raise Unsupported(self.lead.name, f"{self.lead.name} has no clock to group by")
+                rows = self.lead.name or "the table that lists these groups"
+                raise Unsupported(self.lead.name or None, f"{rows} has no clock to group by")
             assert key.grain is not None
             return self.ctx.bucket(key.grain, self.local)
         assert key.reference is not None
@@ -322,7 +323,7 @@ class Reader:
         through a dated table the group columns already join, each copy is the row in the group
         that version gives, and is tested as it is."""
         places = ("where",)
-        dated = [r for r in self._readings(node, measure, places) if self._dated_at(r) is not None]
+        dated = [r for r in self._readings(node, measure, places) if self.dated_at(r) is not None]
         if (
             not dated
             or self._grouped_through_dated(measure)
@@ -356,7 +357,7 @@ class Reader:
         found = [reading_for(measure, written(r), places) for r in references_of(node)]
         return [r for r in found if r is not None]
 
-    def _dated_at(self, reading: Reading) -> int | None:
+    def dated_at(self, reading: Reading) -> int | None:
         """Where a reading first meets a dated table: the index of its first dated step, or the
         number of its steps when only the table it reads the attribute from is dated."""
         if reading.way is None:
@@ -374,7 +375,7 @@ class Reader:
                 continue
             places = {"by": ("by",), "per": ("per",), "for": ("for",)}.get(key.kind, ())
             reading = reading_for(measure, key.reference, places)
-            if reading is not None and self._dated_at(reading) is not None:
+            if reading is not None and self.dated_at(reading) is not None:
                 return True
         return False
 
@@ -393,7 +394,7 @@ class Reader:
                     pieces.append(self.source.column(name))
                 continue
             moment = self.moment(measure, name)
-            at_index = self._dated_at(reading)
+            at_index = self.dated_at(reading)
             if at_index is None:
                 pieces.append(self.source.reading(reading, moment))
                 continue
@@ -434,6 +435,14 @@ class Reader:
     def value(self, leaf: Leaf) -> tuple[str, SqlExpr | None]:
         """A leaf's function and the row value it aggregates (None for count())."""
         measure = self.ctx.measure(leaf.measure)
+        if leaf.sort_attribute is not None:
+            reading = reading_for(measure, leaf.sort_attribute, ("by",))
+            if reading is None or self.dated_at(reading) is not None:
+                raise Unsupported(
+                    leaf.sort_attribute,
+                    "an unprojected sort cannot multiply a measure by matching several versions",
+                )
+            return leaf.stat or "min", self.read(measure, leaf.sort_attribute, ("by",))
         if leaf.distinct is not None:
             reading = reading_for(measure, leaf.distinct, ("measure",))
             if reading is not None:  # read as `by` reads the same name, at the same moment
@@ -458,6 +467,12 @@ class Reader:
         """A leaf's aggregate over the rows ``test`` keeps of the group's, and whether a missing
         group reads 0."""
         function, value = self.value(leaf)
+        if leaf.sort_attribute is not None:
+            assert value is not None
+            if test is not None:
+                value = SqlCase([SqlCaseWhen(test, value)])
+            bound = self.ctx.dialect.greatest if function == "max" else self.ctx.dialect.least
+            return bound(value), False
         definition = self.ctx.package.measures.get(leaf.measure)
         p = leaf.p
         if leaf.stat is not None:
@@ -801,7 +816,10 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     additive: dict[Atom, bool] = {}
     for j, (leaf, (_, function)) in enumerate(picks.items()):
         value = col(source, f"v{j}")
-        if function == "count_distinct":
+        if leaf.sort_attribute is not None:
+            bound = ctx.dialect.greatest if function == "max" else ctx.dialect.least
+            atoms[leaf] = bound(value)
+        elif function == "count_distinct":
             atoms[leaf] = SqlCall("COUNT", [value], distinct=True)
         else:
             atoms[leaf] = SqlCall("SUM", [value])
@@ -848,12 +866,12 @@ def _snapshot_value(
     """The value a snapshot leaf adds up across members on the day read, inside its condition."""
     # A composed count_distinct counts the rows of the day read, as a count_distinct measure of
     # the table does.
-    if leaf.stat is not None:
+    if leaf.stat is not None and leaf.sort_attribute is None:
         raise Unsupported(leaf.measure, "a snapshot measure is read on its day")
     function, value = reader.value(leaf)
     if function == "count_distinct":
         value = value if value is not None else member
-    elif function not in {"last", "first"}:
+    elif leaf.sort_attribute is None and function not in {"last", "first"}:
         raise Unsupported(leaf.measure, f"{function}() on a snapshot table")
     if test is not None:
         value = SqlCase([SqlCaseWhen(test, value if value is not None else SqlLiteral(1))])

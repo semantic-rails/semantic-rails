@@ -67,6 +67,7 @@ SIGNATURES = {
         ("calls", KW, None),
         ("snapshot_id", KW, None),
         ("suggest_links", KW, False),
+        ("source_column", KW, None),
     ],
     "catalog": [
         ("package", POK, NO),

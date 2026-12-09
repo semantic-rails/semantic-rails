@@ -29,7 +29,7 @@ of the Architect server (beside `project`).
 
 ## The keys
 
-These ten keys and the six of `time` are the whole call; any other key is refused (below).
+The engine accepts the following call keys and the six keys of `time`.
 
 | Key | Says |
 |---|---|
@@ -39,11 +39,12 @@ These ten keys and the six of `time` are the whole call; any other key is refuse
 | `for` | which entities count, by a measure; each entry tested apart |
 | `having` | which result rows show, by result column names; joined by `and`; an operation there (`avg(sms_cost) > 5`) is refused: compose it in `metrics` |
 | `time` | an object: the window, the grain, the clock, empty periods, now |
-| `order` | `"<result column> asc"` or `desc` (`asc` if left out); with none, the grouping columns' order, the period first; text sorts by code point everywhere |
+| `order` | a result column, a reachable attribute or a governed measure or metric, followed by `asc` or `desc` (`asc` if left out); with none, the grouping columns' order, the period first; text sorts by code point everywhere |
 | `limit`, `offset` | rows in this page (at least 1; default 50), rows skipped before it (default 0) |
+| `distinct` | listings default to `true`; use `false` to return one row per anchor observation |
 | `dry_run` | `true` or `false` (default): compile and describe, run nothing |
 
-Every key but `time`, `limit`, `offset` and `dry_run` takes a list of strings (`metrics` objects
+Every key but `time`, `limit`, `offset`, `distinct` and `dry_run` takes a list of strings (`metrics` objects
 too); a list holding one string sends one entry. There is no `routes` key: a prefix in
 `by` or `where` chooses the way (`campaign.account.plan`). `connection`, `timeout_s`, `query_tag`
 and `caller_view` are arguments of `query()`, never keys of the call.
@@ -65,6 +66,24 @@ the same typed result with `rows` and every field that needs the warehouse null,
 Every result column has its own name. A call with no metric lists the values of its `by` entries
 ([below](#listings-with-no-metric)); a call with neither a metric nor a `by` entry is
 `invalid_request` at `metrics`.
+
+In a call composition, `at(emails_sent, account.plan)` computes the measure independently at
+the named grouping. Use `at(emails_sent)` for the grand total. Each grouping argument must
+occur in `by`. Both reads use the call’s row filters and entity cohorts. A blank grouping key
+matches its own parent group. For example, `emails_sent / at(emails_sent)` divides each group
+by the eligible total before `having`, sorting and paging. A zero or blank denominator gives null.
+A group with no rows at the parent grouping reads what the measure reads over no rows: 0 for a
+count or a sum that may be added up, as the same measure beside it would.
+This also works for a distinct count or a measure split across overlapping memberships.
+When every value comes from `at()`, the groups are the rows a listing of the same `by`, `where`
+and `for` reads ([below](#listings-with-no-metric)), under the same caller view. Two depots in
+one region that serve the same customer each show a regional distinct-customer count of one.
+Entries more than one table could list are refused as a listing's are: name a metric to say
+which rows are meant.
+
+Use `rank(emails_sent desc)` or `dense_rank(emails_sent desc)` to rank the groups left by
+`having` before paging. Ties receive the same rank. Only `rank` leaves a gap after a tie.
+Blank values rank last in either direction.
 
 ## Compositions that build on each other
 
@@ -144,9 +163,8 @@ refused this way.
 ## Listings with no metric
 
 With `metrics` left out or `[]` and at least one `by` entry, the call lists the distinct values of
-its `by` entries: verdict `defined`, one column per entry, `computed` reading `distinct
-account.plan, user.country`, and SQL that is a `SELECT DISTINCT`. An entity alone (`account`) lists
-its keys from the entity's own table. `where`, `order` (by `by` entries), `limit` and `offset` work
+its `by` entries by default, with one output column per entry. An entity alone (`account`) lists
+its keys from the entity's own table. `where`, `for`, `order`, `limit` and `offset` work
 as in a grouped answer, with `rows_total` and `next_offset`; with no `order` every column is
 ascending, and a blank value (an account with no plan, a user with no account) comes last.
 
@@ -154,6 +172,14 @@ ascending, and a blank value (an account with no plan, a user with no account) c
 {"by": ["account.plan", "user.country"], "where": ["account.plan = 'pro'"],
  "order": ["user.country desc"], "limit": 20}
 ```
+
+A sort key can be omitted from the output. A governed measure sorts groups at their displayed
+grain. A displayed group with no matching measure row has a null sort key and sorts last.
+With several eligible values of an unprojected attribute, ascending order uses the least
+non-null value in each group and descending order uses the greatest. Ties use the grouping keys.
+With `distinct: false`, each eligible anchor row contributes one observation, including repeated
+values. Every lookup must be to one row. Projected or sort-only metrics, `any()`, ambiguous
+anchors and dated lookups that could match overlapping versions are refused.
 
 The rows come from one table, the anchor. The candidates are the tables that hold what the call
 names: an entity's own table, each table holding a role, each table listing a bare dimension. A
@@ -168,7 +194,7 @@ that answers now), the call is `not_available`, `unsupported`: the entries can b
 more than one set of rows, so name a metric to say which rows are meant. Each `routing` entry of
 a listing has `measure: ""`.
 
-A listing counts nothing and takes no window, so `time`, `having`, `for` and `any()` in `by` are
+A listing counts nothing and takes no window, so `time`, `having` and `any()` in `by` are
 `not_available`, `unsupported`, each with an `instead` (for `having`: write the condition in
 `where`). As for a metric, names no table reaches are `no_route`. An entity alone is `unsupported`
 when no table lists its members: name a measure that counts it.
@@ -222,6 +248,7 @@ by <entries> is not available to you.` and the fix `List other entries, or ask f
 Row conditions in the grammar's condition form, on the names `by` takes, with the same prefixes:
 `"not campaign.campaign_name starts_with 'test'"`. `not`, `!=`
 and `not in` keep blank values unless the condition adds `and <name> is not null`.
+`IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
 ## for
 
@@ -411,7 +438,7 @@ every one.
 
 | The call has | Fix named |
 |---|---|
-| an unknown key (`metric`, `group_by`, `routes`, `connection`) | the nearest key, or the ten keys of a call; for `routes`, a prefix in `by` or `where` |
+| an unknown key (`metric`, `group_by`, `routes`, `connection`) | the nearest key, or the call keys; for `routes`, a prefix in `by` or `where` |
 | an unknown key in `time` (`through`, `start`, `end`) | `to` or `from`; both ends are included |
 | a period it cannot read, a relative period (`last 3 months`), `to` before `from`, or only one of them | the accepted forms (`2026`, `2026-Q1`, `2026-06`, `2026-06-30`); write both |
 | a `now` that is not an ISO date-time or date | `2026-07-01T00:00:00Z`, `2026-07-01` |

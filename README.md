@@ -192,7 +192,7 @@ The engine refuses a row condition before execution when the selected connection
 ## Docs
 
 - [Writing a package](https://github.com/semantic-rails/semantic-rails/blob/main/docs/PACKAGE_AUTHORING.md): the files, every key, the grammar, load findings.
-- [The query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md): the call's ten keys, the reply, refusals.
+- [The query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md): the call's keys, the reply, refusals.
 - [The Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md): building a package with an agent.
 - [Public contracts](https://github.com/semantic-rails/semantic-rails/blob/main/docs/CONTRACTS.md): the v1 contract JSON for dbt and SQLMesh.
 - [Changelog](https://github.com/semantic-rails/semantic-rails/blob/main/CHANGELOG.md): what each release changed.

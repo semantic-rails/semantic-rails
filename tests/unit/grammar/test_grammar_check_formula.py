@@ -39,6 +39,7 @@ from semantic_rails.grammar import (
     Statistic,
     TimeFunction,
     check_formula,
+    parse,
     print_tree,
 )
 from semantic_rails.refusal import Refusal
@@ -657,3 +658,19 @@ def test_a_metric_line_read_two_metrics_deep_is_still_read_by_its_formula():
         outer=MetricLine(stat("sum", N("inner"), "day"), None),
     )
     assert check(N("outer"), metrics=metrics).reason == "forbidden_by_rule"
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("at(accounts, missing)", "unsupported"),
+        ("at(accounts, page, page)", "unsupported"),
+        ("at(weekly_actives)", "forbidden_by_rule"),
+        ("rank(rank(accounts asc) desc)", "unsupported"),
+        ("sum(rank(accounts asc) per page)", "unsupported"),
+        ("at(1)", "unsupported"),
+    ],
+)
+def test_parent_and_rank_fail_closed(text, reason):
+    refusal = check(parse(text, "call_formula"), by=[Reference((ChainStep("page"),))])
+    assert refusal is not None and refusal.reason == reason

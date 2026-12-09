@@ -208,11 +208,22 @@ def _call_fallback(place: str, allow_distinct: bool = False) -> pp.ParserElement
                 s,
                 loc,
             )
-        names = list(FORMULA_FUNCTIONS) + (["count_distinct"] if allow_distinct else [])
+        call_forms = {
+            "at": "at(<formula>[, <by column>, ...])",
+            "rank": "rank(<formula> asc|desc)",
+            "dense_rank": "dense_rank(<formula> asc|desc)",
+        }
+        if allow_distinct and name in call_forms:
+            _fail("bad_call", f"{name}(...) is not written in its form.", call_forms[name], s, loc)
+        names = list(FORMULA_FUNCTIONS) + (
+            ["count_distinct", *call_forms] if allow_distinct else []
+        )
         _fail(
             "unknown_function",
             f"{name}(...) is not a function of a formula.",
-            f"use one of: {_function_list(names)}",
+            "write (<measure> where <condition>)"
+            if name.lower() == "where"
+            else f"use one of: {_function_list(names)}",
             s,
             loc,
         )

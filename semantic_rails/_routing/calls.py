@@ -6,10 +6,12 @@ from typing import Any
 from semantic_rails.call import ParsedCall
 from semantic_rails.grammar import (
     Arithmetic,
+    At,
     GrammarError,
     MeasureLine,
     MetricLine,
     Negative,
+    Rank,
     Reference,
     Share,
     Statistic,
@@ -264,6 +266,7 @@ def _listing_references(call: ParsedCall) -> list[tuple[Reference, Place]]:
     """Every `by` entry, then every reference inside `where`."""
     found: list[tuple[Reference, Place]] = [(r, "by") for r in call.by]
     found += [(r, "where") for c in call.where for r in _condition_references(c)]
+    found += [(r, "by") for r in call.order_attributes]
     return found
 
 
@@ -326,7 +329,7 @@ def _statistics(node: Any) -> Iterator[Statistic]:
     if isinstance(node, Statistic):
         yield node
         yield from _statistics(node.input)
-    elif isinstance(node, TimeFunction | Share):
+    elif isinstance(node, TimeFunction | Share | At | Rank):
         yield from _statistics(node.input)
     elif isinstance(node, Arithmetic):
         yield from _statistics(node.left)

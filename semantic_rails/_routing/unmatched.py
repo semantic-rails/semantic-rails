@@ -39,7 +39,7 @@ def unmatched_checks(package: LoadedPackage, routed: RoutedCall) -> tuple[Unmatc
     out: list[UnmatchedCheck] = []
     counted = {
         name
-        for metric in routed.call.metrics
+        for metric in routed.call.read_metrics
         for name in _formula_names(package, metric.formula, with_for=False)
     }
 

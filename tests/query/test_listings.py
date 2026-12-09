@@ -174,12 +174,6 @@ NO_CLOCK = {
         "a listing with no metric has no value to test: write the condition in where.",
         "write the condition in where",
     ),
-    "for": (
-        {"for": ["customer with orders > 1"]},
-        "for",
-        "a listing with no metric takes no for entry.",
-        "name a metric in metrics to use for",
-    ),
     "any": (
         {"by": ["customer.tier", "any(customer).tier"]},
         "any(customer).tier",
@@ -1219,3 +1213,51 @@ def test_listings_leave_the_package_as_it_was(shop):
     query(shop.package, {"by": ["customer.level", "reason"]}, connection=shop.connection)
     assert _state(shop.package) == before
     assert _state(load_package(shop.folder)) == before
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"by": ["status"], "metrics": ["orders"], "distinct": False},
+        {"by": ["channel"], "distinct": False},
+        {"by": ["any(customer).tier"], "distinct": False},
+        {"by": ["status", "customer.level"], "distinct": False},
+        {"by": ["status"], "time": {"grain": "month"}, "order": ["orders"]},
+        {"by": ["status"], "having": ["status is not null"], "order": ["orders"]},
+        {"by": ["status"], "distinct": False, "order": ["orders desc"]},
+        {"by": ["status"], "distinct": False, "order": ["store.city desc"]},
+        {"by": ["sensor"], "for": ["customer with orders > 1"]},
+        {"by": ["status"], "for": ["store with stores > 0"]},
+        {"by": ["status"], "order": ["store.city desc"]},
+        {"metrics": ["orders"], "by": ["status"], "order": ["sensor.kind"]},
+    ],
+)
+def test_listing_and_sort_require_governed_rows(shop, call):
+    result = query(shop.package, call, dry_run=True)
+    assert result.verdict in {"not_available", "more_than_one_meaning"}
+    assert result.sql is None
+
+
+@pytest.mark.parametrize(
+    ("name", "call"),
+    [
+        ("revenue", {"by": ["status"], "order": ["revenue desc"]}),
+        ("customer.tier", {"by": ["status"], "order": ["customer.tier"]}),
+    ],
+)
+def test_unprojected_order_respects_hidden_names(shop, name, call):
+    result = query(
+        shop.package, call, caller_view=CallerView(hidden_names=frozenset({name})), dry_run=True
+    )
+    assert result.reason == "not_permitted"
+
+
+def test_observations_refuse_a_membership_predicate_at_the_grammar(shop):
+    result = query(
+        shop.package,
+        {"by": ["status"], "distinct": False, "where": ["any(customer).tier is null"]},
+        dry_run=True,
+    )
+    assert result.verdict == "invalid_request"
+    assert result.errors[0].at == "where[0]"
+    assert result.sql is None

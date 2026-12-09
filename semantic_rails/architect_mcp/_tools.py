@@ -319,9 +319,17 @@ def tools(operator: Operator) -> list[Tool]:
             folder = project_folder(workspace, arguments["project"])
         except PathRefused as problem:
             return Reply(str(problem), is_error=True)
+        discover = arguments.get("suggest_links", False)
+        if (
+            not discover
+            and {"source_column", "suggestion_pair_limit", "suggestion_offset"} & arguments.keys()
+        ):
+            return Reply("Set suggest_links to true to use suggestion options.", is_error=True)
         report = check_package(
             folder,
             only=arguments.get("only"),
+            suggest_links=arguments.get("suggestion_pair_limit", discover),
+            source_column=arguments.get("source_column"),
             models=arguments.get("models"),
             full=arguments.get("full", False),
             counts_only=counts_only(arguments),
@@ -329,7 +337,11 @@ def tools(operator: Operator) -> list[Tool]:
             timeout_s=operator.bound_s,
         )
         return Reply(
-            check_reply(report, again="call check again, or narrow it with only or models")
+            check_reply(
+                report,
+                again="call check again, or narrow it with only or models",
+                suggestion_offset=arguments.get("suggestion_offset", 0),
+            )
         )
 
     def run_query(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
@@ -481,6 +493,25 @@ def tools(operator: Operator) -> list[Tool]:
                         "project": PROJECT,
                         "only": {"type": "array", "items": {"enum": CHECKS}},
                         "models": {**_PATHS, "description": "Model names; default every model"},
+                        "suggest_links": {
+                            "type": "boolean",
+                            "description": "Probe unbound columns for advisory primary/unique key links (default false).",
+                        },
+                        "source_column": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Probe only this exact physical source column in the selected models",
+                        },
+                        "suggestion_pair_limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Maximum column pairs to probe for advisory links (default 256)",
+                        },
+                        "suggestion_offset": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Start the advisory candidate list at this offset (default 0)",
+                        },
                         **_SCAN,
                     },
                     "required": ["project"],

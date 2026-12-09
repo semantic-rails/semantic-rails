@@ -30,12 +30,14 @@ from semantic_rails.compiler import build_statements
 from semantic_rails.dialects import CLICKHOUSE_OUT_OF_DAYS
 from semantic_rails.grammar import (
     Arithmetic,
+    At,
     Conversion,
     DistinctCount,
     Lit,
     MetricLine,
     NameRef,
     Negative,
+    Rank,
     Share,
     Statistic,
     TimeFunction,
@@ -220,13 +222,14 @@ def computed_text(call: ParsedCall) -> str:
     grain = None if call.time is None or not call.metrics else call.time.grain
     keys: list[str] = [] if grain is None else [grain]
     keys += [print_tree(reference) for reference in call.by]
-    return _what_computed([m.name for m in call.metrics], keys)
+    return _what_computed([m.name for m in call.metrics], keys, call.distinct)
 
 
-def _what_computed(names: list[str], keys: list[str]) -> str:
+def _what_computed(names: list[str], keys: list[str], distinct: bool) -> str:
     """`emails_sent by account.plan`; with no metric, `distinct account.plan`."""
     if not names:
-        return f"distinct {', '.join(keys)}" if keys else ""
+        grain = "distinct" if distinct else "observations of"
+        return f"{grain} {', '.join(keys)}" if keys else ""
     return ", ".join(names) if not keys else f"{', '.join(names)} by {', '.join(keys)}"
 
 
@@ -484,7 +487,9 @@ class _Shape:
     def _computed(self) -> str:
         """What was computed, in call words: `emails_sent by account.plan`; a listing,
         `distinct account.plan`."""
-        return _what_computed([m.name for m in self.call.metrics], self._key_names())
+        return _what_computed(
+            [m.name for m in self.call.metrics], self._key_names(), self.call.distinct
+        )
 
     def _key_names(self) -> list[str]:
         call = self.call
@@ -619,7 +624,7 @@ class _Shape:
             if unit is None and node.name in self.loaded.metrics:
                 return self._formula_unit(self.loaded.metrics[node.name].tree)
             return unit
-        if isinstance(node, Statistic | TimeFunction):
+        if isinstance(node, Statistic | TimeFunction | At):
             return self._formula_unit(node.input)
         if isinstance(node, Negative):
             return self._formula_unit(node.operand)
@@ -696,7 +701,7 @@ class _Shape:
             if measure is None:
                 return None
             return "integer" if measure.tree.function in ("count", "count_distinct") else None
-        if isinstance(node, DistinctCount):
+        if isinstance(node, DistinctCount | Rank):
             return "integer"
         if isinstance(node, Conversion | Share):
             return "float"
@@ -709,7 +714,7 @@ class _Shape:
             return None
         if isinstance(node, Negative):
             return self._fixed_type(node.operand)
-        if isinstance(node, TimeFunction):
+        if isinstance(node, TimeFunction | At):
             return self._fixed_type(node.input)
         return None
 
@@ -746,7 +751,7 @@ class _Shape:
         self, formula: Any
     ) -> Literal["period", "window", "to_date", "all_time", "earlier_period"]:
         for node in _walk(formula, self.loaded):
-            if isinstance(node, Share):
+            if isinstance(node, Share | At | Rank):
                 return "window"
             if isinstance(node, TimeFunction):
                 if node.function == "previous":
@@ -903,7 +908,7 @@ class _Shape:
         loaded = self.loaded
         metrics = self._metric_trees
         names: dict[str, None] = {}
-        for metric in self.call.metrics:
+        for metric in (*self.call.metrics, *self.call.order_metrics):
             if not metric.composed:
                 names.setdefault(metric.name)
             for name in names_in(metric.formula, metrics):
@@ -1020,7 +1025,7 @@ def _walk(formula: Any, loaded: LoadedPackage, opened: tuple[str, ...] = ()) -> 
         metric = loaded.metrics.get(formula.name)
         if metric is not None and formula.name not in opened:
             yield from _walk(metric.tree, loaded, (*opened, formula.name))
-    elif isinstance(formula, Statistic | TimeFunction | Share):
+    elif isinstance(formula, Statistic | TimeFunction | Share | At | Rank):
         yield from _walk(formula.input, loaded, opened)
     elif isinstance(formula, Arithmetic):
         yield from _walk(formula.left, loaded, opened)

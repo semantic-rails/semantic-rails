@@ -248,6 +248,8 @@ and last date, and on each month's closing day.
 Parameters: only (check names), models (model names), full (read whole tables above max_rows), \
 counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness is then not \
 measured. Without a connection in package.yml only the file checks run.
+Use suggest_links: true to probe undeclared links. Restrict probes with models and source_column.
+Review target entities and match counts alongside isolated and entityless models. Use suggestion_offset for more.
 
 Read profile_table first: its short value lists and smallest and largest text values show a key \
 mismatch before the line is written. Then write the key line, then check it."""
@@ -268,8 +270,10 @@ query sends one call, as the Query server takes it:
 - metrics: names, or {"new_name": "formula"} to compose one. A formula may name a new_name \
 given earlier in the list, read as if written out; a new_name is never a measure's or metric's name.
 - metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
-keys); where, order, limit and offset apply; time, having, for and any() need a metric, and so \
-do entries two tables could each list.
+keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
+- order: sort by a reachable attribute or governed measure without adding an output column.
+- at(m, key) attaches a parent value, at(m) the overall value. With at() values only, the groups are the rows a listing of by reads.
+- rank(m desc) and dense_rank(m desc) rank the groups that pass having.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.
 - where: row conditions; for: entity filters by a measure; having: conditions on result columns.

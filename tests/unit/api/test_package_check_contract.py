@@ -132,6 +132,12 @@ def test_a_static_check_says_the_live_checks_were_not_run_because_static(pkg):
     ) == (False, "static", [], None)
 
 
+@pytest.mark.parametrize(("source", "probe"), [("", True), ("id", False)])
+def test_source_column_requires_a_name_and_opt_in(pkg, source, probe):
+    with pytest.raises(ArgumentInvalid, match="source_column"):
+        check_package(pkg, live=False, source_column=source, suggest_links=probe)
+
+
 def test_a_static_check_gives_the_load_findings(pkg_without_routes):
     report = check_package(pkg_without_routes, live=False)
     assert report.static.findings == list(pkg_without_routes.findings)

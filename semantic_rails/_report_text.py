@@ -346,15 +346,37 @@ _NOT_RUN = {
 }
 
 
-def check_text(report: CheckReport) -> str:
-    report = visible_result(report)
+def _candidate_line(candidate: dict[str, Any], room: int | None) -> str:
+    names = [
+        visible(candidate[k])
+        for k in ("source_model", "source_column", "target_model", "target_column", "entity")
+    ]
+    fields = "  advisory link: {}.{} -> {}.{} (entity={}"
+    counts = ", ".join(
+        f"{k}={candidate[k]}"
+        for k in ("null_source", "zero_matches", "one_match", "multiple_matches")
+    )
+    evidence = (
+        f", {candidate['kind']}, {candidate['coverage']}, {candidate['namespace']}, {counts})"
+    )
+    if room is not None:
+        # Even a physical identifier longer than a page must leave room for its evidence and
+        # the next offset. Keep short names whole before sharing the rest among longer names.
+        left = room - len(fields.format(*[""] * len(names)) + evidence)
+        for n, idx in enumerate(sorted(range(len(names)), key=lambda i: len(names[i]))):
+            names[idx] = _cut(names[idx], left // (len(names) - n))
+            left -= len(names[idx])
+    return fields.format(*names) + evidence
+
+
+def check_header(report: CheckReport, budget: int, suggestion_offset: int | None) -> list[str]:
     loaded = (
         f"revision {report.revision}" if report.revision is not None else "the package did not load"
     )
     warehouse = f", warehouse {report.warehouse}" if report.warehouse is not None else ""
     s = report.summary
     head = [
-        f"Check of {report.package}: {loaded}{warehouse}.",
+        visible(f"Check of {report.package}: {loaded}{warehouse}."),
         f"{s.fail} fail, {s.warn} warn, {s.ok} ok, {s.not_measured} not measured,"
         f" {s.stopped} stopped, {s.failed} failed.",
     ]
@@ -362,10 +384,12 @@ def check_text(report: CheckReport) -> str:
     if reach:
         head.append(
             f"Catalog: {reach.reachable_pairs}/{reach.possible_pairs} measure-grouping pairs, "
-            f"{len(reach.isolated_models)} isolated models, {len(reach.unreachable_models)} outside catalog reach."
+            f"{len(reach.isolated_models)} isolated models, {len(reach.entityless_models)} entityless models, "
+            f"{len(reach.unreachable_models)} outside catalog reach."
         )
-    body: list[str] = []
     if suggestions := report.live.suggestions:
+        if suggestion_offset is not None:
+            head[0] = _cut(head[0], min(240, budget // 4))
         total = suggestions["total"] if suggestions["total"] is not None else "unknown"
         head.append(
             f"Advisory links: {len(suggestions['candidates'])} candidates, "
@@ -377,10 +401,56 @@ def check_text(report: CheckReport) -> str:
     if patch is not None:
         changes = compare.changes
         head.append(
-            f"Compared {compare.compared} selectors and calls: {len(changes)} changed. "
+            f"Compared: {compare.compared} selectors and calls: {len(changes)} changed. "
             f"Proposed pins repair {len(patch.repaired)}, leave {len(patch.remaining)}, introduce {len(patch.introduced)} regressions."
         )
-        for change in changes[:3]:
+    if suggestions:
+        candidates = sorted(
+            suggestions["candidates"],
+            key=lambda c: (c["coverage"] != "all_examined", c["namespace"] != "single"),
+        )
+        if suggestion_offset is not None and suggestions.get("truncated"):
+            if suggestions["examined"] == suggestions["limit"]:
+                head.append(
+                    f'More pairs remain. Repeat check with "suggestion_pair_limit": {2 * suggestions["limit"]} '
+                    'and "suggestion_offset": 0, or narrow models and source_column.'
+                )
+            else:
+                head.append(
+                    "Probe incomplete. Narrow models and source_column, or ask the operator to check table access and timeout."
+                )
+
+        def remaining(start: int) -> str:
+            left = len(candidates) - start
+            if left <= 0:
+                return ""
+            if suggestion_offset is None:
+                return f"  ... and {left} more in the JSON report."
+            return f'  {left} more. Repeat check with the same arguments and "suggestion_offset": {start}.'
+
+        room = budget - len("\n".join(head))
+        start = suggestion_offset or 0
+        for i, c in enumerate(candidates[start : start + 15], start):
+            available = room - len(remaining(i + 1)) - 2
+            line = _candidate_line(c, available if i == suggestion_offset else None)
+            if len(line) > available:
+                break
+            head.append(line)
+            room -= len(line) + 1
+            start = i + 1
+        if more := remaining(start):
+            head.append(more)
+    return head
+
+
+def check_text(report: CheckReport) -> str:
+    head = check_header(report, CHECK_LIMIT - 160, None)
+    report = visible_result(report)
+    body: list[str] = []
+    compare: Any = report.compare
+    patch = getattr(compare, "patch", None)
+    if patch is not None:
+        for change in compare.changes[:3]:
             body.append(f"  {change.kind.replace('_', ' ')}: {change.selector}")
         for key, value in list(patch.routes.items())[:3]:
             body.append(f"  proposed pin: {key}: {value}")
