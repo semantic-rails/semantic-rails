@@ -84,6 +84,8 @@ which rows are meant.
 Use `rank(emails_sent desc)` or `dense_rank(emails_sent desc)` to rank groups. Ties receive the same rank.
 Only `rank` leaves a gap after a tie. Blank values rank last in either direction.
 `having` filters ordinary columns before ranking and rank aliases afterward. Use `"having": ["r = 1"]` to keep every winner.
+A comparison may read two ordinary result columns (`revenue > budget`) or two rank aliases
+(`r1 < r2`). Mixing stages in one comparison (`r > orders`) gives `invalid_request`.
 An `and` inside one entry is staged the same way; an `or` or a `not` over both kinds is refused.
 `show` lists output columns in display order. Grouping, sorting, paging, and repeated rows are preserved.
 
@@ -250,6 +252,10 @@ by <entries> is not available to you.` and the fix `List other entries, or ask f
 Row conditions in the grammar's condition form, on the names `by` takes, with the same prefixes:
 `"not campaign.campaign_name starts_with 'test'"`. `not`, `!=`
 and `not in` keep blank values unless the condition adds `and <name> is not null`.
+Compare two columns with `=`, `!=`, `<`, `<=`, `>` or `>=`, for example
+`"shipped_at > order.promised_at"`. Each name follows its own route from the rows being filtered.
+`a != b` keeps rows with either or both values blank. Equality and ordered comparisons require
+both values to be present. A missing member on a required lookup still leaves the filter untested.
 `IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
 **Where the condition sits decides which groups are listed.** A call's `where` drops rows before

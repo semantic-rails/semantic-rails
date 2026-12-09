@@ -29,7 +29,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from semantic_rails.dialects import ClickHouseDialect
-from semantic_rails.grammar import And, ForEntry, NameRef, Not, Or, Reference
+from semantic_rails.grammar import And, ForEntry, NameRef
+from semantic_rails.package_files import references_in
 from semantic_rails.routing import (
     EntityWay,
     Hop,
@@ -485,7 +486,7 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
     for j, entry in enumerate(plan.where):
         test = reader.filter(entry, measure)
         fields.append(SqlField(_flag(test), f"f{j}"))
-        names = frozenset(written(r) for r in _references(entry))
+        names = frozenset(written(r) for r in references_in(entry))
         breaks = {
             chain
             for name in names
@@ -522,7 +523,7 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
         reader.condition(part, measure, ("where",))
         for entry in plan.where
         for part in (entry.args if isinstance(entry, And) else (entry,))
-        if (read := {written(r) for r in _references(part)}) and read <= {measure.clock}
+        if (read := {written(r) for r in references_in(part)}) and read <= {measure.clock}
     ]
     fields += [
         SqlField(ctx.bucket("day", reader.local), "sd"),
@@ -651,16 +652,6 @@ def _read_plainly(measure: RoutedMeasure, chain: str) -> bool:
         and chain in _chains(reading.way)
         for reading in measure.readings
     )
-
-
-def _references(node: object) -> list[Reference]:
-    """The references a condition reads."""
-    if isinstance(node, Not):
-        return _references(node.arg)
-    if isinstance(node, And | Or):
-        return [r for arg in node.args for r in _references(arg)]
-    name = getattr(node, "name", None)
-    return [name] if isinstance(name, Reference) else []
 
 
 def _moment(
@@ -1064,7 +1055,7 @@ def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
     # day.
     for item in ctx.call.where:
         for part in item.args if isinstance(item, And) else (item,):
-            names = {written(r) for r in _references(part)}
+            names = {written(r) for r in references_in(part)}
             if names and names <= {measure.clock}:
                 source.where.append(condition(ctx, part, lambda _: (local, True), None))
     source.apply_view(local)

@@ -99,6 +99,16 @@ HIDDEN_STORE = _hides("store")
 HIDDEN_CUSTOMER = _hides("customer")
 
 REFUSED: dict[str, tuple[dict[str, Any], CallerView, str]] = {
+    "hidden_rhs_attribute": (
+        {"metrics": ["orders"], "where": ["status = customer.tier"]},
+        _hides("customer.tier"),
+        "customer.tier",
+    ),
+    "hidden_rhs_entity": (
+        {"by": ["status"], "where": ["status = customer.country"]},
+        HIDDEN_CUSTOMER,
+        "customer.country",
+    ),
     "the_entity_alone": ({"metrics": ["customers"], "by": ["store"]}, HIDDEN_STORE, "store"),
     "the_last_step_of_a_chain": (
         {"metrics": ["customers"], "by": ["customer.store"]},
@@ -527,9 +537,10 @@ keys:
   store_id: foreign store
 derived:
   tier_group: if(tier = 'gold', 'top', 'rest')
+  is_home_tier: if(country = tier, 1, 0)
   home: upper(country)
   store_band: if(store_id = 1, 'one', 'other')
-dimensions: [country, tier, tier_group, home, store_band]
+dimensions: [country, tier, tier_group, is_home_tier, home, store_band]
 measures:
   customers: count()
 """,
@@ -602,6 +613,7 @@ HIDES_DERIVED: dict[str, tuple[str, list[dict[str, Any]]]] = {
             {"metrics": ["orders"], "by": ["customer.tier_group"]},
             {"metrics": ["stores"], "by": ["manager.tier_group"]},
             {"metrics": ["customers"], "where": ["tier_group = 'top'"]},
+            {"metrics": ["customers"], "where": ["is_home_tier = 1"]},
             {"by": ["customer.tier_group"]},
             {"metrics": ["top_customers"]},
         ],

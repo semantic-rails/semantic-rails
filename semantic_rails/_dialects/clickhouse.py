@@ -271,14 +271,16 @@ class ClickHouseDialect(SqlDialect):
         # A number's text read as a Float64; any other type (a date, a time, a text) is blank.
         return SqlCall("TO_FLOAT64_OR_NULL", [SqlCall("TO_STRING", [value])])
 
-    def text_order(self, test: Any, value: Any, op: str, text: str) -> Any:
+    def text_order(self, test: Any, value: Any, op: str, other: Any) -> Any:
         # An Enum compares by its number here: as its text, as every text compares.
         is_enum = SqlBinary(
             SqlCall("POSITION", [SqlCall("TO_TYPE_NAME", [value]), SqlLiteral("Enum")]),
             ">",
             SqlLiteral(0),
         )
-        as_text = SqlBinary(SqlCall("TO_STRING", [value]), op, SqlLiteral(text))
+        if not isinstance(other, SqlLiteral):
+            return test
+        as_text = SqlBinary(SqlCall("TO_STRING", [value]), op, other)
         return SqlCase([SqlCaseWhen(is_enum, as_text)], test)
 
     def wall_time(self, clock: Any, zone: str) -> Any:

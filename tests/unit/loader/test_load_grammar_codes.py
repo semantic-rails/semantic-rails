@@ -453,6 +453,13 @@ CASES = [
     ),
     # the measure's where, and count_distinct
     (
+        "a measure where reaches another table on the right",
+        (ES, "where status = 'delivered'", "where status = campaign.channel"),
+        "measure_where_reads_other_table",
+        "emails_delivered:",
+        "for",
+    ),
+    (
         "a measure where on a reached entity",
         (ES, "where status = 'delivered'", "where campaign.channel = 'email'"),
         "measure_where_reads_other_table",
@@ -529,6 +536,20 @@ CASES = [
         None,
     ),
     # derived
+    (
+        "derived reads itself on the right of a comparison",
+        (SMS, "keys:\n", "derived:\n  cents: if(cost_usd >= cents, 1, 0)\nkeys:\n"),
+        "derived_reads_derived",
+        "cents:",
+        None,
+    ),
+    (
+        "derived comparison reads another table",
+        (SMS, "keys:\n", "derived:\n  flag: if(cost_usd = account.plan, 1, 0)\nkeys:\n"),
+        "bad_call",
+        "flag:",
+        "if(",
+    ),
     (
         "derived reads derived",
         (SMS, "keys:\n", "derived:\n  cents: cost_usd * 100\n  whole_cents: round(cents)\nkeys:\n"),

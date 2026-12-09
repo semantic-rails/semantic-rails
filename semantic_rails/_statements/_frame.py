@@ -19,7 +19,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from semantic_rails.grammar import And, ForEntry, NameRef, Not, Or, Period, Reference
+from semantic_rails.grammar import And, ForEntry, NameRef, Period, Reference
+from semantic_rails.package_files import references_in
 from semantic_rails.routing import Reading, RoutedMeasure, resolve_reference
 from semantic_rails.sql_ast import (
     SqlBinary,
@@ -364,7 +365,7 @@ class Reader:
     def _readings(
         self, node: Any, measure: RoutedMeasure, places: tuple[str, ...]
     ) -> list[Reading]:
-        found = [reading_for(measure, written(r), places) for r in references_of(node)]
+        found = [reading_for(measure, written(r), places) for r in references_in(node)]
         return [r for r in found if r is not None]
 
     def dated_at(self, reading: Reading) -> int | None:
@@ -394,7 +395,7 @@ class Reader:
         value of each reading that meets none, and for one that does, the key the row carries
         to the first dated table and the moment it is read at."""
         pieces: list[SqlExpr] = []
-        for reference in references_of(node):
+        for reference in references_in(node):
             name = written(reference)
             reading = reading_for(measure, name, places)
             if reading is None:
@@ -538,16 +539,6 @@ class Reader:
         if passing:
             return SqlBinary(found, "IS NOT", SqlLiteral(None))
         return SqlBinary(SqlIsNull(found), "AND", SqlBinary(counted, "IS NOT", SqlLiteral(None)))
-
-
-def references_of(node: object) -> list[Reference]:
-    """The references a condition reads, in the order it reads them."""
-    if isinstance(node, Not):
-        return references_of(node.arg)
-    if isinstance(node, And | Or):
-        return [r for arg in node.args for r in references_of(arg)]
-    name = getattr(node, "name", None)
-    return [name] if isinstance(name, Reference) else []
 
 
 def clock_of(ctx: Ctx, source: Source, measure: RoutedMeasure) -> SqlExpr | None:
@@ -871,7 +862,7 @@ def _snapshot_days(
     if shape.filters:
         for item in ctx.call.where:
             for part in item.args if isinstance(item, And) else (item,):
-                names = {written(r) for r in references_of(part)}
+                names = {written(r) for r in references_in(part)}
                 if names and names <= {lead.clock}:
                     closer.source.where.append(closer.condition(part, lead, ("where",)))
     closer.source.apply_view(local)

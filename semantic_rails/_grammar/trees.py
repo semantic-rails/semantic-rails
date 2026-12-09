@@ -101,10 +101,10 @@ class Negative:  # -x
 
 
 @dataclass(frozen=True)
-class Comparison:  # name cmp literal
+class Comparison:
     name: Reference
     op: CmpOp
-    value: Lit | Parameter
+    value: Lit | Reference | Parameter
 
 
 @dataclass(frozen=True)

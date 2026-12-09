@@ -173,7 +173,8 @@ def _build_atom(s: str, loc: int, toks: pp.ParseResults) -> Any:
     name: Reference = toks[0]
     tail: _Tail = toks[1]
     shown = _print_reference(name)
-    if any(step.any for step in name.steps):
+    refs = (name, tail.b) if isinstance(tail.b, Reference) else (name,)
+    if any(step.any for ref in refs for step in ref.steps):
         _fail(
             "unknown_word",
             "any() is for by only; a condition cannot read many members as one.",
@@ -225,15 +226,17 @@ def _fold_logic(kind: type[And] | type[Or]) -> Callable[[str, int, pp.ParseResul
     return fold
 
 
-def _conditions(value: pp.ParserElement, text_value: pp.ParserElement) -> pp.ParserElement:
-    """A condition, with `value` the right side a comparison takes."""
+def _conditions(
+    comparison: pp.ParserElement, item: pp.ParserElement, text_value: pp.ParserElement
+) -> pp.ParserElement:
+    """The right operands accepted for comparisons, membership and text matches."""
     cond = pp.Forward()
     cmp_op = pp.Regex(r"!=|<=|>=|=|<|>")
-    cmp_tail = (cmp_op + value).set_parse_action(
+    cmp_tail = (cmp_op + comparison).set_parse_action(
         lambda s, loc, toks: _Tail("cmp", loc, str(toks[0]), toks[1])
     )
     in_tail = (
-        pp.Optional(_kw("not")) + _skw("in") + _LP + pp.Group(pp.DelimitedList(value)) + _RP
+        pp.Optional(_kw("not")) + _skw("in") + _LP + pp.Group(pp.DelimitedList(item)) + _RP
     ).set_parse_action(lambda s, loc, toks: _Tail("in", loc, len(toks) == 2, list(toks[-1])))
     is_tail = (
         pp.Suppress(pp.CaselessKeyword("is"))
@@ -270,8 +273,34 @@ _LITERAL = (
     | _kw("true").set_parse_action(lambda s, loc, toks: Lit("boolean", True))
     | _kw("false").set_parse_action(lambda s, loc, toks: Lit("boolean", False))
 )
-_CONDITION = _conditions(_LITERAL, _text())
-_ROW_CONDITION = _conditions(_parameter(), _parameter())
+
+
+def _literal_only(s: str, loc: int, toks: pp.ParseResults) -> None:
+    _fail(
+        "unknown_word",
+        "A membership or text match takes literal values.",
+        "write literals in the list or quote the text to match; compare columns with = or !=",
+        s,
+        loc,
+    )
+
+
+def _word_for_a_value(s: str, loc: int, toks: pp.ParseResults) -> None:
+    word = str(toks[0])
+    if word == "null":
+        _fail("unknown_word", "A blank is tested, not compared.", "<name> is null", s, loc)
+    _fail("unknown_word", f"{word} is written in lower case.", f"write {word}", s, loc)
+
+
+# NULL, TRUE and FALSE in any other case would otherwise be read as column names.
+_WORD_FOR_A_VALUE = pp.MatchFirst(
+    [pp.CaselessKeyword(word) for word in ("null", "true", "false")]
+).add_parse_action(_word_for_a_value)
+_NAME_IN_MATCH = _reference().add_parse_action(_literal_only)
+_CONDITION = _conditions(
+    _LITERAL | _WORD_FOR_A_VALUE | _reference(), _LITERAL | _NAME_IN_MATCH, _text() | _NAME_IN_MATCH
+)
+_ROW_CONDITION = _conditions(_parameter(), _parameter(), _parameter())
 
 
 def _fold_arithmetic(s: str, loc: int, toks: pp.ParseResults) -> Any:

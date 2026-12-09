@@ -19,10 +19,11 @@ from semantic_rails.grammar import (
     parse,
     print_tree,
 )
+from semantic_rails.package_files import references_in
 from semantic_rails.package_model import LoadedPackage
 from semantic_rails.refusal import Instead, Refusal
 
-from .call_inputs import _condition_references, _formula_names, call_faults
+from .call_inputs import _formula_names, call_faults
 from .call_router import _PLACE_RANK, VERDICT_RANK, _CallRouter
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments
 from .references import _BY_NAME, _NOTHING_REACHES, _replace_refusal, _row_entity
@@ -265,7 +266,7 @@ def listing_candidates(package: LoadedPackage, call: ParsedCall) -> list[str]:
 def _listing_references(call: ParsedCall) -> list[tuple[Reference, Place]]:
     """Every `by` entry, then every reference inside `where`."""
     found: list[tuple[Reference, Place]] = [(r, "by") for r in call.by]
-    found += [(r, "where") for c in call.where for r in _condition_references(c)]
+    found += [(r, "where") for c in call.where for r in references_in(c)]
     found += [(r, "by") for r in call.order_attributes]
     return found
 

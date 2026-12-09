@@ -199,9 +199,9 @@ class SqlDialect:
         summary's median reads a value column of any type without failing."""
         return SqlCast(value, "DOUBLE", try_cast=True)
 
-    def text_order(self, test: Any, value: Any, op: str, text: str) -> Any:
-        """``value <op> 'text'`` (``test``, as written) with a text compared by code point, as
-        text sorts on every warehouse. DuckDB
+    def text_order(self, test: Any, value: Any, op: str, other: Any) -> Any:
+        """``value <op> other`` (``test``, as written; ``other`` a text literal or a column) with
+        a text compared by code point, as text sorts on every warehouse. DuckDB
         compares text by bytes already."""
         return test
 
