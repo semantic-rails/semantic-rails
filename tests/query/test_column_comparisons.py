@@ -273,16 +273,19 @@ measures: {changes: count()}
         tables={},
         models={
             "changes": model.replace(
-                "changes: count()", """first_day: "min(date_trunc('day', observed))" """.strip()
+                "changes: count()",
+                """first_day: "min(date_trunc('day', observed))", last_seen: "max(coalesce(observed, observed))" """.strip(),
             )
         },
     )
-    result = query(
-        extrema,
-        {"metrics": ["first_day"], "by": ["approved"], "having": ["first_day = approved"]},
-        connection=wh.connection,
-    )
-    assert result.reason == "unsupported" and "time and boolean" in result.message
+    for metric in ("first_day", "last_seen"):
+        result = query(
+            extrema,
+            {"metrics": [metric], "by": ["approved"], "having": [f"{metric} = approved"]},
+            connection=wh.connection,
+        )
+        assert result.reason == "unsupported" and "time and boolean" in result.message
+        assert result.warehouse_error is None
     check = check_package(bad, only=["columns_exist"], connection=wh.connection)
     assert check.live.items[0].status == "fail"
     assert "state with approved" in check.live.items[0].message
@@ -340,7 +343,7 @@ measures:
   observed_amount: last(amount) where late < cutoff
 """,
             "events": """table: readings
-dimensions: [cutoff, status, enabled]
+dimensions: [cutoff, status, enabled, observed]
 measures:
   last_pickup: max(date_add('hour', 1, pickup))
   records: count()
@@ -366,5 +369,9 @@ measures:
     assert snap.rows == [[0, 1, 0]], (snap.message, snap.warehouse_error)
     shifted = read(["last_pickup"], by=["cutoff"], having=["last_pickup < cutoff"])
     assert shifted.rows == [["10:00:00", "09:00:00"]], (shifted.message, shifted.warehouse_error)
+    for column, family in (("enabled", "boolean"), ("observed", "time")):
+        mismatch = read(["last_pickup"], by=[column], having=[f"last_pickup < {column}"])
+        assert mismatch.reason == "unsupported" and mismatch.warehouse_error is None
+        assert f"time-of-day and {family}" in mismatch.message
     mismatch = read(["records"], where=["status = enabled"])
     assert mismatch.reason == "unsupported" and "text and boolean" in mismatch.message

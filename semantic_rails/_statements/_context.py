@@ -98,6 +98,10 @@ class Window:
     end: dt.date | None
 
 
+# A computed measure name, or (model, column). An empty model names a known result family.
+ComparisonOperand = str | tuple[str, str]
+
+
 @dataclass
 class Ctx:
     """One build: what the call asks, the package it reads, and the names used so far."""
@@ -107,12 +111,11 @@ class Ctx:
     now: dt.datetime
     view: BoundView | None
     dialect: SqlDialect = field(init=False)
-    comparisons: dict[tuple[tuple[str, str], tuple[str, str]], None] = field(
+    comparisons: dict[tuple[ComparisonOperand, ComparisonOperand], None] = field(
         default_factory=dict, init=False
     )
     _used: dict[str, int] = field(default_factory=dict, init=False)
-    # every part of the package's schema and of each model's table name, in lower case: no name
-    # of the builder's own may be one of them
+    # Schema, table and output names that a generated CTE or table alias must not shadow.
     _read_names: frozenset[str] = field(default=frozenset(), init=False)
 
     def __post_init__(self) -> None:
@@ -128,6 +131,16 @@ class Ctx:
         return self.routed.call
 
     # ------------------------------------------------------------ names
+    def reserve_columns(self, names: Sequence[str]) -> None:
+        """Keep result names distinct, including from generated table aliases.
+        ClickHouse resolves aliases throughout the SELECT, even inside aggregate arguments."""
+        seen: set[str] = set()
+        for name in names:
+            if name.lower() in seen:
+                raise Unsupported(name, f"two result columns are named {name}; name each once")
+            seen.add(name.lower())
+        self._read_names |= seen
+
     def fresh(self) -> Ctx:
         """This build, with every name free again: each statement names its own."""
         self._used.clear()

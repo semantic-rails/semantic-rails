@@ -239,7 +239,9 @@ def test_governed_ranked_projection_in_each_dialect(package_on, regional_view, w
     assert sql.count("?") == len(bindings) and all(v not in sql for v in bindings)
     assert sql.count("GROUP BY") == 2
     assert re.search(r"GROUP BY\s+sms_sends_\d+\.account_id,", sql)
-    join = next(line for line in sql.splitlines() if line.startswith("LEFT JOIN parent AS"))
+    # The grouped CTE leaves "parent" free for the selected result column.
+    assert "parent_2 AS (" in sql
+    join = next(line for line in sql.splitlines() if line.startswith("LEFT JOIN parent_2 AS"))
     null_equality = {"snowflake": "EQUAL_NULL(", "databricks": "<=>", "clickhouse": "<=>"}
     assert null_equality.get(warehouse, "IS NOT DISTINCT FROM") in join
     ranks = sql.index("RANK() OVER")

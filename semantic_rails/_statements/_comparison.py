@@ -14,6 +14,7 @@ from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
     SqlCall,
     SqlCte,
+    SqlExpr,
     SqlField,
     SqlIdentifier,
     SqlJoin,
@@ -23,18 +24,21 @@ from semantic_rails.sql_ast import (
     Statement,
 )
 
-from ._context import Ctx, Unsupported, written
+from ._context import ComparisonOperand, Ctx, Unsupported, written
+from ._lower import row_value
 
 
 def check_pairs(
-    ctx: Ctx, node: Any, operand: Callable[[Reference], tuple[str, str] | None]
+    ctx: Ctx, node: Any, operand: Callable[[Reference], ComparisonOperand | None]
 ) -> None:
     for lhs, rhs in column_pairs(node):
         left, right = operand(lhs), operand(rhs)
         if left is None or right is None or left == right:
             continue
 
-        def known(source: tuple[str, str]) -> str | None:
+        def known(source: ComparisonOperand) -> str | None:
+            if isinstance(source, str):
+                return None
             model, name = source
             return column_family(ctx.model(model), name, lambda _: None) if model else name
 
@@ -46,7 +50,7 @@ def check_pairs(
             ctx.comparisons.setdefault((left, right), None)
 
 
-def result_operand(ctx: Ctx, ref: Reference) -> tuple[str, str] | None:
+def result_operand(ctx: Ctx, ref: Reference) -> ComparisonOperand | None:
     """The source of a grouping/result column, or its known result family."""
     name = written(ref)
     if name == ctx.grain:
@@ -82,7 +86,7 @@ def result_operand(ctx: Ctx, ref: Reference) -> tuple[str, str] | None:
                 tree.argument,
                 lambda column: column_family(ctx.model(definition.model), column, lambda _: None),
             )
-            return ("", kind) if kind else None
+            return ("", kind) if kind else node.name
     return "", "number"
 
 
@@ -101,8 +105,13 @@ def comparison_types(ctx: Ctx) -> Statement | None:
         leads.append(ctx.routed.listing)
     anchors = {lead.model: lead for lead in leads}
     lookups = [(lead, r) for lead in leads for r in lead.readings if r.way]
-    groups: dict[RoutedMeasure, dict[tuple[str, str], Reading | None]] = {}
-    for model, column in dict.fromkeys(operand for pair in ctx.comparisons for operand in pair):
+    groups: dict[RoutedMeasure, dict[ComparisonOperand, Reading | None]] = {}
+    for operand in dict.fromkeys(operand for pair in ctx.comparisons for operand in pair):
+        if isinstance(operand, str):
+            lead = anchors[ctx.package.measures[operand].model]
+            groups.setdefault(lead, {})[operand] = None
+            continue
+        model, column = operand
         if not model:
             continue
         origin = anchors.get(model)
@@ -120,7 +129,7 @@ def comparison_types(ctx: Ctx) -> Statement | None:
                     origin, reading = lead, replace(read, columns=(column,))
             if origin is None:
                 raise Unsupported(column, "the comparison has no routed read of this column")
-        groups.setdefault(origin, {})[model, column] = reading
+        groups.setdefault(origin, {})[operand] = reading
     ctes = []
     tables = []
     types = {}
@@ -129,12 +138,13 @@ def comparison_types(ctx: Ctx) -> Statement | None:
         source = reader.source
         source.apply_view(reader.local)
         values = []
-        for i, ((_, column), path) in enumerate(operands.items()):
-            expr = (
-                source.column(column)
-                if path is None
-                else source.reading(path, reader.moment(lead, path.reference))
-            )
+        for i, (operand, path) in enumerate(operands.items()):
+            if isinstance(operand, str):
+                expr = row_value(ctx, ctx.package.measures[operand].tree.argument, source.column)
+            elif path is None:
+                expr = source.column(operand[1])
+            else:
+                expr = source.reading(path, reader.moment(lead, path.reference))
             values.append(SqlField(expr, f"v{i}"))
         name = ctx.name("operand_columns")
         empty = SqlCte(name, source.select(values, where=[SqlLiteral(False)]))
@@ -150,14 +160,15 @@ def comparison_types(ctx: Ctx) -> Statement | None:
         tables.append(SqlTableRef(relation, relation))
         for i, operand in enumerate(operands):
             types[operand] = SqlIdentifier([relation, f"c{i}_type"])
+
+    def operand_type(source: ComparisonOperand) -> SqlExpr:
+        if isinstance(source, str) or source[0]:
+            return types[source]
+        family = source[1]
+        return SqlLiteral({"number": "numeric", "time": "timestamp"}.get(family, family))
+
     fields = [
-        SqlField(
-            types.get(
-                source,
-                SqlLiteral({"number": "numeric", "time": "timestamp"}.get(source[1], source[1])),
-            ),
-            f"t{i}_{side}",
-        )
+        SqlField(operand_type(source), f"t{i}_{side}")
         for i, pair in enumerate(ctx.comparisons)
         for side, source in enumerate(pair)
     ]
