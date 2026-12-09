@@ -306,3 +306,56 @@ def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on
     assert plain.verdict == zero.verdict == "defined", (plain.message, zero.message)
     assert plain.sql is not None and zero.sql is not None
     assert "= 0 THEN 0" in zero.sql and "= 0 THEN 0" not in plain.sql
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_unknown_extremum_requires_a_numeric_warehouse_type(warehouse):
+    loaded = load_package_texts(
+        {
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": "table: orders\nmeasures: {peak: 'max(amount)'}",
+        }
+    )
+    assert loaded.package, loaded.findings
+    executor = Mock(supports_parameters=True)
+    executor.execute.return_value = [{"numeric0": "timestamp"}]
+    result = query(loaded.package, {"metrics": [{"value": "peak * 2"}]}, connection=executor)
+    assert result.reason == "forbidden_by_rule" and result.warehouse_error is None
+    sql, _ = executor.execute.call_args.args
+    assert executor.execute.call_count == 1
+    function = {
+        "postgres": "PG_TYPEOF",
+        "duckdb": "PG_TYPEOF",
+        "ducklake": "PG_TYPEOF",
+        "motherduck": "PG_TYPEOF",
+        "clickhouse": "toTypeName",
+        "snowflake": "SYSTEM$TYPEOF",
+    }.get(warehouse, "TYPEOF")
+    assert function + "(" in sql and "FALSE" in sql.upper()
+
+
+@pytest.mark.parametrize(
+    ("warehouse_type", "numeric"),
+    [
+        ("Nullable(Decimal(20, 3))", True),
+        ("NUMBER(38,0)[SB16]", True),
+        ("FLOAT[DOUBLE]", True),
+        ("int64", True),
+        ("DOUBLE PRECISION", True),
+        ("UInt128", True),
+        ("float64", True),
+        ("INTERVAL", False),
+        ("INTEGER[3]", False),
+        ("integer_code", False),
+        ("ARRAY<INT64>", False),
+        ("variant", False),
+        ("bool", False),
+        ("VARCHAR", False),
+        (None, False),
+    ],
+)
+def test_only_recognized_numeric_types_pass_an_extremum_probe(warehouse_type, numeric):
+    from semantic_rails._comparison_types import probe_problem
+
+    assert (probe_problem(((warehouse_type,),), ("numeric0",)) is None) is numeric

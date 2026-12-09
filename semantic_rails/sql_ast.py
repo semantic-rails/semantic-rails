@@ -151,6 +151,8 @@ SQL_FUNCTION_NAMES = frozenset(
         "PERCENTILE_CONT",
         "POWER",
         "PG_TYPEOF",
+        "SYSTEM$TYPEOF",
+        "TYPEOF",
         # ClickHouse exact quantiles (case-sensitive — see canonical map).
         "QUANTILE_EXACT",
         "QUANTILE_EXACT_INCLUSIVE",

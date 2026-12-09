@@ -223,8 +223,14 @@ def _what(r: QueryResult) -> list[str]:
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
         late: dict[dt.date, list[str]] = {}
+        incomplete = next((p for p in t.partial_periods or () if p.why == "data_not_through"), None)
         for m in t.measures if t.grain is None else ():
-            if m.data_through is not None and t.first_day > m.data_through:
+            if (
+                incomplete is not None
+                and (not incomplete.measures or m.measure in incomplete.measures)
+                and m.data_through is not None
+                and t.first_day > m.data_through
+            ):
                 late.setdefault(m.data_through, []).append(m.measure)
         for day, names in sorted(late.items()):
             scope = " for " + ", ".join(names) if len(t.measures) > 1 else ""

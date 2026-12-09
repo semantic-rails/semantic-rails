@@ -723,6 +723,7 @@ class ModelRules:
                     has_primary_key=has_primary,
                     allow=allow,
                     derived=self.derived_trees,
+                    clocks=clock_names,
                 ).measure_class
                 governance[name] = measure_class
             except GrammarError as fault:

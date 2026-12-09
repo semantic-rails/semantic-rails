@@ -121,6 +121,7 @@ class _ModelDefinitions(_LoadState):
                     has_primary_key=has_primary,
                     allow=allow,
                     derived=derived_values,
+                    clocks=tuple(spec.clocks),
                 )
                 model.trees[name] = tree
                 measure = MeasureDef(

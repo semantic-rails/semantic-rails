@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from semantic_rails import catalog, query, render_text
+from semantic_rails import catalog, export, query, render_text
 
 
 @pytest.fixture(scope="module")
@@ -21,14 +21,24 @@ measures:
   first_date: min(observed_day)
   last_stamp: max(recorded_at)
   largest_value: max(cast(amount, 'double'))
+  peak: max(amount)
+  first_value: {is: min(amount), allow: [avg]}
+  first_record: {is: min(observed_day), allow: [avg]}
+  first_text: min(note)
 """,
             "deliveries": "table: deliveries\nclocks: [received_at]\nmeasures: {received: count()}",
             "items": "table: items\nmeasures: {items: count()}",
         },
+        metrics="daily_peak: avg(peak per day)\ntwice_daily_peak: daily_peak * 2",
         tables={
             "observations": (
-                [("observed_day", "date"), ("recorded_at", "timestamp"), ("amount", "int")],
-                [(str(day), f"{day} 10:00:00", i) for i, day in enumerate(days)],
+                [
+                    ("observed_day", "date"),
+                    ("recorded_at", "timestamp"),
+                    ("amount", "int"),
+                    ("note", "text"),
+                ],
+                [(str(day), f"{day} 10:00:00", i, "4") for i, day in enumerate(days)],
             ),
             "deliveries": ([("received_at", "date")], []),
             "items": ([("id", "int")], []),
@@ -36,7 +46,7 @@ measures:
     )
 
 
-def test_temporal_extrema_governance(verifier_warehouse, history):
+def test_temporal_extrema_governance(verifier_warehouse, history, tmp_path):
     for measure in ("first_date", "last_stamp"):
         assert set(catalog(history, name=measure).entries[0].allows) == {"min", "max", "previous"}
         for formula in (f"avg({measure})", f"median({measure} per day)", f"{measure} * 2"):
@@ -55,6 +65,55 @@ def test_temporal_extrema_governance(verifier_warehouse, history):
         connection=verifier_warehouse.connection,
     )
     assert reply.rows == [[25.0]]
+
+    assert set(catalog(history, name="peak").entries[0].allows) == {"min", "max", "previous"}
+    call = {
+        "metrics": [
+            "twice_daily_peak",
+            {"med": "median(peak per day)"},
+            {"added": "peak + 1"},
+            {"mean": "avg(first_value per day)"},
+        ]
+    }
+    result = query(history, call, connection=verifier_warehouse.connection)
+    assert result.verdict == "composed", (result.message, result.warehouse_error)
+    assert [float(v) for v in result.rows[0]] == [50, 25, 51, 25]
+    empty = query(
+        history,
+        {"metrics": ["twice_daily_peak"], "where": ["recorded_at < '2000-01-01'"]},
+        connection=verifier_warehouse.connection,
+    )
+    assert empty.rows == [[None]], (empty.message, empty.warehouse_error)
+    for name, allowed in (("peak", True), ("first_date", False), ("last_stamp", False)):
+        result = query(
+            history,
+            {"metrics": [name], "time": {"grain": "day"}, "having": [f"{name} > 49"]},
+            connection=verifier_warehouse.connection,
+        )
+        if allowed:
+            assert result.rows == [["2025-02-20", 50]]
+        else:
+            assert result.verdict == "not_available" and result.warehouse_error is None
+    path = tmp_path / "peaks.csv"
+    saved = export(history, call, path, connection=verifier_warehouse.connection)
+    assert saved.rows == 1 and path.is_file(), saved.message
+    for name in ("first_record", "first_text"):
+        invalid = {
+            "metrics": [{"mean": f"avg({name} per day)"}],
+            "where": ["recorded_at < '2000-01-01'"],
+        }
+        refused = query(history, invalid, connection=verifier_warehouse.connection)
+        assert refused.reason == "forbidden_by_rule" and refused.warehouse_error is None
+        assert "numeric" in refused.message
+        destination = tmp_path / f"{name}.csv"
+        saved = export(history, invalid, destination, connection=verifier_warehouse.connection)
+        assert saved.reason == "forbidden_by_rule" and not destination.exists()
+    forbidden = query(
+        history,
+        {"metrics": [{"med": "median(first_value per day)"}]},
+        connection=verifier_warehouse.connection,
+    )
+    assert forbidden.reason == "forbidden_by_rule"
 
 
 def test_total_before_or_without_data(verifier_warehouse, history):
@@ -118,6 +177,12 @@ keys: {id: primary invoice, account_id: foreign account}
 clocks: [billed_at]
 measures: {invoices: count()}
 """,
+            "reviews": """\
+table: reviews
+keys: {account_id: foreign account}
+clocks: [reviewed_at]
+measures: {reviews: count()}
+""",
         },
         tables={
             "accounts": ([("id", "int"), ("opened_at", "date")], [(1, "2025-01-31")]),
@@ -125,6 +190,7 @@ measures: {invoices: count()}
                 [("id", "int"), ("account_id", "int"), ("billed_at", "date")],
                 [(1, 1, "2025-02-01"), (2, 1, "2026-02-01")],
             ),
+            "reviews": ([("account_id", "int"), ("reviewed_at", "date")], [(1, "2024-03-01")]),
         },
     )
 
@@ -145,6 +211,17 @@ measures: {invoices: count()}
         reply = total(["accounts"], **{"for": [f"account with invoices > 0 over {scope}"]})
         assert reply.rows == [[1]]
         assert reply.time.partial_periods == []
+
+    past_cohort = {"for": ["account with reviews > 0 over 2024"]}
+    reply = total(["accounts"], **past_cohort)
+    assert reply.rows == [[1]]
+    assert reply.time.partial_periods == []
+    assert "window lies after" not in render_text(reply)
+    reply = total(["accounts", "reviews"], **past_cohort)
+    assert [(p.why, p.measures) for p in reply.time.partial_periods] == [
+        ("data_not_through", ["reviews"])
+    ]
+    assert "last day (2024-03-01) for reviews" in render_text(reply)
 
     conversion = {"converted": "conversion(accounts, invoices per account, within 7 days)"}
     reply = total([conversion])

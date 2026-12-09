@@ -122,6 +122,7 @@ def classify_measure(
     has_primary_key: bool,
     allow: Sequence[str] | None = None,
     derived: Mapping[str, Any] | None = None,
+    clocks: Sequence[str] = (),
 ) -> Governance:
     """The measure's class and the operations it allows after allow:."""
     text = print_tree(line)
@@ -177,12 +178,17 @@ def classify_measure(
 
     def derived_family(name: str) -> str | None:
         # A derived value can only read real columns, whose physical types are unknown at load.
-        return row_family(derived[name], lambda _: None) if derived and name in derived else None
+        if name in clocks:
+            return "time"
+        return (
+            row_family(derived[name], lambda col: "time" if col in clocks else None)
+            if derived and name in derived
+            else None
+        )
 
-    numeric = (
-        function not in ("min", "max") or row_family(line.argument, derived_family) == "number"
-    )
-    if not numeric:
+    kind = row_family(line.argument, derived_family) if function in ("min", "max") else "number"
+    numeric = None if kind is None else kind == "number"
+    if numeric is False:
         full = full & {"min", "max", "previous"}
         for operation in allow or ():
             if operation in {"avg", "median", "percentile"}:

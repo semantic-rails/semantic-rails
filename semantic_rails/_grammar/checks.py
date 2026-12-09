@@ -341,7 +341,7 @@ class _Checker:
         if isinstance(node, Rank):
             return False
         if isinstance(node, NameRef) and node.name in self.measures:
-            return not self.measures[node.name].governance.numeric
+            return self.measures[node.name].governance.numeric is False
         return any(below)
 
     def check_summable(self, node: TimeFunction | Share) -> None:
@@ -377,7 +377,7 @@ class _Checker:
                     if cell != "F"
                     else _WHY[governance.measure_class]
                 )
-                if not governance.numeric and operation in {"avg", "median", "percentile"}:
+                if governance.numeric is False and operation in {"avg", "median", "percentile"}:
                     why = f"{operation} needs a numeric input; cast a numeric column in its min/max definition"
                 self.refuse(
                     "forbidden_by_rule",
@@ -578,7 +578,7 @@ class _Checker:
             instead = [
                 _composed(f"{stat}({facts.name})", f"the row-level {stat} of {facts.name}")
                 for stat in ("avg", "max", "min", "median")
-                if stat in facts.governance.allows
+                if stat in facts.governance.advertised
             ]
             if facts.primary_entity is not None:
                 instead += [
@@ -587,7 +587,7 @@ class _Checker:
                         f"the {stat} over {facts.primary_entity}s",
                     )
                     for stat in ("avg", "max", "min", "median")
-                    if stat in facts.governance.allows
+                    if stat in facts.governance.advertised
                 ]
                 instead.append(
                     Instead(
@@ -638,12 +638,12 @@ class _Checker:
             out += [
                 _composed(f"{op}({name})", f"{op} of {name}")
                 for op, cell in _TIMED_FORMS
-                if op in governance.allows
+                if op in governance.advertised
                 and cells[cell] == "A"
                 # a time function needs a grain: offered to a call only when it has one
                 and (op == "share" or not self.at_call or self.grain is not None)
             ]
-        stats = [s for s in ("avg", "max", "min", "median", "sum") if s in governance.allows]
+        stats = [s for s in ("avg", "max", "min", "median", "sum") if s in governance.advertised]
         if not stats:
             return out or [_ON_ITS_OWN]
         for stat in stats:  # every statistic the measure allows (6.5: the allowed forms)

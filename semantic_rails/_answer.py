@@ -126,7 +126,8 @@ class _OutOfDays(Exception):
 
 
 class _IncompatibleColumns(Exception):
-    """The type check found incompatible operands."""
+    def __init__(self, refusal: Refusal) -> None:
+        self.refusal = refusal
 
 
 class _NoCount(Exception):
@@ -204,7 +205,7 @@ def answer(
     try:
         ran = _run(package, loaded, built, timeout_s, query_tag, connection, parsed, view, bound)
     except _IncompatibleColumns as fault:
-        return Refusal("not_available", "unsupported", None, str(fault))
+        return fault.refusal
     except _Unbound:
         return Refusal("not_available", "unsupported", None, _UNBOUND)
     except _OutOfDays:
@@ -363,7 +364,7 @@ def _run(
                     from semantic_rails._comparison_types import probe_problem
 
                     try:
-                        problem = probe_problem(got.rows)
+                        problem = probe_problem(got.rows, names)
                     except ValueError:
                         raise _Failed(
                             WarehouseError(
@@ -1620,7 +1621,16 @@ class _Read:
             if first is None:
                 return out or None
             if last is not None and data_through is not None and data_through < last:
-                out.append(PartialPeriod(period=first, why="data_not_through"))
+                affected = [
+                    self.shape._shown(m.name)
+                    for measures in groups
+                    for m in measures
+                    if (day := self.data_through(m.name)) is not None and day < last
+                ]
+                if affected:
+                    out.append(
+                        PartialPeriod(period=first, why="data_not_through", measures=affected)
+                    )
             return out
         span = self._answer_span(first, last, grain, data_through)
         if span is None:

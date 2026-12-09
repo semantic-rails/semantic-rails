@@ -316,7 +316,9 @@ table: account_versions
 keys: {account_id: unique account}
 valid: [valid_from, valid_to]
 dimensions: [service_tier]
----
+```
+
+```yaml
 # models/tier_changes.yml
 table: account_versions
 keys: {account_id: foreign account}
@@ -480,8 +482,11 @@ allowed instead; in a metric file it is a load error.
 A non-sum statistic is `avg`, `min`, `max`, `median` or `percentile`.
 For `min(x)` and `max(x)`, the catalog offers `min`, `max` and `previous` when the package
 cannot establish a numeric input. This covers dates, timestamps and untyped raw columns.
-For numeric statistics or arithmetic on an extremum, give the input a numeric expression such
-as `max(cast(amount, 'decimal(18,2)'))`.
+Numeric statistics and arithmetic on an untyped extremum still work when its warehouse
+expression has a numeric type. The engine checks that type before running the calculation,
+even on an empty table. An explicit numeric expression such as
+`max(cast(amount, 'decimal(18,2)'))` also makes numeric statistics visible in the offline catalog.
+An `allow:` list further narrows these operations.
 
 A product that rebuilds a refused sum (`avg_reply_minutes * urgent_tickets`) is refused, and so is a
 statistic of a statistic (`sum(max(credit_balance per account) per day)`).

@@ -8,7 +8,6 @@ from typing import Any
 
 from semantic_rails._comparison_types import column_family, column_pairs, mismatch
 from semantic_rails._grammar.classification import row_family
-from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
 from semantic_rails.grammar import At, MetricLine, NameRef, Reference, Statistic, TimeFunction
 from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
@@ -96,9 +95,7 @@ def comparison_types(ctx: Ctx) -> Statement | None:
     from ._answer import _with_types
     from ._frame import Reader, Shape
 
-    if not ctx.comparisons or not isinstance(
-        ctx.dialect, DuckDbDialect | PostgresDialect | ClickHouseDialect
-    ):
+    if not ctx.comparisons and not ctx.numeric_inputs:
         return None
     leads = list(ctx.routed.measures)
     if ctx.routed.listing is not None:
@@ -106,7 +103,9 @@ def comparison_types(ctx: Ctx) -> Statement | None:
     anchors = {lead.model: lead for lead in leads}
     lookups = [(lead, r) for lead in leads for r in lead.readings if r.way]
     groups: dict[RoutedMeasure, dict[ComparisonOperand, Reading | None]] = {}
-    for operand in dict.fromkeys(operand for pair in ctx.comparisons for operand in pair):
+    operands_to_read = dict.fromkeys(operand for pair in ctx.comparisons for operand in pair)
+    operands_to_read.update(ctx.numeric_inputs)
+    for operand in operands_to_read:
         if isinstance(operand, str):
             lead = anchors[ctx.package.measures[operand].model]
             groups.setdefault(lead, {})[operand] = None
@@ -155,6 +154,7 @@ def comparison_types(ctx: Ctx) -> Statement | None:
             name,
             empty,
             [(i, f"v{i}") for i in range(len(values))],
+            probe=True,
         )
         ctes.append(SqlCte(relation, typed))
         tables.append(SqlTableRef(relation, relation))
@@ -172,6 +172,7 @@ def comparison_types(ctx: Ctx) -> Statement | None:
         for i, pair in enumerate(ctx.comparisons)
         for side, source in enumerate(pair)
     ]
+    fields.extend(SqlField(types[name], f"numeric{i}") for i, name in enumerate(ctx.numeric_inputs))
     query = SqlSelect(
         select=fields,
         from_table=tables[0],

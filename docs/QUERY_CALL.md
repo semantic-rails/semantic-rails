@@ -341,7 +341,9 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   With a `by`, each period is paired with every group the answer has a row for.
 - For a window with no grain, `time.partial_periods` lists the window's first day with
   `why: "data_not_through"` when the window ends after `data_through`. If the window
-  starts after that day, the text gives the last day for each affected measure.
+  starts after that day, the text gives the last day for each affected measure. A measure used
+  only to qualify a cohort or match a conversion keeps its own data date. Its history does
+  not mark the selected total as incomplete.
   An ungrouped total also marks `before_first_row` when its whole window precedes a source's
   first dated row, and `empty_source` when a source has no visible rows. Both list the affected
   `measures`. An unwindowed empty-source mark has `period: null`. These marks describe history

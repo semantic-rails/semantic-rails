@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 
-from semantic_rails._answer import _cell, _type_word
+from semantic_rails._answer import _cell, _names, _type_word
 from semantic_rails._comparison_types import probe_problem
 from semantic_rails._connection import ConnectionFailed, StatementFailed, opened
 from semantic_rails._view_slots import values_for
@@ -65,10 +65,11 @@ def export(
     started = time.monotonic()
     statement: RenderedStatement | None = None
     type_check: RenderedStatement | None = None
+    type_columns: tuple[str, ...] = ()
     dry_run = False
 
     def prepare(read: Call, built: StatementSet) -> None:
-        nonlocal statement, type_check, dry_run
+        nonlocal statement, type_check, type_columns, dry_run
         dry_run = read.dry_run
         limits = [read.limit] if "limit" in read.model_fields_set else []
         if max_rows is not None:
@@ -78,6 +79,7 @@ def export(
         for check in built.statements:
             if "comparison_types" in check.purposes:
                 type_check = render_statement(check.tree, package.warehouse)
+                type_columns = _names(check.tree)
 
     result = _query(
         package,
@@ -116,13 +118,15 @@ def export(
                     raise ValueError("no warehouse connection")
                 if type_check is not None:
                     params = values_for(caller_view, type_check.parameters) if caller_view else ()
-                    problem = probe_problem(conn.run(type_check, params).rows)
+                    problem = probe_problem(
+                        conn.run(type_check, params, columns=type_columns).rows, type_columns
+                    )
                     if problem:
                         return report.model_copy(
                             update=dict(
                                 verdict="not_available",
-                                reason="unsupported",
-                                message=problem,
+                                reason=problem.reason,
+                                message=problem.message,
                                 sql=None,
                                 seconds=time.monotonic() - started,
                             )

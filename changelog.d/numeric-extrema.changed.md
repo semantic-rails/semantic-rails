@@ -1,4 +1,3 @@
-- Numeric statistics and arithmetic on a `min` or `max` measure now require a known numeric
-  input. If an existing measure uses an untyped amount column, write the cast in the measure,
-  for example `max(cast(amount, 'decimal(18,2)'))`. This also applies to explicit `allow`
-  entries and metrics defined in the package.
+- The catalog offers numeric statistics on a `min` or `max` measure when its input is known
+  to be numeric. For an untyped column, query and streaming export check its warehouse type.
+  Existing numeric calculations keep working, and date or timestamp inputs receive a refusal.

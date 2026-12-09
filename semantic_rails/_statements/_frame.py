@@ -55,7 +55,7 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._formula import Atom, Converted, Leaf, Members, PerStat, evaluate, parts
+from ._formula import Atom, Converted, Leaf, Members, PerStat, evaluate, parts, require_numeric
 from ._lower import condition, row_value
 from ._source import Source
 
@@ -706,6 +706,7 @@ def for_cte(ctx: Ctx, shape: Shape, entry: ForEntry) -> tuple[SqlCte, bool, bool
     if by_period:
         keys += (Key("period", "period", grain=ctx.grain),)
     formula = NameRef(entry.measure, entry.where)
+    require_numeric(ctx, formula)
     atoms = list(parts(ctx, formula))
     leaves = [a for a in atoms if isinstance(a, Leaf)]
     if len(leaves) != len(atoms):
