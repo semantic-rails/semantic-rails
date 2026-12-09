@@ -7,6 +7,8 @@ closing day, account 3's rows hold a blank MRR) and `usage` (events; account 3's
 blank, account 9 is no member of `accounts`).
 """
 
+from decimal import Decimal, InvalidOperation
+
 import pytest
 
 from semantic_rails import query
@@ -87,6 +89,13 @@ PER = ["mrr_per_account", "plain_per_account", "credits_per_account"]
 QUARTER = {"grain": "month", "from": "2026-01", "to": "2026-03"}
 
 
+def _number(value):
+    try:
+        return Decimal(value) if isinstance(value, str) else value
+    except InvalidOperation:
+        return value
+
+
 @pytest.fixture(scope="module")
 def saas(verifier_warehouse, plain):
     package = verifier_warehouse.build(graph=GRAPH, models=MODELS, tables=TABLES, metrics=METRICS)
@@ -94,7 +103,8 @@ def saas(verifier_warehouse, plain):
     def rows(call):
         result = query(package, call, connection=verifier_warehouse.connection)
         assert result.verdict in ("defined", "composed"), (result.message, result.warehouse_error)
-        return plain(result.rows)
+        # PostgreSQL sums a bigint to a numeric, which a reply writes as text: read as a number.
+        return plain([[_number(value) for value in row] for row in result.rows])
 
     return rows
 
