@@ -115,9 +115,8 @@ def test_independent_parent_reads(tagged):
     assert {
         amount for day, positive, _, amount, _ in rows.rows if day is None and not positive
     } == {0}
-    assert {amount for day, positive, _, amount, _ in rows.rows if day is None and positive} == {
-        None
-    }
+    # No row qualifies there: the parent reads 0, as the metric beside the same keys does.
+    assert {amount for day, positive, _, amount, _ in rows.rows if day is None and positive} == {0}
 
 
 def test_rank_after_having_parent_before_paging(tagged):
@@ -292,3 +291,19 @@ def test_parent_only_detail_anchor(verifier_warehouse):
     )
     scoped = query(package, {**call, **reduced}, caller_view=view, connection=warehouse.connection)
     assert scoped.rows == [["North", "A", 1]], scoped.message
+    # A view that hides every name of a model keeps its rows from standing in as detail groups,
+    # and a model that is not defined reads the same. A caller kept from SQL names no model.
+    kept = CallerView(hidden_names=frozenset({"service_level"}))
+    blind = CallerView(sees_sql=False)
+
+    def under(view, **changes):
+        asked = {**call, **reduced, **changes}
+        return query(package, asked, caller_view=view, connection=warehouse.connection)
+
+    assert under(kept).rows == [["North", "B", 2]]
+    for view, model in ((kept, "shipments"), (kept, "missing"), (blind, "requests")):
+        refused = under(view, from_model=model)
+        assert (refused.reason, refused.not_permitted.names) == ("not_permitted", [model])
+    unsure = under(blind)
+    assert (unsure.verdict, unsure.options) == ("more_than_one_meaning", [])
+    assert "shipments" not in unsure.message and "requests" not in unsure.message

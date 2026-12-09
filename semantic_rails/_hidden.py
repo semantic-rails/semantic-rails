@@ -100,6 +100,22 @@ def hidden_names(package: LoadedPackage, view: CallerView | None) -> frozenset[s
     return frozenset(hidden)
 
 
+def unlisted_models(package: LoadedPackage, hidden: Collection[str]) -> set[str]:
+    """The tables a view keeps every call from counting or listing: it hides a measure, column or
+    key of theirs and leaves no public measure, dimension or clock of theirs visible. Their rows
+    are not read as a call's detail groups either."""
+    seen = {m.model for m in package.measures.values() if not m.internal and m.name not in hidden}
+    kept = {m.model for m in package.measures.values() if m.name in hidden}
+    for name, defn in package.models.items():
+        bare, by_entity = _columns_hidden(package, defn, hidden)
+        columns = bare.union(*by_entity.values())
+        if columns:
+            kept.add(name)
+        if set(_own_columns(defn)) - columns:
+            seen.add(name)
+    return kept - seen
+
+
 def _derived_reading_hidden(package: LoadedPackage, named: Collection[str]) -> set[str]:
     """Every `derived:` column whose value reads a hidden column of its own table, directly or
     through another derived column: a cleaned or bucketed copy of a hidden column shows that
@@ -383,7 +399,10 @@ def written_hidden(
                 if spelled is not None:
                     found.setdefault(spelled)
 
-    if call.from_model is not None and call.from_model in hidden:
+    # A model that is not defined reads as one the view keeps, so neither is told apart.
+    if call.from_model is not None and (
+        call.from_model not in package.models or call.from_model in unlisted_models(package, hidden)
+    ):
         found[call.from_model] = None
     columns = {m.name for m in call.metrics if m.composed}
     for metric in call.read_metrics:

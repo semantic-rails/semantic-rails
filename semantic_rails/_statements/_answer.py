@@ -17,7 +17,7 @@ the call's window. ``"fill": "zero"`` crosses the window's periods, up to the ea
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
@@ -97,6 +97,7 @@ class Column:
 class Answer:
     tree: SqlSelect
     names: tuple[str, ...]
+    additive: dict[Atom, bool] = field(default_factory=dict)  # which atoms read 0 over no rows
 
 
 def call_keys(ctx: Ctx) -> tuple[Key, ...]:
@@ -195,7 +196,7 @@ def build_answer(
         tree = frame.select(fields, having=having, order_by=order)
         if not keys:
             tree = replace(tree, group_by=[])
-        return Answer(tree, names + tuple(f"{n}#members" for _, n in extra))
+        return Answer(tree, names + tuple(f"{n}#members" for _, n in extra), frame.additive)
     ctes, layer = materialize(ctx, frame, "grouped")
     if fill:
         assert grain is not None
@@ -238,7 +239,7 @@ def build_answer(
         order_by=order,
         ctes=ctes,
     )
-    return Answer(tree, names + tuple(f"{n}#members" for _, n in extra))
+    return Answer(tree, names + tuple(f"{n}#members" for _, n in extra), layer.additive)
 
 
 def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Answer:
@@ -359,15 +360,9 @@ def _attach_groups(
     table = SqlTableRef(name, name)
     if not keys:
         return SqlJoin("CROSS", table)  # A scalar aggregate has one row.
-    matches = []
-    for key, left in keys.items():
-        right = SqlIdentifier([name, key])
-        # This LEFT JOIN can use native equality on PostgreSQL, even for non-text keys.
-        matches.append(
-            SqlBinary(left, "IS NOT DISTINCT FROM", right)
-            if isinstance(ctx.dialect, PostgresDialect)
-            else ctx.dialect.null_safe_eq(left, right)
-        )
+    matches = [
+        ctx.dialect.null_safe_eq(left, SqlIdentifier([name, key])) for key, left in keys.items()
+    ]
     return SqlJoin("LEFT", table, boolean_chain("AND", matches))
 
 
@@ -602,8 +597,20 @@ def _calc_layer(
         parent = build_answer(ctx, parent_keys, [Column("at#value", node.input)], ordered=False)
         name = ctx.name("parent")
         matches = {key.name: layer.keys[keys.index(key)] for key in parent_keys}
-        joins.append(_attach_groups(ctx, ctes, parent.tree, name, matches))
-        computed = SqlIdentifier([name, "at#value"])
+        tree, computed = parent.tree, SqlIdentifier([name, "at#value"])
+        if parent_keys:
+            # A group with no parent row reads what the measures read over no rows, as a plain
+            # column beside it does: 0 for a count or a sum that may be added up, else blank.
+            tree = replace(tree, select=[*tree.select, SqlField(SqlLiteral(1), "at#row")])
+            none = evaluate(
+                ctx,
+                node.input,
+                lambda atom: SqlLiteral(0 if parent.additive.get(atom) else None),
+                lambda inner: SqlLiteral(None),
+            )
+            missing = SqlIsNull(SqlIdentifier([name, "at#row"]))
+            computed = SqlCase([SqlCaseWhen(missing, none)], computed)
+        joins.append(_attach_groups(ctx, ctes, tree, name, matches))
     elif isinstance(node, Rank):
         raise Unsupported(node.function, "rank is read after having")
     elif isinstance(node, Share):

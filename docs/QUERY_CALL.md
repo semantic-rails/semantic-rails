@@ -73,14 +73,19 @@ the named grouping. Use `at(emails_sent)` for the grand total. Each grouping arg
 occur in `by`. Both reads use the call’s row filters and entity cohorts. A blank grouping key
 matches its own parent group. For example, `emails_sent / at(emails_sent)` divides each group
 by the eligible total before `having`, sorting and paging. A zero or blank denominator gives null.
+A group with no rows at the parent grouping reads what the measure reads over no rows: 0 for a
+count or a sum that may be added up, as the same measure beside it would.
 This also works for a distinct count or a measure split across overlapping memberships.
 When all values come from `at()`, a single eligible model supplies the detail groups. Two depots in
 one region that serve the same customer each show a regional distinct-customer count of one.
 If several models qualify, the response offers a `from_model` value for each choice visible
 to the caller. Resend the call with that value to select the intended population.
+Under a caller view, a model with every measure and column hidden supplies no detail groups, and
+with `sees_sql: false` no model is named or accepted: add a measure of the rows meant instead.
 
 Use `rank(emails_sent desc)` or `dense_rank(emails_sent desc)` to rank the groups left by
 `having` before paging. Ties receive the same rank. Only `rank` leaves a gap after a tie.
+Blank values rank last in either direction.
 
 ## Compositions that build on each other
 

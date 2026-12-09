@@ -30,6 +30,8 @@ CALL_KEYS = (
     "limit",
     "offset",
     "dry_run",
+    "distinct",
+    "from_model",
 )
 TIME_KEYS = ("from", "to", "grain", "clock", "fill", "now")
 GRAIN_WORDS = ("day", "week", "month", "quarter", "year")

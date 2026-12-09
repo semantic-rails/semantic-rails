@@ -444,7 +444,7 @@ def check_header(report: CheckReport, budget: int, suggestion_offset: int | None
 
 
 def check_text(report: CheckReport) -> str:
-    head = report.text_header(CHECK_LIMIT - 160)
+    head = check_header(report, CHECK_LIMIT - 160, None)
     report = visible_result(report)
     body: list[str] = []
     compare: Any = report.compare

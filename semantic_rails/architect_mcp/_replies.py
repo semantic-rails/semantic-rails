@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from semantic_rails import CheckItem, CheckReport, Finding, Profile
+from semantic_rails._report_text import check_header
 from semantic_rails.query_mcp._serve import text_of
 
 from ._dbt import DbtProject, model_line
@@ -228,7 +229,7 @@ def check_reply(
     blocks.sort(key=lambda block: block[0])
     passing = _passing(live.items) if live.ran else []
     room = budget // 2 if blocks else budget - len(live_summary) - 1
-    head = report.text_header(room, suggestion_offset=suggestion_offset)
+    head = check_header(report, room, suggestion_offset)
     return _fitted([*head, live_summary], blocks, passing, budget, again)
 
 

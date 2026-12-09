@@ -346,8 +346,8 @@ def _parent_detail(
     and be permitted under exactly the same caller view as the eventual query."""
     choices = {}
     failure = None
-    hidden = _hidden.hidden_names(package, view) if view is not None else frozenset()
-    for model in sorted(package.models.keys() - hidden):
+    unlisted = _hidden.unlisted_models(package, _hidden.hidden_names(package, view))
+    for model in sorted(package.models.keys() - unlisted):
         candidate = replace(call, from_model=model)
         routed, _ = route_call_ranked(package, replace(planned, from_model=model))
         if isinstance(routed, Refusal):
@@ -358,7 +358,9 @@ def _parent_detail(
             continue
         bound = None
         if view is not None:
-            denied = permit(package, candidate, view) or permit_clocks(package, routed, view)
+            denied = permit(package, candidate, view, inferred=True) or permit_clocks(
+                package, routed, view
+            )
             if denied is not None:
                 failure = Refusal(
                     "not_available",
@@ -388,8 +390,9 @@ def _parent_detail(
             "No model supplies the requested detail groups and parent values.",
         )
     message = "Several models supply these detail groups."
-    if view is not None and not view.sees_sql:
-        return Refusal("more_than_one_meaning", None, "from_model", message)
+    if view is not None and not view.sees_sql:  # no model is named to this caller
+        message += " Name a measure of the rows you mean in metrics."
+        return Refusal("more_than_one_meaning", None, None, message)
     return Refusal(
         "more_than_one_meaning",
         None,

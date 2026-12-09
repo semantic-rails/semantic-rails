@@ -419,7 +419,9 @@ def _package_way(
 
 
 # ---------------------------------------------------------------- may the call go on
-def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPermitted | None:
+def permit(
+    package: LoadedPackage, call: ParsedCall, view: CallerView, *, inferred: bool = False
+) -> NotPermitted | None:
     """None when the call may go on; otherwise the one `NotPermitted`, the first cause in this
     order: a hidden name the call wrote; a table the call counts or lists that
     cannot reach a filtered entity; one that has no single plain way to it.
@@ -427,6 +429,10 @@ def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPer
     A call with no metric is judged on its anchor. With no anchor, each possible candidate
     (`listing_possible`) is judged as an anchor would be; when every one is refused, the
     refusal of the first by name is returned, so the call never offers a way the view refuses."""
+    # A caller kept from SQL is told no model's name, so one it writes (not one ``inferred``
+    # for it) is refused whatever it names, defined or not.
+    if call.from_model is not None and not view.sees_sql and not inferred:
+        return _not_permitted("hidden_name", None, [call.from_model])
     hidden = _hidden.hidden_names(package, view)
     filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
     if not hidden and not filtered:
