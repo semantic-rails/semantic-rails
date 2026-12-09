@@ -22,19 +22,18 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
 from semantic_rails.grammar import (
+    And,
     Arithmetic,
     At,
     CallNode,
     Lit,
     NameRef,
     Negative,
-    Or,
     Rank,
     Reference,
     Share,
     Statistic,
     TimeFunction,
-    _walk,
 )
 from semantic_rails.package_files import references_in
 from semantic_rails.refusal import CallError
@@ -241,20 +240,22 @@ def build_answer(
             if any(isinstance(node, SqlWindow) for node in sql_nodes(expr))
         }
         for i, item in enumerate(ctx.call.having):
-            refs = {written(ref) for ref in references_in(item)}
-            if not refs & ranks:
-                where.append(_having(ctx, item, by_name))
-                continue
-            for node in _walk(item):
-                if isinstance(node, Or):
-                    names_in_or = {written(ref) for ref in references_in(node)}
-                    if names_in_or & ranks and names_in_or - ranks:
-                        raise InvalidPresentation(
-                            f"having[{i}]",
-                            "An or condition mixes ranked and pre-rank columns.",
-                            "separate them into distinct having entries, which are ANDed",
-                        )
-            post.append(item)
+            conjuncts = [item]
+            for part in conjuncts:  # an entry's own `and` is staged as separate entries are
+                if isinstance(part, And):
+                    conjuncts.extend(part.args)
+                    continue
+                refs = {written(ref) for ref in references_in(part)}
+                if not refs & ranks:
+                    where.append(_having(ctx, part, by_name))
+                elif refs - ranks:  # an `or` or a `not` over both has no one stage
+                    raise InvalidPresentation(
+                        f"having[{i}]",
+                        "A condition mixes ranked and pre-rank columns.",
+                        "write rank conditions and the others as distinct having entries, joined by and",
+                    )
+                else:
+                    post.append(part)
     order = _order(ctx, keys, layer.keys, by_name) if ordered else []
     tree = SqlSelect(
         select=fields,

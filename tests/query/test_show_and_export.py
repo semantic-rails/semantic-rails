@@ -133,6 +133,21 @@ def test_export_row_bounds_and_native_parquet(duckdb_built, tmp_path, limit, cap
         assert target.read_text().splitlines() == ["account", *map(str, range(3, 3 + expected))]
 
 
+def test_native_parquet_keeps_an_integer_sum_exact(duckdb_built, tmp_path):
+    big = 2**53 + 1  # no DOUBLE holds it, or twice it
+    columns = [*TABLES["accounts"][0][:2], ("amount", "bigint")]
+    tables = {"accounts": (columns, [(1, "Twin", big), (2, "Twin", big)])}
+    built = duckdb_built(tmp_path, graph=GRAPH, models=MODELS, tables=tables)
+    call = {"metrics": ["balance"], "by": ["label"]}
+    target = tmp_path / "sum.parquet"
+    report = export(built.package, call, target, connection=built.connection)
+    assert report.verdict == "defined", report.message
+    with duckdb.connect() as db:
+        written = db.execute("SELECT * FROM read_parquet(?)", [str(target)]).fetchall()
+    assert written == [("Twin", 2 * big)]
+    assert query(built.package, call, connection=built.connection).rows == [list(written[0])]
+
+
 @pytest.mark.parametrize(
     ("call", "view", "verdict"),
     [
@@ -240,7 +255,8 @@ def test_remote_parquet_without_arrow(shop_for, tmp_path, monkeypatch, warehouse
     assert list(tmp_path.iterdir()) == [tmp_path / "package"]
 
 
-def test_invalid_format_creates_no_output(shop, tmp_path):
+@pytest.mark.parametrize("name", ["answer.xls", "missing/answer.csv", "."])
+def test_invalid_format_or_folder_creates_no_output(shop, tmp_path, name):
     with pytest.raises(ArgumentInvalid):
-        export(shop.package, {"metrics": ["orders"]}, tmp_path / "answer.xls")
+        export(shop.package, {"metrics": ["orders"]}, tmp_path / name, format=None)
     assert list(tmp_path.iterdir()) == []

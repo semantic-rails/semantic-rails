@@ -106,8 +106,7 @@ def build(
             names = shown_names(ctx, keys, names)
             before_show = answer_tree
             answer_tree = project(ctx, before_show, names, [])
-            first = statements[0]
-            statements[0] = replace(first, tree=project(ctx, first.tree, names, []))
+            statements[0] = replace(statements[0], tree=project(ctx, statements[0].tree, names, []))
     except InvalidPresentation as fault:
         return Refusal(
             "invalid_request", None, None, "the call could not be read", errors=(fault.error,)

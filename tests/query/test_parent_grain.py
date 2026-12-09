@@ -239,18 +239,18 @@ def test_show_pages_by_unselected_metric_at_time_grain(shop):
 
 
 def test_mixed_or_refuses_with_staging_hint(shop):
-    result = query(
-        shop.package,
-        {
-            "by": ["customer"],
-            "metrics": ["orders", {"r": "dense_rank(orders desc)"}],
-            "having": ["r = 1 or orders > 2"],
-        },
-        dry_run=True,
+    call = {"by": ["customer"], "metrics": ["orders", {"r": "dense_rank(orders desc)"}]}
+    for mixed in ("r = 1 or orders > 2", "not (r = 1 and orders = 1)"):
+        result = query(shop.package, {**call, "having": [mixed]}, dry_run=True)
+        assert result.verdict == "invalid_request"
+        assert result.errors[0].at == "having[0]"
+        assert "distinct having entries" in result.errors[0].fix
+    # An `and` inside one entry is staged as separate entries are: orders first, then the rank.
+    apart, joined = (
+        query(shop.package, {**call, "having": having}, connection=shop.connection).rows
+        for having in (["orders = 1", "r = 1"], ["r = 1 and orders = 1"])
     )
-    assert result.verdict == "invalid_request"
-    assert result.errors[0].at == "having[0]"
-    assert "distinct having entries" in result.errors[0].fix
+    assert apart == joined == [[11, 1, 1], [12, 1, 1], [13, 1, 1]]
 
 
 def test_show_keeps_observations_and_true_grain_info(shop):

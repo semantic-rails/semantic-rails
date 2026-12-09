@@ -184,7 +184,7 @@ holds and its limits).
 
 `export(package, call, "features.parquet")` streams the governed rows to a file and returns an
 `ExportReport`. It exports every matching row unless the call sets `limit` or you pass `max_rows=`.
-CSV uses UTF-8 with a header and empty fields for SQL NULL. DuckDB writes Parquet natively.
+CSV uses UTF-8 with a header and empty fields for SQL NULL. DuckDB writes Parquet natively, an integer sum as a 38-digit decimal.
 For Parquet on other warehouses, install `pyarrow`. A refusal or a dry run leaves the destination untouched.
 
 ## Warehouses
