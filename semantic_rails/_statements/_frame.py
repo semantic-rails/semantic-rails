@@ -283,7 +283,8 @@ class Reader:
     def key(self, key: Key) -> SqlExpr:
         if key.kind == "period" or (key.kind == "per" and key.grain is not None):
             if self.local is None:
-                raise Unsupported(self.lead.name, f"{self.lead.name} has no clock to group by")
+                rows = self.lead.name or "the table that lists these groups"
+                raise Unsupported(self.lead.name or None, f"{rows} has no clock to group by")
             assert key.grain is not None
             return self.ctx.bucket(key.grain, self.local)
         assert key.reference is not None

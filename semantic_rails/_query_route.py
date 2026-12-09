@@ -22,7 +22,6 @@ from semantic_rails import _hidden
 from semantic_rails._answer import computed_text, now_of, refusal_time
 from semantic_rails._catalog import catalog_entries
 from semantic_rails.call import Call, ParsedCall, ParsedMetric, formula_names, parse_call
-from semantic_rails.caller_view import CallerView
 from semantic_rails.compiler import build_statements
 from semantic_rails.grammar import (
     ChainStep,
@@ -38,7 +37,7 @@ from semantic_rails.grammar import (
 )
 from semantic_rails.package_files import references_in
 from semantic_rails.package_model import LoadedPackage, Package
-from semantic_rails.refusal import CallError, Closest, Instead, Option, Refusal, RoutingEntry
+from semantic_rails.refusal import CallError, Closest, Instead, Refusal, RoutingEntry
 from semantic_rails.result import QueryResult, withhold_from_caller
 from semantic_rails.routing import (
     VERDICT_RANK,
@@ -52,20 +51,21 @@ from semantic_rails.routing import (
     route_listing,
     unlisted_column_message,
 )
-from semantic_rails.seam import (
-    bind_view,
-    not_permitted_message,
-    permit,
-    permit_clocks,
-    queried_tables,
-)
+from semantic_rails.seam import queried_tables
 
 _COULD_NOT_READ = "the call could not be read"
 _RESULT_FIX = "name a result column: the grain word, a by entry as written, or a metric's name"
 
 
+def _detail_rows(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
+    """The rows a call with parent values only groups: those a listing of the same `by`, `where`
+    and `for` reads, from the one table that lists them."""
+    return route_listing(package, replace(call, metrics=(), order_metrics=(), having=(), time=None))
+
+
 def order_inputs(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
-    """Resolve additional sort inputs once, before authorization and routing."""
+    """Resolve additional sort inputs and the detail rows once, before authorization and
+    routing."""
     columns = _result_columns(call)
     metrics = []
     attributes = []
@@ -88,7 +88,11 @@ def order_inputs(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
                 for model in package.models.values()
             ):
                 attributes.append(ref)
-    return replace(call, order_metrics=tuple(metrics), order_attributes=tuple(attributes))
+    call = replace(call, order_metrics=tuple(metrics), order_attributes=tuple(attributes))
+    rows = _detail_rows(package, call) if call.needs_detail_model else None
+    if isinstance(rows, RoutedCall) and rows.listing is not None:
+        call = replace(call, detail_model=rows.listing.model)
+    return call
 
 
 def package_faults(package: Package, call: Call) -> list[CallError]:
@@ -318,15 +322,13 @@ def decide(
     dry_run: bool,
     view_echo: dict[str, Any] | None,
     hidden: frozenset[str] = frozenset(),
-    view: CallerView | None = None,
-    connection: object = None,
 ) -> QueryResult | RoutedCall:
     """`check_formula` on every formula, then `route_call`. A
     refusal is returned as the reply; a call the router accepts is returned routed, for the
     statement builder."""
     loaded: LoadedPackage = package._loaded
     parsed = order_inputs(loaded, parse_call(call))
-    routed = _route(loaded, parsed, view, connection)
+    routed = _route(loaded, parsed)
     if isinstance(routed, RoutedCall):
         return routed
     refusal = answerable_only(package, routed, call)
@@ -335,86 +337,7 @@ def decide(
     )
 
 
-def _parent_detail(
-    package: LoadedPackage,
-    call: ParsedCall,
-    planned: ParsedCall,
-    view: CallerView | None,
-    connection: object,
-) -> RoutedCall | Refusal:
-    """Try each governed model as the source of the detail groups. A choice must compile
-    and be permitted under exactly the same caller view as the eventual query."""
-    choices = {}
-    failure = None
-    unlisted = _hidden.unlisted_models(package, _hidden.hidden_names(package, view))
-    for model in sorted(package.models.keys() - unlisted):
-        candidate = replace(call, from_model=model)
-        routed, _ = route_call_ranked(package, replace(planned, from_model=model))
-        if isinstance(routed, Refusal):
-            continue
-        routed = replace(routed, call=candidate)
-        if repeated := _repeated_by_columns(routed):
-            failure = repeated
-            continue
-        bound = None
-        if view is not None:
-            denied = permit(package, candidate, view, inferred=True) or permit_clocks(
-                package, routed, view
-            )
-            if denied is not None:
-                failure = Refusal(
-                    "not_available",
-                    "not_permitted",
-                    None,
-                    not_permitted_message(denied),
-                    not_permitted=denied,
-                )
-                continue
-            binding = bind_view(package, routed, view, connection=connection)
-            if isinstance(binding, Refusal):
-                failure = binding
-                continue
-            bound = binding
-        built = build_statements(package, routed, now=now_of(call), view=bound)
-        if isinstance(built, Refusal):
-            failure = failure or built
-        else:
-            choices[model] = routed
-    if len(choices) == 1:
-        return next(iter(choices.values()))
-    if not choices:
-        return failure or Refusal(
-            "not_available",
-            "unsupported",
-            "from_model",
-            "No model supplies the requested detail groups and parent values.",
-        )
-    message = "Several models supply these detail groups."
-    if view is not None and not view.sees_sql:  # no model is named to this caller
-        message += " Name a measure of the rows you mean in metrics."
-        return Refusal("more_than_one_meaning", None, None, message)
-    return Refusal(
-        "more_than_one_meaning",
-        None,
-        "from_model",
-        f"{message} Select one with from_model: {', '.join(choices)}.",
-        options=tuple(
-            Option(
-                send={"from_model": name},
-                means=f"Use the detail rows of {name}.",
-                overlapping=any(s.any for ref in call.by for s in ref.steps),
-            )
-            for name in choices
-        ),
-    )
-
-
-def _route(
-    package: LoadedPackage,
-    call: ParsedCall,
-    view: CallerView | None = None,
-    connection: object = None,
-) -> RoutedCall | Refusal:
+def _route(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
     if not call.distinct and call.read_metrics:
         return Refusal(
             "not_available",
@@ -428,16 +351,6 @@ def _route(
             "unsupported",
             "order",
             "an unprojected sort key requires a to-one lookup",
-        )
-    if call.needs_detail_model:
-        if call.from_model is not None and call.from_model not in package.models:
-            return Refusal("not_available", "not_defined", "from_model", "Unknown detail model.")
-    elif call.from_model is not None:
-        return Refusal(
-            "not_available",
-            "unsupported",
-            "from_model",
-            "from_model requires grouped metrics expressed only at a parent grain.",
         )
     listed = None
     if not call.metrics:
@@ -461,8 +374,10 @@ def _route(
         order_attributes=() if listed else call.order_attributes,
     )
     fault, at = _formula_refusal(package, planned)
-    if call.needs_detail_model and call.from_model is None:
-        return fault or _parent_detail(package, call, planned, view, connection)
+    if call.needs_detail_model and call.detail_model is None:
+        unlisted = _detail_rows(package, call)  # no one table lists the groups: its refusal
+        if isinstance(unlisted, Refusal):
+            return fault or unlisted
     routed, rank = route_call_ranked(package, planned)
     if isinstance(routed, Refusal):
         if fault is not None and rank is not None and rank >= (VERDICT_RANK[fault.verdict], 0, at):

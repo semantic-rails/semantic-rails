@@ -419,9 +419,7 @@ def _package_way(
 
 
 # ---------------------------------------------------------------- may the call go on
-def permit(
-    package: LoadedPackage, call: ParsedCall, view: CallerView, *, inferred: bool = False
-) -> NotPermitted | None:
+def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPermitted | None:
     """None when the call may go on; otherwise the one `NotPermitted`, the first cause in this
     order: a hidden name the call wrote; a table the call counts or lists that
     cannot reach a filtered entity; one that has no single plain way to it.
@@ -429,17 +427,11 @@ def permit(
     A call with no metric is judged on its anchor. With no anchor, each possible candidate
     (`listing_possible`) is judged as an anchor would be; when every one is refused, the
     refusal of the first by name is returned, so the call never offers a way the view refuses."""
-    # A caller kept from SQL is told no model's name, so one it writes (not one ``inferred``
-    # for it) is refused whatever it names, defined or not.
-    if call.from_model is not None and not view.sees_sql and not inferred:
-        return _not_permitted("hidden_name", None, [call.from_model])
     hidden = _hidden.hidden_names(package, view)
     filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
     if not hidden and not filtered:
         return None
-    anchor = call.from_model if call.metrics else listing_anchor(package, call)
-    if anchor not in package.models:
-        anchor = None
+    anchor = call.detail_model if call.metrics else listing_anchor(package, call)
     if not call.metrics and anchor is None:
         judged = [
             _judged(package, call, view, hidden, filtered, model)
@@ -565,7 +557,7 @@ def _queried(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     """Each table the call counts or lists, with the name the call wrote that brings it: what
     it counts (`_counted`), and the anchor of a call with no metric, which lists the groups of
     its rows."""
-    anchor = call.from_model if call.metrics else listing_anchor(package, call)
+    anchor = call.detail_model if call.metrics else listing_anchor(package, call)
     return _counted(package, call) + _listed_tables(call, anchor)
 
 
@@ -593,11 +585,11 @@ def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
                     out += [(name, m) for m in _measure_models(package, NameRef(name))]
             elif isinstance(node, DistinctCount):
                 supplier = (
-                    call.from_model
+                    call.detail_model
                     if call.needs_detail_model
                     else _attribute_supplier(package, node.dimension)
                 )
-                if supplier is not None and supplier in package.models:
+                if supplier is not None:
                     out.append((print_tree(node.dimension), supplier))
     for entry in call.for_:
         out += [(entry.measure, m) for m in _measure_models(package, NameRef(entry.measure))]

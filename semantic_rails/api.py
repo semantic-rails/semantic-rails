@@ -756,15 +756,7 @@ def _query(
                 hidden=hidden,
             )
     try:  # a metric nested deeper than these walks read
-        decided = decide(
-            package,
-            read,
-            dry_run=asked_dry_run,
-            view_echo=view_echo,
-            hidden=hidden,
-            view=caller_view,
-            connection=connection,
-        )
+        decided = decide(package, read, dry_run=asked_dry_run, view_echo=view_echo, hidden=hidden)
         if isinstance(decided, QueryResult):
             return decided
         bound: BoundView | None = None

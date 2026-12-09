@@ -272,7 +272,7 @@ given earlier in the list, read as if written out; a new_name is never a measure
 - metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
 keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
 - order: sort by a reachable attribute or governed measure without adding an output column.
-- at(m, key) attaches a parent value, at(m) the overall value. If detail models tie, choose an offered from_model.
+- at(m, key) attaches a parent value, at(m) the overall value. With at() values only, the groups are the rows a listing of by reads.
 - rank(m desc) and dense_rank(m desc) rank the groups that pass having.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.

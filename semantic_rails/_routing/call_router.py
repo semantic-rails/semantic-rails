@@ -499,11 +499,11 @@ class _CallRouter:
         self.for_only.difference_update(plain)
         main = [name for name in self.uses if name in plain]
         self.converted_side(main)
-        if call.from_model is not None:
-            self.uses[""] = _Use("", call.from_model)
+        if call.detail_model is not None:
+            self.uses[""] = _Use("", call.detail_model)
             main.append("")
         for node, at in self.distinct:
-            if call.from_model is None:
+            if call.detail_model is None:
                 model = self.distinct_model(node, at, main)
             else:
                 model = self.key_model(node, node.dimension, ("metrics", at), [""])
@@ -517,7 +517,7 @@ class _CallRouter:
                 # rows: no one of them anchors the count, which is then dated as before (and
                 # refused when the call does not say which clock), never by the order of the list
                 if (
-                    call.from_model is None
+                    call.detail_model is None
                     and len({self.package.measures[m].pinned_clock for m in beside}) == 1
                 ):
                     self.anchor_of[name] = beside[0]
@@ -562,7 +562,7 @@ class _CallRouter:
 
         for metric in self.call.metrics:
             visit(metric.formula, None)
-        if not child and self.call.from_model is None:
+        if not child and self.call.detail_model is None:
             return {}
         return {name: keys for name, keys in parents.items() if name not in child}
 
@@ -578,7 +578,7 @@ class _CallRouter:
                     (reference, "where", print_tree(reference), ("where", index), condition)
                 )
 
-        if by is not None and self.call.from_model is not None:
+        if by is not None and self.call.detail_model is not None:
             return
         attributes = {print_tree(ref): ref for ref in self.call.order_attributes}
         for index, sort in enumerate(self.call.order):

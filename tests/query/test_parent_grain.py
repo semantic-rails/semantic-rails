@@ -264,46 +264,31 @@ def test_parent_only_detail_anchor(verifier_warehouse):
     assert ask(metrics=[{"total": "at(depot_rows, depot.region)"}]).rows == [
         [*row[:-1], 3] for row in rows
     ]
+    # Without service_level the listing of the same by reads the depots' own table: all three
+    # depots, which a parent measure of that table counts and no customer is reached from.
     reduced = {"by": ["depot.region", "depot.name"]}
-    ambiguous = ask(**reduced)
-    assert ambiguous.verdict == "more_than_one_meaning", ambiguous.message
-    assert [o.send for o in ambiguous.options] == [
-        {"from_model": "requests"},
-        {"from_model": "shipments"},
-    ]
-    assert all(o.send["from_model"] in ambiguous.message for o in ambiguous.options)
-    assert ask(**reduced, **ambiguous.options[0].send).rows == [["North", "B", 2]]
-    assert ask(**reduced, **ambiguous.options[1].send).rows == [
-        ["North", "A", 1],
-        ["North", "B", 1],
-    ]
-    # A sort measure's own rows include a third depot. Sorting must preserve the selected groups.
-    assert ask(**reduced, order=["depot_rows desc"]).verdict == "more_than_one_meaning"
-    assert ask(**reduced, from_model="shipments", order=["depot_rows desc"]).rows == [
-        ["North", "A", 1],
-        ["North", "B", 1],
-    ]
-    assert ask(from_model="depots").verdict == "not_available"
-    assert ask(from_model="missing").reason == "not_defined"
-    # Only one candidate can enforce the caller's row condition.
-    view = CallerView(
-        row_conditions={"carrier": RowCondition(where="carrier = :c", params={"c": 1})}
+    total = {"metrics": [{"total": "at(depot_rows, depot.region)"}]}
+    unreached = ask(**reduced)
+    assert (unreached.reason, unreached.subject) == ("no_route", "customer")
+    assert unreached.options == [] and unreached.sql is None
+    listed = [["North", name, 3] for name in "ABC"]
+    assert ask(**reduced, **total).rows == listed
+    assert (
+        ask(**reduced, **total, order=["depot_rows desc", "depot.name desc"]).rows == listed[::-1]
     )
-    scoped = query(package, {**call, **reduced}, caller_view=view, connection=warehouse.connection)
-    assert scoped.rows == [["North", "A", 1]], scoped.message
-    # A view that hides every name of a model keeps its rows from standing in as detail groups,
-    # and a model that is not defined reads the same. A caller kept from SQL names no model.
-    kept = CallerView(hidden_names=frozenset({"service_level"}))
-    blind = CallerView(sees_sql=False)
+    assert ask(from_model="shipments").errors[0].at == "from_model"  # no key names a model
+    # The detail rows are read under the caller's view as a listing's are.
+    scope = RowCondition(where="carrier = :c", params={"c": 1})
 
     def under(view, **changes):
-        asked = {**call, **reduced, **changes}
-        return query(package, asked, caller_view=view, connection=warehouse.connection)
+        return query(
+            package, {**call, **changes}, caller_view=view, connection=warehouse.connection
+        )
 
-    assert under(kept).rows == [["North", "B", 2]]
-    for view, model in ((kept, "shipments"), (kept, "missing"), (blind, "requests")):
-        refused = under(view, from_model=model)
-        assert (refused.reason, refused.not_permitted.names) == ("not_permitted", [model])
-    unsure = under(blind)
-    assert (unsure.verdict, unsure.options) == ("more_than_one_meaning", [])
-    assert "shipments" not in unsure.message and "requests" not in unsure.message
+    carrier = CallerView(row_conditions={"carrier": scope})
+    assert under(carrier).rows == rows[:1]
+    assert under(carrier, **reduced, **total).not_permitted.cause == "cannot_reach"
+    hidden = under(CallerView(hidden_names=frozenset({"service_level"})))
+    assert (hidden.reason, hidden.not_permitted.names) == ("not_permitted", ["service_level"])
+    unseen = under(CallerView(sees_sql=False))
+    assert unseen.rows == rows and unseen.sql is None

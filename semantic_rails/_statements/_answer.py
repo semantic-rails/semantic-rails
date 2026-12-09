@@ -169,7 +169,7 @@ def build_answer(
     window = ctx.call_window()
     calcs = [p for c in columns for p in parts(ctx, c.formula) if isinstance(p, Calc)]
     atoms = _atoms(ctx, columns, members)
-    detail = bool(keys and ctx.call.from_model and not atoms)
+    detail = bool(keys and ctx.call.detail_model and not atoms)
     if not detail and not atoms and any(isinstance(calc.node, At) for calc in calcs):
         # When every value lives at a parent grain, its own facts define the child groups.
         atoms = _atoms(ctx, columns, members, inside_parents=True)
@@ -246,7 +246,7 @@ def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Ans
     """Compute hidden keys at the displayed grain, then project the requested columns only."""
     sorts: list[Column] = []
     if ctx.call.order_attributes:
-        leaves = [Leaf("")] if ctx.call.from_model else _atoms(ctx, columns, False)
+        leaves = [Leaf("")] if ctx.call.detail_model else _atoms(ctx, columns, False)
         if not leaves or not all(isinstance(a, Leaf) for a in leaves):
             raise Unsupported(
                 "order", "an attribute sort needs one unambiguous set of contributing rows"
