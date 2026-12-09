@@ -1100,6 +1100,11 @@ def _with_types(
 
     def type_name(column: str) -> SqlExpr:
         expr = SqlIdentifier([blank, column])
+        if probe and isinstance(ctx.dialect, PostgresDialect):
+            # An untyped ELSE resolves even nested domains to the underlying type. Keep the
+            # regtype here: the numeric gate compares type identities after this projection.
+            base = SqlCase([SqlCaseWhen(SqlLiteral(True), expr)], SqlLiteral(None))
+            return SqlCall("PG_TYPEOF", [base])
         if pg_type:
             return SqlCast(SqlCall("PG_TYPEOF", [expr]), "VARCHAR")
         function = "SYSTEM$TYPEOF" if ctx.package.warehouse == "snowflake" else "TYPEOF"

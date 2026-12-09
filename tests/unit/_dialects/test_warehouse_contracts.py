@@ -333,6 +333,9 @@ def test_unknown_extremum_requires_a_numeric_warehouse_type(warehouse):
         "snowflake": "SYSTEM$TYPEOF",
     }.get(warehouse, "TYPEOF")
     assert function + "(" in sql and "FALSE" in sql.upper()
+    if warehouse == "postgres":
+        assert "PG_TYPEOF(CASE WHEN TRUE THEN" in sql and "ELSE NULL END)" in sql
+        assert "'pg_catalog.int8'" in sql and "'pg_catalog.numeric'" in sql
 
 
 @pytest.mark.parametrize(
@@ -341,6 +344,10 @@ def test_unknown_extremum_requires_a_numeric_warehouse_type(warehouse):
         ("Nullable(Decimal(20, 3))", True),
         ("NUMBER(38,0)[SB16]", True),
         ("FLOAT[DOUBLE]", True),
+        ("DECFLOAT", True),
+        ("DECFLOAT(38)", True),
+        ("BIGNUM", False),
+        ("BIGNUMERIC", True),
         ("int64", True),
         ("DOUBLE PRECISION", True),
         ("UInt128", True),

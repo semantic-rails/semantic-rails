@@ -483,8 +483,9 @@ A non-sum statistic is `avg`, `min`, `max`, `median` or `percentile`.
 For `min(x)` and `max(x)`, the catalog offers `min`, `max` and `previous` when the package
 cannot establish a numeric input. This covers dates, timestamps and untyped raw columns.
 Numeric statistics and arithmetic on an untyped extremum still work when its warehouse
-expression has a numeric type. The engine checks that type before running the calculation,
-even on an empty table. An explicit numeric expression such as
+expression has a supported numeric type. The engine checks that type before running the
+calculation, even on an empty table. DuckDB's arbitrary-width `BIGNUM` needs an explicit
+cast to a type that can represent the intended calculation. An explicit numeric expression such as
 `max(cast(amount, 'decimal(18,2)'))` also makes numeric statistics visible in the offline catalog.
 An `allow:` list further narrows these operations.
 

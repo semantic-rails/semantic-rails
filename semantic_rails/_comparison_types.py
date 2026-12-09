@@ -49,9 +49,10 @@ def mismatch(left: str | None, right: str | None) -> str | None:
 
 # A conditional numeric operation requires a positive type match. A user-defined name
 # beginning with "int", or an array of integers, does not establish a numeric input.
+# DuckDB's BIGNUM is excluded because multiplication promotes it to floating point.
 _NUMERIC_TYPE = re.compile(
     r"(?:U?(?:(?:TINY|SMALL|BIG|HUGE)INT|INT(?:EGER|8|16|32|64|128|256)?)"
-    r"|FLOAT(?:32|64)?|DOUBLE(?: PRECISION)?|REAL|BIGNUM"
+    r"|FLOAT(?:32|64)?|DOUBLE(?: PRECISION)?|REAL|DECFLOAT(?:\(\d+\))?"
     r"|(?:DECIMAL(?:32|64|128|256)?|NUMBER|(?:BIG)?NUMERIC)(?:\(\d+(?:,\s*\d+)?\))?)"
     r"(?:\[(?:SB\d+|DOUBLE)\])?"
 )
@@ -70,6 +71,6 @@ def probe_problem(rows: tuple[tuple[Any, ...], ...], columns: tuple[str, ...]) -
             "not_available",
             "forbidden_by_rule",
             None,
-            "This operation requires a numeric min/max input. The warehouse did not identify it as numeric.",
+            "This operation requires a supported numeric min/max input.",
         )
     return None

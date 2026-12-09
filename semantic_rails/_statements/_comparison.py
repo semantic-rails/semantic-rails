@@ -12,10 +12,14 @@ from semantic_rails.grammar import At, MetricLine, NameRef, Reference, Statistic
 from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
     SqlCall,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCast,
     SqlCte,
     SqlExpr,
     SqlField,
     SqlIdentifier,
+    SqlIn,
     SqlJoin,
     SqlLiteral,
     SqlSelect,
@@ -163,7 +167,8 @@ def comparison_types(ctx: Ctx) -> Statement | None:
 
     def operand_type(source: ComparisonOperand) -> SqlExpr:
         if isinstance(source, str) or source[0]:
-            return types[source]
+            value = types[source]
+            return SqlCast(value, "VARCHAR") if ctx.package.warehouse == "postgres" else value
         family = source[1]
         return SqlLiteral({"number": "numeric", "time": "timestamp"}.get(family, family))
 
@@ -172,7 +177,14 @@ def comparison_types(ctx: Ctx) -> Statement | None:
         for i, pair in enumerate(ctx.comparisons)
         for side, source in enumerate(pair)
     ]
-    fields.extend(SqlField(types[name], f"numeric{i}") for i, name in enumerate(ctx.numeric_inputs))
+    for i, name in enumerate(ctx.numeric_inputs):
+        value: SqlExpr = types[name]
+        if ctx.package.warehouse == "postgres":
+            # regtype compares by identity. A visible user type may have a built-in numeric name.
+            kinds = ("int2", "int4", "int8", "numeric", "float4", "float8")
+            numeric = SqlIn(value, [SqlLiteral(f"pg_catalog.{kind}") for kind in kinds])
+            value = SqlCase([SqlCaseWhen(numeric, SqlLiteral("numeric"))], SqlLiteral("other"))
+        fields.append(SqlField(value, f"numeric{i}"))
     query = SqlSelect(
         select=fields,
         from_table=tables[0],

@@ -116,6 +116,49 @@ def test_temporal_extrema_governance(verifier_warehouse, history, tmp_path):
     assert forbidden.reason == "forbidden_by_rule"
 
 
+def test_extrema_numeric_storage(verifier_warehouse, monkeypatch):
+    wh = verifier_warehouse
+    table = f"{wh.schema}.amounts"
+    if wh.name == "postgres":
+        for name, base in (
+            ("amount", "numeric(18,2)"),
+            ("nested_amount", f"{wh.schema}.amount"),
+            ("uint64", "text"),
+            ("nested_text", f"{wh.schema}.uint64"),
+        ):
+            wh.run(f"CREATE DOMAIN {wh.schema}.{name} AS {base}")
+        wh.run(f"CREATE TYPE {wh.schema}.int8 AS ENUM ('12')")
+        wh.run(
+            f"CREATE TABLE {table} (n {wh.schema}.nested_amount, v {wh.schema}.nested_text, label {wh.schema}.int8)"
+        )
+        monkeypatch.setenv("PGOPTIONS", f"-csearch_path={wh.schema},pg_catalog")
+    elif wh.name == "duckdb":
+        wh.run(f"CREATE TABLE {table} (n DECIMAL(18, 2), v BIGNUM, label VARCHAR)")
+    else:
+        wh.run(
+            f"CREATE TABLE {table} (n Decimal(18,2), v String, label Enum8('12' = 1)) ENGINE = Memory"
+        )
+    wh.run(f"INSERT INTO {table} VALUES (12.5, '9007199254740993', '12')")
+    package = wh.build(
+        graph="entities: []",
+        tables={},
+        models={
+            "amounts": """table: amounts
+measures: {peak: max(n), wide: max(v), tagged: max(label)}
+"""
+        },
+    )
+    call = {"metrics": [{"twice": "peak * 2"}]}
+    result = query(package, call, connection=wh.connection)
+    assert result.rows == [["25.00"]], (result.message, result.warehouse_error)
+    # DuckDB converts BIGNUM multiplication to floating point. Its rounded result could
+    # discard the row at this boundary. Text and user-defined types also require a refusal.
+    for measure in ("wide", "tagged"):
+        call = {"metrics": [{"twice": f"{measure} * 2"}], "having": ["twice > 18014398509481984"]}
+        result = query(package, call, connection=wh.connection)
+        assert result.reason == "forbidden_by_rule" and result.warehouse_error is None
+
+
 def test_total_before_or_without_data(verifier_warehouse, history):
     def total(metrics, **call):
         reply = query(
