@@ -163,6 +163,15 @@ def test_total_after_data_through(verifier_warehouse, saas_package):
     reply = query(saas_package, call, connection=verifier_warehouse.connection)
     assert [[_number(v) for v in row] for row in reply.rows] == [[0, 130]]
     assert "last day (2026-03-03) for events." in render_text(reply)
+    # After both tables' last days, each measure is named with its own.
+    reply = query(
+        saas_package,
+        {**call, "time": {"from": "2026-04", "to": "2026-04"}},
+        connection=verifier_warehouse.connection,
+    )
+    text = render_text(reply)
+    assert "last day (2026-03-03) for events." in text
+    assert "last day (2026-03-31) for base_mrr." in text
 
 
 def test_groups_with_no_row_beside_other_tables(saas):
