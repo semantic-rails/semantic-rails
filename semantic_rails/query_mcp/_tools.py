@@ -119,10 +119,10 @@ INCLUDE: dict[str, Any] = {  # read by the text reply only
 }
 
 QUERY_DESCRIPTION = (
-    'Answer one question. {"metrics": ["<measure>"], "by": ["<entity>.<attribute>"], "time": '
-    '{"from": "2026-01", "to": "2026-03", "grain": "month"}}; "metrics": [] lists by alone. Names '
-    "come from catalog. The reply states the way, window and clock. A refusal is not an error: it "
-    "names the line to send."
+    'Use catalog names. {"metrics":["<measure>"],"by":["<entity>.<attribute>"],'
+    '"time":{"from":"2026-01","to":"2026-03","grain":"month"}}. '
+    'With "metrics": [] the query lists the by columns. Formulas include '
+    "share(m across key), rolling(m, 7 days) and running(m)."
 )
 CATALOG_DESCRIPTION = (
     "List the names a question may use: measures with what they allow, metrics, dimensions, "

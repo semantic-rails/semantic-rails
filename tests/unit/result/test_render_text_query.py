@@ -209,6 +209,7 @@ def test_defined_and_composed_print_what_was_computed_and_the_window(query_reply
 def test_future_total_note_uses_a_strict_start_boundary(query_reply, through, future):
     data = query_reply("6.1 defined")
     data["time"]["data_through"] = through
+    data["time"]["partial_periods"] = [{"period": "2026-01-01", "why": "data_not_through"}]
     for measure in data["time"]["measures"]:
         measure["data_through"] = through
     assert ("window lies after" in render_text(QueryResult.model_validate(data))) is future
@@ -508,6 +509,13 @@ def test_sql_also_is_never_printed(ex):
     text = text_of(j)
     assert "sql_also_total_statement" not in text
     assert "sql_also_data_through_statement" not in text
+
+
+def test_a_row_limit_warning_appears_only_when_another_page_exists(ex):
+    data = ex.reply_paging()
+    assert f"Row limit {data['limit']} reached" in text_of(data)
+    data["next_offset"] = None
+    assert "Row limit" not in text_of(data)
 
 
 def test_the_next_page_line_gives_the_offset_to_send(ex):

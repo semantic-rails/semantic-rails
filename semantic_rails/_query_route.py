@@ -21,6 +21,7 @@ from typing import Any
 from semantic_rails import _hidden
 from semantic_rails._answer import computed_text, now_of, refusal_time
 from semantic_rails._catalog import catalog_entries
+from semantic_rails._comparison_types import column_pairs
 from semantic_rails.call import Call, ParsedCall, ParsedMetric, formula_names, parse_call
 from semantic_rails.compiler import build_statements
 from semantic_rails.grammar import (
@@ -132,11 +133,14 @@ def package_faults(package: Package, call: Call) -> list[CallError]:
             if not _names_a_column(loaded, print_tree(r), columns)
         ]
         if unknown:
+            fix = f"{_RESULT_FIX}: {', '.join(columns)}"
+            if any(right is unknown[0] for _, right in column_pairs(condition)):
+                fix += ", or use single quotes for a text literal"
             errors.append(
                 CallError(
                     at=f"having[{index}]",
                     problem=f"{print_tree(unknown[0])} is not a result column.",
-                    fix=f"{_RESULT_FIX}: {', '.join(columns)}",
+                    fix=fix,
                 )
             )
     return errors

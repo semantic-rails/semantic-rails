@@ -672,6 +672,14 @@ class ModelRules:
                 f"snapshot.of names {snapshot.of}, which this table holds no plain key of.",
                 f"of: one of the entities this table holds a plain key of: {', '.join(plain) or 'none'}",
             )
+        for key in self.keys:
+            if key.spec.entity == snapshot.of and key.spec.role is None and len(key.columns) > 1:
+                self.add(
+                    "snapshot_composite_key",
+                    ("snapshot", "of"),
+                    f"Snapshot member {snapshot.of} uses the composite key {key.raw}.",
+                    "use one column that uniquely identifies each member as the snapshot entity key",
+                )
         clocks = ", ".join(self.own_clocks) or "none; list one under clocks:"
         if snapshot.every in self.expressions:
             self.add(
@@ -710,7 +718,12 @@ class ModelRules:
             allow = entry.allow if isinstance(entry, MeasureLong) else None
             try:
                 measure_class = classify_measure(
-                    line, on_snapshot=snapshot is not None, has_primary_key=has_primary, allow=allow
+                    line,
+                    on_snapshot=snapshot is not None,
+                    has_primary_key=has_primary,
+                    allow=allow,
+                    derived=self.derived_trees,
+                    clocks=clock_names,
                 ).measure_class
                 governance[name] = measure_class
             except GrammarError as fault:

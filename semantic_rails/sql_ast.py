@@ -151,6 +151,8 @@ SQL_FUNCTION_NAMES = frozenset(
         "PERCENTILE_CONT",
         "POWER",
         "PG_TYPEOF",
+        "SYSTEM$TYPEOF",
+        "TYPEOF",
         # ClickHouse exact quantiles (case-sensitive — see canonical map).
         "QUANTILE_EXACT",
         "QUANTILE_EXACT_INCLUSIVE",
@@ -991,7 +993,14 @@ def sql_nodes(node: Any, *, descend_into_queries: bool = True) -> Iterator[Any]:
 # ---------------------------------------------------------------- the statements of one call
 # What build_statements returns and render_statement gives back.
 Purpose = Literal[
-    "answer", "page", "rows_total", "column_summaries", "total", "data_through", "unmatched"
+    "comparison_types",
+    "answer",
+    "page",
+    "rows_total",
+    "column_summaries",
+    "total",
+    "data_through",
+    "unmatched",
 ]
 
 

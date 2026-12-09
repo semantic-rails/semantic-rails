@@ -64,6 +64,7 @@ FORMAT_CODES = frozenset(
         "snapshot_count",
         "last_needs_snapshot",
         "snapshot_of_not_held",
+        "snapshot_composite_key",
         "snapshot_every_not_clock",
         "unknown_clock",
         "gaps_not_snapshot",

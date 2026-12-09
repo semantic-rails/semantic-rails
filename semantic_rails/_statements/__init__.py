@@ -31,6 +31,7 @@ from ._answer import (
     sorted_answer,
     total,
 )
+from ._comparison import comparison_types
 from ._context import Ctx, Unsupported
 from ._counts import data_through, unmatched
 from ._equi import equal_joins
@@ -55,7 +56,7 @@ def build(
         ctx = Ctx(package, routed, now, view)
         keys = call_keys(ctx)
         columns = [Column(metric.name, metric.formula) for metric in ctx.call.metrics]
-        _one_name_each(
+        ctx.reserve_columns(
             [key.name for key in keys]
             + [column.name for column in columns]
             + [m.name for m in ctx.call.order_metrics]
@@ -107,6 +108,16 @@ def build(
             before_show = answer_tree
             answer_tree = project(ctx, before_show, names, [])
             statements[0] = replace(statements[0], tree=project(ctx, statements[0].tree, names, []))
+        types = comparison_types(ctx.fresh())
+        if types is not None:
+            if isinstance(ctx.dialect, ClickHouseDialect):
+                types = replace(
+                    types,
+                    tree=equal_joins(
+                        types.tree, ctx.dialect, scoped=bool(view and view.conditions)
+                    ),
+                )
+            statements.insert(0, types)
     except InvalidPresentation as fault:
         return Refusal(
             "invalid_request", None, None, "the call could not be read", errors=(fault.error,)
@@ -149,17 +160,6 @@ def _one_metric(routed: object) -> str | None:
 
 
 _CANNOT = "This call cannot be built on this warehouse."
-
-
-def _one_name_each(names: list[str]) -> None:
-    """Every result column has a name of its own: two of one name (a metric or a by entry
-    twice, a composed column named like a group column) cannot both be read back, and a
-    warehouse may compare names ignoring letter case."""
-    seen: set[str] = set()
-    for name in names:
-        if name.lower() in seen:
-            raise Unsupported(name, f"two result columns are named {name}; name each once")
-        seen.add(name.lower())
 
 
 def _sentence(text: str) -> str:

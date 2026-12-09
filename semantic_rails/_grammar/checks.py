@@ -293,6 +293,15 @@ class _Checker:
     def check_operations(self, formula: Any) -> None:
         """Each operation against the class and the allow: of every measure under it."""
         for node, _ in self.nodes(formula):
+            if isinstance(node, Arithmetic | Negative) and self.fold(
+                "unknown_numeric", self.opened(node), self.unknown_numeric
+            ):
+                self.refuse(
+                    "forbidden_by_rule",
+                    print_tree(node),
+                    "Arithmetic needs numeric measures. Cast a numeric min/max input in its definition.",
+                    self.forms_of(node),
+                )
             if isinstance(node, Conversion):
                 self.check_conversion(node)
             elif isinstance(node, Statistic):
@@ -328,6 +337,13 @@ class _Checker:
                 self.check_summable(node)
                 self.check_cells(node, "share", "share", None)
 
+    def unknown_numeric(self, node: Any, below: list[bool]) -> bool:
+        if isinstance(node, Rank):
+            return False
+        if isinstance(node, NameRef) and node.name in self.measures:
+            return self.measures[node.name].governance.numeric is False
+        return any(below)
+
     def check_summable(self, node: TimeFunction | Share) -> None:
         """The window rule: a summing window or a share reads sums and counts only."""
         if self.fold("unsummable", self.opened(node.input), _unsummable):
@@ -361,6 +377,8 @@ class _Checker:
                     if cell != "F"
                     else _WHY[governance.measure_class]
                 )
+                if governance.numeric is False and operation in {"avg", "median", "percentile"}:
+                    why = f"{operation} needs a numeric input; cast a numeric column in its min/max definition"
                 self.refuse(
                     "forbidden_by_rule",
                     print_tree(node),
@@ -560,7 +578,7 @@ class _Checker:
             instead = [
                 _composed(f"{stat}({facts.name})", f"the row-level {stat} of {facts.name}")
                 for stat in ("avg", "max", "min", "median")
-                if stat in facts.governance.allows
+                if stat in facts.governance.advertised
             ]
             if facts.primary_entity is not None:
                 instead += [
@@ -569,7 +587,7 @@ class _Checker:
                         f"the {stat} over {facts.primary_entity}s",
                     )
                     for stat in ("avg", "max", "min", "median")
-                    if stat in facts.governance.allows
+                    if stat in facts.governance.advertised
                 ]
                 instead.append(
                     Instead(
@@ -620,12 +638,12 @@ class _Checker:
             out += [
                 _composed(f"{op}({name})", f"{op} of {name}")
                 for op, cell in _TIMED_FORMS
-                if op in governance.allows
+                if op in governance.advertised
                 and cells[cell] == "A"
                 # a time function needs a grain: offered to a call only when it has one
                 and (op == "share" or not self.at_call or self.grain is not None)
             ]
-        stats = [s for s in ("avg", "max", "min", "median", "sum") if s in governance.allows]
+        stats = [s for s in ("avg", "max", "min", "median", "sum") if s in governance.advertised]
         if not stats:
             return out or [_ON_ITS_OWN]
         for stat in stats:  # every statistic the measure allows (6.5: the allowed forms)

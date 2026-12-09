@@ -79,7 +79,7 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                 "technical_owner": measure.technical_owner,
                 "label": measure.label,
                 "class": gov.measure_class,
-                "allows": sorted(gov.allows, key=lambda op: order.get(op, len(order))),
+                "allows": sorted(gov.advertised, key=lambda op: order.get(op, len(order))),
                 "may_be_added_up": MayBeAddedUp(
                     across_groups=gov.across_groups, across_periods=gov.across_periods
                 ),

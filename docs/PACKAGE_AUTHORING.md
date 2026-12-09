@@ -127,7 +127,9 @@ the name. Calls and formulas use the definition's original name.
 
 ## Model files
 
-A model file describes one table; its name is the file's name.
+A model file takes its name from its filename. Two model files may name the same warehouse table
+when it serves two purposes. Give each measure a distinct name across the package. The history
+example below uses one model for a dated lookup and another to count changes.
 
 | Key | Value |
 |---|---|
@@ -255,7 +257,8 @@ measures:
 ### snapshot
 
 One row per member per date, `snapshot: {of: account, every: count_date, gaps: carry_forward}`:
-`of` is an entity this table holds a plain key of; `every` is one of its own clocks. Its measures
+`of` names an entity held by a plain, single-column key. A composite member key produces
+`snapshot_composite_key` at load. `every` is one of the table’s own clocks. Its measures
 are `last(col)`, `first(col)` or `count_distinct(...)`.
 
 - `last(col)` is each member's value on the period's closing day, the last day in the period with
@@ -283,6 +286,11 @@ How the day read is chosen, for each period of the call's grain (with no grain, 
    last one that passes; a measure's own `where` is tested on the row picked, whatever it is. Two
    measures of one table with different `gaps:` each keep their own.
 
+Grouping a balance by its member entity lists members with a row on the selected day (or a
+carried row). A measure-level `where` tests the balance after that row is chosen, so an excluded
+member can still appear with a blank balance, or 0 under `empty: zero`. Use the call’s `where`
+to restrict the members listed.
+
 Use `accounts_over_limit: count_distinct(account) where credits_used > credit_limit`
 to count accounts over their limit. To label rows in `derived:`, write
 `limit_band: if(credits_used >= credit_limit, 'at or above', 'below or unknown')`.
@@ -297,6 +305,26 @@ table's own columns (`level`); its entity's attributes read back from the same r
 (`customer.level`) are refused.
 An empty `valid_to` means still valid; an empty `valid_from`, valid since the beginning. `primary`
 with `valid:` is `primary_with_valid`: write `unique`.
+
+For a slowly changing dimension (SCD Type 2), one account can have several rows with different
+service tiers. The first model below supplies the tier at the event time. The interval includes
+`valid_from` and excludes `valid_to`. The second counts versions by their effective start.
+
+```yaml
+# models/account_history.yml
+table: account_versions
+keys: {account_id: unique account}
+valid: [valid_from, valid_to]
+dimensions: [service_tier]
+```
+
+```yaml
+# models/tier_changes.yml
+table: account_versions
+keys: {account_id: foreign account}
+clocks: [valid_from]
+measures: {tier_versions: count() by valid_from}
+```
 
 ### derived
 
@@ -363,7 +391,11 @@ literal    := 'text' | number | true | false
 - Compare columns with compatible warehouse types, such as two dates, two numbers or two text
   columns. `a != b` keeps a row when either or both columns are blank. `a = b` and ordered
   comparisons require both values to be present. A caller's row condition compares with bound
-  parameters.
+  parameters. A live `check` reports incompatible column types in model conditions.
+  On DuckDB, PostgreSQL and ClickHouse a query checks physical operand types before running
+  its comparison. An ordered comparison of ClickHouse Enum columns uses their labels.
+  A plain timestamp and a date compare as stored, with the date at midnight. For a local
+  calendar-day comparison, derive `date_trunc('day', observed_at)` and compare it to the date.
 - `contains`, `starts_with` and `ends_with` ignore letter case and match the text literally (`%` and
   `_` are plain characters). `like` and `ilike` are `like_refused`, whose fix names the word the
   pattern means.
@@ -405,6 +437,12 @@ metric    := formula [ as unit_label ]
 - `m where <condition>` may read what a call's `where` may.
 - `per` runs a statistic over the members, or periods, that have rows, and the reply says how many.
   With no `per`, over the measure's own rows: `avg(sms_cost)` is the average cost of one SMS.
+- `share(emails_sent across account.plan)` divides each plan's count by the sum across plans
+  within the same period and other grouping keys. Include `account.plan` in `by`. The call’s
+  `where` changes the denominator. A `having` filter hides groups after computing their shares.
+- At day grain, `rolling(emails_sent, 7 days)` sums the current and preceding six days.
+  `running(emails_sent)` accumulates from the start of the query window.
+  `running(emails_sent over all time)` includes earlier visible history.
 - `previous` may wrap one other time function (`previous(ytd(emails_sent), 1 year)`); no other
   nesting (`nested_time_function`).
 - `conversion`: both measures are `count()` on tables with a `primary` key
@@ -412,7 +450,8 @@ metric    := formula [ as unit_label ]
   is `bad_call`. A `where` on the metric or in a call picks base events only and never filters the
   converted side, which keeps its own measure's condition. To count only some converted events,
   define the filtered measure and convert to it: `paid_orders: count() where status = 'paid'`,
-  then `conversion(sessions, paid_orders per customer, within 7 days)`
+  then `conversion(sessions, paid_orders per customer, within 7 days)`. A paid order at the
+  session start qualifies. One exactly seven days later falls outside the window
   ([what a call's `where` reaches](QUERY_CALL.md#where)). The other forms are on the
   `guide("keywords")` card.
 - Names in a formula are measures or metrics, `internal` ones included, never columns
@@ -441,6 +480,14 @@ allowed instead; in a metric file it is a load error.
 | Non-additive (`sum` whose `allow:` leaves out `sum`) | below |
 
 A non-sum statistic is `avg`, `min`, `max`, `median` or `percentile`.
+For `min(x)` and `max(x)`, the catalog offers `min`, `max` and `previous` when the package
+cannot establish a numeric input. This covers dates, timestamps and untyped raw columns.
+Numeric statistics and arithmetic on an untyped extremum still work when its warehouse
+expression has a supported numeric type. The engine checks that type before running the
+calculation, even on an empty table. DuckDB's arbitrary-width `BIGNUM` needs an explicit
+cast to a type that can represent the intended calculation. An explicit numeric expression such as
+`max(cast(amount, 'decimal(18,2)'))` also makes numeric statistics visible in the offline catalog.
+An `allow:` list further narrows these operations.
 
 A product that rebuilds a refused sum (`avg_reply_minutes * urgent_tickets`) is refused, and so is a
 statistic of a statistic (`sum(max(credit_balance per account) per day)`).
@@ -469,7 +516,7 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `count_distinct_undeclared_column`, `derived_reads_derived`, `derived_not_allowed_here`.
 - **Tables**: `primary_with_valid`, `role_on_primary`, `two_plain_keys`, `snapshot_sum`,
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
-  `snapshot_every_not_clock`, `gaps_not_snapshot`, `empty_not_summable`, `allow_cannot_widen`.
+  `snapshot_composite_key`, `snapshot_every_not_clock`, `gaps_not_snapshot`, `empty_not_summable`, `allow_cannot_widen`.
 - **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `repeated_key_column`,
   `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
   `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,
@@ -500,6 +547,13 @@ else:
     report = check_package("examples/pigeon", connection={"path": "pigeon.duckdb"})
     print(render_text(report))
 ```
+
+A live item marked “not measured” has no result for that check. Read its reason and coverage.
+For example, `key_types` needs a primary member key to compare with foreign keys. If an entity
+exists only as IDs in event tables, list it in `graph.yml` and declare those IDs as foreign
+keys. Leave the primary model absent. Member-table checks can report `no_member_table`, while
+the entity IDs still support grouping and distinct counts. Declare a `primary` key when a
+table actually provides one row per member.
 
 ### Check a package edit
 

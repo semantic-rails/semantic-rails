@@ -24,6 +24,7 @@ row that day) and ``u<i>_of`` (members seen in the period).
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,6 +38,7 @@ from semantic_rails.routing import (
     Reading,
     RoutedMeasure,
     UnmatchedCheck,
+    answer_measures,
     unmatched_checks,
 )
 from semantic_rails.sql_ast import (
@@ -45,6 +47,7 @@ from semantic_rails.sql_ast import (
     SqlCase,
     SqlCaseWhen,
     SqlCte,
+    SqlExists,
     SqlExpr,
     SqlField,
     SqlIdentifier,
@@ -68,6 +71,48 @@ from ._formula import Converted, Leaf, PerStat, parts
 from ._frame import Reader, Shape, clock_of, for_scope
 from ._lower import condition
 from ._source import Source, visible
+
+
+def coverage_sources(measures: Sequence[RoutedMeasure]) -> list[list[RoutedMeasure]]:
+    """Measures sharing one read of the same caller-visible history."""
+    groups: dict[tuple[str, str | None, bool | None], list[RoutedMeasure]] = {}
+    for measure in measures:
+        groups.setdefault((measure.model, measure.clock, measure.window_applied), []).append(
+            measure
+        )
+    return list(groups.values())
+
+
+def total_coverage(ctx: Ctx) -> list[SqlField]:
+    """One mark per source in the summaries of an ungrouped total. An unwindowed
+    call only probes for existence; call and measure conditions do not limit history."""
+    fields = []
+    for index, measures in enumerate(coverage_sources(answer_measures(ctx.package, ctx.routed))):
+        measure = measures[0]
+        source = Source(ctx, measure.model)
+        clock = clock_of(ctx, source, measure)
+        local = ctx.local(clock) if clock is not None else None
+        source.apply_view(local)
+        one = [SqlField(SqlLiteral(1), "one")]
+        missing = SqlExists(source.select(one), negated=True)
+        marks = [SqlCaseWhen(missing, SqlLiteral("empty_source"))]
+        time = ctx.call.time
+        if (
+            time
+            and time.end
+            and time.end.last_day < dt.date.max
+            and local is not None
+            and measure.window_applied
+        ):
+            if isinstance(ctx.dialect, ClickHouseDialect):
+                held = ctx.dialect.held_wall_time(local)
+                if held is not None:
+                    local = held[0]  # a clamped boundary remains outside the window
+            after = ctx.from_day_after(SqlCall("MIN", [local]), ">=", time.end.last_day)
+            before_history = SqlExists(source.select(one, having=[after]))
+            marks.append(SqlCaseWhen(before_history, SqlLiteral("before_first_row")))
+        fields.append(SqlField(SqlCase(marks), f"coverage{index}"))
+    return fields
 
 
 # ---------------------------------------------------------------- data_through

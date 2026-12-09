@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 from semantic_rails.shapes import MeasureClass
 
 from .literals import _fail
 from .printer import _print_row, print_tree
-from .trees import Governance, MeasureLine
+from .trees import Arithmetic, CallNode, Governance, If, Lit, MeasureLine, Negative, Reference
 from .words import _POINT_STATS, _SUMMING
 
 # ---------------------------------------------------------------- classify_measure
@@ -70,12 +71,58 @@ def _class_allows(measure_class: str, has_primary_key: bool) -> frozenset[str]:
     return frozenset(allows)
 
 
+_NUMERIC_CALLS = {
+    "abs", "ceil", "ceiling", "floor", "exp", "ln", "sqrt", "log", "round", "power", "length",
+    "date_diff",
+}  # fmt: skip
+
+
+def row_family(node: Any, resolve: Callable[[str], str | None]) -> str | None:
+    """The result family of a row expression, given what is known about its columns."""
+    if isinstance(node, Reference) and len(node.steps) == 1:
+        return resolve(node.steps[0].name)
+    if isinstance(node, Lit):
+        return {"period": "time", "null": None}.get(node.kind, node.kind)
+    if isinstance(node, Negative):
+        return "number" if row_family(node.operand, resolve) == "number" else None
+    if isinstance(node, Arithmetic):
+        kinds = {row_family(value, resolve) for value in (node.left, node.right)}
+        return "number" if kinds == {"number"} else None
+    if isinstance(node, If):
+        kinds = {row_family(value, resolve) for value in (node.then, node.otherwise)}
+        return kinds.pop() if len(kinds) == 1 else None
+    if isinstance(node, CallNode):
+        if node.name == "cast":
+            return (
+                "text"
+                if isinstance(node.args[1], Lit) and node.args[1].value == "varchar"
+                else "number"
+            )
+        if node.name == "date_add":
+            kind = row_family(node.args[2], resolve)
+            return kind if kind in {"time", "time-of-day"} else None
+        if node.name in {"date_trunc", "now"}:
+            return "time"
+        if node.name in {"concat", "lower", "upper", "trim", "replace", "substr", "substring"}:
+            return "text"
+        if node.name in _NUMERIC_CALLS:
+            return "number"
+        if node.name == "nullif":
+            return row_family(node.args[0], resolve)
+        if node.name == "coalesce":
+            kinds = {row_family(arg, resolve) for arg in node.args}
+            return kinds.pop() if len(kinds) == 1 else None
+    return None
+
+
 def classify_measure(
     line: MeasureLine,
     *,
     on_snapshot: bool,
     has_primary_key: bool,
     allow: Sequence[str] | None = None,
+    derived: Mapping[str, Any] | None = None,
+    clocks: Sequence[str] = (),
 ) -> Governance:
     """The measure's class and the operations it allows after allow:."""
     text = print_tree(line)
@@ -128,6 +175,30 @@ def classify_measure(
     else:
         measure_class = "intensive"
     full = _class_allows(measure_class, has_primary_key)
+
+    def derived_family(name: str) -> str | None:
+        # A derived value can only read real columns, whose physical types are unknown at load.
+        if name in clocks:
+            return "time"
+        return (
+            row_family(derived[name], lambda col: "time" if col in clocks else None)
+            if derived and name in derived
+            else None
+        )
+
+    kind = row_family(line.argument, derived_family) if function in ("min", "max") else "number"
+    numeric = None if kind is None else kind == "number"
+    if numeric is False:
+        full = full & {"min", "max", "previous"}
+        for operation in allow or ():
+            if operation in {"avg", "median", "percentile"}:
+                _fail(
+                    "allow_cannot_widen",
+                    f"{operation} requires a numeric input; {argument} has no declared numeric type.",
+                    f"remove {operation}, or cast the numeric input in the measure line",
+                    text,
+                    0,
+                )
     allows = full
     if allow is not None:
         for entry in allow:
@@ -148,4 +219,4 @@ def classify_measure(
                 )
         allows = full & frozenset(allow)
     across_groups, across_periods = _ACROSS[measure_class]
-    return Governance(measure_class, allows, across_groups, across_periods)
+    return Governance(measure_class, allows, across_groups, across_periods, numeric)
