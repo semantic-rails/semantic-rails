@@ -171,6 +171,12 @@ class BigQueryNativeAdapter(WarehouseAdapter):
             job_config.job_timeout_ms = (timeout_s or read_timeout) * 1000
             job = client.query(prepared.sql, job_config=job_config, timeout=connect_timeout)
             try:
+                if sink := (limits or {}).get("export_sink"):
+                    result = job.result(timeout=read_timeout, page_size=sink.chunk_size)
+                    sink.describe((f.name, f.field_type) for f in result.schema)
+                    for page in result.pages:
+                        sink.write([tuple(row.values()) for row in page])
+                    return []
                 rows = [dict(row.items()) for row in job.result(timeout=read_timeout)]
             except TimeoutError:
                 with suppress(Exception):

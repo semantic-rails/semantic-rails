@@ -117,6 +117,7 @@ warehouse at all.
 | `catalog [NAME]` | lists the names a call may use; `--search`, `--kind`, `--json` |
 | `values NAME` | lists the values of one attribute from the warehouse; `--search`, `--limit`, `--offset`, `--json` |
 | `check` | every load finding, then the package's claims tested on the rows; `--static` skips the warehouse; `--only`, `--model`, `--full`, `--counts-only`, `--timeout`, `--max-rows`, `--json` |
+| `export <folder> --query-json @call.json --out features.parquet` | writes a governed dataset and prints its row count, size and checksum. Options include `--format`, `--max-rows`, `--timeout`, and `--json`. |
 | `export-contract` | prints the dbt and SQLMesh contract (v1 JSON); `--format validation` (the default) or `metrics` (the version 2 metric document), `--output`, `--json` |
 | `mcp stdio` | serves the Query MCP over stdio; `--typed`, `--timeout-s`, `--query-tag` |
 
@@ -143,8 +144,10 @@ connection:
 ## The two MCP servers
 
 - **The Query server** (`semantic-rails-query-mcp --path <package>`, or `semantic-rails mcp stdio`)
-  has three tools: `catalog`, `values` and `query`. Its replies are text by default; with
-  `--typed` a reply is one line of text and the typed result.
+  offers `catalog`, `values` and `query` by default. With `--typed`, replies include the typed result.
+  On Linux and macOS, `--export-dir <directory>` adds `export_dataset` for local files. It requires
+  an existing directory that the filesystem can address through an open handle. The tool returns
+  the file path, checksum, columns and up to five preview rows.
 - **The Architect server** (`semantic-rails-architect-mcp --workspace-root <folder>`) builds and
   checks packages: `guide`, `create_project`, `project_status`, `write_files`, `list_tables`,
   `profile_table`, `check` and `query`. See [the Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md).
@@ -171,12 +174,18 @@ print(render_text(result))
 ```
 
 The public names are `load_package`, `check_package`, `catalog`, `values`, `query`,
-`render_text`, `export_contract`, `profile`, and their types. A loaded package holds no connection
+`export`, `render_text`, `export_contract`, `profile`, and their types. A loaded package holds no connection
 and may serve many callers at once; each call that needs the warehouse takes `connection=`, a map
-of options or an object that runs SQL. `query`, `catalog` and `values` also take `caller_view=`,
+of options. Functions that accept a `SqlExecutor` can also use an object that runs SQL.
+`export`, `query`, `catalog` and `values` also take `caller_view=`,
 which limits what one caller may see: hidden names and row conditions
 ([the query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md#the-arguments-of-query-beside-the-call) states what it
 holds and its limits).
+
+`export(package, call, "features.parquet")` streams the governed rows to a file and returns an
+`ExportReport`. It exports every matching row unless the call sets `limit` or you pass `max_rows=`.
+CSV uses UTF-8 with a header and empty fields for SQL NULL. DuckDB writes Parquet natively.
+For Parquet on other warehouses, install `pyarrow`. A refusal or a dry run leaves the destination untouched.
 
 ## Warehouses
 

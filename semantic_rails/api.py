@@ -1,17 +1,17 @@
-"""semantic_rails.api: the eight public functions.
+"""semantic_rails.api: the public Python functions.
 
 Holds the exact signatures, the checks on the arguments that need only their types, and
 `query`'s replies that need no later stage: a call with no metric, and a call or argument the
 engine cannot read (`invalid_request`). Each later stage is wired in here.
 
 `connection` is a map of options or an executor (`SqlExecutor`) on
-the five functions that talk to a warehouse; both go through the one connection module.
+warehouse operations that accept an executor. Export streams through a native warehouse connection.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -27,6 +27,7 @@ from semantic_rails._arguments import (
     timeout_fault,
 )
 from semantic_rails._call_errors import Place, at_of, call_errors
+from semantic_rails._export import export
 from semantic_rails._hidden import (
     answer_without_hidden,
     hidden_names,
@@ -57,6 +58,7 @@ __all__ = [
     "SqlExecutor",
     "catalog",
     "check_package",
+    "export",
     "export_contract",
     "load_package",
     "profile",
@@ -668,13 +670,14 @@ def query(
 
 def _query(
     package: Package,
-    call: Mapping[str, Any],
+    call: Mapping[str, Any] | str,
     *,
     caller_view: CallerView | None = None,
     dry_run: bool = False,
     connection: Mapping[str, Any] | SqlExecutor | None = None,
     timeout_s: float | None = None,
     query_tag: str | None = None,
+    prepare_export: Callable[[Call, Any], None] | None = None,
 ) -> QueryResult:
     """What query does, in order.
 
@@ -804,6 +807,7 @@ def _query(
             query_tag=query_tag,
             view=caller_view,
             bound=bound,
+            prepare_export=prepare_export,
         )
     except RecursionError:  # the view's own checks and `permit` have passed: nothing hidden
         return too_deep(package, read, dry_run=asked_dry_run, view_echo=view_echo)

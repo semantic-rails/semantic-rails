@@ -268,10 +268,7 @@ jobs:
           import xml.etree.ElementTree as ET
 
           cases = ET.parse("warehouse-results.xml").findall(".//testcase")
-          # a live test with no server to reach skips itself with this message
-          unreached = [case.attrib["name"] for case in cases
-                       if (skip := case.find("skipped")) is not None
-                       and "HOST is not set" in (skip.get("message") or "")]
+          skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
           ran = {"postgres": 0, "clickhouse": 0}
           for case in cases:
               if any(case.find(o) is not None for o in ("skipped", "failure", "error")):
@@ -288,15 +285,19 @@ jobs:
               expected += [f"test_listing_operations_live[{warehouse}-{scenario}]" for scenario in
                            ("null_predicates", "hidden_attribute", "hidden_measure", "cohort", "observation_rows",
                             "hidden_attribute_grouped", "hidden_measure_ties", "hidden_metric_population")]
+              expected += [f"{test}[{warehouse}]" for test in (
+                  "test_show_identity_groups", "test_tied_winners_with_parent",
+                  "test_stream_csv_receipt", "test_parquet_preserves_nullable_types",
+              )]
               for name in expected:
                   matches = [c for c in cases if c.attrib["name"] == name]
                   if len(matches) != 1 or any(matches[0].find(o) is not None
                                               for o in ("skipped", "error", "failure")):
                       raise SystemExit(f"Expected one passing warehouse case: {name}")
                   print(f"PASS {name} (0 skipped)")
-          if unreached or not all(ran.values()):
-              raise SystemExit(f"live tests that ran: {ran}; skipped for no server: {unreached}")
-          print(f"live tests that ran, by warehouse: {ran}")
+          if skipped or not all(ran.values()):
+              raise SystemExit(f"live tests that ran: {ran}; skipped: {skipped}")
+          print(f"live tests that ran, by warehouse: {ran}; 0 skipped")
           PY
 
   security:

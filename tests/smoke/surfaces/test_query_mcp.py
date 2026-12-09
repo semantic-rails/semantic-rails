@@ -34,6 +34,8 @@ CALL_KEYS = {
     "limit",
     "offset",
     "dry_run",
+    "show",
+    "distinct",
 }
 INCLUDE_WORDS = ["definitions", "lineage", "sql"]
 DEFINITIONS, READ, SQL_ = "Definitions used", "Read from the warehouse:", "SQL:"
@@ -80,10 +82,10 @@ def _one_line(result: dict) -> str:
 # ---------------------------------------------------------------- the listing
 def test_the_server_lists_three_tools(typed):
     client, _ = typed
-    assert sorted(t["name"] for t in client.tools()) == ["catalog", "query", "values"]
+    assert [t["name"] for t in client.tools()] == ["catalog", "values", "query"]
 
 
-def test_query_takes_the_calls_ten_keys_and_include_and_nothing_else(typed):
+def test_query_takes_the_call_keys_and_include_and_nothing_else(typed):
     # "The call, key for key"; "the Query MCP's `query` tool takes an optional `include` list with
     # the same three words"
     client, _ = typed

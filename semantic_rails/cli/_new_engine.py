@@ -1,6 +1,6 @@
 """The commands of `semantic-rails`, written on the public boundary only.
 
-Implements `query`, `catalog`, `values`, `check`, `export-contract` and
+Implements `query`, `catalog`, `values`, `check`, `export`, `export-contract` and
 `mcp stdio`, with `--verbose` and `--sql` on `query`, which change the text only, and a dry run
 that prints its SQL, which `render_text` decides. Every engine name comes from `semantic_rails`
 itself; `mcp stdio` starts the Query MCP of `semantic_rails/query_mcp`.
@@ -44,6 +44,7 @@ from semantic_rails import (
     __version__,
     catalog,
     check_package,
+    export,
     export_contract,
     load_package,
     query,
@@ -155,6 +156,29 @@ def _check(args: argparse.Namespace) -> int:
     return _check_exit(report)
 
 
+def _export(args: argparse.Namespace) -> int:
+    report = export(
+        load_package(_folder(args)),
+        _call_text(args.query_json),
+        Path(args.out).expanduser(),
+        format=args.format,
+        max_rows=args.max_rows,
+        timeout_s=args.timeout,
+    )
+    if args.json:
+        print(report.model_dump_json(indent=2))
+    elif report.path is None:
+        print(f"{report.verdict}: {report.message}")
+        for error in report.errors:
+            print(f"{error.at}: {error.problem} Fix: {error.fix}")
+    else:
+        print(
+            f"{report.path} ({report.format}), {report.rows} rows, {report.bytes} bytes\n"
+            f"SHA-256 {report.sha256}\nRevision {report.package_revision}"
+        )
+    return 0 if report.verdict in ANSWERED else 1
+
+
 def _export_contract(args: argparse.Namespace) -> int:
     folder = _folder(args)
     contract = export_contract(folder, format="metrics" if args.format == "metrics" else "contract")
@@ -184,6 +208,8 @@ def _mcp_stdio(args: argparse.Namespace) -> int:
         argv += ["--timeout-s", args.timeout_s]
     if args.query_tag is not None:
         argv += ["--query-tag", args.query_tag]
+    if args.export_dir is not None:
+        argv += ["--export-dir", args.export_dir]
     try:
         serve_query(argv)
     except SystemExit as stop:
@@ -358,6 +384,16 @@ def _parser() -> argparse.ArgumentParser:
     k.add_argument("--max-rows", type=int, default=None, help="rows read before sampling")
     json_flag(k)
 
+    dataset = commands.add_parser("export", help="Write a governed dataset to a file.")
+    dataset.add_argument("path", metavar="folder", help="the package folder")
+    dataset.add_argument("--query-json", required=True, help="the call as JSON, or @file")
+    dataset.add_argument("--out", required=True, help="output file")
+    dataset.add_argument("--format", choices=("csv", "parquet"), help="defaults to the file suffix")
+    dataset.add_argument("--max-rows", type=int, help="maximum exported rows")
+    dataset.add_argument("--timeout", type=float, help="bound the export time in seconds")
+    dataset.set_defaults(handler=_export)
+    json_flag(dataset)
+
     e = command("export-contract", _export_contract, "Print the dbt and SQLMesh contract.")
     e.add_argument("--format", choices=("validation", "metrics"), default="validation")
     e.add_argument("--output", "-o", default="", help="write the JSON to this file")
@@ -370,5 +406,6 @@ def _parser() -> argparse.ArgumentParser:
     stdio.add_argument("--typed", action="store_true", help="send the typed result too")
     stdio.add_argument("--timeout-s", default=None, help="bound each query's warehouse time")
     stdio.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
+    stdio.add_argument("--export-dir", help="enable dataset export inside this directory")
     stdio.set_defaults(handler=_mcp_stdio)
     return parser

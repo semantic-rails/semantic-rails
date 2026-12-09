@@ -31,6 +31,7 @@ CALL_KEYS = (
     "offset",
     "dry_run",
     "distinct",
+    "show",
 )
 TIME_KEYS = ("from", "to", "grain", "clock", "fill", "now")
 GRAIN_WORDS = ("day", "week", "month", "quarter", "year")
@@ -220,6 +221,7 @@ def _string_fix(place: Place) -> str:
     examples = {
         "metrics": '"emails_sent"',
         "by": '"account.plan"',
+        "show": '"account.plan"',
         "where": "\"campaign.channel = 'newsletter'\"",
         "for": '"account with sms_sent > 1"',
         "having": '"emails_sent > 100"',

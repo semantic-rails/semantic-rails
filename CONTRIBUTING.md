@@ -19,9 +19,9 @@ repository.
 
 ## Where things live
 
-- The public Python boundary: `semantic_rails/__init__.py` re-exports the eight functions of
+- The public Python boundary: `semantic_rails/__init__.py` re-exports the functions of
   `semantic_rails/api.py` (`load_package`, `check_package`, `catalog`, `values`, `query`,
-  `render_text`, `export_contract`, `profile`), `__version__` and the public types. Every other
+  `export`, `render_text`, `export_contract`, `profile`), `__version__` and the public types. Every other
   module is internal.
 - Reading a package: `loader.py`, `package_files.py` and `grammar.py`; the loaded package is
   `package_model.py`, and its findings are `findings.py` and `reports.py`.

@@ -266,6 +266,19 @@ class Call(StrictShape):
     offset: int = Field(default=0, ge=0)
     dry_run: bool = False
     distinct: bool = Field(default=True, exclude_if=lambda value: value)
+    show: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("show")
+    @classmethod
+    def _show(cls, values: list[str] | None) -> list[str] | None:
+        if values is not None and (not values or len(set(values)) != len(values)):
+            raise _refuse(
+                "invalid_projection",
+                "show",
+                "show needs one or more different result column names.",
+                "list each column to display once, in display order",
+            )
+        return values
 
     @field_validator("metrics")
     @classmethod
@@ -713,6 +726,7 @@ class ParsedCall:
     distinct: bool = True
     order_metrics: tuple[ParsedMetric, ...] = ()
     order_attributes: tuple[Reference, ...] = ()
+    show: tuple[str, ...] | None = None
     detail_model: str | None = None  # the table whose rows form a parent-only call's groups
 
     @property
@@ -787,4 +801,5 @@ def parse_call(call: Call) -> ParsedCall:
         offset=call.offset,
         dry_run=call.dry_run,
         distinct=call.distinct,
+        show=None if call.show is None else tuple(call.show),
     )

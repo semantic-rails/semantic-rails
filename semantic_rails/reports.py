@@ -17,9 +17,32 @@ from pydantic import (
 
 from semantic_rails._report_text import check_text
 from semantic_rails.findings import Finding
-from semantic_rails.refusal import NotPermitted
+from semantic_rails.refusal import CallError, NotPermitted
 from semantic_rails.result import MayBeAddedUp, WarehouseError
 from semantic_rails.shapes import Cell, DeclaredMetadata, MeasureClass, Reason, Shape, Verdict
+
+
+class ExportColumn(Shape):
+    name: str
+    type: str | None
+
+
+class ExportReport(Shape):
+    verdict: Verdict
+    message: str
+    reason: Reason | None
+    errors: list[CallError]
+    package_revision: str
+    dry_run: bool
+    sql: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    format: Literal["csv", "parquet"]
+    path: str | None = None
+    rows: int = 0
+    bytes: int = 0
+    sha256: str | None = None
+    columns: list[ExportColumn]
+    preview: list[list[Cell]] = Field(default_factory=list)
+    seconds: float = 0.0
 
 
 class ListRefusal(Shape):

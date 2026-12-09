@@ -305,6 +305,7 @@ class WarehouseConnection:
         max_rows: int | None = None,
         column_count: int | None = None,
         columns: Sequence[str] | None = None,
+        export_sink: object | None = None,
     ) -> StatementRows:
         """Send one rendered statement, its values apart from its text, one per placeholder in
         order, with the time the call has left; return its rows, or raise `StatementFailed`.
@@ -324,7 +325,7 @@ class WarehouseConnection:
             )
         prepared, bound = self._prepared(statement, values, hidden)
         hidden = (*hidden, *_value_texts(bound))  # a UUID is bound as its canonical text
-        limits: dict[str, Any] = {}
+        limits: dict[str, Any] = {} if export_sink is None else {"export_sink": export_sink}
         if max_rows is not None:
             limits["max_rows"] = max(max_rows, 1)  # an adapter reads a cap of 0 as no cap
         if self._time_zone:
@@ -344,7 +345,10 @@ class WarehouseConnection:
             limits["statement_timeout_ms"] = max(1, math.ceil(min(left, _LONGEST_S) * 1000))
         started = time.monotonic()
         try:
-            found = self._send_within(prepared, bound, limits)
+            # A streaming writer owns its cursor and file until it returns. Use the
+            # adapter's native timeout and join before publishing or removing the file.
+            send = self._send_within if export_sink is None else self._send
+            found = send(prepared, bound, limits)
         except _Overran:
             self._spent += time.monotonic() - started
             raise StatementFailed(self._overran(hidden)) from None

@@ -204,17 +204,73 @@ def test_unrelated_local_columns_do_not_form_a_shared_parent(shop):
     assert (result.verdict, result.reason) == ("not_available", "unsupported")
 
 
-def test_having_cannot_read_a_rank(shop):
+def test_having_keeps_the_first_two_ranks(shop):
+    result = query(
+        shop.package,
+        {
+            "by": ["customer"],
+            "metrics": [{"position": "rank(orders desc)"}],
+            "having": ["position <= 2"],
+            "show": ["position", "customer"],
+        },
+        connection=shop.connection,
+    )
+    assert result.rows == [[1, 10], [2, 11], [2, 12], [2, 13]]
+    assert [c.name for c in result.columns] == ["position", "customer"]
+
+
+def test_show_pages_by_unselected_metric_at_time_grain(shop):
     result = query(
         shop.package,
         {
             "by": ["status"],
-            "metrics": [{"position": "rank(orders desc)"}],
-            "having": ["position = 1"],
+            "metrics": ["orders"],
+            "time": {"from": "2026-01", "to": "2026-02", "grain": "month"},
+            "order": ["revenue desc"],
+            "show": ["orders", "month"],
+            "limit": 1,
+            "offset": 1,
+        },
+        connection=shop.connection,
+    )
+    assert result.rows == [[2, "2026-02-01"]]
+    assert (result.rows_total, result.next_offset) == (3, 2)
+    assert [col.type for col in result.columns] == ["integer", "date"]
+
+
+def test_mixed_or_refuses_with_staging_hint(shop):
+    result = query(
+        shop.package,
+        {
+            "by": ["customer"],
+            "metrics": ["orders", {"r": "dense_rank(orders desc)"}],
+            "having": ["r = 1 or orders > 2"],
         },
         dry_run=True,
     )
-    assert (result.verdict, result.reason) == ("not_available", "unsupported")
+    assert result.verdict == "invalid_request"
+    assert result.errors[0].at == "having[0]"
+    assert "distinct having entries" in result.errors[0].fix
+
+
+def test_show_keeps_observations_and_true_grain_info(shop):
+    from semantic_rails import CallerView
+
+    call = {"by": ["customer", "status"], "distinct": False, "order": ["customer desc"]}
+    result = query(shop.package, {**call, "show": ["status"]}, connection=shop.connection)
+    assert result.rows == [["paid"], ["void"], ["paid"], ["paid"], ["paid"]]
+    assert result.rows_total == 5
+    assert result.computed == "observations of customer, status"
+    assert set(result.physical_lineage) == {"customer", "status"}
+    assert result.column_summaries["status"].values == 2
+    distinct = query(
+        shop.package, {**call, "distinct": True, "show": ["status"]}, connection=shop.connection
+    )
+    assert distinct.rows == [["paid"], ["void"], ["paid"], ["paid"]]
+    denied = query(
+        shop.package, {**call, "show": ["status"]}, caller_view=CallerView(hidden_names={"status"})
+    )
+    assert (denied.verdict, denied.reason) == ("not_available", "not_permitted")
 
 
 def test_parent_only_detail_anchor(verifier_warehouse):

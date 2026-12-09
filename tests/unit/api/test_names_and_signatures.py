@@ -1,14 +1,13 @@
-"""The public API: the names it exports and the signatures of its eight functions.
+"""The public API: the names it exports and the signatures of its functions.
 
 Rules held:
 - `SqlExecutor` is a `typing.Protocol` whose one method is `execute(sql, params=())`, and it
   declares nothing else: `supports_parameters` is no member of it. Its `supports_parameters` is
   optional and "read as false when absent", so it is no member of the Protocol.
 - `catalog`, `render_text` and `load_package` take no connection; `connection` is a keyword of
-  `query`, `values`, `check_package`, `profile` and `export_contract`.
-- `timeout_s` as a bound on a whole call and `query_tag` are `query()`'s only; `values` and
-  `export_contract` take neither.
-- `caller_view` is taken by `catalog`, `values` and `query` only.
+  `query`, `export`, `values`, `check_package`, `profile` and `export_contract`.
+- `query_tag` belongs to `query()`.
+- `caller_view` is taken by `catalog`, `values` `query` and `export` only.
 - `render_text` of the API is the function, re-exported.
 - Every public type is a Pydantic model with extra="forbid" and frozen=True; the call is also
   strict."""
@@ -28,6 +27,7 @@ FUNCTIONS = [
     "catalog",
     "values",
     "query",
+    "export",
     "render_text",
     "export_contract",
     "profile",
@@ -42,6 +42,7 @@ TYPES = [
     "Values",
     "Profile",
     "QueryResult",
+    "ExportReport",
     "CallerView",
     "RowCondition",
 ]
@@ -95,6 +96,17 @@ SIGNATURES = {
         ("timeout_s", KW, None),
         ("query_tag", KW, None),
     ],
+    "export": [
+        ("package", POK, NO),
+        ("call", POK, NO),
+        ("to", POK, NO),
+        ("format", KW, None),
+        ("caller_view", KW, None),
+        ("connection", KW, None),
+        ("timeout_s", KW, None),
+        ("max_rows", KW, None),
+        ("row_chunk_size", KW, 10_000),
+    ],
     # render_text(result, *, include: Collection[Literal[...]] = (), verbose: bool = False)
     "render_text": [("result", POK, NO), ("include", KW, ()), ("verbose", KW, False)],
     "export_contract": [
@@ -123,9 +135,9 @@ def _params(name: str) -> list[tuple[str, object, object]]:
 # ----------------------------------------------------------------
 def test_all_holds_exactly_the_frozen_list_argument_invalid_and_sql_executor():
     # ArgumentInvalid is in __all__; SqlExecutor is "a typing.Protocol on the import list", so
-    # __all__ has 22 names
+    # __all__ has 24 names
     assert set(semantic_rails.__all__) == set(FROZEN_LIST) | {"ArgumentInvalid", "SqlExecutor"}
-    assert len(semantic_rails.__all__) == len(set(semantic_rails.__all__)) == 22
+    assert len(semantic_rails.__all__) == len(set(semantic_rails.__all__)) == 24
 
 
 # ---------------------------------------------------------------- SqlExecutor
@@ -206,7 +218,9 @@ def test_functions_that_never_talk_to_a_warehouse_take_no_connection(name):
     assert "connection" not in [n for n, _, _ in _params(name)]
 
 
-@pytest.mark.parametrize("name", ["query", "values", "check_package", "profile", "export_contract"])
+@pytest.mark.parametrize(
+    "name", ["query", "export", "values", "check_package", "profile", "export_contract"]
+)
 def test_functions_that_talk_to_a_warehouse_take_connection_as_a_keyword_defaulting_to_none(name):
     params = {n: (k, d) for n, k, d in _params(name)}
     assert params["connection"] == (KW, None)

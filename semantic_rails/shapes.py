@@ -18,7 +18,7 @@ from pydantic import (
 
 
 class Shape(BaseModel):
-    """Every public type: a value one of the eight functions takes or returns."""
+    """A value accepted or returned by the public API."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
 

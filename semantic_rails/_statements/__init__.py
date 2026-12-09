@@ -19,12 +19,15 @@ from semantic_rails.sql_ast import Statement, StatementSet
 
 from ._answer import (
     Column,
+    InvalidPresentation,
     build_answer,
     build_listing,
     call_keys,
     column_summaries,
     page,
+    project,
     rows_total,
+    shown_names,
     sorted_answer,
     total,
 )
@@ -97,6 +100,18 @@ def build(
                 replace(s, tree=blank_over_no_rows(equal_joins(s.tree, ctx.dialect, scoped=scoped)))
                 for s in statements
             ]
+        names = answer.names
+        before_show = None
+        if ctx.call.show is not None:
+            names = shown_names(ctx, keys, names)
+            before_show = answer_tree
+            answer_tree = project(ctx, before_show, names, [])
+            first = statements[0]
+            statements[0] = replace(first, tree=project(ctx, first.tree, names, []))
+    except InvalidPresentation as fault:
+        return Refusal(
+            "invalid_request", None, None, "the call could not be read", errors=(fault.error,)
+        )
     except Unsupported as fault:
         return Refusal("not_available", "unsupported", fault.subject, fault.message)
     except SemanticLayerError as fault:  # a dialect that cannot write a shape
@@ -106,7 +121,7 @@ def build(
         # its own text is not passed on, so no value or table name can reach a reply. A call of
         # one metric names it, so the fault can be found.
         return Refusal("not_available", "unsupported", _one_metric(routed), _CANNOT)
-    return StatementSet(answer_tree, answer.names, tuple(statements))
+    return StatementSet(answer_tree, names, tuple(statements), before_show)
 
 
 def _counts(ctx: Ctx, columns: list[Column]) -> list[Statement]:

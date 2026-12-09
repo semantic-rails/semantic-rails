@@ -1,9 +1,9 @@
-"""The Query MCP's three tools: `catalog`, `values` and `query`, each a thin wrapper on one function.
+"""The Query MCP tools: catalog, values, query and, with --export-dir, export_dataset.
 
 What each tool takes, and how it replies:
 
 - `catalog` takes `search`, `kind` and `name`; `catalog()`'s `tag` is not offered. `values` takes
-  `name` (required), `search`, `limit` and `offset`. `query` takes the call's ten keys, key for key,
+  `name` (required), `search`, `limit` and `offset`. `query` takes the call's keys,
   `dry_run` among them, and an optional `include` list that only the text reply reads, and
   nothing else: `timeout_s` and `query_tag` are the operator's start
   flags, and `connection` and `caller_view` are never an agent's.
@@ -68,7 +68,7 @@ def _texts(description: str) -> dict[str, Any]:
     return {"type": "array", "items": {"type": "string"}, "description": description}
 
 
-# The ten keys, and the six of `time`, as the listing shows them. The server
+# The call keys, and the six of `time`, as the listing shows them. The server
 # holds a call to none of it: the engine reads the call and names each fault with its fix,
 # so a limit of 0 or a bare string in `by` is `invalid_request`, not a tool error.
 CALL_PROPERTIES: dict[str, Any] = {
@@ -85,7 +85,9 @@ CALL_PROPERTIES: dict[str, Any] = {
     "by": _texts("Split by: entity, dimension, entity.attribute, role.attribute"),
     "where": _texts("Row conditions, joined by and: \"status = 'delivered'\""),
     "for": _texts('Entity filters: "account with sms_sent > 1"'),
-    "having": _texts('Conditions on result columns: "emails_sent > 100"'),
+    "having": _texts('Result filters; rank aliases filter after ranking: "r = 1"'),
+    "show": _texts("Return these output columns in this order, preserving rows"),
+    "distinct": {"type": "boolean", "description": "False keeps duplicate rows in a listing"},
     "time": {
         "type": "object",
         "properties": {
@@ -191,7 +193,7 @@ def _fingerprint(root: Path) -> tuple[tuple[str, int, int], ...]:
 
 
 def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
-    """The three tools: `catalog`, `values` and `query`."""
+    """List tools enabled by the operator."""
 
     def typed_or_text(
         result: QueryResult | Catalog | Values, line: str, include: Sequence[str] = ()

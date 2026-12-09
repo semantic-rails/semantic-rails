@@ -217,9 +217,24 @@ class ClickHouseAdapter(WarehouseAdapter):
                 if bound:
                     # The native HTTP driver otherwise puts small binds in the request URL.
                     client.form_encode_query_params = True
-                    result = client.query(sql, parameters=bound, settings=settings)
-                else:
-                    result = client.query(sql, settings=settings)
+                if sink := (limits or {}).get("export_sink"):
+                    stream = client.query_row_block_stream(sql, parameters=bound, settings=settings)
+                    with stream as blocks:
+                        sink.describe(
+                            zip(
+                                stream.source.column_names,
+                                (t.name for t in stream.source.column_types),
+                                strict=True,
+                            )
+                        )
+                        for block in blocks:
+                            sink.write(block)
+                    return []
+                result = (
+                    client.query(sql, parameters=bound, settings=settings)
+                    if bound
+                    else client.query(sql, settings=settings)
+                )
             finally:
                 client.timeout = original
                 if bound:

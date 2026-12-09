@@ -663,6 +663,8 @@ _REMOVED = [
 ]
 _ALLOWED_HELD_OUT = "composite_key"  # a known false hit of the substring search
 _CALL_KEYS = {
+    "show",
+    "distinct",
     "metrics",
     "by",
     "where",
@@ -681,7 +683,13 @@ _ARCHITECT_TOOLS = {"guide", "create_project", "project_status", "write_files", 
 _ARCHITECT_TOOLS |= {"profile_table", "check", "query"}
 _QUERY_TOOLS = {"catalog", "values", "query"}
 _SERVER_FLAGS = {  # flag -> takes a value
-    "semantic-rails-query-mcp": {"--path": 1, "--typed": 0, "--timeout-s": 1, "--query-tag": 1},
+    "semantic-rails-query-mcp": {
+        "--path": 1,
+        "--typed": 0,
+        "--timeout-s": 1,
+        "--query-tag": 1,
+        "--export-dir": 1,
+    },
     "semantic-rails-architect-mcp": {
         "--workspace-root": 1,
         "--counts-only": 0,

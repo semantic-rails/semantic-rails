@@ -1,7 +1,7 @@
 """Semantic Rails — governed semantic-layer runtime.
 
-The 0.4.0 boundary is re-exported here: the eight functions of ``semantic_rails.api``,
-``__version__``, the eleven public types, ``ArgumentInvalid`` and ``SqlExecutor``,
+This module exports the functions of ``semantic_rails.api``,
+``__version__``, the public types, ``ArgumentInvalid`` and ``SqlExecutor``,
 so ``from semantic_rails import query`` works. The
 ``semantic-rails`` command line and the two MCP servers are the other public interfaces. Every
 other module is internal and can change in any release. The names are loaded when first asked
@@ -25,6 +25,7 @@ if TYPE_CHECKING:  # what a type checker reads; at run time each name is loaded 
         SqlExecutor,
         catalog,
         check_package,
+        export,
         export_contract,
         load_package,
         profile,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:  # what a type checker reads; at run time each name is loaded 
         Catalog,
         CheckItem,
         CheckReport,
+        ExportReport,
         PackageInvalid,
         Profile,
         Values,
@@ -52,6 +54,8 @@ _EXPORTS = {
     "values": "semantic_rails.api",
     "query": "semantic_rails.api",
     "render_text": "semantic_rails._render_text",
+    "export": "semantic_rails.api",
+    "ExportReport": "semantic_rails.reports",
     "export_contract": "semantic_rails.api",
     "profile": "semantic_rails.api",
     "Package": "semantic_rails.package_model",
@@ -76,6 +80,7 @@ __all__ = [
     "values",
     "query",
     "render_text",
+    "export",
     "export_contract",
     "profile",
     "__version__",
@@ -83,6 +88,7 @@ __all__ = [
     "PackageInvalid",
     "Finding",
     "CheckReport",
+    "ExportReport",
     "CheckItem",
     "Catalog",
     "Values",

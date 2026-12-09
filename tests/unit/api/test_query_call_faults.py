@@ -76,6 +76,10 @@ def _invalid(result: QueryResult) -> list[str]:
 
 # ---------------------------------------------------------------- Row by row
 FAULTS = [
+    ("empty_projection", {"metrics": ["emails_sent"], "show": []}, "show"),
+    ("duplicate_projection", {"metrics": ["emails_sent"], "show": ["emails_sent"] * 2}, "show"),
+    ("unknown_projection", {"metrics": ["emails_sent"], "show": ["sms_sent"]}, "show[0]"),
+    ("inline_projection", {"metrics": ["emails_sent"], "show": ["emails_sent + 1"]}, "show[0]"),
     # (id, call, the at the table names)
     (
         "unknown_key_group_by",

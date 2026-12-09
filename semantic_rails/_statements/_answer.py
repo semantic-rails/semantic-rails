@@ -28,12 +28,16 @@ from semantic_rails.grammar import (
     Lit,
     NameRef,
     Negative,
+    Or,
     Rank,
     Reference,
     Share,
     Statistic,
     TimeFunction,
+    _walk,
 )
+from semantic_rails.package_files import references_in
+from semantic_rails.refusal import CallError
 from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
     SqlBinary,
@@ -229,8 +233,28 @@ def build_answer(
     if read_window != window and grain is not None and window.start is not None:
         start = ctx.bucket(grain, ctx.day_literal(window.start))
         where.append(SqlBinary(layer.keys[0], ">=", start))
-    if ordered:
-        where += [_having(ctx, item, by_name) for item in ctx.call.having]
+    post = []
+    if ordered and ctx.call.having:
+        ranks = {
+            name
+            for name, expr in by_name.items()
+            if any(isinstance(node, SqlWindow) for node in sql_nodes(expr))
+        }
+        for i, item in enumerate(ctx.call.having):
+            refs = {written(ref) for ref in references_in(item)}
+            if not refs & ranks:
+                where.append(_having(ctx, item, by_name))
+                continue
+            for node in _walk(item):
+                if isinstance(node, Or):
+                    names_in_or = {written(ref) for ref in references_in(node)}
+                    if names_in_or & ranks and names_in_or - ranks:
+                        raise InvalidPresentation(
+                            f"having[{i}]",
+                            "An or condition mixes ranked and pre-rank columns.",
+                            "separate them into distinct having entries, which are ANDed",
+                        )
+            post.append(item)
     order = _order(ctx, keys, layer.keys, by_name) if ordered else []
     tree = SqlSelect(
         select=fields,
@@ -239,6 +263,8 @@ def build_answer(
         order_by=order,
         ctes=ctes,
     )
+    if post:
+        tree = project(ctx, tree, names, post)
     return Answer(tree, names + tuple(f"{n}#members" for _, n in extra), layer.additive)
 
 
@@ -447,15 +473,64 @@ def _fill(ctx: Ctx) -> bool:
     return (asked or ctx.package.empty_periods) == "zero"
 
 
+class InvalidPresentation(Exception):
+    def __init__(self, at: str, problem: str, fix: str) -> None:
+        super().__init__(problem)
+        self.error = CallError(at=at, problem=problem, fix=fix)
+
+
+def shown_names(ctx: Ctx, keys: tuple[Key, ...], names: tuple[str, ...]) -> tuple[str, ...]:
+    # A routed any() group can have a longer output name than the by entry that names it.
+    spelled = {key.reference: key.name for key in keys}
+    remaining = set(names)
+    shown: list[str] = []
+    for i, entry in enumerate(ctx.call.show or ()):
+        name = spelled.get(entry, entry)
+        if name not in remaining:
+            raise InvalidPresentation(
+                f"show[{i}]",
+                f"{entry} must name a unique result column.",
+                "name each displayed by entry, grain or metric once",
+            )
+        remaining.remove(name)
+        shown.append(name)
+    return tuple(shown)
+
+
+def project(ctx: Ctx, tree: SqlSelect, names: tuple[str, ...], filters: list[Any]) -> SqlSelect:
+    """Project or filter a finished query, preserving its ordering through the outer SELECT."""
+    source = ctx.name("result")
+    fields = list(tree.select)
+    order = []
+    for i, term in enumerate(tree.order_by):
+        name = next((f.alias for f in fields if f.expression == term.expression), None)
+        if name is None:
+            name = f"order#{i}"
+            fields.append(SqlField(term.expression, name))
+        order.append(replace(term, expression=SqlIdentifier([source, name])))
+    inner = replace(
+        tree,
+        select=fields,
+        ctes=[],
+        order_by=tree.order_by if tree.limit is not None or tree.offset else [],
+    )
+    by_name: dict[str, SqlExpr] = {f.alias: SqlIdentifier([source, f.alias]) for f in fields}
+    return SqlSelect(
+        select=[SqlField(by_name[n], n) for n in names],
+        ctes=[*tree.ctes, SqlCte(source, inner)],
+        from_table=SqlTableRef(source, source),
+        where=[_having(ctx, node, by_name) for node in filters],
+        order_by=order,
+    )
+
+
 def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
     def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
         name = written(reference)
+        if name not in by_name and reference in ctx.call.by:
+            name = _by_key(ctx, reference).name
         if name not in by_name:
             raise Unsupported(name, f"having reads a result column; {name} is not one")
-        if any(isinstance(expr, SqlWindow) for expr in sql_nodes(by_name[name])):
-            raise Unsupported(
-                name, "having is applied before rank; filter on the ranked value instead"
-            )
         return by_name[name], False
 
     return condition(ctx, node, resolve, None)
