@@ -41,7 +41,8 @@ RoutePair = tuple[str, EntityWay, EntityWay]
 
 
 def _table(pkg: LoadedPackage, model: ModelDef) -> str:
-    return model.table if "." in model.table else f"{pkg.schema}.{model.table}"
+    bare = "." in model.table or not pkg.schema
+    return model.table if bare else f"{pkg.schema}.{model.table}"
 
 
 def _columns(model: ModelDef, names: Sequence[str]) -> list[str]:
@@ -85,6 +86,28 @@ def _physical(
             value["on"] = _columns(table, _key(table, reading.entity))
         steps.append(value)
     return steps
+
+
+def _scope(pkg: LoadedPackage, way: EntityWay) -> tuple[Any, ...]:
+    """What endpoint evidence stands on beside the route itself: the source's table and grain,
+    and the member table and key of each entity on the way."""
+    source = pkg.models[way.model]
+    snap = source.snapshot
+    of = snap.of if snap else None
+    grain = [
+        (k.kind, k.entity, k.columns)
+        for k in source.keys
+        if k.role is None and (k.kind != "foreign" or k.entity == of)
+    ]
+    members = []
+    for hop in way.hops:
+        held = pkg.graph.entities[hop.entity]
+        owner = held.primary_model or (
+            held.unique_models[0] if len(held.unique_models) == 1 else ""
+        )
+        table = pkg.models.get(owner)
+        members.append(table and (_table(pkg, table), _columns(table, _key(table, hop.entity))))
+    return _table(pkg, source), grain, source.valid, snap and (snap.of, snap.every), members
 
 
 def _explicit(pkg: Package, call: Mapping[str, Any]) -> _Result:
@@ -191,8 +214,11 @@ def compare_packages(
     for name in names:
         before, after = old.get(name, _MISSING), new.get(name, _MISSING)
         kind = _kind(before, after)
+        # Endpoint evidence is for a route that changed, or one whose source or members did.
         if before.way and after.way:
-            pairs.append((name, before.way, after.way))
+            scopes = _scope(baseline._loaded, before.way), _scope(candidate._loaded, after.way)
+            if kind or scopes[0] != scopes[1]:
+                pairs.append((name, before.way, after.way))
         if kind is None:
             continue
         change = dict(selector=name, kind=kind, before=before.report(), after=after.report())

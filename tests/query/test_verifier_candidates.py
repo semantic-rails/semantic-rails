@@ -1,15 +1,14 @@
 """Positive and negative evidence for advisory mappings, on each supported test warehouse."""
 
-from semantic_rails import _link_suggestions as suggestions
 from semantic_rails import check_package
 
 
-def test_verifier_candidates_live(verifier_warehouse, monkeypatch):
+def test_verifier_candidates_live(verifier_warehouse):
     warehouse = verifier_warehouse
-    entities = ["card", "permit", "missing", "invalid", "empty", "scan"]
+    entities = ["card", "permit", "missing", "invalid", "empty", "scan", "tag"]
     models = {"scans": "table: scans\nkeys:\n  linked: foreign card\n"}
     models["scan_alias"] = "table: scans\nkeys:\n  linked: primary scan\n"
-    fields = ["choice", "distinct_code", "partial_code", "nullable_code", "unknown_code", "linked"]
+    fields = ["choice", "distinct_code", "permit_no", "nullable_code", "unknown_code", "linked"]
     tables = {
         "scans": (
             [(f, "int?") for f in fields] + [("text_code", "text")],
@@ -30,7 +29,9 @@ def test_verifier_candidates_live(verifier_warehouse, monkeypatch):
     }
     for name, (entity, values) in keys.items():
         models[name] = f"table: {name}\nkeys:\n  id: primary {entity}\n"
-        tables[name] = ([("id", "int?")], [(v,) for v in values])
+        tables[name] = ([("id", "bigint?")], [(v,) for v in values])  # wider than its sources
+    models["tags"] = "table: tags\nkeys:\n  id: primary tag\n"
+    tables["tags"] = ([("id", "code")], [("1",), ("2",)])
     models["card_history"] = (
         "table: card_history\nkeys:\n  id: unique card\nvalid: [begins, ends]\n"
     )
@@ -45,20 +46,20 @@ def test_verifier_candidates_live(verifier_warehouse, monkeypatch):
     assert check_package(package, **options).live.suggestions is None
 
     def discover(**bounds):
-        return check_package(package, suggest_links=True, **options, **bounds).live.suggestions
+        chosen = {"suggest_links": True} | options | bounds
+        return check_package(package, **chosen).live.suggestions
 
     found = discover()
-    assert (
-        found["advisory"] and not found["truncated"] and found["examined"] == found["total"] == 30
-    )
+    assert found["advisory"] and not found["truncated"]
+    # A target with a blank, a repeated or no key is compared with no column and uses no cap.
+    assert (found["examined"], found["skipped"], found["total"]) == (16, 15, 31)
+    flaws = dict(blank_codes="blank_keys", bad_codes="repeated_keys", empty_codes="empty")
+    assert {b["model"]: b["reason"] for b in found["blocked"]} == flaws
     candidates = {(c["source_column"], c["target_model"]): c for c in found["candidates"]}
-    assert {col for col, _ in candidates} == {
-        "choice",
-        "distinct_code",
-        "partial_code",
-        "nullable_code",
-    }
-    assert {model for _, model in candidates} == {"cards", "permits", "card_history"}
+    assert [c["source_column"] for c in found["candidates"]][::8] == ["permit_no", "choice"]
+    assert {col for col, _ in candidates} == {*fields[:4], "text_code"}
+    assert {model for _, model in candidates} == {"cards", "permits", "card_history", "tags"}
+    assert candidates["text_code", "tags"]["kind"] == "1:N"  # text of two widths
     assert all(c["advisory"] for c in candidates.values())
     choice = candidates["choice", "cards"]
     assert (choice["kind"], choice["namespace"], choice["entities"]) == (
@@ -68,7 +69,7 @@ def test_verifier_candidates_live(verifier_warehouse, monkeypatch):
     )
     assert (choice["rows"], choice["distinct_source"], choice["target_rows"]) == (4, 1, 4)
     assert candidates["choice", "card_history"]["target_rows"] == 1
-    partial = candidates["partial_code", "cards"]
+    partial = candidates["permit_no", "cards"]
     assert [
         partial[k] for k in ("null_source", "zero_matches", "one_match", "multiple_matches")
     ] == [1, 1, 2, 0]
@@ -80,13 +81,12 @@ def test_verifier_candidates_live(verifier_warehouse, monkeypatch):
     assert all(c["tested_scope"] == "bounded" and c["kind"] != "unique" for c in bounded)
     assert "cards" not in {c["target_model"] for c in bounded}
 
-    monkeypatch.setattr(suggestions, "PAIR_LIMIT", 3)
-    prefix = discover()
-    assert prefix["examined"] == 3 < prefix["total"] and prefix["truncated"]
-    assert prefix["candidates"] and all(
-        c["namespace"] == "unverified" for c in prefix["candidates"]
-    )
-    assert discover() == prefix
-    assert any(c["target_model"] == "card_history" for c in prefix["candidates"])
+    prefix = discover(suggest_links=1)  # the column named after the entity comes first
+    assert prefix["examined"] == prefix["limit"] == 1 < prefix["total"] and prefix["truncated"]
+    [first] = prefix["candidates"]
+    assert (first["source_column"], first["target_model"]) == ("permit_no", "permits")
+    assert first["namespace"] == "unverified"
     warehouse.run(f"INSERT INTO {warehouse.schema}.card_history VALUES (NULL, NULL, '2000-01-01')")
-    assert not any(c["target_model"] == "card_history" for c in discover()["candidates"])
+    after = discover()
+    assert not any(c["target_model"] == "card_history" for c in after["candidates"])
+    assert "card_history" in {b["model"] for b in after["blocked"]}

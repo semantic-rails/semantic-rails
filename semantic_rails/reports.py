@@ -126,9 +126,6 @@ class CheckSubject(Shape):
 
 
 class CheckRead(Shape):
-    tested_scope: Literal["complete", "bounded"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
     rows: int | None
     whole: bool | None  # true when every row was read
     sampled_rows: int | None  # the block sample's size; null when whole
@@ -206,14 +203,9 @@ class CheckStatic(Shape):
     findings: list[Finding]
 
 
-class CheckEvidence(Shape):
-    package_revision: str
-    snapshot_id: str | None
-
-
 class CheckLive(Shape):
     suggestions: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
-    evidence: CheckEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
+    snapshot_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     ran: bool
     reason: Literal["static", "package_error", "no_connection", "connection_failed"] | None
     seconds: float

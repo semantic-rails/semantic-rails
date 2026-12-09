@@ -115,7 +115,7 @@ def check_package(
     against: str | Path | Package | None = None,
     calls: Sequence[Mapping[str, Any] | str] | None = None,
     snapshot_id: str | None = None,
-    suggest_links: bool = False,
+    suggest_links: bool | int = False,
 ) -> CheckReport:
     _require_loaded(package)
     _check_connection_argument(package, connection)
@@ -136,19 +136,15 @@ def check_package(
         static_identity,
     )
     from semantic_rails.reports import (
-        CheckEvidence,
         CheckLive,
         CheckStatic,
         CheckSummary,
         Compatibility,
         PackageInvalid,
     )
-    from semantic_rails.routing import EntityWay
 
     if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id.strip()):
-        raise _invalid_argument(
-            "snapshot_id must identify a snapshot.", "supply a nonempty identifier"
-        )
+        raise _invalid_argument("snapshot_id must name a snapshot.", "supply a nonempty identifier")
     if calls is not None and (
         against is None or isinstance(calls, str) or not isinstance(calls, Sequence)
     ):
@@ -171,7 +167,9 @@ def check_package(
         return texts
 
     _require_type(live, bool, "live is true or false")
-    _require_type(suggest_links, bool, "suggest_links is true or false")
+    _require_type(suggest_links, bool | int, "suggest_links is true, false or a whole number")
+    if suggest_links < 0:
+        raise _invalid_argument("suggest_links cannot be negative.", "pass true or a pair limit")
     seconds = _read_bounds(full, counts_only, timeout_s, max_rows)
     for listed, what in ((only, "only"), (models, "models")):
         if listed is not None and (
@@ -225,7 +223,7 @@ def check_package(
 
     comparison = None
     baseline = None
-    pairs: list[tuple[str, EntityWay, EntityWay]] = []
+    pairs: list[Any] = []
     if against is not None and pkg is not None:
         from semantic_rails._compatibility import compare_packages
 
@@ -333,10 +331,11 @@ def check_package(
         if suggest_links:
             from semantic_rails._link_suggestions import suggest_links as discover_links
 
-            suggestions = discover_links(loaded, adapters[-1], models=models, **bounds)
+            cap = None if suggest_links is True else suggest_links
+            suggestions = discover_links(loaded, adapters[-1], models, cap, **bounds)
     ran = CheckLive(
         suggestions=suggestions,
-        evidence=CheckEvidence(package_revision=pkg.revision, snapshot_id=snapshot_id),
+        snapshot_id=snapshot_id,
         ran=True,
         reason=None,
         seconds=round(time.monotonic() - started, 3),

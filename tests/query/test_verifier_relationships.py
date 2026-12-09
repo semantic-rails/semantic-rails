@@ -4,12 +4,13 @@ import pytest
 
 from semantic_rails import check_package, profile
 
-GRAPH = """entities: [reader, list, permit]
+GRAPH = """entities: [reader, list, permit, desk]
 links:
   reader <-> list: subscriptions
 """
 MODELS = {
-    "readers": "table: readers\nkeys:\n  zone + reader_id: primary reader\n",
+    # No model holds a desk, so its key has no member table and nothing is reported for it.
+    "readers": "table: readers\nkeys:\n  zone + reader_id: primary reader\n  zone: foreign desk\n",
     "lists": "table: lists\nkeys:\n  id: primary list\n",
     "subscriptions": """table: subscriptions
 keys: {reader_id + zone: foreign reader, list_id: foreign list}

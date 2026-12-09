@@ -457,9 +457,6 @@ class _Run:
             status=status,  # type: ignore[arg-type]
             reason=reason,  # type: ignore[arg-type]
             read=CheckRead(
-                tested_scope=("complete" if read.whole else "bounded")
-                if read.rows is not None and read.whole is not None
-                else None,
                 rows=read.rows,
                 whole=read.whole,
                 sampled_rows=read.sampled_rows,
@@ -1120,7 +1117,7 @@ class _Run:
                 continue
             for key in defn.keys:
                 primary = self._member(key.entity)
-                if key.kind == "primary" or primary == name:
+                if key.kind == "primary" or primary in (None, name):
                     continue
                 if (name, id(key)) in linked:
                     continue
@@ -1171,9 +1168,7 @@ class _Run:
         subject: CheckSubject,
         peer_key: KeyLine | None = None,
     ) -> CheckItem:
-        names = (
-            (*_profiler.LINK_COUNTS, "bridge") if peer_key is not None else _profiler.LINK_COUNTS
-        )
+        names = _profiler.LINK_COUNTS + (("bridge",) if peer_key is not None else ())
         lookup = self._lookup(model, key, check, subject, names)
         if isinstance(lookup, CheckItem):
             return lookup

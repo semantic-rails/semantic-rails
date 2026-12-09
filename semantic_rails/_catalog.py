@@ -35,7 +35,7 @@ from semantic_rails.grammar import (
 from semantic_rails.package_model import LoadedPackage, MeasureDef
 from semantic_rails.reports import Catalog, CatalogEntry, MeasureEntry, MetricEntry, Reachability
 from semantic_rails.result import MayBeAddedUp
-from semantic_rails.routing import RoutedCall, route_call
+from semantic_rails.routing import Reading, RoutedCall, resolve_reference, route_call
 from semantic_rails.seam import condition_reach
 from semantic_rails.shapes import Operation
 
@@ -367,8 +367,6 @@ def _visible_clocks(reach: _Reach, measure: str, hidden: frozenset[str]) -> list
 
 
 def summarize_reachability(package: LoadedPackage, catalog: Catalog) -> Reachability:
-    from semantic_rails.routing import Reading, resolve_reference
-
     measures = [entry for entry in catalog.entries if isinstance(entry, MeasureEntry)]
     dimensions = {
         entry.name

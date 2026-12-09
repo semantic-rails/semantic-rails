@@ -419,10 +419,10 @@ def test_check_on_pigeon_with_its_warehouse_finds_no_failing_claim(cli, run_cli,
 
 
 def test_check_suggest_links_reports_an_advisory_inventory(run_cli, connected_pigeon):
-    done = run_cli("check", "--path", str(connected_pigeon), "--suggest-links", "--json")
+    done = run_cli("check", "--path", str(connected_pigeon), "--suggest-links", "2", "--json")
     suggestions = done.json["live"]["suggestions"]
     assert done.code == 0 and suggestions["advisory"]
-    assert 0 < suggestions["examined"] <= suggestions["limit"]
+    assert 0 < suggestions["examined"] <= suggestions["limit"] == 2
 
 
 # ---------------------------------------------------------------- export-contract

@@ -103,24 +103,10 @@ Status = Literal["ok", "stopped", "failed"]
 Key = Sequence[SqlExpr]
 
 MATCH_COUNTS = ("null_source", "zero_matches", "one_match", "multiple_matches")
-LINK_COUNTS = (
-    "rows",
-    "blank",
-    "matched",
-    "orphan_rows",
-    "orphan_keys",
-    "targets_reached",
-    "most_rows_per_target",
-    *MATCH_COUNTS,
-)
-UNIQUE_COUNTS = (
-    "rows",
-    "distinct_keys",
-    "blank_keys",
-    "repeated_keys",
-    "extra_rows",
-    *MATCH_COUNTS,
-)
+_ORPHANS = ("rows", "blank", "matched", "orphan_rows", "orphan_keys")
+LINK_COUNTS = (*_ORPHANS, "targets_reached", "most_rows_per_target", *MATCH_COUNTS)
+_REPEATS = ("rows", "distinct_keys", "blank_keys", "repeated_keys", "extra_rows")
+UNIQUE_COUNTS = (*_REPEATS, *MATCH_COUNTS)
 
 
 # ---------------------------------------------------------------- the typed results

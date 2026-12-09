@@ -279,19 +279,15 @@ jobs:
               for warehouse in ran:
                   if f"[{warehouse}" in case.attrib["name"]:
                       ran[warehouse] += 1
-          verifier = {"test_verifier_relationships": ["relationships", "missing_bridge", "declared_profile"],
-                      "test_verifier_endpoints": ["endpoints"],
-                      "test_verifier_candidates": ["candidates"]}
+          verifier = ["relationships", "missing_bridge", "declared_profile", "endpoints", "candidates"]
           for warehouse in ran:
-              for module, scenarios in verifier.items():
-                  for scenario in scenarios:
-                      name = f"test_verifier_{scenario}_live[{warehouse}]"
-                      matches = [c for c in cases if c.attrib["name"] == name
-                                 and c.attrib["classname"].endswith("." + module)]
-                      if len(matches) != 1 or any(matches[0].find(o) is not None
-                                                  for o in ("skipped", "error", "failure")):
-                          raise SystemExit(f"Expected one passing verifier case: {name}")
-                      print(f"PASS {name} (0 skipped)")
+              for scenario in verifier:
+                  name = f"test_verifier_{scenario}_live[{warehouse}]"
+                  matches = [c for c in cases if c.attrib["name"] == name]
+                  if len(matches) != 1 or any(matches[0].find(o) is not None
+                                              for o in ("skipped", "error", "failure")):
+                      raise SystemExit(f"Expected one passing verifier case: {name}")
+                  print(f"PASS {name} (0 skipped)")
           if unreached or not all(ran.values()):
               raise SystemExit(f"live tests that ran: {ran}; skipped for no server: {unreached}")
           print(f"live tests that ran, by warehouse: {ran}")

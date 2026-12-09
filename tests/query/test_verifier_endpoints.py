@@ -71,4 +71,7 @@ def test_verifier_endpoints_live(verifier_warehouse):
     bounded = compare(full=False, max_rows=3)["events -> any(team)"]
     assert bounded["tested_scope"] == "bounded" and bounded["source_rows"] == 3
     assert "strict_coverage_improvement" not in bounded
+    fits = compare(full=False)["events -> account"]  # every row is read without `full`
+    assert fits["tested_scope"] == "complete" and fits["strict_coverage_improvement"]
+    assert "accounts -> account" not in evidence  # an unchanged route is not read
     assert all(x["status"] == "not_comparable" for x in compare(snapshot_id=None).values())

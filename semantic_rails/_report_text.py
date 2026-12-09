@@ -347,8 +347,6 @@ _NOT_RUN = {
 
 
 def check_text(report: CheckReport) -> str:
-    from semantic_rails.reports import Compatibility
-
     report = visible_result(report)
     loaded = (
         f"revision {report.revision}" if report.revision is not None else "the package did not load"
@@ -371,13 +369,15 @@ def check_text(report: CheckReport) -> str:
         total = suggestions["total"] if suggestions["total"] is not None else "unknown"
         head.append(
             f"Advisory links: {len(suggestions['candidates'])} candidates, "
-            f"{suggestions['examined']}/{total} column pairs examined."
+            f"{suggestions['examined']}/{total} column pairs examined, "
+            f"{suggestions['skipped']} skipped on {len(suggestions['blocked'])} blocked targets."
         )
-    if isinstance(report.compare, Compatibility):
-        changes = report.compare.changes
-        patch = report.compare.patch
+    compare: Any = report.compare
+    patch = getattr(compare, "patch", None)  # held by a comparison with a baseline package
+    if patch is not None:
+        changes = compare.changes
         head.append(
-            f"Compared {report.compare.compared} selectors and calls: {len(changes)} changed. "
+            f"Compared {compare.compared} selectors and calls: {len(changes)} changed. "
             f"Proposed pins repair {len(patch.repaired)}, leave {len(patch.remaining)}, introduce {len(patch.introduced)} regressions."
         )
         for change in changes[:3]:
@@ -405,9 +405,9 @@ def check_text(report: CheckReport) -> str:
         body.extend(_passing_groups(live.items))
         for item in live.items:
             body.extend(_item_lines(item))
-    if report.compare is not None and not isinstance(report.compare, Compatibility):
+    if compare is not None and patch is None:
         body.append("")
-        body.extend(_compare_lines(report.compare))
+        body.extend(_compare_lines(compare))
     if report.tests is not None:
         body.append("")
         body.extend(_tests_lines(report.tests))

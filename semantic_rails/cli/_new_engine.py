@@ -342,7 +342,8 @@ def _parser() -> argparse.ArgumentParser:
     json_flag(v)
 
     k = command("check", _check, "Check the package's files, then its claims on live rows.")
-    k.add_argument("--suggest-links", action="store_true", help="check advisory candidate keys")
+    links = dict(nargs="?", type=int, const=True, default=False, metavar="PAIRS")
+    k.add_argument("--suggest-links", **links, help="check advisory keys, on PAIRS pairs (256)")
     k.add_argument("--against", help="baseline package folder to compare")
     k.add_argument(
         "--call", action="append", default=[], help="concrete call as JSON or @file (repeatable)"

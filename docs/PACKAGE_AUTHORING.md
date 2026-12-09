@@ -440,21 +440,26 @@ For declared warehouse keys measured by `profile(package, table)`, each grain ch
 reports the rows with null keys, no match, one match or multiple matches.
 
 For onboarding, opt in with `check_package(..., suggest_links=True)` or `check --suggest-links`.
-The checker tests up to 64 type-compatible pairs in a deterministic order. It compares unbound
-physical columns to declared scalar primary or unique keys. A target must pass a complete
-non-null uniqueness check. `live.suggestions` records examined and total pairs, truncation, raw
-row support and competing entity names. Review each advisory proposal before declaring a role.
+The checker compares unbound physical columns to declared scalar primary or unique keys of a
+compatible type: text, signed integers, unsigned integers or decimals, each of any width. A
+column named after the target's entity or key is compared first, then other key-like names, then
+the rest. At most 256 comparisons run within the check's time limit; pass a number for another
+cap (`suggest_links=1000`, `--suggest-links 1000`). A target must pass a complete non-null
+uniqueness check; one that fails is listed under `blocked` with its reason and uses none of the
+cap. `live.suggestions` records examined, skipped and total pairs, truncation, raw row support
+and competing entity names. Review each advisory proposal before declaring a role.
 
 For data evidence, pin the candidate's read-only connection to a fixed warehouse snapshot or
 immutable load epoch and pass its identifier with `--snapshot-id`. The author supplies this
 identity separately from the effective time used for dated lookups. The JSON check report
-records the package revision, snapshot ID and row support. Key checks partition examined rows into `null_source`,
-`zero_matches`, `one_match` and `multiple_matches`. Dated lookups use the check's effective
-instant. Bridge counts include all examined rows, the rows resolving both ends exactly once
-and distinct entities and groups participating in overlap in each direction.
+records the package revision, snapshot ID and row support. Key checks partition examined rows
+into `null_source`, `zero_matches`, `one_match` and `multiple_matches`. Dated lookups use the
+check's effective instant. Bridge counts include all examined rows, the rows resolving both ends
+exactly once and distinct entities and groups participating in overlap in each direction.
 
-Endpoint comparisons use both routes on the same source rows and compare whole sets for
-`any()`. The report counts observed endpoint disagreements. A strict coverage improvement
-requires a complete, unbounded comparison with every prior match retained, identical populated
-endpoints and at least one newly resolved row. Use `--full` for that test. Bounded runs report
+Endpoint comparisons run both routes on the same source rows, compare whole sets for `any()`
+and count observed endpoint disagreements. Only a route that changed, or whose source table,
+grain or member tables changed, is compared. A strict coverage improvement requires a complete
+comparison (`--full`, or a source table within `--max-rows`) with every prior match retained,
+identical populated endpoints and at least one newly resolved row. Bounded runs report
 observations. A missing snapshot identity or incompatible population or grain prevents the claim.

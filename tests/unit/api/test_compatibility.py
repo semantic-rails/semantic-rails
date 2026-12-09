@@ -1,9 +1,11 @@
 """A package edit can change a physical route while every public name survives."""
 
+from dataclasses import replace
+
 import pytest
 import yaml
 
-from semantic_rails._compatibility import compare_packages
+from semantic_rails._compatibility import _table, compare_packages
 from semantic_rails.loader import load_package_texts
 
 LINKS = {"parcel -> zone": "parcels", "zone <-> label": "zone_labels"}
@@ -95,7 +97,7 @@ def test_pins_are_verified_across_defaults_selectors_and_calls_and_leave_candida
     assert "call[1]" not in _changes(report)  # first broken by the proposed patch
     assert "call[1]" not in patch["remaining"]
     assert not candidate._loaded.graph.routes
-    assert "call[1]" in {pair[0] for pair in pairs}  # unchanged, still eligible for live evidence
+    assert pairs == []  # no route is travelled both before and after and changed
     assert compare_packages(baseline, candidate, calls)[0] == report
 
 
@@ -111,12 +113,33 @@ def test_existing_authored_choice_and_removed_source_are_reported(models):
     assert changes["scans -> zone"]["kind"] == changes["call[0]"]["kind"] == "broken"
 
 
-def test_unchanged_supported_routes_remain_eligible_and_invalid_calls_need_no_connection(models):
+def test_only_a_changed_route_or_scope_asks_for_endpoint_evidence(models):
     pkg = _load(models)
-    calls = [{}, {"time": {}}, {"by": ["parcel"]}, {"metrics": ["scans"], "bogus": True}]
-    report, pairs = compare_packages(pkg, pkg, calls)
+    calls = [{}, {"time": {}}, {"metrics": ["scans"], "by": ["zone"]}, {"metrics": ["x"], "y": 1}]
+    assert compare_packages(pkg, pkg, calls) == (compare_packages(pkg, pkg, calls)[0], [])
+    assert _table(replace(pkg._loaded, schema=None), pkg._loaded.models["scans"]) == "scans"
+    models["depots"]["keys"]["depot_id"] = "unique depot"  # the same routes from another grain
+    report, pairs = compare_packages(pkg, _load(models), calls)
     assert report["changes"] == []
-    assert {"scans -> parcel", "scans -> any(label)"} <= {label for label, _, _ in pairs}
+    assert pairs and all(name.startswith("depots -> ") for name, _, _ in pairs)
+    models["zones"]["table"] = "zones_v2"  # the same route to members held elsewhere
+    names = {name for name, _, _ in compare_packages(pkg, _load(models), calls)[1]}
+    assert {"scans -> zone", "call[2]"} <= names and "scans -> parcel" not in names
+
+
+def test_listing_and_composed_calls_compare_their_routes_and_ask_for_no_evidence(models):
+    calls = [{"by": ["parcel"]}, {"metrics": [{"twice": "scans * 2"}], "by": ["zone"]}]
+    baseline = _load(models)
+    assert compare_packages(baseline, baseline, calls)[0]["changes"] == []
+    models["parcels"]["keys"]["tracking_id"] = models["parcels"]["keys"].pop("parcel_id")
+    report, pairs = compare_packages(baseline, _load(models), calls)
+    listing, composed = (_changes(report)[f"call[{i}]"] for i in (0, 1))
+    assert listing["kind"] == composed["kind"] == "physical_route_changed"
+    assert (listing["before"]["verdict"], composed["before"]["verdict"]) == ("defined", "composed")
+    read = listing["after"]["route"]["readings"][0]
+    assert (read["source"], read["readings"][0][0]["columns"]) == ("ship.parcels", ["tracking_id"])
+    assert composed["after"]["route"]["readings"][0]["readings"][0][-1]["on"] == ["tracking_id"]
+    assert not {"call[0]", "call[1]"} & {name for name, _, _ in pairs}
 
 
 def test_historical_call_does_not_borrow_current_endpoint_evidence(models):

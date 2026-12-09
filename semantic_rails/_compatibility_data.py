@@ -24,17 +24,8 @@ _ZERO = ast.SqlLiteral(0)
 
 class _Evidence(_Run):
     def __init__(self, package: Package, session: sql._Session, full: bool, max_rows: int):
-        super().__init__(
-            session.adapter,
-            package._loaded,
-            session.dialect,
-            _Lines({}),
-            full,
-            True,
-            session.timeout_s,
-            max_rows,
-            None,
-        )
+        bounds = (full, True, session.timeout_s, max_rows, None)
+        super().__init__(session.adapter, package._loaded, session.dialect, _Lines({}), *bounds)
         self.deadline = session.started + session.timeout_s
 
     def table(self, model: str) -> _Table:
@@ -252,17 +243,13 @@ def route_evidence(
                 status="observed",
                 source=table,
                 source_grain="physical_source_row",
-                tested_scope="bounded" if limit else "complete",
+                tested_scope="complete" if limit is None else "bounded",
                 **counts,
             )
-            blockers = (
-                "baseline_only",
-                "observed_endpoint_disagreements",
-                "indeterminate_source_rows",
-            )
-            if full:
+            lost = ("baseline_only", "observed_endpoint_disagreements", "indeterminate_source_rows")
+            if limit is None:  # every source row was read, with or without `full`
                 item["strict_coverage_improvement"] = counts["candidate_only"] > 0 and not any(
-                    counts[k] for k in blockers
+                    counts[k] for k in lost
                 )
             return item
         except _NotLowered as exc:

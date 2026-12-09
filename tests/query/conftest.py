@@ -238,6 +238,8 @@ TABLES: dict[str, Table] = {
 TYPES = {
     "duckdb": {
         "int": "INTEGER",
+        "bigint": "BIGINT",
+        "code": "VARCHAR(16)",
         "text": "VARCHAR",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
@@ -245,6 +247,8 @@ TYPES = {
     },
     "postgres": {
         "int": "INTEGER",
+        "bigint": "BIGINT",
+        "code": "VARCHAR(16)",
         "text": "TEXT",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
@@ -252,6 +256,8 @@ TYPES = {
     },
     "clickhouse": {
         "int": "Int32",
+        "bigint": "Int64",
+        "code": "LowCardinality(String)",
         "text": "String",
         "date": "Date",
         "timestamp": "DateTime",
