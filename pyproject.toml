@@ -1,6 +1,6 @@
 [project]
 name = "semantic-rails"
-version = "0.4.0"
+version = "0.4.1"
 description = "Agent-first semantic layer for governed analytics. Tested on DuckDB, PostgreSQL and ClickHouse; experimental adapters for Snowflake, BigQuery, Databricks, Athena, MotherDuck and DuckLake"
 readme = "README.md"
 requires-python = ">=3.11"

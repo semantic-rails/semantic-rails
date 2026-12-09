@@ -80,7 +80,8 @@ caveats.yml. A tests/ folder is noted and not read. The revision is a hash of th
 comments, formatting and connection do not change it."""
 
 MODELS = """\
-Two model files may read one table for different purposes, such as version history and event counts.
+A model file describes one table. Its name is the file's name. Two model files may read one \
+table for different purposes, such as version history and event counts.
 
 ```yaml
 # models/accounts.yml

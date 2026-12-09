@@ -162,12 +162,15 @@ def _call_clocks(package: LoadedPackage, call: ParsedCall) -> list[str] | None:
     return clocks if names or anchor else None
 
 
-def answer_measures(package: LoadedPackage, routed: RoutedCall) -> tuple[RoutedMeasure, ...]:
+def answer_measures(
+    package: LoadedPackage, routed: RoutedCall, *, converted: bool = False
+) -> tuple[RoutedMeasure, ...]:
     """Measures counted in the requested metrics' own window, in routing order.
-    Cohort conditions and conversion matches can read a different interval."""
+    Cohort conditions and conversion matches can read a different interval; ``converted``
+    adds the measures a conversion matches, which end with the window's data all the same."""
     names: set[str] = set()
     for metric in routed.call.metrics:
-        names.update(_formula_names(package, metric.formula, with_for=False, converted=False))
+        names.update(_formula_names(package, metric.formula, with_for=False, converted=converted))
         names.update(print_tree(count) for count in _call_counts(metric.formula))
     return tuple(measure for measure in routed.measures if measure.name in names)
 

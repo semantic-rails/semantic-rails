@@ -356,9 +356,10 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   clock. Check the converted model's date separately when judging follow-up completeness.
 - For a window with no grain, `time.partial_periods` lists the window's first day with
   `why: "data_not_through"` when the window ends after coverage (by default, `data_through`). If the window
-  starts after that day, the text gives the coverage date for each affected measure. A measure used
-  only to qualify a cohort or match a conversion keeps its own data date. Its history does
-  not mark the selected total as incomplete.
+  starts after that day, the text gives the coverage date for each affected measure. The mark
+  covers a measure that a conversion matches and a cohort measure counted over the call's
+  window. A cohort counted over a period of its own, or over all time, keeps its own data
+  date and does not mark the selected total as incomplete.
   An ungrouped total also marks `before_first_row` when its whole window precedes a source's
   first dated row, and `empty_source` when a source has no visible rows. Both list the affected
   `measures`. An unwindowed empty-source mark has `period: null`. These marks describe history

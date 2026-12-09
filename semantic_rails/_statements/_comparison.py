@@ -48,7 +48,7 @@ def check_pairs(
         first, second = known(left), known(right)
         problem = mismatch(first, second)
         if problem:
-            raise Unsupported(written(node), problem)
+            raise Unsupported(None, problem)
         if first is None or second is None:
             ctx.comparisons.setdefault((left, right), None)
 

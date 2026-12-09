@@ -853,16 +853,28 @@ class _Shape:
         through = data_through
         names = {m.name for m in answer_measures(self.loaded, self.routed) if m.clock}
         today = self.now.astimezone(ZoneInfo(self.loaded.timezone)).date()
-        bounds = {
-            m.measure: m.effective_through(today)
-            for route, m in zip(self.routed.measures, measures, strict=False)
-            if route.name in names and route.window_applied is not False
-        }
+
+        def through_of(chosen: set[str]) -> dict[str, dt.date | None]:
+            return {
+                m.measure: m.effective_through(today)
+                for route, m in zip(self.routed.measures, measures, strict=False)
+                if route.name in chosen and route.clock and route.window_applied is not False
+            }
+
+        bounds = marked = through_of(names)
+        if grain is None:
+            # A total's mark also covers a conversion's matches and a cohort counted over
+            # the window.
+            also = {m.name for m in answer_measures(self.loaded, self.routed, converted=True)}
+            for entry in for_entries(self.loaded, call):
+                if entry.scope in (None, "window"):
+                    also.update(self._names_in(NameRef(entry.measure)))
+            marked = through_of(names | also)
         if asked and any(declarations):
             if bounds and None not in bounds.values():
                 coverage = min(day for day in bounds.values() if day is not None)
             through = coverage
-        partial = got.partial_periods(first, last, grain, through, bounds)
+        partial = got.partial_periods(first, last, grain, through, marked)
         omitted, filled = got.empty_periods(fill, first, last, grain, through)
         return ResultTime.model_validate(
             {
