@@ -209,16 +209,8 @@ def check_reply(report: CheckReport, *, again: str, budget: int = CHECK_BUDGET) 
     text = text_of(report)
     if fits(text, budget):
         return text
-    s = report.summary
-    loaded = (
-        f"revision {report.revision}" if report.revision is not None else "the package did not load"
-    )
-    warehouse = f", warehouse {report.warehouse}" if report.warehouse is not None else ""
-    head = [
-        f"Check of {report.package}: {loaded}{warehouse}.",
-        f"{s.fail} fail, {s.warn} warn, {s.ok} ok, {s.not_measured} not measured,"
-        f" {s.stopped} stopped, {s.failed} failed.",
-    ]
+    # Leave room for findings, their omission count and the live-check summary.
+    head = report.text_header(budget // 2)
     live = report.live
     if not live.ran:
         reason = _NOT_RUN.get(live.reason or "", "they were not asked for")

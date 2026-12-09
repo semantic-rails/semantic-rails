@@ -346,15 +346,14 @@ _NOT_RUN = {
 }
 
 
-def check_text(report: CheckReport) -> str:
-    report = visible_result(report)
+def check_header(report: CheckReport, budget: int) -> list[str]:
     loaded = (
         f"revision {report.revision}" if report.revision is not None else "the package did not load"
     )
     warehouse = f", warehouse {report.warehouse}" if report.warehouse is not None else ""
     s = report.summary
     head = [
-        f"Check of {report.package}: {loaded}{warehouse}.",
+        visible(f"Check of {report.package}: {loaded}{warehouse}."),
         f"{s.fail} fail, {s.warn} warn, {s.ok} ok, {s.not_measured} not measured,"
         f" {s.stopped} stopped, {s.failed} failed.",
     ]
@@ -362,9 +361,9 @@ def check_text(report: CheckReport) -> str:
     if reach:
         head.append(
             f"Catalog: {reach.reachable_pairs}/{reach.possible_pairs} measure-grouping pairs, "
-            f"{len(reach.isolated_models)} isolated models, {len(reach.unreachable_models)} outside catalog reach."
+            f"{len(reach.isolated_models)} isolated models, {len(reach.entityless_models)} entityless models, "
+            f"{len(reach.unreachable_models)} outside catalog reach."
         )
-    body: list[str] = []
     if suggestions := report.live.suggestions:
         total = suggestions["total"] if suggestions["total"] is not None else "unknown"
         head.append(
@@ -377,10 +376,42 @@ def check_text(report: CheckReport) -> str:
     if patch is not None:
         changes = compare.changes
         head.append(
-            f"Compared {compare.compared} selectors and calls: {len(changes)} changed. "
+            f"Compared: {compare.compared} selectors and calls: {len(changes)} changed. "
             f"Proposed pins repair {len(patch.repaired)}, leave {len(patch.remaining)}, introduce {len(patch.introduced)} regressions."
         )
-        for change in changes[:3]:
+    if suggestions:
+        candidates = sorted(
+            suggestions["candidates"],
+            key=lambda c: (c["coverage"] != "all_examined", c["namespace"] != "single"),
+        )
+        room = budget - len("\n".join(head))
+        shown = 0
+        for c in candidates[:15]:
+            line = visible(
+                f"  advisory link: {c['source_model']}.{c['source_column']} -> "
+                f"{c['target_model']}.{c['target_column']} (entity={c['entity']}, {c['kind']}, "
+                f"{c['coverage']}, {c['namespace']}, {c['one_match']}/{c['rows']})"
+            )
+            left = len(candidates) - shown - 1
+            note = len(f"\n  ... and {left} more in the JSON report.") if left else 0
+            if len(line) + 1 + note > room:
+                break
+            head.append(line)
+            room -= len(line) + 1
+            shown += 1
+        if shown < len(candidates):
+            head.append(f"  ... and {len(candidates) - shown} more in the JSON report.")
+    return head
+
+
+def check_text(report: CheckReport) -> str:
+    head = report.text_header(CHECK_LIMIT - 160)
+    report = visible_result(report)
+    body: list[str] = []
+    compare: Any = report.compare
+    patch = getattr(compare, "patch", None)
+    if patch is not None:
+        for change in compare.changes[:3]:
             body.append(f"  {change.kind.replace('_', ' ')}: {change.selector}")
         for key, value in list(patch.routes.items())[:3]:
             body.append(f"  proposed pin: {key}: {value}")

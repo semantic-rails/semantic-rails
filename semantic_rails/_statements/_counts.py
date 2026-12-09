@@ -299,7 +299,7 @@ def _plans(ctx: Ctx) -> dict[str, _Rows]:
     Where one measure is read under several conditions (a plain column beside one with a
     ``where``), each column's conditions are kept apart: a row is the measure's when one column
     counts it."""
-    counted = _by_measure([leaf for m in ctx.call.metrics for leaf in _leaves(ctx, m.formula)])
+    counted = _by_measure([leaf for m in ctx.call.read_metrics for leaf in _leaves(ctx, m.formula)])
     plans: dict[str, _Rows] = {}
     for name, leaves in counted.items():
         where = _every([(*ctx.call.where, *leaf.where) for leaf in leaves])

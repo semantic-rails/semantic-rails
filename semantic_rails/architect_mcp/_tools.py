@@ -322,6 +322,7 @@ def tools(operator: Operator) -> list[Tool]:
         report = check_package(
             folder,
             only=arguments.get("only"),
+            suggest_links=arguments.get("suggest_links", False),
             models=arguments.get("models"),
             full=arguments.get("full", False),
             counts_only=counts_only(arguments),
@@ -481,6 +482,10 @@ def tools(operator: Operator) -> list[Tool]:
                         "project": PROJECT,
                         "only": {"type": "array", "items": {"enum": CHECKS}},
                         "models": {**_PATHS, "description": "Model names; default every model"},
+                        "suggest_links": {
+                            "type": "boolean",
+                            "description": "Probe unbound columns for advisory primary/unique key links (default false).",
+                        },
                         **_SCAN,
                     },
                     "required": ["project"],

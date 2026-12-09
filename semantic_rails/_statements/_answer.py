@@ -23,10 +23,12 @@ from typing import TYPE_CHECKING, Any, Literal
 from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
 from semantic_rails.grammar import (
     Arithmetic,
+    At,
     CallNode,
     Lit,
     NameRef,
     Negative,
+    Rank,
     Reference,
     Share,
     Statistic,
@@ -54,6 +56,7 @@ from semantic_rails.sql_ast import (
     SqlWindow,
     Statement,
     boolean_chain,
+    sql_nodes,
 )
 
 from ._context import (
@@ -165,6 +168,9 @@ def build_answer(
     window = ctx.call_window()
     calcs = [p for c in columns for p in parts(ctx, c.formula) if isinstance(p, Calc)]
     atoms = _atoms(ctx, columns, members)
+    if not atoms and any(isinstance(calc.node, At) for calc in calcs):
+        # When every value lives at a parent grain, its own facts define the child groups.
+        atoms = _atoms(ctx, columns, members, inside_parents=True)
     for calc in calcs:
         _check_calc(ctx, calc, grain, keys)
     read_window = _widened(ctx, window, grain, calcs)
@@ -191,11 +197,20 @@ def build_answer(
         ctes += fill_ctes
     calc_names: dict[Calc, SqlExpr] = {}
     for calc in calcs:
-        if calc in calc_names:
+        if calc in calc_names or isinstance(calc.node, Rank):
             continue
         calc_ctes, layer, value = _calc_layer(ctx, layer, keys, calc, calc_names, window)
         ctes += calc_ctes
         calc_names[calc] = value
+    for calc in calcs:
+        if isinstance(calc.node, Rank):
+            value = evaluate(ctx, calc.node.input, layer.atoms.__getitem__, calc_names.__getitem__)
+            # Explicit null ordering agrees across warehouses in either direction.
+            terms = [
+                SqlOrderTerm(SqlIsNull(value)),
+                SqlOrderTerm(value, calc.node.direction.upper()),
+            ]
+            calc_names[calc] = SqlWindow(SqlCall(calc.node.function.upper(), []), order_by=terms)
     values = [
         evaluate(ctx, c.formula, lambda atom: layer.atoms[atom], lambda calc: calc_names[calc])
         for c in columns
@@ -220,6 +235,50 @@ def build_answer(
     return Answer(tree, names + tuple(f"{n}#members" for _, n in extra))
 
 
+def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Answer:
+    """Compute hidden keys at the displayed grain, then project the requested columns only."""
+    sorts: list[Column] = []
+    if ctx.call.order_attributes:
+        leaves = _atoms(ctx, columns, False)
+        if not leaves or not all(isinstance(a, Leaf) for a in leaves):
+            raise Unsupported(
+                "order", "an attribute sort needs one unambiguous set of contributing rows"
+            )
+
+        # A scalar key must come from the same governed set of contributing rows.
+        def source(leaf: Leaf) -> tuple[object, ...]:
+            reading = ctx.measure(leaf.measure)
+            definition = ctx.package.measures.get(leaf.measure)
+            return (
+                reading.model,
+                reading.clock,
+                leaf.where,
+                leaf.for_,
+                definition.tree.where if definition else None,
+                definition.tree.function
+                if definition and ctx.model(reading.model).snapshot
+                else None,
+            )
+
+        rows = {source(a): a for a in leaves if isinstance(a, Leaf)}
+        if len(rows) != 1:
+            raise Unsupported(
+                "order", "an attribute sort needs one unambiguous set of contributing rows"
+            )
+        first = next(iter(rows.values()))
+        for ref in ctx.call.order_attributes:
+            name = written(ref)
+            desc = next(o.descending for o in ctx.call.order if o.column == name)
+            sorts.append(
+                Column(name, replace(first, sort_attribute=name, stat="max" if desc else "min"))
+            )
+    answer = build_answer(ctx, keys, columns + sorts, ordered=True)
+    if not (sorts or ctx.call.order_metrics):
+        return answer
+    count = len(keys) + len(columns)
+    return _sort_projection(ctx, keys, answer.names[:count], replace(answer.tree, order_by=[]))
+
+
 def build_listing(ctx: Ctx, keys: tuple[Key, ...]) -> Answer:
     """The answer of a call with no metric: the distinct groups of its ``by`` over the anchor's
     rows, read as a grouped answer reads them (the same keys, lookups, ``where`` and caller's
@@ -230,21 +289,80 @@ def build_listing(ctx: Ctx, keys: tuple[Key, ...]) -> Answer:
         raise Unsupported(None, "the call lists nothing")
     if _borrowed_and_unread(ctx, lead):
         lead = replace(lead, clock=None, clock_set_by=None)
-    reader = Reader(ctx, Shape(keys, ctx.call_window(), None, ()), lead)
+    reader = Reader(ctx, Shape(keys, ctx.call_window(), None, ctx.call.for_), lead)
+    if not ctx.call.distinct and any(reader.dated_at(r) is not None for r in lead.readings):
+        raise Unsupported(
+            "distinct",
+            "observation rows require to-one lookups; a dated lookup can match multiple versions",
+        )
     reader.prepare(())
     names = tuple(key.name for key in keys)
     fields = [SqlField(expr, name) for expr, name in zip(reader.keys, names, strict=True)]
-    distinct = reader.source.select(fields, distinct=True)
+    attrs = ctx.call.order_attributes
+    hidden = []
+    for ref in attrs:
+        name = written(ref)
+        value = reader.read(lead, name, ("by",))
+        if ctx.call.distinct:
+            descending = next(o.descending for o in ctx.call.order if o.column == name)
+            value = ctx.dialect.greatest(value) if descending else ctx.dialect.least(value)
+        hidden.append(SqlField(value, name))
+    distinct = reader.source.select(
+        fields + hidden,
+        distinct=ctx.call.distinct and not attrs,
+        group_by=reader.keys if ctx.call.distinct and attrs else [],
+    )
+    return _sort_projection(ctx, keys, names, distinct)
+
+
+def _sort_projection(
+    ctx: Ctx, keys: tuple[Key, ...], names: tuple[str, ...], base: SqlSelect
+) -> Answer:
+    """Attach one governed sort value per group without adding groups or output columns."""
     listed = ctx.name("listed")
     columns: list[SqlExpr] = [SqlIdentifier([listed, name]) for name in names]
-    order = _order(ctx, keys, columns, dict(zip(names, columns, strict=True)))
+    by_name: dict[str, SqlExpr] = {f.alias: SqlIdentifier([listed, f.alias]) for f in base.select}
+    ctes = [*base.ctes, SqlCte(listed, replace(base, ctes=[]))]
+    joins = []
+    if ctx.call.order_metrics:
+        metrics = [Column(m.name, m.formula) for m in ctx.call.order_metrics]
+        grouped_sorts = build_answer(ctx, keys, metrics, ordered=False).tree
+        source = ctx.name("sort_values")
+        joins.append(
+            _attach_groups(
+                ctx, ctes, grouped_sorts, source, {k.name: by_name[k.name] for k in keys}
+            )
+        )
+        by_name.update({m.name: SqlIdentifier([source, m.name]) for m in metrics})
+    order = _order(ctx, keys, columns[: len(keys)], by_name)
     tree = SqlSelect(
         select=[SqlField(column, name) for column, name in zip(columns, names, strict=True)],
         from_table=SqlTableRef(listed, listed),
         order_by=order,
-        ctes=[*distinct.ctes, SqlCte(listed, replace(distinct, ctes=[]))],
+        ctes=ctes,
+        joins=joins,
     )
     return Answer(tree, names)
+
+
+def _attach_groups(
+    ctx: Ctx, ctes: list[SqlCte], groups: SqlSelect, name: str, keys: dict[str, SqlExpr]
+) -> SqlJoin:
+    """Attach at most one independently computed row to each result, including a null group."""
+    ctes.extend([*groups.ctes, SqlCte(name, replace(groups, ctes=[]))])
+    table = SqlTableRef(name, name)
+    if not keys:
+        return SqlJoin("CROSS", table)  # A scalar aggregate has one row.
+    matches = []
+    for key, left in keys.items():
+        right = SqlIdentifier([name, key])
+        # This LEFT JOIN can use native equality on PostgreSQL, even for non-text keys.
+        matches.append(
+            SqlBinary(left, "IS NOT DISTINCT FROM", right)
+            if isinstance(ctx.dialect, PostgresDialect)
+            else ctx.dialect.null_safe_eq(left, right)
+        )
+    return SqlJoin("LEFT", table, boolean_chain("AND", matches))
 
 
 def _borrowed_and_unread(ctx: Ctx, lead: RoutedMeasure) -> bool:
@@ -277,10 +395,12 @@ def _view_reads_dated(ctx: Ctx, bound: TableCondition) -> bool:
     return own != hops[-1].model or any(hop.kind == "any" for hop in hops)
 
 
-def _atoms(ctx: Ctx, columns: list[Column], members: bool) -> list[Atom]:
+def _atoms(
+    ctx: Ctx, columns: list[Column], members: bool, *, inside_parents: bool = False
+) -> list[Atom]:
     found: list[Atom] = []
     for column in columns:
-        for part in parts(ctx, column.formula):
+        for part in parts(ctx, column.formula, inside_parents=inside_parents):
             if isinstance(part, Calc) or part in found:
                 continue
             found.append(part)
@@ -331,6 +451,10 @@ def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
         name = written(reference)
         if name not in by_name:
             raise Unsupported(name, f"having reads a result column; {name} is not one")
+        if any(isinstance(expr, SqlWindow) for expr in sql_nodes(by_name[name])):
+            raise Unsupported(
+                name, "having is applied before rank; filter on the ranked value instead"
+            )
         return by_name[name], False
 
     return condition(ctx, node, resolve, None)
@@ -342,6 +466,9 @@ def _order(
     """The caller's order, then every grouping column not yet ordered, ascending; blanks last."""
     postgres = ctx.package.warehouse == "postgres"
     kinds = {key.name: key.text for key in keys}
+    for ref in ctx.call.order_attributes:
+        key = _by_key(ctx, ref)
+        kinds[key.name] = key.text
 
     def ordered(expr: SqlExpr, direction: str, kind: str | None) -> SqlOrder:
         """On PostgreSQL a key that is or may be text sorts by code point;
@@ -361,6 +488,8 @@ def _order(
     for entry in ctx.call.order:
         column = written_as.get(entry.column, entry.column)
         if column not in by_name:
+            if any(m.name == column for m in ctx.call.order_metrics):
+                continue  # attached outside the displayed groups
             raise Unsupported(entry.column, f"order names a result column; {entry.column} is not")
         direction = "DESC" if entry.descending else "ASC"
         order.append(ordered(by_name[column], direction, kinds.get(column)))
@@ -375,6 +504,8 @@ def _order(
 # ---------------------------------------------------------------- time functions and share
 def _check_calc(ctx: Ctx, calc: Calc, grain: str | None, keys: tuple[Key, ...]) -> None:
     node = calc.node
+    if isinstance(node, At | Rank):
+        return
     if isinstance(node, Share):
         if node.across is not None:
             name = written(node.across)
@@ -447,7 +578,29 @@ def _calc_layer(
     period = layer.keys[0] if keys and keys[0].kind == "period" else None
     ctes: list[SqlCte] = []
     joins: list[SqlJoin] = []
-    if isinstance(node, Share):
+    computed: SqlExpr
+    if isinstance(node, At):
+        targets = {written(r) for r in node.by}
+        parent_keys = tuple(key for key in keys if key.reference in targets)
+        for target in targets:
+            meanings = {
+                (r.reads, r.entity or r.supplier, r.attribute, r.name)
+                for measure in ctx.routed.measures
+                for r in measure.readings
+                if r.place == "by" and r.reference == target
+            }
+            if len(meanings) != 1:
+                raise Unsupported(
+                    target, "a parent key must have one shared meaning across the measures"
+                )
+        parent = build_answer(ctx, parent_keys, [Column("at#value", node.input)], ordered=False)
+        name = ctx.name("parent")
+        matches = {key.name: layer.keys[keys.index(key)] for key in parent_keys}
+        joins.append(_attach_groups(ctx, ctes, parent.tree, name, matches))
+        computed = SqlIdentifier([name, "at#value"])
+    elif isinstance(node, Rank):
+        raise Unsupported(node.function, "rank is read after having")
+    elif isinstance(node, Share):
         partition = [] if period is None else [period]
         if node.across is not None:
             across = written(node.across)
@@ -951,7 +1104,9 @@ def totalled(ctx: Ctx, columns: list[Column]) -> list[Column]:
     for column in columns:
         found = list(parts(ctx, column.formula))
         calcs = [p for p in found if isinstance(p, Calc)]
-        if any(isinstance(c.node, Share) or c.node.function in _GRAIN_NEEDED for c in calcs):
+        if any(
+            isinstance(c.node, Share | At | Rank) or c.node.function in _GRAIN_NEEDED for c in calcs
+        ):
             continue
         if any(_not_rolled_up(ctx, p) for p in found):
             continue

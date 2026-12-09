@@ -35,7 +35,7 @@ client starts the server with.
 | `guide` | topics `files`, `models`, `graph`, `metrics`, `keywords`, `check`, `query` |
 | `create_project` | writes no model file; the `from_dbt` tests are uniqueness, not-null and relationship; a reply that does not fit says how many models are not shown and how to read the rest |
 | `project_status` | reads no rows: its findings are a static check's, errors first, cut to fit beside the file list; `read` takes package files only |
-| `check` | the items of `guide("check")`, each pointing at the line that makes the claim |
+| `check` | the items of `guide("check")`, each pointing at the line that makes the claim. Set `suggest_links: true` to see candidate column pairs. Large replies retain catalog reachability and the strongest candidates |
 | `query` | the Query server's call, key for key; `include` (`definitions`, `lineage`, `sql`) adds those sections to the text |
 
 `write_files` writes files whole, in one transaction, then loads the whole package; `delete`

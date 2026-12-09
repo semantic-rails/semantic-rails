@@ -15,13 +15,13 @@ from __future__ import annotations
 import difflib
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from typing import Any
 
 from semantic_rails import _hidden
 from semantic_rails._answer import computed_text, refusal_time
 from semantic_rails._catalog import catalog_entries
-from semantic_rails.call import Call, ParsedCall, formula_names, parse_call
+from semantic_rails.call import Call, ParsedCall, ParsedMetric, formula_names, parse_call
 from semantic_rails.grammar import (
     ChainStep,
     Formula,
@@ -56,6 +56,33 @@ _COULD_NOT_READ = "the call could not be read"
 _RESULT_FIX = "name a result column: the grain word, a by entry as written, or a metric's name"
 
 
+def order_inputs(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
+    """Resolve additional sort inputs once, before authorization and routing."""
+    columns = _result_columns(call)
+    metrics = []
+    attributes = []
+    for name in dict.fromkeys(entry.column for entry in call.order):
+        if _names_a_column(package, name, columns):
+            continue
+        if name in package.metrics or name in package.measures:
+            metrics.append(ParsedMetric(name, NameRef(name), False))
+        else:
+            try:
+                ref = parse(name, "reference")
+            except GrammarError:  # a grain word outside a time grouping
+                continue
+            assert isinstance(ref, Reference)
+            head = ref.steps[0].name
+            if head in package.graph.entities or any(
+                head in model.dimensions
+                or head in model.derived
+                or any(k.role == head for k in model.keys)
+                for model in package.models.values()
+            ):
+                attributes.append(ref)
+    return replace(call, order_metrics=tuple(metrics), order_attributes=tuple(attributes))
+
+
 def package_faults(package: Package, call: Call) -> list[CallError]:
     """Every `invalid_request` fault of a call that read, that needs the package."""
     loaded: LoadedPackage = package._loaded
@@ -63,9 +90,15 @@ def package_faults(package: Package, call: Call) -> list[CallError]:
     errors = list(call_faults(loaded, parsed))
     errors += _composed_name_faults(loaded, parsed)
     errors += _repeated_columns(parsed)
+    sorts = order_inputs(loaded, parsed)
     columns = _result_columns(parsed)
+    available = [
+        *columns,
+        *(m.name for m in sorts.order_metrics),
+        *(print_tree(r) for r in sorts.order_attributes),
+    ]
     for index, entry in enumerate(parsed.order):
-        if not _names_a_column(loaded, entry.column, columns):
+        if not _names_a_column(loaded, entry.column, available):
             errors.append(
                 CallError(
                     at=f"order[{index}]",
@@ -205,11 +238,9 @@ def _answers(package: Package, data: dict[str, Any]) -> bool:
         if package_faults(package, changed):
             return False
         loaded: LoadedPackage = package._loaded
-        parsed = parse_call(changed)
-        if parsed.metrics and _formula_refusal(loaded, parsed)[0] is not None:
-            return False
-        routed = route_call_ranked(loaded, parsed)[0] if parsed.metrics else _listed(loaded, parsed)
-        if isinstance(routed, Refusal) or _repeated_by_columns(routed) is not None:
+        parsed = order_inputs(loaded, parse_call(changed))
+        routed = _route(loaded, parsed)
+        if isinstance(routed, Refusal):
             return False
         built = build_statements(loaded, routed, now=now_of(parsed))
     except Exception:  # noqa: BLE001 - an offer that cannot be checked is not made
@@ -287,41 +318,70 @@ def decide(
     refusal is returned as the reply; a call the router accepts is returned routed, for the
     statement builder."""
     loaded: LoadedPackage = package._loaded
-    parsed = parse_call(call)
-    if not parsed.metrics:  # a listing: its own refusals, then its anchor
-        listed = _listed(loaded, parsed)
-        refusal = listed if isinstance(listed, Refusal) else None
-        routed: RoutedCall | Refusal = listed
-    else:
-        refusal, at = _formula_refusal(loaded, parsed)
-        routed, rank = route_call_ranked(loaded, parsed)
-        # The verdict first, then the place read first; a tie goes to
-        # check_formula, which reads the metric's own formula.
-        if (
-            isinstance(routed, Refusal)
-            and rank is not None
-            and (refusal is None or rank < (VERDICT_RANK[refusal.verdict], 0, at))
-        ):
-            refusal = routed
-    if refusal is None:
-        assert not isinstance(routed, Refusal)
-        refusal = _repeated_by_columns(routed)
-        if refusal is None:
-            return routed
-    refusal = answerable_only(package, refusal, call)
+    parsed = order_inputs(loaded, parse_call(call))
+    routed = _route(loaded, parsed)
+    if isinstance(routed, RoutedCall):
+        return routed
+    refusal = answerable_only(package, routed, call)
     return refusal_reply(
         package, refusal, parsed, dry_run=dry_run, view_echo=view_echo, hidden=hidden
     )
 
 
-def _listed(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
-    """A call with no metric: what a listing does not take, then its anchor (`route_listing`)."""
-    return listing_fault(call) or route_listing(package, call)
+def _route(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
+    if not call.distinct and call.read_metrics:
+        return Refusal(
+            "not_available",
+            "unsupported",
+            "distinct",
+            "distinct: false requires a listing over one model's rows.",
+        )
+    if any(step.any for ref in call.order_attributes for step in ref.steps):
+        return Refusal(
+            "not_available",
+            "unsupported",
+            "order",
+            "an unprojected sort key requires a to-one lookup",
+        )
+    listed = None
+    if not call.metrics:
+        fault = listing_fault(call)
+        if fault is not None:
+            return fault
+        if call.for_ and (fault := _formula_refusal(package, call)[0]) is not None:
+            return fault
+        listing = route_listing(package, call)
+        if isinstance(listing, Refusal):
+            if not call.distinct and listing.verdict == "more_than_one_meaning":
+                return Refusal("not_available", "unsupported", listing.subject, listing.message)
+            return listing
+        if not call.order_metrics:
+            return _repeated_by_columns(listing) or listing
+        listed = listing.listing
+    planned = replace(
+        call,
+        metrics=call.read_metrics,
+        order_metrics=(),
+        order_attributes=() if listed else call.order_attributes,
+    )
+    fault, at = _formula_refusal(package, planned)
+    routed, rank = route_call_ranked(package, planned)
+    if isinstance(routed, Refusal):
+        if fault is not None and rank is not None and rank >= (VERDICT_RANK[fault.verdict], 0, at):
+            return fault
+        return routed
+    routed = replace(
+        routed,
+        call=call,
+        listing=listed,
+        routing=(*listing.routing, *routed.routing) if listed else routed.routing,
+    )
+    return fault or _repeated_by_columns(routed) or routed
 
 
 def listing_fault(call: ParsedCall) -> Refusal | None:
     """What a listing does not take, the first in this order: a time block (a listing has no
-    window), `having` (no value to test), a `for` entry, and `any()` in `by`
+    window), `having` (no value to test), and `any()` in `by`
     (nothing is counted over the members). Each `not_available`, `unsupported`."""
     faults: list[tuple[bool, str, str, str]] = [
         (
@@ -337,12 +397,6 @@ def listing_fault(call: ParsedCall) -> Refusal | None:
             "a listing with no metric has no value to test: write the condition in where.",
             "write the condition in where",
         ),
-        (
-            bool(call.for_),
-            "for",
-            "a listing with no metric takes no for entry.",
-            "name a metric in metrics to use for",
-        ),
     ]
     faults += [
         (
@@ -351,7 +405,7 @@ def listing_fault(call: ParsedCall) -> Refusal | None:
             "a listing with no metric does not read any().",
             "name a metric in metrics to group by any()",
         )
-        for reference in call.by
+        for reference in (*call.by, *call.order_attributes)
         if any(step.any for step in reference.steps)
     ]
     for given, subject, message, means in faults:

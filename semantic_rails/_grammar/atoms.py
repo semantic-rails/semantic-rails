@@ -235,9 +235,11 @@ def _conditions(value: pp.ParserElement, text_value: pp.ParserElement) -> pp.Par
     in_tail = (
         pp.Optional(_kw("not")) + _skw("in") + _LP + pp.Group(pp.DelimitedList(value)) + _RP
     ).set_parse_action(lambda s, loc, toks: _Tail("in", loc, len(toks) == 2, list(toks[-1])))
-    is_tail = (_skw("is") + pp.Optional(_kw("not")) + _skw("null")).set_parse_action(
-        lambda s, loc, toks: _Tail("is", loc, len(toks) == 1)
-    )
+    is_tail = (
+        pp.Suppress(pp.CaselessKeyword("is"))
+        + pp.Optional(pp.CaselessKeyword("not"))
+        + pp.Suppress(pp.CaselessKeyword("null"))
+    ).set_parse_action(lambda s, loc, toks: _Tail("is", loc, len(toks) == 1))
     text_tail = (
         (_kw("contains") | _kw("starts_with") | _kw("ends_with")) + text_value
     ).set_parse_action(lambda s, loc, toks: _Tail("text", loc, str(toks[0]), toks[1]))

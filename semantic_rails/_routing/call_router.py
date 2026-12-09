@@ -6,6 +6,7 @@ from typing import Any, Literal
 from semantic_rails.call import ParsedCall, ParsedTime
 from semantic_rails.grammar import (
     Arithmetic,
+    At,
     ChainStep,
     Conversion,
     DistinctCount,
@@ -13,16 +14,19 @@ from semantic_rails.grammar import (
     MetricLine,
     NameRef,
     Negative,
+    Rank,
     Reference,
     Share,
     Statistic,
     TimeFunction,
+    _children,
+    _walk,
     print_tree,
 )
 from semantic_rails.package_model import EntityDef, LoadedPackage
 from semantic_rails.refusal import Instead, Option, Refusal, RoutingEntry, Way
 
-from .call_inputs import _condition_references, _formula_names, _swap, _written
+from .call_inputs import _call_counts, _condition_references, _formula_names, _swap, _written
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments, _row_moments
 from .references import (
     _NOTHING_REACHES,
@@ -42,7 +46,7 @@ from .types import Hop, Place, Reading, RoutedCall, RoutedMeasure
 from .ways import _roles
 
 VERDICT_RANK = {"invalid_request": 0, "not_available": 1, "more_than_one_meaning": 2}
-_PLACE_RANK = {"metrics": 0, "by": 1, "where": 2, "for": 3, "having": 4, "time": 5}
+_PLACE_RANK = {"metrics": 0, "by": 1, "where": 2, "for": 3, "having": 4, "time": 5, "order": 6}
 
 
 @dataclass
@@ -152,7 +156,7 @@ class _CallRouter:
                         (node.per, "per", print_tree(node.per), ("metrics", index), None)
                     )
             return found
-        if isinstance(node, TimeFunction | Share):
+        if isinstance(node, TimeFunction | Share | At | Rank):
             return self.gather(node.input, index, opened)
         if isinstance(node, Conversion):
             found = self.gather(NameRef(node.base), index, opened) + self.gather(
@@ -487,9 +491,13 @@ class _CallRouter:
         plain = {
             name
             for metric in call.metrics
-            for name in _formula_names(self.package, metric.formula, converted=False)
+            for name in _formula_names(
+                self.package, metric.formula, with_for=False, converted=False
+            )
         }
-        main = [name for name in self.uses if name not in self.for_only and name in plain]
+        # A cohort metric may also be a requested value later in the call.
+        self.for_only.difference_update(plain)
+        main = [name for name in self.uses if name in plain]
         self.converted_side(main)
         for node, at in self.distinct:
             model = self.distinct_model(node, at, main)
@@ -505,8 +513,9 @@ class _CallRouter:
                 if len({self.package.measures[m].pinned_clock for m in beside}) == 1:
                     self.anchor_of[name] = beside[0]
                 main.append(name)
+        parent_keys = self.parent_keys()
         for name in main:
-            self.ask_call(self.uses[name])
+            self.ask_call(self.uses[name], parent_keys.get(name))
         for index, entry in enumerate(call.for_):
             self.for_entry(entry, ("for", index), f"for[{index}]", main)
         measures = []
@@ -519,14 +528,50 @@ class _CallRouter:
             return self.refusal()
         return RoutedCall(call, tuple(measures), tuple(entries))
 
-    def ask_call(self, use: _Use) -> None:
+    def parent_keys(self) -> dict[str, set[Reference]]:
+        """Keys required by measures that appear only inside at(). With no child measure
+        the parent inputs themselves also supply the child groups."""
+        if not any(isinstance(n, At) for m in self.call.metrics for n in _walk(m.formula)):
+            return {}
+        parents: dict[str, set[Reference]] = {}
+        child: set[str] = set()
+
+        def visit(node: Any, by: tuple[Reference, ...] | None) -> None:
+            if isinstance(node, At):
+                visit(node.input, node.by)
+            elif children := _children(node):
+                for part in children:
+                    visit(part, by)
+            else:
+                names = _formula_names(self.package, node)
+                names += [print_tree(count) for count in _call_counts(node)]
+                for name in names:
+                    if by is None:
+                        child.add(name)
+                    else:
+                        parents.setdefault(name, set()).update(by)
+
+        for metric in self.call.metrics:
+            visit(metric.formula, None)
+        return {name: keys for name, keys in parents.items() if child and name not in child}
+
+    def ask_call(self, use: _Use, by: set[Reference] | None = None) -> None:
         """Every `by` entry and every reference inside `where`, asked of one use."""
         for index, reference in enumerate(self.call.by):
+            if by is not None and reference not in by:
+                continue
             use.asks.append((reference, "by", print_tree(reference), ("by", index), None))
         for index, condition in enumerate(self.call.where):
             for reference in _condition_references(condition):
                 use.asks.append(
                     (reference, "where", print_tree(reference), ("where", index), condition)
+                )
+
+        attributes = {print_tree(ref): ref for ref in self.call.order_attributes}
+        for index, sort in enumerate(self.call.order):
+            if sort.column in attributes:
+                use.asks.append(
+                    (attributes[sort.column], "by", sort.column, ("order", index), None)
                 )
 
     def listing(self, model: str) -> RoutedCall | None:
@@ -537,6 +582,14 @@ class _CallRouter:
         use = _Use("", model)
         self.ask_call(use)
         entries: list[RoutingEntry] = []
+        self.uses[""] = use
+        for index, entry in enumerate(self.call.for_):
+            self.for_entry(entry, ("for", index), f"for[{index}]", [""])
+        measures = [
+            r
+            for name, counted in self.uses.items()
+            if name and (r := self.route_measure(counted, entries)) is not None
+        ]
         readings = self.read_asks(use, entries, "")
         if self.fails:
             return None
@@ -547,7 +600,7 @@ class _CallRouter:
             _moments(self.package, model, readings, clock, self.call.time), clock
         )
         listed = RoutedMeasure("", model, clock, set_by, None, tuple(_unique(readings)), moments)
-        return RoutedCall(self.call, (), tuple(entries), listed)
+        return RoutedCall(self.call, tuple(measures), tuple(entries), listed)
 
     def own_versions(self, use: _Use, readings: list[Reading]) -> bool:
         """A measure of a dated table counts every version of its rows: a reference that reads
@@ -803,13 +856,24 @@ class _CallRouter:
     def placed(
         self, fail: _Fail, place: Place, key: tuple[str, int], reference: Reference, condition: Any
     ) -> _Fail:
-        at = f"{key[0]}[{key[1]}]" if key[0] in ("by", "where", "for", "metrics") else key[0]
+        at = (
+            f"{key[0]}[{key[1]}]"
+            if key[0] in ("by", "where", "for", "metrics", "order")
+            else key[0]
+        )
 
         def send(new: str) -> dict[str, Any]:
             if key[0] == "by":
                 by = [print_tree(r) for r in self.call.by]
                 by[key[1]] = new
                 return {"by": by}
+            if key[0] == "order":
+                return {
+                    "order": [
+                        f"{new if i == key[1] else e.column} {'desc' if e.descending else 'asc'}"
+                        for i, e in enumerate(self.call.order)
+                    ]
+                }
             if key[0] == "where" and condition is not None:
                 where = [print_tree(c) for c in self.call.where]
                 where[key[1]] = print_tree(_swap(condition, reference, _written(new)))

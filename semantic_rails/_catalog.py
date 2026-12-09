@@ -394,4 +394,6 @@ def summarize_reachability(package: LoadedPackage, catalog: Catalog) -> Reachabi
         possible_pairs=len(measures) * len(dimensions),
         isolated_models=sorted(package.models.keys() - connected),
         unreachable_models=sorted(package.models.keys() - reached),
+        entityless_models=sorted(m.name for m in package.models.values() if not m.keys),
+        models_without_measures=sorted(m.name for m in package.models.values() if not m.measures),
     )

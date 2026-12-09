@@ -56,7 +56,7 @@ def for_entries(package: LoadedPackage, call: ParsedCall) -> list[ForEntry]:
     then each entry of a metric the call reads, once."""
     entries: list[ForEntry] = list(call.for_)
     metrics = {name: metric.tree for name, metric in package.metrics.items()}
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         for name in names_in(metric.formula, metrics):
             defined = package.metrics.get(name)
             for entry in () if defined is None else defined.for_:

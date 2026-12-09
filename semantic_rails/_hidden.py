@@ -344,7 +344,7 @@ def call_models(package: LoadedPackage, call: ParsedCall) -> set[str]:
     """The tables of every measure the call reads, at any depth: what a bare name in it may be a
     column of."""
     models: set[str] = set()
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         models |= _models_read(package, metric.formula)
     for entry in call.for_:
         models |= _models_read(package, NameRef(entry.measure))
@@ -384,9 +384,9 @@ def written_hidden(
                     found.setdefault(spelled)
 
     columns = {m.name for m in call.metrics if m.composed}
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         look(metric.formula)
-    for reference in call.by:
+    for reference in (*call.by, *call.order_attributes):
         look(reference)
     for condition in call.where:
         look(condition)

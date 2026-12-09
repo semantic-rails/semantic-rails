@@ -15,7 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
-from semantic_rails._report_text import check_text
+from semantic_rails._report_text import check_header, check_text
 from semantic_rails.findings import Finding
 from semantic_rails.refusal import NotPermitted
 from semantic_rails.result import MayBeAddedUp, WarehouseError
@@ -196,6 +196,8 @@ class Reachability(Shape):
     possible_pairs: int
     isolated_models: list[str]
     unreachable_models: list[str]
+    entityless_models: list[str] = Field(default_factory=list)
+    models_without_measures: list[str] = Field(default_factory=list)
 
 
 class CheckStatic(Shape):
@@ -346,6 +348,10 @@ class CheckReport(Shape):
     compare: Compatibility | Compare | None
     tests: PackageTests | None  # always null in 0.4.0: no package test is run
     summary: CheckSummary
+
+    def text_header(self, budget: int) -> list[str]:
+        """Compact summary with the strongest advisory candidates that fit."""
+        return check_header(self, budget)
 
 
 class PackageInvalid(Exception):  # the one public value that is not a model

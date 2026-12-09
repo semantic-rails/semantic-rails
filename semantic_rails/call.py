@@ -264,6 +264,7 @@ class Call(StrictShape):
     limit: int = Field(default=50, ge=1)
     offset: int = Field(default=0, ge=0)
     dry_run: bool = False
+    distinct: bool = Field(default=True, exclude_if=lambda value: value)
 
     @field_validator("metrics")
     @classmethod
@@ -708,6 +709,13 @@ class ParsedCall:
     limit: int
     offset: int
     dry_run: bool
+    distinct: bool = True
+    order_metrics: tuple[ParsedMetric, ...] = ()
+    order_attributes: tuple[Reference, ...] = ()
+
+    @property
+    def read_metrics(self) -> tuple[ParsedMetric, ...]:
+        return self.metrics + self.order_metrics
 
 
 def _metric(entry: str | dict[str, str]) -> ParsedMetric:
@@ -759,4 +767,5 @@ def parse_call(call: Call) -> ParsedCall:
         limit=call.limit,
         offset=call.offset,
         dry_run=call.dry_run,
+        distinct=call.distinct,
     )

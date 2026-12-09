@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from semantic_rails.dialects import ClickHouseDialect
 from semantic_rails.errors import SemanticLayerError
+from semantic_rails.grammar import print_tree
 from semantic_rails.refusal import Refusal
 from semantic_rails.sql_ast import Statement, StatementSet
 
@@ -24,6 +25,7 @@ from ._answer import (
     column_summaries,
     page,
     rows_total,
+    sorted_answer,
     total,
 )
 from ._context import Ctx, Unsupported
@@ -50,15 +52,24 @@ def build(
         ctx = Ctx(package, routed, now, view)
         keys = call_keys(ctx)
         columns = [Column(metric.name, metric.formula) for metric in ctx.call.metrics]
-        _one_name_each([key.name for key in keys] + [column.name for column in columns])
+        _one_name_each(
+            [key.name for key in keys]
+            + [column.name for column in columns]
+            + [m.name for m in ctx.call.order_metrics]
+            + [print_tree(r) for r in ctx.call.order_attributes]
+        )
         if not ctx.call.metrics and routed.listing is None:  # nothing to count or to list
             raise Unsupported(None, "the call names no metric and lists nothing")
         if routed.listing is not None:
             answer = build_listing(ctx, keys)
             statements = [page(ctx, answer.tree), rows_total(ctx.fresh(), answer.tree)]
+            statements += unmatched(ctx.fresh())
+            passing = for_counts(ctx.fresh())
+            if passing is not None:
+                statements.append(passing)
             unfilled = None
         else:
-            answer = build_answer(ctx, keys, columns, ordered=True)
+            answer = sorted_answer(ctx, keys, columns)
             # With a grain, the pairs that have rows, to count the empty periods; built on the
             # answer's names, so the two can sit in one statement.
             unfilled = (

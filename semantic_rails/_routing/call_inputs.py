@@ -8,6 +8,7 @@ from semantic_rails.call import ParsedCall
 from semantic_rails.grammar import (
     And,
     Arithmetic,
+    At,
     ChainStep,
     Comparison,
     Conversion,
@@ -19,6 +20,7 @@ from semantic_rails.grammar import (
     Negative,
     Not,
     Or,
+    Rank,
     Reference,
     Share,
     Statistic,
@@ -90,7 +92,7 @@ def _call_counts(formula: Any) -> Iterator[DistinctCount]:
             yield node
         elif isinstance(node, MetricLine):
             stack.append(node.formula)
-        elif isinstance(node, Statistic | TimeFunction | Share):
+        elif isinstance(node, Statistic | TimeFunction | Share | At | Rank):
             stack.append(node.input)
         elif isinstance(node, Arithmetic):
             stack += [node.right, node.left]
@@ -185,7 +187,7 @@ def _formula_names(
             walk(NameRef(node.base), opened)
             if converted:
                 walk(NameRef(node.converted), opened)
-        elif isinstance(node, Statistic | TimeFunction | Share):
+        elif isinstance(node, Statistic | TimeFunction | Share | At | Rank):
             walk(node.input, opened)
         elif isinstance(node, Arithmetic):
             walk(node.left, opened)

@@ -196,6 +196,19 @@ class Share:  # share(m), share(m across <by column>)
 
 
 @dataclass(frozen=True)
+class At:
+    input: Any
+    by: tuple[Reference, ...]
+
+
+@dataclass(frozen=True)
+class Rank:
+    function: str
+    input: Any
+    direction: str
+
+
+@dataclass(frozen=True)
 class Conversion:  # conversion(base, converted per <entity>, within <n> <unit>);
     base: str
     converted: str
@@ -275,6 +288,8 @@ Formula = (
     | Statistic
     | TimeFunction
     | Share
+    | At
+    | Rank
     | Conversion
     | DistinctCount
     | Arithmetic

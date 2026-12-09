@@ -686,6 +686,7 @@ def _query(
         answerable_only,
         decide,
         hidden_routing,
+        order_inputs,
         package_faults,
         refusal_reply,
         too_deep,
@@ -726,7 +727,8 @@ def _query(
         ]
         return _could_not_read(package, data, errors, asked_dry_run, view_echo)
     if caller_view is not None:  # step 2: what the call may see
-        found = permit(loaded, parse_call(read), caller_view)
+        sorted_call = order_inputs(loaded, parse_call(read))
+        found = permit(loaded, sorted_call, caller_view)
         if found is not None:
             stopped = Refusal(
                 "not_available",

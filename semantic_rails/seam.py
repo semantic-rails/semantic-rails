@@ -534,7 +534,7 @@ def members_counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str,
         if own is not None:
             out.append((entry.entity, own))
     formulas = {name: m.tree for name, m in package.metrics.items()}
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         written: list[tuple[str, Any]] = (
             [(n.name, n) for n in _nodes(metric.formula) if isinstance(n, NameRef)]
             if metric.composed
@@ -573,7 +573,7 @@ def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
     attribute counts. (The member table a `for` entry's own statement counts is
     `bind_view`'s to hold: the tables listed here are this decision's.)"""
     out: list[tuple[str, str]] = []
-    for metric in call.metrics:
+    for metric in call.read_metrics:
         if not metric.composed:
             out += [(metric.name, m) for m in _measure_models(package, metric.formula)]
             continue

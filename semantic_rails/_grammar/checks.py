@@ -14,6 +14,7 @@ from .classification import _TABLE, _TIMED_FORMS, _WHY, _class_allows
 from .printer import _print_reference, print_tree
 from .trees import (
     Arithmetic,
+    At,
     ChainStep,
     Conversion,
     DistinctCount,
@@ -24,6 +25,7 @@ from .trees import (
     MetricLine,
     NameRef,
     Negative,
+    Rank,
     Reference,
     Share,
     Statistic,
@@ -107,7 +109,7 @@ class _Checker:
                     stack.append((self.metrics[item.name], (*path, item.name), inside))
             elif isinstance(item, Statistic):
                 stack.append((item.input, path, True))
-            elif isinstance(item, TimeFunction | Share):
+            elif isinstance(item, TimeFunction | Share | At | Rank):
                 stack.append((item.input, path, inside))
             elif isinstance(item, Arithmetic):
                 stack += [(item.right, path, inside), (item.left, path, inside)]
@@ -239,6 +241,17 @@ class _Checker:
     def check_nesting(self, formula: Any) -> None:
         """One stage only; previous may wrap one other time function."""
         for node, _ in self.nodes(formula):
+            if isinstance(node, Rank | At) and not self.leaves(node.input):
+                self.refuse(
+                    "unsupported", print_tree(node), "This formula needs a governed measure."
+                )
+            if isinstance(node, Rank | At | TimeFunction | Share | Statistic) and any(
+                isinstance(inner, Rank) or (isinstance(inner, At) and not isinstance(node, Rank))
+                for inner in _walk(node.input)
+            ):
+                self.refuse(
+                    "unsupported", print_tree(node), "These grouping stages cannot be nested."
+                )
             if isinstance(node, TimeFunction):
                 inner = self.fold("time_depth", self.opened(node.input), _time_depth)
                 if inner > (1 if node.function == "previous" else 0):
@@ -443,7 +456,7 @@ class _Checker:
             if classes & {"snapshot", "intensive", "distinct", "non_additive"}:
                 return "guarded"
             return "counting" if factor.stat == "sum" else "neither"
-        if isinstance(factor, TimeFunction):
+        if isinstance(factor, TimeFunction | At):
             return self.kind(factor.input)
         if isinstance(factor, Arithmetic | Negative):
             guarded, some, counting = self.fold("flat_kinds", factor, self.flat_kinds)
@@ -469,6 +482,14 @@ class _Checker:
     def check_call_shape(self, formula: Any) -> None:
         """What the call's grain and by must hold."""
         for node, _ in self.nodes(formula):
+            if isinstance(node, At):
+                if len(set(node.by)) != len(node.by) or not set(node.by) <= set(self.by or ()):
+                    self.refuse(
+                        "unsupported", print_tree(node), "at() needs distinct columns from by."
+                    )
+                parent = _Checker(self.measures, self.metrics, self.columns, node.by, None)
+                parent.check_grouping(node.input)
+                parent.check_call_shape(node.input)
             if isinstance(node, TimeFunction) and node.function == "rolling" and self.grain is None:
                 self.refuse(
                     "unsupported",
@@ -681,7 +702,7 @@ def _divides(unit: str, grain: str) -> bool:
 
 def _children(node: Any) -> tuple[Any, ...]:
     """The formula nodes right under a node, in the order they are written."""
-    if isinstance(node, Statistic | TimeFunction | Share):
+    if isinstance(node, Statistic | TimeFunction | Share | At | Rank):
         return (node.input,)
     if isinstance(node, Arithmetic):
         return (node.left, node.right)
@@ -692,7 +713,7 @@ def _children(node: Any) -> tuple[Any, ...]:
 
 def _rebuilt(node: Any, children: list[Any]) -> Any:
     """The node with its children replaced (each a fresh node, as opening builds one)."""
-    if isinstance(node, Statistic | TimeFunction | Share):
+    if isinstance(node, Statistic | TimeFunction | Share | At | Rank):
         return _replace(node, input=children[0])
     if isinstance(node, Arithmetic):
         return Arithmetic(node.op, children[0], children[1])
@@ -726,14 +747,16 @@ def _special(node: Any, below: list[tuple[Any, Any]]) -> tuple[Any, Any]:
     stat = next((b[1] for b in below if b[1] is not None), None)
     if isinstance(node, Statistic):
         return node, node
-    if isinstance(node, TimeFunction | Share | Conversion):
+    if isinstance(node, TimeFunction | Share | At | Rank | Conversion):
         return node, stat
     return first, stat
 
 
 def _unsummable(node: Any, below: list[bool]) -> bool:
     """Whether a tree holds a statistic other than sum, a share or a conversion."""
-    if (isinstance(node, Statistic) and node.stat != "sum") or isinstance(node, Share | Conversion):
+    if (isinstance(node, Statistic) and node.stat != "sum") or isinstance(
+        node, Share | Conversion | At | Rank
+    ):
         return True
     return any(below)
 

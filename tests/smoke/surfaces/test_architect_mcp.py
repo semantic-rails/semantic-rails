@@ -774,6 +774,14 @@ def test_with_timeout_s_the_profiling_tools_and_check_answer(wide):
         assert _tool(wide, tool, "pigeon", **given)
 
 
+def test_check_offers_concrete_advisory_links_only_when_requested(architect):
+    client, _ = architect
+    assert "Advisory links:" not in _tool(client, "check", "pigeon", only=[])
+    text = _tool(client, "check", "pigeon", only=[], models=["sms_sends"], suggest_links=True)
+    assert "Advisory links:" in text and "sms_sends.segments -> accounts.account_id" in text
+    assert "entityless models" in text
+
+
 def test_no_reply_of_the_architect_points_at_json(wide, keywords_page, large_reply):
     # "An Architect reply never points at `--json`, which an agent cannot ask for"
     replies = {

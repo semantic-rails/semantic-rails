@@ -281,12 +281,17 @@ jobs:
                       ran[warehouse] += 1
           verifier = ["relationships", "missing_bridge", "declared_profile", "endpoints", "candidates"]
           for warehouse in ran:
-              for scenario in verifier:
-                  name = f"test_verifier_{scenario}_live[{warehouse}]"
+              expected = [f"test_verifier_{scenario}_live[{warehouse}]" for scenario in verifier]
+              expected += [f"test_independent_parent_reads[{warehouse}]",
+                           f"test_rank_after_having_parent_before_paging[{warehouse}]"]
+              expected += [f"test_listing_operations_live[{warehouse}-{scenario}]" for scenario in
+                           ("null_predicates", "hidden_attribute", "hidden_measure", "cohort", "observation_rows",
+                            "hidden_attribute_grouped", "hidden_measure_ties", "hidden_metric_population")]
+              for name in expected:
                   matches = [c for c in cases if c.attrib["name"] == name]
                   if len(matches) != 1 or any(matches[0].find(o) is not None
                                               for o in ("skipped", "error", "failure")):
-                      raise SystemExit(f"Expected one passing verifier case: {name}")
+                      raise SystemExit(f"Expected one passing warehouse case: {name}")
                   print(f"PASS {name} (0 skipped)")
           if unreached or not all(ran.values()):
               raise SystemExit(f"live tests that ran: {ran}; skipped for no server: {unreached}")

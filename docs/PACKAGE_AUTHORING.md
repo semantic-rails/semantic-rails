@@ -435,11 +435,14 @@ lists before applying a pin. An ambiguous short selector may need a qualified pa
 
 The catalog summary counts reachable measure/grouping pairs out of all public measures times all
 catalog grouping names. An isolated model shares no declared entity with another model.
+`entityless_models` lists models with no declared keys, and `models_without_measures` lists
+models that declare no measures.
 `unreachable_models` lists models outside the public measures and their catalog grouping paths.
 For declared warehouse keys measured by `profile(package, table)`, each grain check also
 reports the rows with null keys, no match, one match or multiple matches.
 
-For onboarding, opt in with `check_package(..., suggest_links=True)` or `check --suggest-links`.
+For onboarding, opt in with `check_package(..., suggest_links=True)` or `check --suggest-links`,
+or send `suggest_links: true` to the Architect MCP’s `check` tool.
 The checker compares unbound physical columns to declared scalar primary or unique keys of a
 compatible type: text, signed integers, unsigned integers or decimals, each of any width. A
 column named after the target's entity or key is compared first, then other key-like names, then

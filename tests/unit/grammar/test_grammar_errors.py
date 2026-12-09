@@ -818,3 +818,20 @@ def test_a_chain_of_100_operators_is_within_the_bound_and_prints(form):
     # "so print_tree and check_formula raise nothing on any tree parse returns"
     tree = parse(chain(100), form)
     assert isinstance(print_tree(tree), str)
+
+
+@pytest.mark.parametrize(
+    "formula",
+    ["at(sales)", "at(sales, market, store)", "rank(sales desc)", "dense_rank(sales asc)"],
+)
+def test_call_grouping_formula_round_trip(formula):
+    assert print_tree(parse(formula, "call_formula")) == formula
+
+
+@pytest.mark.parametrize("formula", ["at()", "rank(sales)", "dense_rank(sales sideways)"])
+def test_malformed_grouping_call_has_its_own_form(formula):
+    assert raised(formula, "call_formula").code == "bad_call"
+
+
+def test_where_function_points_to_inline_filter():
+    assert "(<measure> where <condition>)" in raised("where(sales, qty > 0)", "call_formula").fix
