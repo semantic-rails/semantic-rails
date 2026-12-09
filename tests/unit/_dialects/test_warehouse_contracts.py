@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import re
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, query
+from semantic_rails import CallerView, RowCondition, export, query
+from semantic_rails._view_slots import values_for
+from semantic_rails.call import Call, parse_call
+from semantic_rails.compiler import build_statements
+from semantic_rails.dialects import supported_warehouses
 from semantic_rails.loader import load_package_texts
+from semantic_rails.renderer import render_statement
+from semantic_rails.routing import route_call
+from semantic_rails.seam import bind_view, verify_statement
+from semantic_rails.sql_ast import StatementSet
 
 WAREHOUSES = ("snowflake", "bigquery", "databricks")
 COUNT = {"metrics": ["accounts"]}
@@ -100,7 +110,7 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         assert all(value not in sql for value in values)
 
 
-@pytest.mark.parametrize("warehouse", WAREHOUSES)
+@pytest.mark.parametrize("warehouse", (*WAREHOUSES, "athena", "ducklake", "motherduck"))
 def test_native_connection_without_binding_refuses_before_open(
     package_on, warehouse, regional_view, monkeypatch
 ):
@@ -187,3 +197,90 @@ def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeyp
     assert statements[0] == "SET STATEMENT_TIMEOUT = 3"
     assert statements[1].startswith(f"/* semantic-rails: {TAG} */\nSELECT")
     assert statements[2] == "RESET STATEMENT_TIMEOUT"
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_governed_ranked_projection_in_each_dialect(package_on, regional_view, warehouse):
+    package = package_on(warehouse)._loaded
+    call = Call(
+        by=["account", "account.region"],
+        metrics=[
+            "sms_sent",
+            {"parent": "at(sms_sent, account.region)"},
+            {"r": "rank(sms_sent desc)"},
+            {"d": "dense_rank(sms_sent desc)"},
+        ],
+        having=["sms_sent > 2", "r <= 3 or d = 1"],
+        order=["account desc"],
+        show=["parent", "account.region"],
+        limit=4,
+        offset=2,
+    )
+    routed = route_call(package, parse_call(call))
+    bound = bind_view(package, routed, regional_view, connection=Mock(supports_parameters=True))
+    statements = build_statements(
+        package, routed, now=dt.datetime(2026, 6, 1, tzinfo=dt.UTC), view=bound
+    )
+    assert isinstance(statements, StatementSet)
+    page = statements.statements[0].tree
+    assert verify_statement(package, page, bound) is None
+    rendered = render_statement(page, warehouse)
+    sql = rendered.sql
+
+    # The independently grouped parent keeps the caller's policy. The rank windows
+    # read the groups surviving the ordinary filter; their aliases can only be
+    # filtered by a later SELECT. Paging belongs to the selected winners.
+    assert statements.governed_names == (*call.by, "sms_sent", "parent", "r", "d")
+    bindings = values_for(regional_view, rendered.parameters)
+    assert tuple(bindings) == ("O'Brien region", "subscriber-plan") * (len(bindings) // 2)
+    assert len(bindings) >= 4
+    assert sql.count("?") == len(bindings) and all(v not in sql for v in bindings)
+    assert sql.count("GROUP BY") == 2
+    assert re.search(r"GROUP BY\s+sms_sends_\d+\.account_id,", sql)
+    join = next(line for line in sql.splitlines() if line.startswith("LEFT JOIN parent AS"))
+    null_equality = {"snowflake": "EQUAL_NULL(", "databricks": "<=>", "clickhouse": "<=>"}
+    assert null_equality.get(warehouse, "IS NOT DISTINCT FROM") in join
+    ranks = sql.index("RANK() OVER")
+    assert sql.index(join) < ranks < sql.index("DENSE_RANK() OVER")
+    assert sql.index(".a0 > 2", ranks) < sql.index(".r <= 3 OR") < sql.index("LIMIT 4")
+    assert ("OFFSET 2\nLIMIT 4" if warehouse == "athena" else "LIMIT 4\nOFFSET 2") in sql
+
+    # Dotted output names are quoted, with a legal physical alias on BigQuery.
+    outer = sql.rsplit("\nSELECT\n", 1)[1]
+    select, order = outer.split("\nFROM", 1)
+    quote = "`" if warehouse in {"databricks", "bigquery"} else '"'
+    region = r"account_region_[0-9a-f]{10}" if warehouse == "bigquery" else r"account\.region"
+    aliases = [line.rsplit(" AS ", 1)[1].rstrip(",") for line in select.splitlines()]
+    assert aliases[0] == f"{quote}parent{quote}"
+    assert re.fullmatch(f"{quote}{region}{quote}", aliases[1])
+    assert [field.expression.parts[-1] for field in page.select] == call.show
+    assert ".account DESC NULLS LAST" in order
+    assert [field.alias for field in page.select] == call.show
+
+
+INT64_MAX = 2**63 - 1
+OFFSET_ONLY = {
+    "athena": "OFFSET 3",
+    "bigquery": f"LIMIT {INT64_MAX}\nOFFSET 3",
+    "clickhouse": f"LIMIT {INT64_MAX}\nOFFSET 3",
+    "databricks": "LIMIT ALL\nOFFSET 3",
+    "duckdb": "OFFSET 3",
+    "ducklake": "OFFSET 3",
+    "motherduck": "OFFSET 3",
+    "postgres": "OFFSET 3",
+    "snowflake": "LIMIT NULL\nOFFSET 3",
+}
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_offset_without_limit_in_each_dialect(package_on, warehouse):
+    """An export pages past rows with no row cap. Where OFFSET cannot stand alone, the dialect
+    writes its unbounded LIMIT; a max_rows is written as given. A dry run writes no file."""
+    call = {"metrics": ["sms_sent"], "by": ["account"], "offset": 3, "dry_run": True}
+    report = export(package_on(warehouse), call, "rows.csv")
+    assert report.verdict == "defined" and report.sql is not None, report.message
+    paging = report.sql[report.sql.index("ORDER BY") :].split("\nSETTINGS")[0]
+    assert paging.endswith("NULLS LAST\n" + OFFSET_ONLY[warehouse])
+    capped = export(package_on(warehouse), call, "rows.csv", max_rows=7).sql
+    assert capped is not None and capped.count("LIMIT") == 1
+    assert ("OFFSET 3\nLIMIT 7" if warehouse == "athena" else "LIMIT 7\nOFFSET 3") in capped

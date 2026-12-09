@@ -203,6 +203,16 @@ class DuckDBAdapter(WarehouseAdapter):
             zone = session_time_zone(limits)
             if zone and _takes_time_zone(self._db.query):
                 extra["time_zone"] = zone
+            if sink := (limits or {}).get("export_sink"):
+                cursor = self._db.conn.cursor()
+                try:
+                    if timeout_ms > 0:
+                        cursors.append(cursor)
+                    set_duckdb_time_zone(cursor, zone)
+                    sink.duckdb(cursor, sql, parameters)
+                    return []
+                finally:
+                    cursor.close()
             rows = self._db.query(sql, parameters, max_rows=_limit_max_rows(limits), **extra)
             return _clip_rows(rows, limits)
         except SemanticLayerError:

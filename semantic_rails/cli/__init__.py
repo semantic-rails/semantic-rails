@@ -1,7 +1,7 @@
 """``semantic-rails`` console-script implementation.
 
 The commands are those of :mod:`semantic_rails.cli._new_engine`: ``query``, ``catalog``,
-``values``, ``check``, ``export-contract`` and ``mcp stdio``, and a top-level ``--version``.
+``values``, ``check``, ``export``, ``export-contract`` and ``mcp stdio``, and a top-level ``--version``.
 :func:`main` is the console-script entry point and is re-exported by :mod:`semantic_rails.__main__`.
 """
 

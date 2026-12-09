@@ -386,6 +386,9 @@ def written_hidden(
     columns = {m.name for m in call.metrics if m.composed}
     for metric in call.read_metrics:
         look(metric.formula)
+    for shown in call.show or ():
+        if shown in hidden:
+            found.setdefault(shown)
     for reference in (*call.by, *call.order_attributes):
         look(reference)
     for condition in call.where:

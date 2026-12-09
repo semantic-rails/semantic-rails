@@ -109,6 +109,13 @@ def package_faults(package: Package, call: Call) -> list[CallError]:
         *(m.name for m in sorts.order_metrics),
         *(print_tree(r) for r in sorts.order_attributes),
     ]
+    for index, name in enumerate(parsed.show or ()):
+        if not _names_a_column(loaded, name, columns):
+            errors.append(
+                CallError(
+                    at=f"show[{index}]", problem=f"{name} is not a result column.", fix=_RESULT_FIX
+                )
+            )
     for index, entry in enumerate(parsed.order):
         if not _names_a_column(loaded, entry.column, available):
             errors.append(

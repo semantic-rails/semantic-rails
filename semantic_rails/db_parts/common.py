@@ -337,6 +337,9 @@ def materialized_duckdb_result(
 
 def rows_from_cursor(cursor: Any, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Map a DB-API cursor's fetched rows to a list of dicts."""
+    if sink := (limits or {}).get("export_sink"):
+        sink.cursor(cursor)
+        return []
     columns = [str(col[0]) for col in list(cursor.description or [])]
     cap = _limit_max_rows(limits)
     if cap is not None and hasattr(cursor, "fetchmany"):
@@ -447,7 +450,9 @@ class DbApiAdapter(WarehouseAdapter):
                         self._apply_statement_timeout(cursor, timeout_s)
                     zone = session_time_zone(limits)
                     with self._time_zone_scope(cursor, zone) if zone else nullcontext():
-                        if self.engine in {"ducklake", "motherduck"}:
+                        if self.engine in {"ducklake", "motherduck"} and not (limits or {}).get(
+                            "export_sink"
+                        ):
                             description, fetched = materialized_duckdb_result(
                                 cursor, prepared.sql, max_rows=_limit_max_rows(limits)
                             )

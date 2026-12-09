@@ -217,7 +217,15 @@ def check_installed(
         shutil.copy(ROOT / "examples" / "pigeon_data.py", examples / "pigeon_data.py")
         run([python, str(examples / "pigeon_data.py")], work, "writing the example's rows")
         facts = json.dumps([version, QUESTION, ANSWER])
-        run([python, "-c", INSTALLED, facts], work, "the installed package")
+        check = INSTALLED
+        if requirement.endswith(".whl"):
+            check += """
+from importlib.util import find_spec
+assert find_spec("pyarrow") is None
+written = semantic_rails.export(package, question, "answer.parquet")
+assert written.preview == answer and Path("answer.parquet").is_file(), written
+"""
+        run([python, "-c", check, facts], work, "the installed package")
         for program in PROGRAMS:
             run([str(bin_dir / program), "--help"], work, f"{program} --help")
         asked = [str(bin_dir / "semantic-rails"), "query", "--path", "examples/pigeon", "--json"]

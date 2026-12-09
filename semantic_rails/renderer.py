@@ -632,8 +632,11 @@ def _select_clauses(query: SqlSelect, bound: list[frozenset[str]]) -> list[str]:
     if dialect is not None and dialect.offset_before_limit:
         chunks.extend(offset)
         offset = []
-    if query.limit is not None:
-        chunks.append(f"LIMIT {query.limit}")
+    limit: int | str | None = query.limit
+    if limit is None and query.offset and dialect is not None:
+        limit = dialect.offset_only_limit
+    if limit is not None:
+        chunks.append(f"LIMIT {limit}")
     chunks.extend(offset)
     return chunks
 

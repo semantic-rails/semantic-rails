@@ -11,6 +11,7 @@ FUNCTIONS = (
     "catalog",
     "values",
     "query",
+    "export",
     "render_text",
     "export_contract",
     "profile",
@@ -25,13 +26,14 @@ TYPES = (
     "Values",
     "Profile",
     "QueryResult",
+    "ExportReport",
     "CallerView",
     "RowCondition",
     "ArgumentInvalid",
     "SqlExecutor",
 )
 VERSION = "__version__"
-PUBLIC = FUNCTIONS + (VERSION,) + TYPES  # The 22 names of semantic_rails.__all__
+PUBLIC = FUNCTIONS + (VERSION,) + TYPES  # The names of semantic_rails.__all__
 DEFAULT_MODULE = "semantic_rails"
 
 
@@ -40,7 +42,7 @@ class EngineMissing(Exception):
 
 
 class Engine:
-    """The eight functions and the public types of one engine, and nothing else of it."""
+    """The functions and the public types of one engine, and nothing else of it."""
 
     def __init__(self, module_name: str = DEFAULT_MODULE) -> None:
         self.module_name = module_name
@@ -55,7 +57,7 @@ class Engine:
         if missing:
             raise EngineMissing(
                 f"the engine module {module_name!r} does not export {', '.join(missing)}. The public boundary "
-                "is 22 names: the eight functions, __version__ and the types, with "
+                "includes the functions, __version__ and the types, with "
                 "ArgumentInvalid and SqlExecutor."
             )
         for name in FUNCTIONS + TYPES:
@@ -68,6 +70,7 @@ class Engine:
     catalog: Any
     values: Any
     query: Any
+    export: Any
     render_text: Any
     export_contract: Any
     profile: Any
@@ -80,6 +83,7 @@ class Engine:
     Values: Any
     Profile: Any
     QueryResult: Any
+    ExportReport: Any
     CallerView: Any
     RowCondition: Any
     ArgumentInvalid: Any

@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import cached_property
@@ -142,6 +142,7 @@ def answer(
     query_tag: str | None,
     view: CallerView | None = None,
     bound: BoundView | None = None,
+    prepare_export: Callable[[Call, Any], None] | None = None,
 ) -> QueryResult | Refusal:
     """The reply to a routed call: a dry run's, a run's, or `failed`; a `Refusal` when the
     statement builder cannot build the call.
@@ -175,7 +176,9 @@ def answer(
         return Refusal("not_available", "unsupported", None, _CANNOT)
     shape = _Shape(package, loaded, call, routed, built, now, lineage, view_echo)
     dry = shape.reply(None)
-    if dry_run:
+    if prepare_export is not None:
+        prepare_export(call, built.answer)
+    if dry_run or prepare_export is not None:
         # a dry run gives the verdict a run would: an executor that binds nothing is read for
         # it, and `execute` is never called
         if _unbound_executor(connection) and any(
@@ -495,7 +498,7 @@ class _Shape:
         call = self.call
         names: list[str] = [] if call.time is None or call.time.grain is None else [call.time.grain]
         count = len(names)
-        names += list(self.built.column_names[count : count + len(call.by)])
+        names += list(self.built.governed_names[count : count + len(call.by)])
         return names
 
     def _order(self) -> list[str]:
@@ -530,6 +533,9 @@ class _Shape:
                 out.append(GroupColumn(name=name, kind="group", type=kind))
         for offset, metric in enumerate(call.metrics):
             out.append(self._value_column(metric, len(keys) + offset, got))
+        if call.show is not None:
+            by_name = {column.name: column for column in out}
+            return [by_name[name] for name in self.built.column_names]
         return out
 
     def _value_column(self, metric: ParsedMetric, index: int, got: _Read) -> ValueColumn:
@@ -1256,15 +1262,21 @@ class _Read:
         measure = self.shape.loaded.measures.get(formula.name)
         return measure is not None and measure.tree.function in ("count", "count_distinct")
 
+    @cached_property
+    def _page_positions(self) -> dict[str, int]:
+        return {name: i for i, name in enumerate(self.shape.built.column_names)}
+
     def type_of(self, index: int) -> ColumnType | None:
         """A column's type, from its values; when every value is blank, from the name the
         warehouse gives its type (one of seven words on a run)."""
         rows = self._page()
         if rows is None:
             return None
-        for row in rows:
-            if index < len(row) and row[index] is not None:
-                return _kind(row[index])
+        position = self._page_positions.get(self.shape.built.governed_names[index])
+        if position is not None:
+            for row in rows:
+                if position < len(row) and row[position] is not None:
+                    return _kind(row[position])
         summary = self._summary_row
         if summary is not None:
             for key in (f"c{index}_min", f"c{index}_max"):
@@ -1329,7 +1341,9 @@ class _Read:
         if row is None:
             return None
         out: dict[str, Any] = {}
-        for i, column in enumerate(columns):
+        positions = {name: i for i, name in enumerate(self.shape.built.governed_names)}
+        for column in columns:
+            i = positions[column.name]
             ordered = column.type in ("integer", "decimal", "float", "date", "timestamp")
             is_value = isinstance(column, ValueColumn)
             values = None if is_value else whole(row.get(f"c{i}_values"))

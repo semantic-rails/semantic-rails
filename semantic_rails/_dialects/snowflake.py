@@ -20,6 +20,7 @@ from .mixins import _ConvertTimezone, _OrderedSetPercentile
 @dataclass(frozen=True)
 class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     name: str = "snowflake"
+    offset_only_limit = "NULL"
     reads_coverage = True
     boolean_bounds = ("BOOLAND_AGG", "BOOLOR_AGG")
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}

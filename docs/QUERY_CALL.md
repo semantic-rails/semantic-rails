@@ -81,9 +81,11 @@ one region that serve the same customer each show a regional distinct-customer c
 Entries more than one table could list are refused as a listing's are: name a metric to say
 which rows are meant.
 
-Use `rank(emails_sent desc)` or `dense_rank(emails_sent desc)` to rank the groups left by
-`having` before paging. Ties receive the same rank. Only `rank` leaves a gap after a tie.
-Blank values rank last in either direction.
+Use `rank(emails_sent desc)` or `dense_rank(emails_sent desc)` to rank groups. Ties receive the same rank.
+Only `rank` leaves a gap after a tie. Blank values rank last in either direction.
+`having` filters ordinary columns before ranking and rank aliases afterward. Use `"having": ["r = 1"]` to keep every winner.
+An `and` inside one entry is staged the same way; an `or` or a `not` over both kinds is refused.
+`show` lists output columns in display order. Grouping, sorting, paging, and repeated rows are preserved.
 
 ## Compositions that build on each other
 

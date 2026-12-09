@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
+from functools import cached_property
 from typing import Any, Literal
 
 from .errors import SemanticLayerError
@@ -1016,6 +1017,13 @@ class StatementSet:
     answer: Any  # an SqlSelect: the reply's sql, with ORDER BY, no LIMIT, no OFFSET
     column_names: tuple[str, ...]  # the result columns' names, in the order of answer.select
     statements: tuple[Statement, ...]  # every statement that runs, in the order it runs
+    before_show: SqlSelect | None = None  # original grain, full column lineage and summary order
+
+    @cached_property
+    def governed_names(self) -> tuple[str, ...]:
+        if self.before_show is None:
+            return self.column_names
+        return tuple(f.alias for f in self.before_show.select)
 
 
 @dataclass(frozen=True)

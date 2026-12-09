@@ -76,8 +76,8 @@ def call_lineage(statements: StatementSet) -> CallLineage:
     rows) feeds each result column that reads its table, or every result column when none does,
     so the union of ``physical_lineage`` equals ``tables_read``.
     """
-    names = tuple(statements.column_names)
-    answer = _query(statements.answer, {}, None)
+    names = statements.governed_names
+    answer = _query(statements.before_show or statements.answer, {}, None)
     if len(answer.columns) != len(names):
         raise ValueError("the answer's output columns are not the result columns")
     feeds: dict[str, set[_Column]] = {

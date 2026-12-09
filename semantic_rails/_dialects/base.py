@@ -25,6 +25,8 @@ class SqlDialect:
     like_escape_clause = True
     # Whether OFFSET comes before LIMIT (Trino's order); elsewhere ``LIMIT n OFFSET m``.
     offset_before_limit = False
+    # The LIMIT written with an OFFSET that has none, where OFFSET cannot stand alone.
+    offset_only_limit: ClassVar[str | None] = None
     # Whether names the SQL leaves unquoted are case-sensitive (ClickHouse); elsewhere a warehouse
     # reads them in any ASCII case.
     identifiers_case_sensitive = False

@@ -1,11 +1,12 @@
 """The 0.4.0 Query MCP server: `semantic-rails-query-mcp [--path P] [--typed] [--timeout-s S]
-[--query-tag T]`, over stdio.
+[--query-tag T] [--export-dir D]`, over stdio.
 
-The server, its three tools, what a tool returns, the listing's size and how it starts, on the
+The server, its tools, what a tool returns, the listing's size and how it starts, on the
 public boundary only: it imports names
 of `semantic_rails`'s public names and modules of this folder, nothing else of the engine.
 
 - `--path` names the package folder; without it, the folder the server is started in.
+- `--export-dir` enables local dataset export to the named directory.
 - `--typed` sends, for each call, one line and the typed result as `structuredContent`.
   Without it a reply is `render_text` of the typed result and nothing else.
 - `--timeout-s` and `--query-tag` are passed to every `query()` as `timeout_s` and `query_tag`.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 from semantic_rails import __version__
@@ -42,6 +44,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--timeout-s", type=float, default=None, help="bound each query's time")
     parser.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
+    parser.add_argument("--export-dir", type=Path, help="enable dataset export in this directory")
     args = parser.parse_args(argv)
     problem = check_start_flags(args.timeout_s, args.query_tag)
     if problem is not None:
@@ -49,11 +52,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     root = Path(args.path).expanduser().resolve()
     if not root.is_dir():
         parser.error(f"--path {args.path} is not a folder")
-    operator = Operator(typed=args.typed, timeout_s=args.timeout_s, query_tag=args.query_tag)
-    serve(
-        "semantic-rails-query",
-        __version__,
-        INSTRUCTIONS,
-        tools(Loaded(root), operator),
-        typed=args.typed,
-    )
+    operator = Operator(args.typed, args.timeout_s, args.query_tag)
+    loaded = Loaded(root)
+    enabled = tools(loaded, operator)
+    with ExitStack() as stack:
+        if args.export_dir is not None:
+            from ._dataset import dataset_tool
+
+            try:
+                enabled.append(dataset_tool(loaded, operator, args.export_dir, stack))
+            except (OSError, ValueError, RuntimeError):
+                parser.error(
+                    "--export-dir requires an existing, pinnable directory on Linux or macOS"
+                )
+        serve("semantic-rails-query", __version__, INSTRUCTIONS, enabled, typed=args.typed)

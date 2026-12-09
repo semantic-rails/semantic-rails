@@ -273,7 +273,8 @@ given earlier in the list, read as if written out; a new_name is never a measure
 keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
 - order: sort by a reachable attribute or governed measure without adding an output column.
 - at(m, key) attaches a parent value, at(m) the overall value. With at() values only, the groups are the rows a listing of by reads.
-- rank(m desc) and dense_rank(m desc) rank the groups that pass having.
+- rank(m desc) and dense_rank(m desc) follow ordinary having filters. having on a rank keeps ties.
+- show lists output columns in order and preserves each grouped or listed row.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.
 - where: row conditions; for: entity filters by a measure; having: conditions on result columns.
