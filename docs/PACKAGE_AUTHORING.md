@@ -56,8 +56,8 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 | `motherduck` | `database`, `token_env`, `token_file` |
 | `ducklake` | `catalog_path`, `catalog_path_env`, `data_path`, `data_path_env` |
 
-DuckDB, PostgreSQL and ClickHouse are the tested warehouses of 0.4.0. The other six are
-experimental: the adapter and its SQL dialect ship, and no test of 0.4.0 runs on a live one.
+DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
+the adapter and its SQL dialect ship, and no test runs on a live one.
 
 `database` has no `_env` form: `database_env` is `unknown_key`, whose fix, as for any wrong key,
 lists the warehouse's own options. PostgreSQL needs `host` or `host_env`, and `user` or `user_env`
@@ -129,7 +129,7 @@ A model file describes one table; its name is the file's name.
 | `dimensions` | the columns a call may split or filter by; one not listed is a raw column to a caller and refused; a measure line may read any column of its own table |
 | `shared` | `true`: no row belongs to one member of a filtered entity, so a caller limited to some accounts still reads every row |
 
-One more key, `rollups`, is read and checked and used by no call in 0.4.0. No other key: any
+One more key, `rollups`, is read and checked and used by no call yet. No other key: any
 other is `unknown_key`, whose fix lists these.
 
 **keys**: `<column>: <kind> <entity>[ as <role>]`, the kind `primary`, `unique` (a side table) or

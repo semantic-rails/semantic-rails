@@ -8,6 +8,33 @@ All notable changes to this project are documented in this file. The format is b
 
 Pending changes live as fragments in [`changelog.d/`](changelog.d/) until the next release.
 
+## 0.4.1 — 2026-12-08 — Owners and labels, ClickHouse row conditions, dated-lookup fixes
+
+### Added
+
+- ClickHouse accepts parameterized caller row conditions for queries and value listings.
+  Injected executors that support parameters can use their package's SQL dialect for these calls.
+- Packages, models, measures, and metrics can declare business and technical owners, and measures
+  and metrics a display `label`: each one line of at most 200 characters. The catalog, query
+  definitions, and package checks carry the resolved owners, and the catalog's text shows a
+  label. Each of these keys is written in a reply only when it has a value, so a reply for a
+  package that declares none is, key for key, the reply 0.4.0 gave.
+
+### Changed
+
+- Minimum dependency versions rise to the ones the release is tested with: `anyio` 4.16.0 and
+  `pyparsing` 3.3.3, and in the extras `clickhouse-connect` 1.14.0 and `pyathena` 4.4.0.
+
+### Fixed
+
+- Dated lookups count overlapping versions once per affected row and full composite key.
+  Lookup counts also resolve derived key columns.
+- DuckDB handles long filter conjunctions: a `WHERE` of more than 256 conditions is written as
+  `CASE` arms there, and a narrower one is the `AND` it was. Result column types scale to wider
+  queries.
+- The loader reports an informational finding when a composite key repeats a column.
+  Existing declarations continue to load and use the column order as written.
+
 ## 0.4.0 — 2026-12-08 — A new engine: YAML packages, one JSON call, typed answers
 
 **Upgrading from 0.3.8:** 0.4.0 is a new engine, and nothing written for 0.3 runs on it

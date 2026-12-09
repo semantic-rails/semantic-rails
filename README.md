@@ -14,7 +14,7 @@ with the call that would work.
 - No telemetry and no update checks. The engine connects only to the warehouse a package names
   (for DuckLake, DuckDB may download its `ducklake` extension).
 
-This is version 0.4.0.
+This is version 0.4.1.
 
 ## Install
 
@@ -176,7 +176,7 @@ and may serve many callers at once; each call that needs the warehouse takes `co
 of options or an object that runs SQL. `query`, `catalog` and `values` also take `caller_view=`,
 which limits what one caller may see: hidden names and row conditions
 ([the query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md#the-arguments-of-query-beside-the-call) states what it
-holds and its limits in 0.4.0).
+holds and its limits).
 
 ## Warehouses
 
