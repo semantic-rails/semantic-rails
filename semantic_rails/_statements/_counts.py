@@ -697,6 +697,7 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         SqlField(SqlCall("MAX", [SqlIdentifier([rows, f.flag])]), f.flag) for f in item.filters
     ]
     joins: list[SqlJoin] = []
+    lookup_ctes: list[SqlCte] = []
     walked: dict[str, tuple[SqlExpr, ...]] = {}  # chain -> the key carried there
     versions: dict[str, str] = {}  # chain of a dated join -> its versions column
     clocks: dict[str, SqlExpr | None] = {}  # chain of an any() step -> the member's own clock
@@ -708,6 +709,22 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         chains = _chains(step.way)[: upto + 1]
         passed = [chain for chain in chains if chain in clocks]
         return clocks[passed[-1]] if passed else None
+
+    def lookup_table(
+        model: str, columns: Sequence[str], visible_on: Sequence[str], *, distinct: bool = False
+    ) -> tuple[SqlTableRef, list[SqlExpr]]:
+        """Project derived keys before the left join so a missing row leaves every part NULL.
+        A membership lookup needs one row per complete key, however many versions it has."""
+        alias = ctx.alias(model)
+        if not distinct and not any(column in ctx.model(model).derived for column in columns):
+            return SqlTableRef(ctx.table(model), alias), visible(ctx, alias, model, visible_on)
+        source = Source(ctx, model)
+        projected = [SqlField(source.column(column), column) for column in dict.fromkeys(columns)]
+        source.apply_view(None)
+        query = source.select(projected, distinct=distinct)
+        name = ctx.name(f"lookup_{model}")
+        lookup_ctes.append(SqlCte(name, query))
+        return SqlTableRef(name, alias), []
 
     def count_versions(alias: str, column: str) -> str:
         if versions:
@@ -745,18 +762,15 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
             on = ctx.entity_key(hop.model, before.entity)
             if on is None:
                 raise Unsupported(chain, f"{before.entity} is looked up on no key of its own")
-            alias = ctx.alias(hop.model)
+            valid = ctx.model(hop.model).valid or ()
+            table, visibility = lookup_table(hop.model, (*on, *hop.columns, *valid), on)
+            alias = table.alias
             tests: list[SqlExpr] = equal(alias, on, before_columns(step, i), carried, before.entity)
             if hop.dated:
                 moment = _moment(ctx, measure, step, row_time, member_clock(step, i - 1))
                 tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
                 versions[chain] = count_versions(alias, on[0])
-            tests += visible(ctx, alias, hop.model, on)
-            joins.append(
-                SqlJoin(
-                    "LEFT", SqlTableRef(ctx.table(hop.model), alias), boolean_chain("AND", tests)
-                )
-            )
+            joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*tests, *visibility])))
             carried = tuple(SqlIdentifier([alias, c]) for c in hop.columns)
             walked[chain] = carried
         return carried
@@ -771,31 +785,31 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         link = ctx.foreign_key(hop.model, before.entity)
         if link is None:
             raise Unsupported(chain, f"no member of {hop.entity} names its {before.entity}")
-        alias = ctx.alias(hop.model)
+        model = ctx.model(hop.model)
+        own = [c.name for c in model.clocks if c.borrowed is None]
+        columns = (*link, *hop.columns, *(model.valid or ()), *own[:1])
+        table, visibility = lookup_table(hop.model, columns, hop.columns)
+        alias = table.alias
         tests: list[SqlExpr] = equal(alias, link, before_columns(step, i), carried, before.entity)
         if hop.dated:
             moment = _moment(ctx, measure, step, row_time, member_clock(step, i - 1))
             tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
-        tests += visible(ctx, alias, hop.model, hop.columns)
-        joins.append(
-            SqlJoin("LEFT", SqlTableRef(ctx.table(hop.model), alias), boolean_chain("AND", tests))
-        )
+        joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*tests, *visibility])))
         key = tuple(SqlIdentifier([alias, c]) for c in hop.columns)
         item.members.extend(key)
-        own = [c.name for c in ctx.model(hop.model).clocks if c.borrowed is None]
         clocks[chain] = ctx.local(SqlIdentifier([alias, own[0]])) if own else None
         walked[chain] = key
         return key
 
     def found_in(step: _Step, lookup: _Lookup, key: tuple[SqlExpr, ...]) -> None:
         """For a key of several columns: whether a row of ``lookup`` has it, by a join."""
-        alias = ctx.alias(lookup.model)
+        table, visibility = lookup_table(
+            lookup.model, lookup.columns, lookup.columns, distinct=True
+        )
+        alias = table.alias
         hop = step.way.hops[step.index]
         on = equal(alias, lookup.columns, hop.columns, key, hop.entity)
-        on += visible(ctx, alias, lookup.model, lookup.columns)
-        joins.append(
-            SqlJoin("LEFT", SqlTableRef(ctx.table(lookup.model), alias), boolean_chain("AND", on))
-        )
+        joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*on, *visibility])))
         hit = SqlCase(
             [SqlCaseWhen(SqlIsNull(SqlIdentifier([alias, lookup.columns[0]])), SqlLiteral(0))],
             SqlLiteral(1),
@@ -825,25 +839,25 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
             walk(step, step.index + 1)
             step.versions = versions[_chains(step.way)[step.index + 1]]
         else:
-            alias = ctx.alias(lookup.model)
+            valid = ctx.model(lookup.model).valid or ()
+            table, visibility = lookup_table(
+                lookup.model, (*lookup.columns, *valid), lookup.columns
+            )
+            alias = table.alias
             moment = _moment(ctx, measure, step, row_time, member_clock(step, step.index))
             carrier = hops[step.index]
             on = equal(alias, lookup.columns, carrier.columns, key, carrier.entity)
             on += Source(ctx, lookup.model).covers(alias, lookup.model, moment)
-            on += visible(ctx, alias, lookup.model, lookup.columns)
             step.versions = count_versions(alias, lookup.columns[0])
             versions[step.chain + "#supplier"] = step.versions
-            joins.append(
-                SqlJoin(
-                    "LEFT", SqlTableRef(ctx.table(lookup.model), alias), boolean_chain("AND", on)
-                )
-            )
+            joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*on, *visibility])))
     name = ctx.name(f"unmatched_each_{measure.model}")
     query = SqlSelect(
         select=fields,
         from_table=SqlTableRef(rows, rows),
         joins=joins,
         group_by=[SqlIdentifier([rows, "rid"]), *item.members],
+        ctes=lookup_ctes,
     )
     return SqlCte(name, query), name
 

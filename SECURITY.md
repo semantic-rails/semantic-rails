@@ -34,8 +34,8 @@ talk to the process can use every tool it serves. A deployment that serves sever
 its own authenticated boundary in front and give each user only the connection they may use.
 
 A program that embeds the Python API can limit one caller with `caller_view` (hidden names and
-row conditions); [docs/QUERY_CALL.md](docs/QUERY_CALL.md) states what it holds and the three
-limits of a row condition in 0.4.0. The MCP servers and the command line take no caller view.
+row conditions); [docs/QUERY_CALL.md](docs/QUERY_CALL.md) states what it holds and the limits
+of a row condition. The MCP servers and the command line take no caller view.
 
 ## Probe SQL Surface
 

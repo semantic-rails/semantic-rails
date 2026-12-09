@@ -176,18 +176,18 @@ and may serve many callers at once; each call that needs the warehouse takes `co
 of options or an object that runs SQL. `query`, `catalog` and `values` also take `caller_view=`,
 which limits what one caller may see: hidden names and row conditions
 ([the query call](https://github.com/semantic-rails/semantic-rails/blob/main/docs/QUERY_CALL.md#the-arguments-of-query-beside-the-call) states what it
-holds and its limits in 0.4.0).
+holds and its limits).
 
 ## Warehouses
 
-| `warehouse:` | Status in 0.4.0 |
+| `warehouse:` | Status |
 |---|---|
 | `duckdb`, `postgres`, `clickhouse` | **Tested.** The engine's tests run on DuckDB, PostgreSQL 16 and ClickHouse 24.8. |
-| `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck`, `ducklake` | **Experimental.** The adapter and its SQL dialect ship, and no test of 0.4.0 runs on a live one. Run `semantic-rails check` on your package and compare a few answers by hand before you rely on one. |
+| `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck`, `ducklake` | **Experimental.** The adapter and its SQL dialect ship, with offline contract coverage for Snowflake, BigQuery, and Databricks. Run `semantic-rails check` on your package and compare a few answers by hand before you rely on one. |
 
-A caller's row conditions are bound as statement parameters, never written into SQL. DuckDB,
-PostgreSQL and Snowflake through its ADBC driver bind them. ClickHouse and the other warehouses
-bind none, so a call under a row condition is refused there before anything is sent.
+DuckDB, PostgreSQL, ClickHouse, and Snowflake through ADBC bind caller row conditions as
+statement parameters. An injected executor can opt in with `supports_parameters = True`.
+The engine refuses a row condition before execution when the selected connection cannot bind it.
 
 ## Docs
 

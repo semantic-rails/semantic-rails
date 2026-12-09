@@ -6,15 +6,38 @@ share.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 
 class Shape(BaseModel):
     """Every public type: a value one of the eight functions takes or returns."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+
+
+class DeclaredMetadata(Shape):
+    """A reply's record that carries what a package may declare about a definition: its owners
+    and its display label. A key is written only when it has a value, so a reply for a package
+    that declares none is, key for key, the reply it was before these keys existed. Read back,
+    a key left out is null."""
+
+    _DECLARED: ClassVar[tuple[str, ...]] = ("business_owner", "technical_owner", "label")
+
+    @model_serializer(mode="wrap")
+    def _written_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for key in self._DECLARED:
+            if key in data and data[key] is None:
+                del data[key]
+        return data
 
 
 class StrictShape(Shape):

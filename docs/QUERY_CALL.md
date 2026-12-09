@@ -322,7 +322,7 @@ print(result.verdict, result.rows_total)
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
 
-  A row condition has three limits in 0.4.0:
+  Row conditions rely on the following key and validity guarantees:
 
   - It relies on the keys the package declares. Where several rows share a `primary` or `unique`
     key that has no `valid:`, or a snapshot table declares `unique` for its own entity, a
@@ -331,9 +331,14 @@ print(result.verdict, result.rows_total)
     passes on the warehouse it reads.
   - On an entity whose only table is dated, two versions of one member that overlap in time
     count a row once for each version. `check` reports the overlap as `valid_overlaps`.
-  - ClickHouse: its adapter binds no parameter, so a call under a row condition is
-    `not_available`, `unsupported`, before anything is sent. Hidden names work on ClickHouse as
-    everywhere.
+
+  The ClickHouse adapter binds typed parameters for both `query` and `values`. DuckDB,
+  PostgreSQL and the Snowflake ADBC connector also support native binding. An injected
+  executor that declares `supports_parameters = True` receives the SQL and its values
+  separately: the SQL marks each value with `?` in the order the values are given (`$1`, `$2`
+  on PostgreSQL), on every warehouse. A ClickHouse client takes no `?`, so an executor for
+  ClickHouse writes each one as a parameter of its own client. When the selected connection
+  cannot bind, the engine refuses the condition before sending SQL.
 
 ```python
 from collections.abc import Mapping, Sequence
@@ -429,6 +434,17 @@ A name that parses but has no definition is not `invalid_request`; it is `not_av
 `catalog` lists the names a call may use: measures (with the operations each allows, what it can
 be grouped and dated by), metrics, dimensions, `entity.attribute`, roles, entities and clocks, each
 with its `description`. It reads the files only.
+
+A catalog entry carries its resolved `business_owner` and `technical_owner`, and a measure's or
+a metric's entry its display `label`; the catalog's text shows a label on a `label:` line. Each
+of the three keys is written only when it has a value, so an entry of a package that declares
+none reads as it did in 0.4.0. Use `catalog(package, name=...)` for a named definition. To select
+by owner, filter the visible entries:
+`[e for e in catalog(package, caller_view=view).entries if e.technical_owner == "data-team"]`.
+
+In a query reply, the measure and metric records in `definitions_used` carry each resolved
+owner that is set. In a package check, model-specific findings and check items carry the
+model's `technical_owner` when it has one.
 
 `values` lists the values of one attribute from the warehouse, each with a count, a page at a
 time; use it to write a `where` with a value that exists.

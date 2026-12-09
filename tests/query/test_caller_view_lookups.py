@@ -15,8 +15,7 @@ The package `bridge`: `memberships` (user <-> team) also holds the org of each m
 view on org, a membership the view hides is not counted beside an `any(team)` answer, even when
 another membership of the same user is shown.
 
-On PostgreSQL the same calls give the rows written here. ClickHouse binds no parameter, so a call
-under a row condition is refused there before anything is sent.
+The live PostgreSQL and ClickHouse tests use the same packages and expected rows.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, query
+from semantic_rails import CallerView, RowCondition, query, values
 
 GRAPH = """\
 entities: [customer, store, region]
@@ -283,10 +282,39 @@ def test_a_looked_up_version_the_view_hides_reads_blank(chain, call, view, rows)
     assert result.rows == rows
 
 
+@pytest.mark.parametrize("view", [OSLO_VIEW, ONLY_10_11], ids=["store", "customer"])
+def test_clickhouse_verifies_optional_dated_lookups_at_the_rows_moment(
+    tmp_path, package_writer, view
+):
+    package = package_writer(
+        tmp_path, "clickhouse", "chain", graph=GRAPH, models=MODELS, name="chain"
+    )
+    result = query(
+        package,
+        {"metrics": ["trips"], "by": ["customer", "customer.note"]},
+        caller_view=view,
+        dry_run=True,
+    )
+    assert result.verdict == "defined", result.message
+    assert result.caller_view.row_conditions_applied == list(view.row_conditions)
+
+
 def test_a_hidden_version_is_counted_as_no_version_not_as_two(chain):
     """Customer 10 has no version the view shows as of now; customer 12's second open version is
     hidden, so it has one."""
     result = query(chain.package, BY_NOTE, caller_view=OSLO_VIEW, connection=chain.connection)
+    cases = _counts(result, "customer")
+    assert cases["no_version"] == (1, 1)
+    assert cases["two_versions"] == (0, 0)
+
+
+def test_a_dated_lookup_on_a_derived_key_reads_only_visible_versions(tmp_path, duckdb_built):
+    model = MODELS["customer_levels"].replace("customer_id: unique", "lookup_customer: unique")
+    models = MODELS | {"customer_levels": model + "derived:\n  lookup_customer: customer_id + 0\n"}
+    built = duckdb_built(tmp_path, graph=GRAPH, models=models, tables=TABLES, name="chain")
+    result = query(built.package, BY_NOTE, caller_view=OSLO_VIEW, connection=built.connection)
+    assert result.verdict == "defined", result.message
+    assert result.rows == CASES["count_as_of_now"][2]
     cases = _counts(result, "customer")
     assert cases["no_version"] == (1, 1)
     assert cases["two_versions"] == (0, 0)
@@ -315,7 +343,7 @@ def test_a_hidden_bridge_row_is_not_counted_beside_an_any_answer(bridge):
     assert cases["no_any_member"] == (1, None)
 
 
-def test_the_same_calls_pass_the_lineage_check_on_postgres(tmp_path, package_writer):
+def test_the_same_calls_pass_the_lineage_check_on_live_warehouses(tmp_path, package_writer):
     """As dry runs on PostgreSQL copies of the two packages, every call is defined and sent."""
     package = package_writer(
         tmp_path / "chain", "postgres", "chain", graph=GRAPH, models=MODELS, name="chain"
@@ -416,19 +444,17 @@ def live_bridge(live_warehouse):
 
 
 @pytest.mark.parametrize(("call", "view", "rows"), CASES.values(), ids=CASES)
-def test_a_looked_up_version_the_view_hides_reads_blank_on_postgres(live, plain, call, view, rows):
-    warehouse, package, connection = live
-    if warehouse != "postgres":
-        pytest.skip("a row condition is refused on a warehouse that binds no parameter")
+def test_a_looked_up_version_the_view_hides_reads_blank_on_live_warehouses(
+    live, plain, call, view, rows
+):
+    _, package, connection = live
     result = query(package, call, caller_view=view, connection=connection)
     assert result.verdict == "defined", result.message
     assert plain(result.rows) == plain(rows)
 
 
-def test_a_hidden_version_is_counted_as_no_version_not_as_two_on_postgres(live):
-    warehouse, package, connection = live
-    if warehouse != "postgres":
-        pytest.skip("a row condition is refused on a warehouse that binds no parameter")
+def test_a_hidden_version_is_counted_as_no_version_not_as_two_on_live_warehouses(live):
+    _, package, connection = live
     result = query(package, BY_NOTE, caller_view=OSLO_VIEW, connection=connection)
     assert result.verdict == "defined", result.message
     cases = _counts(result, "customer")
@@ -437,22 +463,20 @@ def test_a_hidden_version_is_counted_as_no_version_not_as_two_on_postgres(live):
 
 
 @pytest.mark.parametrize(("call", "rows"), CONTROLS.values(), ids=CONTROLS)
-def test_a_condition_on_the_dated_tables_own_entity_tests_the_key_on_postgres(
+def test_a_condition_on_the_dated_tables_own_entity_tests_the_key_on_live_warehouses(
     live, plain, call, rows
 ):
     """A control: the same rows as before the looked-up version was tested by its columns."""
-    warehouse, package, connection = live
-    if warehouse != "postgres":
-        pytest.skip("a row condition is refused on a warehouse that binds no parameter")
+    _, package, connection = live
     result = query(package, call, caller_view=ONLY_10_11, connection=connection)
     assert result.verdict == "defined", result.message
     assert plain(result.rows) == plain(rows)
 
 
-def test_a_hidden_bridge_row_is_not_counted_beside_an_any_answer_on_postgres(live_bridge, plain):
-    warehouse, package, connection = live_bridge
-    if warehouse != "postgres":
-        pytest.skip("a row condition is refused on a warehouse that binds no parameter")
+def test_a_hidden_bridge_row_is_not_counted_beside_an_any_answer_on_live_warehouses(
+    live_bridge, plain
+):
+    _, package, connection = live_bridge
     result = query(package, BRIDGE_CALL, caller_view=ORG_ONE, connection=connection)
     assert result.verdict == "defined", result.message
     assert plain(result.rows) == plain([[1, "ten", 1], [1, None, 1], [2, None, 1], [3, "ten", 1]])
@@ -461,14 +485,28 @@ def test_a_hidden_bridge_row_is_not_counted_beside_an_any_answer_on_postgres(liv
     assert cases["no_any_member"] == (1, None)
 
 
-def test_a_row_condition_is_still_refused_on_clickhouse_which_binds_no_parameter(live, live_bridge):
-    """A control: refused before and after, on the chain and on the bridge."""
-    warehouse, package, connection = live
-    if warehouse != "clickhouse":
-        pytest.skip("this warehouse binds parameters")
-    calls = [(package, call, view) for call, view, _ in CASES.values()]
-    calls += [(package, call, ONLY_10_11) for call, _ in CONTROLS.values()]
-    calls.append((live_bridge[1], BRIDGE_CALL, ORG_ONE))
-    for at, call, view in calls:
-        result = query(at, call, caller_view=view, connection=connection)
-        assert (result.verdict, result.reason) == ("not_available", "unsupported"), call
+def _assert_store_visibility(package, connection):
+    for city in ("Oslo", "Lima", "Oslo"):
+        view = _view(store=("city = :city", {"city": city}))
+        answer = query(
+            package,
+            {"metrics": ["stores"], "by": ["store.city"]},
+            caller_view=view,
+            connection=connection,
+        )
+        assert answer.verdict == "defined", answer.message
+        assert answer.rows == [[city, 1]]
+        assert answer.columns[-1].total == 1
+        listed = values(package, "store.city", caller_view=view, connection=connection)
+        assert listed.refusal is None and listed.warehouse_error is None
+        assert [(entry.value, entry.count) for entry in listed.values] == [(city, 1)]
+        assert listed.total == 1
+
+
+def test_query_and_values_bind_every_callers_own_parameters(chain):
+    _assert_store_visibility(chain.package, chain.connection)
+
+
+def test_query_and_values_bind_every_callers_own_parameters_on_live_warehouses(live):
+    _, package, connection = live
+    _assert_store_visibility(package, connection)

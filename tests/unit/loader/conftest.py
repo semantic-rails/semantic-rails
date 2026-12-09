@@ -99,7 +99,7 @@ LOAD_CODES = GRAPH_CODES | FORMAT_CODES | LATER_CODES | {"invalid_request"}
 
 # Warnings and the one info finding; unused_entity is a warning
 WARNING_CODES = frozenset({"pass_through_metric", "route_needed", "unused_entity"})
-INFO_CODES = frozenset({"tests_not_read"})
+INFO_CODES = frozenset({"tests_not_read", "repeated_key_column"})
 
 # The `line` row.
 NULL_LINE_CODES = frozenset({"file_not_read", "yaml_unreadable", "tests_not_read"})

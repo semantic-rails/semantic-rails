@@ -123,22 +123,25 @@ def test_a_refusal_for_the_view_needs_no_connection(pkg):
     ids=["account.plan", "account.region", "user.country"],
 )
 def test_on_a_warehouse_that_binds_nothing_a_listing_under_a_row_condition_is_unsupported(
-    pkg_on_clickhouse, attribute, view
+    pkg_on_bigquery, attribute, view
 ):
     # each attribute's table reaches the filtered entity, so only the binding stops the listing
     out = refused_page(
-        values(pkg_on_clickhouse, attribute, caller_view=view), attribute, "unsupported"
+        values(pkg_on_bigquery, attribute, caller_view=view), attribute, "unsupported"
     )
     assert out["refusal"]["not_permitted"] is None
 
 
 @pytest.mark.parametrize("supports", [None, False], ids=["absent", "false"])
+@pytest.mark.parametrize("package", ["pkg", "pkg_on_bigquery"])
 def test_through_an_executor_that_binds_nothing_a_listing_under_a_row_condition_is_unsupported(
-    pkg, supports
+    request, package, supports
 ):
     fake = Recording(supports_parameters=supports)
     out = refused_page(
-        values(pkg, "user.country", connection=fake, caller_view=ON_USER),
+        values(
+            request.getfixturevalue(package), "user.country", connection=fake, caller_view=ON_USER
+        ),
         "user.country",
         "unsupported",
     )
@@ -146,14 +149,57 @@ def test_through_an_executor_that_binds_nothing_a_listing_under_a_row_condition_
     assert fake.calls == []
 
 
-def test_unsupported_is_only_for_a_listing_that_would_otherwise_have_run(pkg):
+@pytest.mark.parametrize("package", ["pkg", "pkg_on_bigquery"])
+def test_unsupported_is_only_for_a_listing_that_would_otherwise_have_run(request, package):
     # "`unsupported` is only for a call that would otherwise have run": the same listing through an
     # executor that binds is sent, its condition's value apart from the text
     fake = Recording(supports_parameters=True)
-    page = values(pkg, "user.country", connection=fake, caller_view=ON_USER)
+    page = values(
+        request.getfixturevalue(package), "user.country", connection=fake, caller_view=ON_USER
+    )
     assert page.refusal is None and fake.calls
     sql, params = fake.calls[0]
     assert SECRET in list(params) and SECRET not in sql
+
+
+@pytest.mark.parametrize("package_uses_adbc", [False, True])
+def test_snowflake_row_filters_use_the_callers_connection_options(
+    pigeon_texts, package_uses_adbc, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from semantic_rails.loader import load_package_texts
+
+    manifest = "package: pigeon\nwarehouse: snowflake\nschema: pigeon\ntimezone: UTC\n"
+    adbc = {"account": "example", "user": "reader", "password_env": "EXAMPLE_PASSWORD"}
+    if package_uses_adbc:
+        manifest += "connection: {account: example, user: reader, password_env: EXAMPLE_PASSWORD}\n"
+    package = load_package_texts({**pigeon_texts, "package.yml": manifest}).package
+    assert package is not None
+    override = {} if package_uses_adbc else adbc
+    adapter = Mock(supports_parameters=True)
+    adapter.query_prepared.return_value = []
+    open_adapter = Mock(return_value=adapter)
+    monkeypatch.setattr("semantic_rails._connection.open_adapter", open_adapter)
+
+    out = query(
+        package,
+        {"metrics": ["accounts"]},
+        caller_view=ON_ACCOUNT,
+        dry_run=True,
+        connection=override,
+    )
+    open_adapter.assert_not_called()
+    page = values(package, "account.plan", caller_view=ON_ACCOUNT, connection=override)
+    if package_uses_adbc:
+        assert (out.verdict, out.reason) == ("not_available", "unsupported")
+        assert page.refusal is not None and page.refusal.code == "unsupported"
+        open_adapter.assert_not_called()
+    else:
+        assert out.verdict == "defined" and page.refusal is None and page.warehouse_error is None
+        open_adapter.assert_called_once()
+        call = adapter.query_prepared.call_args
+        assert SECRET in call.kwargs["parameters"] and SECRET not in call.args[0].sql
 
 
 @pytest.mark.parametrize(
@@ -173,7 +219,7 @@ def test_a_view_with_no_row_condition_is_not_refused_by_an_executor_that_binds_n
     "hidden", [(), ("account.plan",)], ids=["a fault alone", "a fault and a hidden name"]
 )
 def test_a_fault_in_the_view_raises_argument_invalid_before_anything_else(
-    pkg, pkg_on_clickhouse, hidden
+    pkg, pkg_on_bigquery, hidden
 ):
     # "A fault in the view raises `ArgumentInvalid`; then `not_permitted`; then `unsupported`". Its
     # findings have file and line null
@@ -181,7 +227,7 @@ def test_a_fault_in_the_view_raises_argument_invalid_before_anything_else(
     fake = Recording()
     for run in (
         lambda: values(pkg, "account.plan", connection=fake, caller_view=view),
-        lambda: values(pkg_on_clickhouse, "account.plan", caller_view=view),
+        lambda: values(pkg_on_bigquery, "account.plan", caller_view=view),
     ):
         with pytest.raises(ArgumentInvalid) as caught:
             run()
@@ -191,10 +237,10 @@ def test_a_fault_in_the_view_raises_argument_invalid_before_anything_else(
 
 
 def test_on_a_warehouse_that_binds_nothing_a_table_that_cannot_reach_is_not_permitted_not_unsupported(
-    pkg_on_clickhouse,
+    pkg_on_bigquery,
 ):
     not_permitted(
-        values(pkg_on_clickhouse, "account.plan", caller_view=ON_USER),
+        values(pkg_on_bigquery, "account.plan", caller_view=ON_USER),
         "account.plan",
         "cannot_reach",
         "user",
@@ -202,11 +248,11 @@ def test_on_a_warehouse_that_binds_nothing_a_table_that_cannot_reach_is_not_perm
 
 
 def test_on_a_warehouse_that_binds_nothing_a_hidden_attribute_under_a_row_condition_is_not_permitted(
-    pkg_on_clickhouse,
+    pkg_on_bigquery,
 ):
     view = hide("account.plan", row_conditions=ON_ACCOUNT.row_conditions)
     not_permitted(
-        values(pkg_on_clickhouse, "account.plan", caller_view=view),
+        values(pkg_on_bigquery, "account.plan", caller_view=view),
         "account.plan",
         "hidden_name",
         None,

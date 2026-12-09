@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from semantic_rails.dialects import ClickHouseDialect
 from semantic_rails.grammar import Reference
 from semantic_rails.routing import EntityWay, Hop, Reading
 from semantic_rails.sql_ast import (
@@ -42,6 +43,21 @@ from ._lower import condition, row_value
 
 if TYPE_CHECKING:
     from semantic_rails.seam import TableCondition
+
+
+@dataclass
+class _Lookup:
+    table: SqlTableRef
+    keys: list[SqlExpr]
+    dates: list[SqlExpr]
+    visibility: list[SqlExpr]
+    dates_in_where: bool = False
+
+    def join(self) -> SqlJoin:
+        dates = [] if self.dates_in_where else self.dates
+        return SqlJoin(
+            "LEFT", self.table, boolean_chain("AND", [*self.keys, *dates, *self.visibility])
+        )
 
 
 @dataclass
@@ -77,8 +93,8 @@ class Source:
         self.ctx = ctx
         self.model = model
         self.alias = ctx.alias(model)
-        self._steps: list[SqlJoin | _Any] = []
-        self._looked: dict[tuple[object, ...], str] = {}
+        self._steps: list[_Lookup | _Any] = []
+        self._looked: dict[tuple[object, ...], _Lookup] = {}
         self._members: dict[tuple[object, ...], _Any] = {}
         self.where: list[SqlExpr] = []
         self.ctes: list[SqlCte] = []
@@ -98,29 +114,50 @@ class Source:
 
     # ------------------------------------------------------------ lookups
     def look_up(
-        self, model: str, on: Sequence[str], carried: Sequence[SqlExpr], moment: SqlExpr | None
+        self,
+        model: str,
+        on: Sequence[str],
+        carried: Sequence[SqlExpr],
+        moment: SqlExpr | None,
+        *,
+        required: list[SqlExpr] | None = None,
     ) -> str:
         """The alias of ``model`` looked up on its columns ``on`` equal to the ``carried`` key."""
         dated = self.ctx.model(model).valid
         key = (model, tuple(on), tuple(repr(c) for c in carried), repr(moment) if dated else None)
-        if key in self._looked:
-            return self._looked[key]
-        alias = self.ctx.alias(model)
-        tests: list[SqlExpr] = [
-            SqlBinary(self.column(column, alias, model), "=", value)
-            for column, value in zip(on, carried, strict=True)
-        ]
-        if dated is not None:
-            if moment is None:
-                raise Unsupported(
-                    None, self.no_moment or "a dated step is read at a moment; this read has none"
-                )
-            tests.extend(self.covers(alias, model, moment))
-        tests.extend(visible(self.ctx, alias, model, on))
-        on_test = boolean_chain("AND", tests)
-        self._steps.append(SqlJoin("LEFT", SqlTableRef(self.ctx.table(model), alias), on_test))
-        self._looked[key] = alias
-        return alias
+        lookup = self._looked.get(key)
+        if lookup is None:
+            alias = self.ctx.alias(model)
+            keys: list[SqlExpr] = [
+                SqlBinary(self.column(column, alias, model), "=", value)
+                for column, value in zip(on, carried, strict=True)
+            ]
+            dates = []
+            if dated is not None:
+                if moment is None:
+                    raise Unsupported(
+                        None,
+                        self.no_moment or "a dated step is read at a moment; this read has none",
+                    )
+                dates = self.covers(alias, model, moment)
+            lookup = _Lookup(
+                SqlTableRef(self.ctx.table(model), alias),
+                keys,
+                dates,
+                visible(self.ctx, alias, model, on),
+            )
+            self._steps.append(lookup)
+            self._looked[key] = lookup
+        if (
+            required is not None
+            and lookup.dates
+            and isinstance(self.ctx.dialect, ClickHouseDialect)
+        ):
+            # This row condition already rejects a missing member. Test the version in the
+            # same WHERE, at the row's moment, without an additional read to find the moments.
+            required.extend(lookup.dates)
+            lookup.dates_in_where = True
+        return lookup.table.alias
 
     def covers(self, alias: str, model: str, moment: SqlExpr) -> list[SqlExpr]:
         """A version covers the moment: from blank or at or before it, to blank or after it. The
@@ -342,7 +379,7 @@ class Source:
         if own is not None and not (own == at.model and at.member is None):
             columns = self.ctx.entity_key(own, entity)
             assert columns is not None
-            alias = self.look_up(own, columns, keys, moment)
+            alias = self.look_up(own, columns, keys, moment, required=found)
             found.append(SqlBinary(self.column(columns[0], alias, own), "IS NOT", SqlLiteral(None)))
 
         own_key = () if own is None else (self.ctx.entity_key(own, entity) or ())
@@ -371,8 +408,8 @@ class Source:
         """The lookups in the order they were planned, then the builder's own joins."""
         joins: list[SqlJoin] = []
         for step in self._steps:
-            if isinstance(step, SqlJoin):
-                joins.append(step)
+            if isinstance(step, _Lookup):
+                joins.append(step.join())
                 continue
             on = [
                 SqlBinary(SqlIdentifier([step.alias, f"k{i}"]), "=", value)

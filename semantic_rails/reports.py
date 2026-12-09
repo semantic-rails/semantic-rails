@@ -19,7 +19,7 @@ from semantic_rails._report_text import check_text
 from semantic_rails.findings import Finding
 from semantic_rails.refusal import NotPermitted
 from semantic_rails.result import MayBeAddedUp, WarehouseError
-from semantic_rails.shapes import Cell, MeasureClass, Reason, Shape, Verdict
+from semantic_rails.shapes import Cell, DeclaredMetadata, MeasureClass, Reason, Shape, Verdict
 
 
 class ListRefusal(Shape):
@@ -38,7 +38,7 @@ class ListRefusal(Shape):
     not_permitted: NotPermitted | None = None  # filled with code not_permitted only
 
 
-class CatalogEntry(Shape):  # every kind but a measure and a metric
+class CatalogEntry(DeclaredMetadata):  # every kind but a measure and a metric
     name: str
     kind: Literal["dimension", "attribute", "entity", "role", "clock"]
     # with measure and metric, the seven kinds (a metric's entry is
@@ -49,10 +49,11 @@ class CatalogEntry(Shape):  # every kind but a measure and a metric
     cannot_reach: list[str]  # the filtered entities of the caller's view that the definition's
     # table cannot reach; empty when no view is passed or nothing is
     # filtered
+    business_owner: str | None = None
+    technical_owner: str | None = None
 
 
-class MeasureEntry(Shape):  # a measure's entry: the five common fields, and six more
-    # written before cannot_reach
+class MeasureEntry(DeclaredMetadata):
     name: str
     kind: Literal["measure"]
     description: str | None
@@ -66,9 +67,12 @@ class MeasureEntry(Shape):  # a measure's entry: the five common fields, and six
     dimensions: list[str]  # the names `by` takes for it with no
     # ask-back and no refusal, sorted
     cannot_reach: list[str]
+    business_owner: str | None = None
+    technical_owner: str | None = None
+    label: str | None = None
 
 
-class MetricEntry(Shape):  # a metric's entry: the common fields, and two more
+class MetricEntry(DeclaredMetadata):
     name: str
     kind: Literal["metric"]
     description: str | None
@@ -77,6 +81,9 @@ class MetricEntry(Shape):  # a metric's entry: the common fields, and two more
     # the intersection, sorted
     clocks: list[str]  # the clocks its measures are dated by: the union, sorted
     cannot_reach: list[str]
+    business_owner: str | None = None
+    technical_owner: str | None = None
+    label: str | None = None
 
 
 class Catalog(Shape):
@@ -156,7 +163,7 @@ CheckName = Literal[
 ]
 
 
-class CheckItem(Shape):
+class CheckItem(DeclaredMetadata):
     check: CheckName
     subject: CheckSubject
     status: Literal["ok", "warn", "fail", "not_measured", "stopped", "failed"]
@@ -179,6 +186,7 @@ class CheckItem(Shape):
     sql: list[str]
     tables_read: dict[str, list[str]]
     warehouse_error: WarehouseError | None
+    technical_owner: str | None = None
 
 
 class CheckStatic(Shape):

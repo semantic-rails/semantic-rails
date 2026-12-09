@@ -23,7 +23,7 @@
   that cannot reach a filtered entity), then the view is bound (`bind_view`, where a warehouse that
   binds nothing is refused as `unsupported`)." So `permit` gives the decision it gives on DuckDB on
   a package whose warehouse binds parameters (PostgreSQL) and on one whose warehouse binds none
-  (ClickHouse): it never leaves a refusal to `bind_view`, and never refuses what only `bind_view`
+  (BigQuery): it never leaves a refusal to `bind_view`, and never refuses what only `bind_view`
   refuses."""
 
 from __future__ import annotations
@@ -634,7 +634,7 @@ def test_the_same_call_and_view_give_the_same_answer_twice(pigeon, parsed, user_
 
 # ------------------------------------------------------------------ the same on every warehouse
 # (the call, the view): two that `permit` refuses on DuckDB, a hidden name and a table that cannot reach, each
-# under a row condition, which ClickHouse cannot bind; and two it permits
+# under a row condition, which BigQuery cannot bind; and two it permits
 ON_EVERY_WAREHOUSE = [
     (
         "a_hidden_name",
@@ -658,7 +658,7 @@ ON_EVERY_WAREHOUSE = [
 
 
 @pytest.mark.parametrize(
-    "warehouse", ["pigeon_postgres", "pigeon_clickhouse"], ids=["postgres", "clickhouse"]
+    "warehouse", ["pigeon_postgres", "pigeon_bigquery"], ids=["postgres", "bigquery"]
 )
 @pytest.mark.parametrize(
     "call, view",
@@ -670,26 +670,24 @@ def test_permit_decides_the_same_on_every_warehouse(request, pigeon, parsed, war
     assert here == permit(pigeon, parsed(call), view)
 
 
-def test_on_clickhouse_permit_refuses_what_it_refuses_on_duckdb_before_anything_is_bound(
-    pigeon_clickhouse, parsed, user_view
+def test_on_bigquery_permit_refuses_what_it_refuses_on_duckdb_before_anything_is_bound(
+    pigeon_bigquery, parsed, user_view
 ):
     for name in ("sms_cost", "accounts", "credit_balance", "sms_sent"):
-        assert summary(permit(pigeon_clickhouse, parsed({"metrics": [name]}), user_view)) == (
+        assert summary(permit(pigeon_bigquery, parsed({"metrics": [name]}), user_view)) == (
             "cannot_reach",
             "user",
             [name],
         )
 
 
-def test_on_clickhouse_permit_does_not_refuse_a_row_condition_for_the_warehouse(
-    pigeon_clickhouse, parsed, account_view, user_view
+def test_on_bigquery_permit_does_not_refuse_a_row_condition_for_the_warehouse(
+    pigeon_bigquery, parsed, account_view, user_view
 ):
     # "`unsupported` is only for a call that would otherwise have run": that refusal is `bind_view`'s
     # (tests/unit/seam/test_bind_view.py), and a call that may go on is permitted here
     assert (
-        permit(
-            pigeon_clickhouse, parsed({"metrics": ["sms_sent"], "by": ["account"]}), account_view
-        )
+        permit(pigeon_bigquery, parsed({"metrics": ["sms_sent"], "by": ["account"]}), account_view)
         is None
     )
-    assert permit(pigeon_clickhouse, parsed({"metrics": ["emails_sent"]}), user_view) is None
+    assert permit(pigeon_bigquery, parsed({"metrics": ["emails_sent"]}), user_view) is None

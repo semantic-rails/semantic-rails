@@ -39,11 +39,11 @@ from semantic_rails.sql_ast import (
 )
 
 
-def equal_joins(query: Any, dialect: SqlDialect) -> Any:
+def equal_joins(query: Any, dialect: SqlDialect, *, scoped: bool = False) -> Any:
     """``query`` with every left join that compares its sides other than by equality rewritten
     as one that compares them by equality alone (the module's docstring says how)."""
     names = _names(query)
-    return _rebuild(query, lambda select: _select(select, dialect, names))
+    return _rebuild(query, lambda select: _select(select, dialect, names, scoped))
 
 
 def _rebuild(node: Any, on_select: Callable[[SqlSelect], SqlSelect]) -> Any:
@@ -101,7 +101,7 @@ def _aliases(expr: Any) -> set[str]:
     }
 
 
-def _select(select: SqlSelect, dialect: SqlDialect, names: set[str]) -> SqlSelect:
+def _select(select: SqlSelect, dialect: SqlDialect, names: set[str], scoped: bool) -> SqlSelect:
     joins = list(select.joins)
     ctes = list(select.ctes)
     for index, join in enumerate(joins):
@@ -120,7 +120,7 @@ def _select(select: SqlSelect, dialect: SqlDialect, names: set[str]) -> SqlSelec
                 mixed.append(test)
         if not mixed or not any(isinstance(t, SqlBinary) and t.op == "=" for t in equal):
             continue  # nothing to rewrite, or no plain equality to tell a match by
-        rewritten = _rewrite(select, index, right, equal, mixed, own, dialect, names)
+        rewritten = _rewrite(select, index, right, equal, mixed, own, dialect, names, scoped)
         ctes += rewritten[0]
         joins[index] = rewritten[1]
         select = replace(select, joins=joins, ctes=ctes)
@@ -146,6 +146,36 @@ def _equal_across(test: SqlExpr, right: str, left: set[str]) -> bool:
     )
 
 
+def _scope_moments(select: SqlSelect, index: int) -> tuple[list[SqlJoin], list[SqlExpr]]:
+    """Keep the filters on this second read of the left rows, with the lookups they need.
+
+    A lookup used by a filter may be planned after the dated lookup. Only a LEFT equality
+    lookup independent of the dated table can be brought across it. A condition that needs
+    the dated table cannot constrain this read, so the final statement check still refuses
+    a conditioned source if its condition is missing here.
+    """
+    available = _left_aliases(select, index)
+    independent: list[tuple[str, SqlJoin]] = []
+    for join in select.joins[index + 1 :]:
+        if join.join_type != "LEFT" or not isinstance(join.table, SqlTableRef):
+            continue
+        alias = join.table.alias or join.table.name
+        if all(
+            _aliases(test) <= {alias} or _equal_across(test, alias, available)
+            for test in _conjuncts(join.on)
+        ):
+            independent.append((alias, join))
+            available.add(alias)
+    where = [test for test in select.where if _aliases(test) <= available]
+    needed = {alias for test in where for alias in _aliases(test)}
+    later = []
+    for alias, join in reversed(independent):
+        if alias in needed:
+            later.append(join)
+            needed.update(_aliases(join.on))
+    return [*select.joins[:index], *reversed(later)], where
+
+
 def _rewrite(
     select: SqlSelect,
     index: int,
@@ -155,6 +185,7 @@ def _rewrite(
     own: list[SqlExpr],
     dialect: SqlDialect,
     names: set[str],
+    scoped: bool,
 ) -> tuple[list[SqlCte], SqlJoin]:
     join = select.joins[index]
     assert isinstance(join.table, SqlTableRef)
@@ -195,12 +226,17 @@ def _rewrite(
             pairs.append((test.left, test.op, test.right))
         else:
             pairs.append((test.right, test.op, test.left))
-    matched_on = [SqlBinary(r, op, value(left)) for r, op, left in pairs]
+    matched_on: list[SqlExpr] = [SqlBinary(r, op, value(left)) for r, op, left in pairs]
     compared = [inside(test) for test in mixed]
+    moment_joins = list(select.joins[:index])
+    moment_where: list[SqlExpr] = []
+    if scoped:
+        moment_joins, moment_where = _scope_moments(select, index)
     moments = SqlSelect(
         select=[SqlField(c, f"v{i}") for i, c in enumerate(carried)],
         from_table=select.from_table,
-        joins=list(select.joins[:index]),
+        joins=moment_joins,
+        where=moment_where,
         distinct=True,
     )
     columns = sorted(
@@ -212,6 +248,11 @@ def _rewrite(
     )
     plain = next(r for r, op, _ in pairs if op == "=")
     found = SqlBinary(plain, "IS NOT", SqlLiteral(None))
+    if scoped:
+        # Visibility belongs on the join that reads the physical table.
+        matched_on.extend(own)
+    else:
+        compared.extend(own)
     matches = SqlSelect(
         select=[SqlField(SqlIdentifier([right, c]), c) for c in columns]
         + [
@@ -220,7 +261,7 @@ def _rewrite(
         ],
         from_table=SqlTableRef(moments_name, moments_name),
         joins=[SqlJoin("LEFT", join.table, boolean_chain("AND", matched_on))],
-        where=[found, *compared, *own],
+        where=[found, *compared],
     )
     back = [
         dialect.null_safe_eq(SqlIdentifier([right, f"sr_v{i}"]), c) for i, c in enumerate(carried)

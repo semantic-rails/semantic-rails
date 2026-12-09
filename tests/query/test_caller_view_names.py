@@ -761,6 +761,25 @@ def test_a_view_through_a_dated_table_is_tested_at_the_rows_moment_in_any_zone(
 
 
 @pytest.mark.parametrize("zone", ZONES)
+def test_clickhouse_verifies_a_required_dated_member_at_the_rows_moment(
+    tmp_path, package_writer, zone
+):
+    package = package_writer(
+        tmp_path,
+        "clickhouse",
+        "zoned",
+        graph=ZONED_GRAPH,
+        models=ZONED_MODELS,
+        name="zoned",
+        timezone=zone,
+    )
+    for call in (BY_LABEL, {"metrics": ["trips"]}, {"by": ["label"]}):
+        result = query(package, call, caller_view=ZONE_ONE, dry_run=True)
+        assert result.verdict == "defined", result.message
+        assert result.caller_view.row_conditions_applied == ["zone"]
+
+
+@pytest.mark.parametrize("zone", ZONES)
 def test_with_no_view_every_trip_is_counted_in_any_zone(tmp_path, duckdb_built, zone):
     """A control: the zone moves no row out of an all-time count."""
     built = duckdb_built(
@@ -791,10 +810,8 @@ def live_zoned(live_warehouse):
 
 
 @pytest.mark.parametrize("zone", ZONES)
-def test_a_view_through_a_dated_table_in_any_zone_on_postgres(live_zoned, plain, zone):
-    warehouse, packages, connection = live_zoned
-    if warehouse != "postgres":
-        pytest.skip("a row condition is refused on a warehouse that binds no parameter")
+def test_a_view_through_a_dated_table_in_any_zone_on_live_warehouses(live_zoned, plain, zone):
+    _, packages, connection = live_zoned
     result = query(packages[zone], BY_LABEL, caller_view=ZONE_ONE, connection=connection)
     assert result.verdict == "defined", result.message
     assert plain(result.rows) == plain(SHOWN)

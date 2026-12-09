@@ -959,3 +959,22 @@ def test_a_disallowed_name_in_other_letter_case_as_a_dimension_is_disallowed_nam
     assert has(result, "disallowed_name", SMS, line_of(pigeon_texts[SMS], "dimensions:")), show(
         result
     )
+
+
+def test_repeated_composite_key_column_is_informational(load):
+    result = load(
+        {
+            "package.yml": "warehouse: duckdb\nschema: shop\n",
+            "graph.yml": "entities: [slot]\n",
+            "models/slots.yml": "table: slots\nkeys:\n  a + b: primary slot\n",
+            "models/visits.yml": "table: visits\nkeys:\n  u + u: foreign slot\n",
+        }
+    )
+    assert result.package is not None
+    (note,) = result.findings
+    assert (note.code, note.severity, note.file, note.line) == (
+        "repeated_key_column",
+        "info",
+        "models/visits.yml",
+        3,
+    )

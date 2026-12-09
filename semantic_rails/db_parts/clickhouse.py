@@ -19,11 +19,14 @@ and ClickHouse 24.x rejects the non-equi part of a JOIN ON without it
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from typing import Any
 
 from ..dialects import CLICKHOUSE_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError, query_execution_error
-from .base import WarehouseAdapter, _clip_rows, _limit_timeout_seconds
+from ..sql_preparation import ParameterValue, PreparedQuery, checked_bound_values, parameters_denied
+from .base import WarehouseAdapter, _clip_rows, _limit_timeout_seconds, restore_column_names
 from .common import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_READ_TIMEOUT_SECONDS,
@@ -41,6 +44,52 @@ from .common import (
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
+# Rendered SQL uses ANSI quoted identifiers and single-quoted values. Skip them and
+# comments when locating slots. Reject pre-existing server parameters and syntax the
+# renderer never emits instead of passing a partially translated policy to the driver.
+# `//` is such syntax: ClickHouse documents no comment of that form, so it is refused
+# rather than read either way.
+_BIND_TOKENS = re.compile(
+    r"""'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`\\]|\\.|``)*`|"""
+    r"--[^\n]*|\#[ !][^\n]*|/\*(?:(?!/\*|\*/).)*\*/|"
+    r"""[?{}$'"`‘’“”]|/\*|//""",
+    re.DOTALL,
+)
+_BIND_TYPES = {"string": "String", "uuid": "UUID", "boolean": "Bool", "integer": "Int64"}
+
+
+def _server_parameters(
+    prepared: PreparedQuery, parameters: Sequence[Any]
+) -> tuple[str, dict[str, ParameterValue]]:
+    """Name each authored slot in text order; only its type enters the SQL."""
+    values = checked_bound_values(prepared, parameters)
+    bound: dict[str, ParameterValue] = {}
+
+    def replace(token: re.Match[str]) -> str:
+        text = token[0]
+        if len(text) > 1 and text not in ("/*", "//"):
+            return text
+        index = len(bound)
+        if text != "?" or index >= len(values):
+            raise parameters_denied("parameter_placeholder_mismatch")
+        slot, value = prepared.parameters[index], values[index]
+        kind = _BIND_TYPES[slot.type]
+        if slot.type == "integer" and isinstance(value, int):
+            # A positive value may also need all the bits of ClickHouse's unsigned integer.
+            if not -(1 << 255) <= value < (1 << 256):
+                raise parameters_denied("attribute_type_mismatch", attribute=slot.attribute)
+            if not -(1 << 63) <= value < (1 << 63):
+                kind = "UInt256" if value >= 1 << 255 else "Int256"
+        name = f"sr_p{index}"
+        bound[name] = int(value) if isinstance(value, bool) else value
+        return "{" + name + ":" + kind + "}"
+
+    sql = _BIND_TOKENS.sub(replace, prepared.sql)
+    if len(bound) != len(values):
+        raise parameters_denied("parameter_placeholder_mismatch")
+    return sql, bound
+
+
 class ClickHouseAdapter(WarehouseAdapter):
     engine = "clickhouse"
     connection_kind = "clickhouse_native"
@@ -48,6 +97,7 @@ class ClickHouseAdapter(WarehouseAdapter):
     # max_execution_time setting (ClickHouse aborts the statement
     # server-side when it is exceeded).
     supports_statement_timeout = True
+    supports_parameters = True
 
     def __init__(self, options: dict[str, Any] | None = None):
         self.options = normalize_connection_options(
@@ -138,25 +188,55 @@ class ClickHouseAdapter(WarehouseAdapter):
         return self._client
 
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        return self._query(sql, limits, {})
+
+    def query_prepared(
+        self,
+        prepared: PreparedQuery,
+        *,
+        limits: dict[str, Any] | None = None,
+        parameters: Sequence[Any] = (),
+    ) -> list[dict[str, Any]]:
+        if not (prepared.parameters or parameters or "?" in prepared.sql or "{" in prepared.sql):
+            return super().query_prepared(prepared, limits=limits)
+        sql, bound = _server_parameters(prepared, parameters)
+        return restore_column_names(self._query(sql, limits, bound), prepared)
+
+    def _query(
+        self, sql: str, limits: dict[str, Any] | None, bound: dict[str, ParameterValue]
+    ) -> list[dict[str, Any]]:
         timeout_s = _limit_timeout_seconds(limits)
         settings = {"max_execution_time": timeout_s} if timeout_s > 0 else None
         try:
             client = self._client_handle()
+            original_form = client.form_encode_query_params if bound else False
             original = client.timeout
             wait = client_wait_timeout(original.read_timeout, timeout_s)
             client.timeout = type(original)(connect=original.connect_timeout, read=wait)
             try:
-                result = client.query(sql, settings=settings)
+                if bound:
+                    # The native HTTP driver otherwise puts small binds in the request URL.
+                    client.form_encode_query_params = True
+                    result = client.query(sql, parameters=bound, settings=settings)
+                else:
+                    result = client.query(sql, settings=settings)
             finally:
                 client.timeout = original
+                if bound:
+                    client.form_encode_query_params = original_form
             rows = [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
             return _clip_rows(rows, limits)
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error(
+            error = query_execution_error(
                 redacted_error_details(self.engine, self.connection_kind, self.options)
-            ) from exc
+            )
+            if not bound:
+                raise error from exc
+        # Raised after the handler has ended: a driver's error may quote a bound value in its
+        # escaped wire form, so it is neither the cause nor the context of this one.
+        raise error
 
     def close(self) -> None:
         if self._client is None and self._pool is None:

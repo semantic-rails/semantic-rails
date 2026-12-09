@@ -17,18 +17,19 @@ from typing import Any, Literal
 import yaml
 from pydantic import ValidationError
 
-from semantic_rails.shapes import Shape
+from semantic_rails.shapes import DeclaredMetadata
 
 
-class Finding(Shape):
+class Finding(DeclaredMetadata):
     code: str  # a finding code, or one of
     # check_package's own findings: the warning column_never_read,
     # and derived_shadows_column
-    severity: Literal["error", "warning", "info"]  # info: tests_not_read only
+    severity: Literal["error", "warning", "info"]
     file: str | None  # the path inside the package; null on an ArgumentInvalid finding
     line: int | None  # 1-based; null for a finding about a whole file or folder
     problem: str  # what is wrong, one or two plain sentences
     fix: str  # the accepted form, as a line to write
+    technical_owner: str | None = None
 
 
 Loc = tuple[str | int, ...]  # a path into one document: keys and list indexes, as Pydantic's loc
@@ -362,6 +363,8 @@ _KEYS: dict[str, tuple[str, ...]] = {
         "week_start",
         "connection",
         "fill",
+        "business_owner",
+        "technical_owner",
     ),
     "Fill": ("empty_periods", "snapshot_gaps"),
     "GraphFile": ("entities", "links", "routes"),
@@ -379,11 +382,32 @@ _KEYS: dict[str, tuple[str, ...]] = {
         "shared",
         "rollups",
         "description",
+        "business_owner",
+        "technical_owner",
     ),
     "Snapshot": ("of", "every", "gaps"),
-    "MeasureLong": ("is", "description", "internal", "allow", "gaps", "tags"),
+    "MeasureLong": (
+        "is",
+        "description",
+        "internal",
+        "allow",
+        "gaps",
+        "tags",
+        "business_owner",
+        "technical_owner",
+        "label",
+    ),
     "Rollup": ("grain", "clock", "date", "keys", "dimensions", "measures"),
-    "MetricLong": ("is", "description", "internal", "for", "tags"),
+    "MetricLong": (
+        "is",
+        "description",
+        "internal",
+        "for",
+        "tags",
+        "business_owner",
+        "technical_owner",
+        "label",
+    ),
     "TestCase": ("call", "expect"),
     "TestExpect": ("verdict", "reason", "rows"),
 }
@@ -768,6 +792,13 @@ def _shape(title: str, loc: Loc) -> str:
     if not field_loc:
         return "a map of keys"
     kind = _kind_at(title, field_loc[:-1])
+    if kind in {"ModelFile", "PackageFile", "MeasureLong", "MetricLong"} and field_loc[-1] in (
+        "business_owner",
+        "technical_owner",
+    ):
+        return "an owner identifier as text, such as finance-ops or alice@example.com"
+    if kind in {"MeasureLong", "MetricLong"} and field_loc[-1] == "label":
+        return "a display name as text, such as Delivered orders"
     shape = _SHAPES.get((kind or "", str(field_loc[-1])))
     if shape:
         return shape

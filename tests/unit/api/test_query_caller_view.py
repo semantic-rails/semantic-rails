@@ -28,7 +28,7 @@ Rules held:
   `unsupported`, refused before any statement is built, so nothing is compiled. PostgreSQL binds: a
   row condition answers there as on DuckDB, and the fail-closed refusal there is `not_permitted`.
 - The order of the seam's checks is the same on every warehouse: the view is checked, then what the
-  call may see is decided, then the view is bound. So on ClickHouse, under a row condition, a fault
+  call may see is decided, then the view is bound. So on BigQuery, under a row condition, a fault
   in the view is `invalid_request`, a hidden name and a table that cannot reach the filtered entity
   are `not_permitted` as on DuckDB, and `unsupported` is only for a call that would otherwise have
   run.
@@ -557,8 +557,8 @@ REFUSED_WITHOUT_SQL = [
         ("invalid_request", None),
     ),
     (
-        "cannot_bind_on_clickhouse",
-        "pkg_on_clickhouse",
+        "cannot_bind_on_bigquery",
+        "pkg_on_bigquery",
         {"metrics": ["sms_sent"], "by": ["account"]},
         CallerView(row_conditions=ON_ACCOUNT.row_conditions, sees_sql=False),
         ("not_available", "unsupported"),
@@ -642,22 +642,22 @@ def test_not_permitted_wins_over_no_route(pkg):
 
 
 # ---------------------------------------------------------------- a warehouse that cannot bind parameters
-# (`pkg_on_clickhouse`, Pigeon on ClickHouse, is conftest.py's: the tests of `values` use it too)
+# (`pkg_on_bigquery`, Pigeon on BigQuery, is conftest.py's: the tests of `values` use it too)
 def test_a_row_condition_on_a_warehouse_that_cannot_bind_parameters_is_unsupported_and_builds_nothing(
-    pkg_on_clickhouse,
+    pkg_on_bigquery,
 ):
     # Refused by the seam's bind_view, before any statement is built
-    out = _dry(pkg_on_clickhouse, {"metrics": ["sms_sent"], "by": ["account"]}, ON_ACCOUNT)
+    out = _dry(pkg_on_bigquery, {"metrics": ["sms_sent"], "by": ["account"]}, ON_ACCOUNT)
     assert (out["verdict"], out["reason"]) == ("not_available", "unsupported")
     assert (out["sql"], out["sql_also"], out["rows"]) == (None, [], None)
 
 
 def test_a_view_without_a_row_condition_is_not_refused_on_a_warehouse_that_cannot_bind(
-    pkg_on_clickhouse,
+    pkg_on_bigquery,
 ):
     # A view with hidden names only, or sees_sql false only, carries no row condition
     out = _dry(
-        pkg_on_clickhouse,
+        pkg_on_bigquery,
         {"metrics": ["sms_sent"], "by": ["account"]},
         CallerView(hidden_names=frozenset({"sms_cost"})),
     )
@@ -669,7 +669,7 @@ def test_a_view_without_a_row_condition_is_not_refused_on_a_warehouse_that_canno
 # checked (`check_view`), then what the call may see is decided (`permit`: a hidden name, a table
 # that cannot reach a filtered entity), then the view is bound (`bind_view`, where a warehouse that
 # binds nothing is refused as `unsupported`). So a call that is `not_permitted` is `not_permitted`
-# on ClickHouse too; `unsupported` is only for a call that would otherwise have run."
+# on BigQuery too; `unsupported` is only for a call that would otherwise have run."
 FAULT_AND_CONDITION = CallerView(
     row_conditions={
         "store": RowCondition(
@@ -681,16 +681,16 @@ FAULT_AND_CONDITION = CallerView(
 HIDDEN_AND_CONDITION = CallerView(
     hidden_names=frozenset({"sms_cost"}), row_conditions=ON_ACCOUNT.row_conditions
 )
-BINDS_NOTHING = "pkg_on_clickhouse"
+BINDS_NOTHING = "pkg_on_bigquery"
 
 
 @pytest.mark.parametrize("measure", ["sms_cost", "accounts", "credit_balance", "sms_sent"])
-def test_on_clickhouse_a_table_that_cannot_reach_the_filtered_entity_is_not_permitted_not_unsupported(
-    pkg_on_clickhouse, measure
+def test_on_bigquery_a_table_that_cannot_reach_the_filtered_entity_is_not_permitted_not_unsupported(
+    pkg_on_bigquery, measure
 ):
     # Under a condition on user these four are cannot_reach; the view carries a row condition, which
-    # ClickHouse cannot bind, and the call is refused before the view is bound
-    out = _dry(pkg_on_clickhouse, {"metrics": [measure], "time": WINDOW}, ON_USER)
+    # BigQuery cannot bind, and the call is refused before the view is bound
+    out = _dry(pkg_on_bigquery, {"metrics": [measure], "time": WINDOW}, ON_USER)
     assert (out["verdict"], out["reason"]) == ("not_available", "not_permitted")
     assert {k: out["not_permitted"][k] for k in ("cause", "entity", "names")} == {
         "cause": "cannot_reach",
@@ -700,13 +700,11 @@ def test_on_clickhouse_a_table_that_cannot_reach_the_filtered_entity_is_not_perm
     assert (out["rows"], out["sql"]) == (None, None)
 
 
-def test_on_clickhouse_a_hidden_name_under_a_row_condition_is_not_permitted_not_unsupported(
-    pkg_on_clickhouse,
+def test_on_bigquery_a_hidden_name_under_a_row_condition_is_not_permitted_not_unsupported(
+    pkg_on_bigquery,
 ):
     # the SMS table reaches account, so only the hidden name stops the call: `permit` comes before `bind_view`
-    out = _dry(
-        pkg_on_clickhouse, {"metrics": ["sms_cost"], "by": ["account"]}, HIDDEN_AND_CONDITION
-    )
+    out = _dry(pkg_on_bigquery, {"metrics": ["sms_cost"], "by": ["account"]}, HIDDEN_AND_CONDITION)
     assert (out["verdict"], out["reason"]) == ("not_available", "not_permitted")
     assert {k: out["not_permitted"][k] for k in ("cause", "entity", "names")} == {
         "cause": "hidden_name",
@@ -723,21 +721,21 @@ def test_on_clickhouse_a_hidden_name_under_a_row_condition_is_not_permitted_not_
     ],
     ids=["a_call_that_would_have_run", "any_call"],
 )
-def test_on_clickhouse_a_fault_in_the_view_is_invalid_request_before_anything_about_binding(
-    pkg_on_clickhouse, call
+def test_on_bigquery_a_fault_in_the_view_is_invalid_request_before_anything_about_binding(
+    pkg_on_bigquery, call
 ):
     # "A faulty `CallerView` is `invalid_request` on every warehouse; it is checked before anything
     # about binding"
-    out = _dry(pkg_on_clickhouse, call, FAULT_AND_CONDITION)
+    out = _dry(pkg_on_bigquery, call, FAULT_AND_CONDITION)
     assert (out["verdict"], out["reason"]) == ("invalid_request", None)
     assert "caller_view.row_conditions.store" in [e["at"] for e in out["errors"]]
 
 
-def test_on_clickhouse_a_fault_in_the_view_wins_over_a_hidden_name(pkg_on_clickhouse):
+def test_on_bigquery_a_fault_in_the_view_wins_over_a_hidden_name(pkg_on_bigquery):
     view = CallerView(
         hidden_names=frozenset({"sms_cost"}), row_conditions=FAULT_AND_CONDITION.row_conditions
     )
-    out = _dry(pkg_on_clickhouse, {"metrics": ["sms_cost"], "time": WINDOW}, view)
+    out = _dry(pkg_on_bigquery, {"metrics": ["sms_cost"], "time": WINDOW}, view)
     assert out["verdict"] == "invalid_request"
     assert out["not_permitted"] is None
 
@@ -756,12 +754,12 @@ WOULD_HAVE_RUN = [
     WOULD_HAVE_RUN,
     ids=["sms_by_account", "emails_by_plan", "emails_under_user", "users_under_user"],
 )
-def test_on_clickhouse_unsupported_is_for_a_call_that_would_otherwise_have_run(
-    pkg, pkg_on_clickhouse, view, call
+def test_on_bigquery_unsupported_is_for_a_call_that_would_otherwise_have_run(
+    pkg, pkg_on_bigquery, view, call
 ):
     # "`unsupported` is only for a call that would otherwise have run": the same view and call answer on DuckDB
     assert _dry(pkg, call, view)["verdict"] == "defined"
-    out = _dry(pkg_on_clickhouse, call, view)
+    out = _dry(pkg_on_bigquery, call, view)
     assert (out["verdict"], out["reason"], out["not_permitted"]) == (
         "not_available",
         "unsupported",
@@ -789,7 +787,7 @@ STOPPED_BEFORE_BINDING = [
 
 
 @pytest.mark.parametrize(
-    "warehouse", ["pkg_on_postgres", BINDS_NOTHING], ids=["postgres", "clickhouse"]
+    "warehouse", ["pkg_on_postgres", BINDS_NOTHING], ids=["postgres", "bigquery"]
 )
 @pytest.mark.parametrize(
     "view, call",
@@ -800,7 +798,7 @@ def test_a_call_stopped_before_the_view_is_bound_gets_the_same_refusal_on_every_
     request, pkg, warehouse, view, call
 ):
     # "it is the same on every warehouse": the verdict, the reason, the object and the places of the faults
-    # are DuckDB's, where the view binds, on PostgreSQL, where it binds too, and on ClickHouse, where it cannot
+    # are DuckDB's, where the view binds, on PostgreSQL, where it binds too, and on BigQuery, where it cannot
     here = _dry(request.getfixturevalue(warehouse), call, view)
     on_duckdb = _dry(pkg, call, view)
     assert on_duckdb["verdict"] in ("invalid_request", "not_available")

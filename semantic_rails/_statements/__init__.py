@@ -80,9 +80,10 @@ def build(
         answer_tree = answer.tree
         if isinstance(ctx.dialect, ClickHouseDialect):  # joins compare by equality alone
             # and an aggregate over no rows reads blank there too
-            answer_tree = blank_over_no_rows(equal_joins(answer_tree, ctx.dialect))
+            scoped = bool(view and view.conditions)
+            answer_tree = blank_over_no_rows(equal_joins(answer_tree, ctx.dialect, scoped=scoped))
             statements = [
-                replace(s, tree=blank_over_no_rows(equal_joins(s.tree, ctx.dialect)))
+                replace(s, tree=blank_over_no_rows(equal_joins(s.tree, ctx.dialect, scoped=scoped)))
                 for s in statements
             ]
     except Unsupported as fault:

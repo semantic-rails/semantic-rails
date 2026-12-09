@@ -17,7 +17,7 @@ The connection rules:
 - **`query_tag`** is the warehouse's own tag on ClickHouse and Snowflake and a leading comment
   `/* semantic-rails: <tag> */` on every statement elsewhere, never part of the reply's `sql`.
 - **Binding.** A statement's values are sent apart from its text, one per placeholder, on a
-  warehouse whose adapter binds (DuckDB, and the ADBC path of PostgreSQL and Snowflake). A
+  warehouse whose adapter binds (DuckDB, ClickHouse, and the ADBC paths of PostgreSQL and Snowflake). A
   statement with placeholders is never sent to one that does not. No value is ever written into
   SQL text, an error or a log.
 - **An executor**: a `connection=` that is no mapping and has a callable `execute` is used through
@@ -125,6 +125,18 @@ class RenderedStatement(Protocol):
     def sql(self) -> str: ...
     @property
     def parameters(self) -> tuple[ParameterSlot, ...]: ...
+
+
+def native_refuses_row_conditions(package: PackageConnection, connection: object) -> bool:
+    """Check the native adapter selected by this call without opening it.
+
+    An injected executor's capability is checked against the rendered statements: a filter
+    such as IS NULL uses no parameters, and a statement with parameters requires explicit support.
+    """
+    if is_executor(connection):
+        return False
+    options = connection if isinstance(connection, Mapping) else package.connection
+    return not binds_parameters(package.warehouse, options)
 
 
 # ---------------------------------------------------------------- which connection

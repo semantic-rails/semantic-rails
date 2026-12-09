@@ -64,12 +64,9 @@ def connection_kind(warehouse: str, options: Mapping[str, object]) -> str:
 
 
 def binds_parameters(warehouse: str, options: Mapping[str, object] | None = None) -> bool:
-    """Whether the warehouse's adapter sends values apart from the SQL text: DuckDB, and every
-    adapter on the ADBC path, PostgreSQL's and Snowflake's.
-    ClickHouse and the others bind nothing, so a statement with placeholders is never sent to
-    them."""
+    """Whether the native connection kind binds values separately from its SQL."""
     kind = connection_kind(warehouse, options or {})
-    return kind in ("duckdb", "postgres_native", "snowflake_adbc")
+    return kind in ("duckdb", "postgres_native", "snowflake_adbc", "clickhouse_native")
 
 
 def open_adapter(

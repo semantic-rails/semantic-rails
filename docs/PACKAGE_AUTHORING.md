@@ -34,6 +34,7 @@ Pigeon's files, in [`examples/pigeon`](../examples/pigeon), are one.
 | `warehouse` | yes | `duckdb`, `snowflake`, `postgres`, `bigquery`, `databricks`, `motherduck`, `ducklake`, `athena` or `clickhouse` |
 | `schema` | yes | where a `table:` with no dots is read; it may be `catalog.schema` |
 | `connection` | no | the options that are not secret (below) |
+| `business_owner`, `technical_owner` | no | logical owner IDs used as independent package defaults |
 | `timezone` | no; `UTC` | an IANA zone such as `America/Denver`: days, weeks and "now" are taken in it; every reply states it |
 | `week_start` | no; `monday` | `monday` or `sunday` |
 | `fill.empty_periods` | no; `none` | `none` or `zero`, for periods with no rows; a call may ask for the other |
@@ -55,8 +56,8 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 | `motherduck` | `database`, `token_env`, `token_file` |
 | `ducklake` | `catalog_path`, `catalog_path_env`, `data_path`, `data_path_env` |
 
-DuckDB, PostgreSQL and ClickHouse are the tested warehouses of 0.4.0. The other six are
-experimental: the adapter and its SQL dialect ship, and no test of 0.4.0 runs on a live one.
+DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
+the adapter and its SQL dialect ship, and no test runs on a live one.
 
 `database` has no `_env` form: `database_env` is `unknown_key`, whose fix, as for any wrong key,
 lists the warehouse's own options. PostgreSQL needs `host` or `host_env`, and `user` or `user_env`
@@ -100,6 +101,22 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
 - A metric whose reading has two ways and no route does not load (`route_needed`); a measure alone
   loads with the warning `route_needed`. graph.yml names no column.
 
+## Ownership and display names
+
+Each owner is an opaque string, such as `finance-ops` or `analyst@example.org`: printable text
+on one line, at most 200 characters, as a `label` is.
+Write either role in `package.yml` to set a default. A model can override either role
+for its measures and dimensions. A measure or metric can override either role in
+its long form alongside `is`. Omission or null inherits the role.
+
+For each role, a metric inherits from the models underlying its formula and
+`for` entries, including nested metrics. When all those models agree, their
+owner applies. Otherwise the package default applies, or null if it is absent.
+A measure-specific owner applies to that measure alone.
+
+A measure or metric can also have a `label`, a display name, which the catalog shows beside
+the name. Calls and formulas use the definition's original name.
+
 ## Model files
 
 A model file describes one table; its name is the file's name.
@@ -112,7 +129,7 @@ A model file describes one table; its name is the file's name.
 | `dimensions` | the columns a call may split or filter by; one not listed is a raw column to a caller and refused; a measure line may read any column of its own table |
 | `shared` | `true`: no row belongs to one member of a filtered entity, so a caller limited to some accounts still reads every row |
 
-One more key, `rollups`, is read and checked and used by no call in 0.4.0. No other key: any
+One more key, `rollups`, is read and checked and used by no call yet. No other key: any
 other is `unknown_key`, whose fix lists these.
 
 **keys**: `<column>: <kind> <entity>[ as <role>]`, the kind `primary`, `unique` (a side table) or
@@ -132,7 +149,8 @@ one of them is a `unique` line with no role, the line a lookup lands on. Two lin
 same columns in two orders are `key_column_order` when each pairs in the order written with a line
 of other columns: with a primary line of other columns, when one of the two is a `unique` line
 with no role; with no primary line, when a call joins the two and joins each of them to a line as
-wide of other columns.
+wide of other columns. A line such as `u + u: foreign slot` loads and pairs its columns
+as written. The informational finding `repeated_key_column` identifies that declaration.
 
 **clocks**, the time columns: with more than one and none pinned by the measure, a call names the
 clock, or is asked which. A table with no time column of its own may borrow one by a plain way, as
@@ -322,7 +340,8 @@ metric    := formula [ as unit_label ]
   (`raw_column`); an unknown name is `unknown_name`, with the closest names. One measure's name
   alone is the warning `pass_through_metric`; a loop of metrics is `metric_cycle`;
   `count_distinct(...)` is `unknown_function` here: write it in the model.
-- Long form keys: `is`, `description`, `internal`, `for`. `for:` keeps the members whose measure
+- Long form keys include `is`, `description`, `internal`, `for`, `tags`, `label`,
+  `business_owner` and `technical_owner`. `for:` keeps the members whose measure
   passes a test, and the metric is computed over their rows; entries are written as in a call's
   [`for`](QUERY_CALL.md#for), and both apply. Brackets with no `where`, or a `where` after the
   number, are `unknown_word`. In YAML, quote an entry that holds `'` or `:`.
@@ -360,7 +379,7 @@ row; on a model with no `primary` key, never; in a metric too.
 Every load reports every finding in one reply, ordered by file and line, each with `severity`,
 `file`, `line`, `code`, `problem` (plain words) and `fix` (the line to write). An `error` stops the
 package from loading; a `warning` (`route_needed` on a measure, `pass_through_metric`,
-`unused_entity`) and an `info` (`tests_not_read`) do not. The codes:
+`unused_entity`) and an `info` (`tests_not_read` or `repeated_key_column`) do not. The codes:
 
 - **Reading**: `repeated_key`, `yaml_unreadable`, `file_not_read`, `tests_not_read`.
 - **Shape**: `unknown_key`, `missing_key`, `bad_value`, `bad_name`, `text_too_long`,
@@ -372,8 +391,8 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
 - **Tables**: `primary_with_valid`, `role_on_primary`, `two_plain_keys`, `snapshot_sum`,
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
   `snapshot_every_not_clock`, `gaps_not_snapshot`, `allow_cannot_widen`.
-- **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `two_primary_tables`,
-  `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
+- **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `repeated_key_column`,
+  `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
   `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,
   `borrowed_clock_borrowed`, `borrowed_clock_no_way`, `borrowed_clock_several_ways`,
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,

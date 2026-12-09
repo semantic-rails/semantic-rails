@@ -125,7 +125,7 @@ def values_page(
     )
     bound: BoundView | None = None
     if view is not None and view.row_conditions:
-        binding = bind_view(loaded, routed, view)
+        binding = bind_view(loaded, routed, view, connection=connection)
         if isinstance(binding, Refusal):
             return page(refusal=_list_refusal(binding))
         bound = binding
