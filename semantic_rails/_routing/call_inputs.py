@@ -33,6 +33,7 @@ from semantic_rails.package_model import LoadedPackage
 from semantic_rails.refusal import CallError
 
 from .references import _ANY_IN_WHERE_FIX, _MEASURE_IN_WHERE_FIX, _MODEL_NAME_FIX, _model_name_fault
+from .types import RoutedCall, RoutedMeasure
 
 
 # ---------------------------------------------------------------- a whole call
@@ -159,6 +160,16 @@ def _call_clocks(package: LoadedPackage, call: ParsedCall) -> list[str] | None:
             if clock.name not in clocks:
                 clocks.append(clock.name)
     return clocks if names or anchor else None
+
+
+def answer_measures(package: LoadedPackage, routed: RoutedCall) -> tuple[RoutedMeasure, ...]:
+    """Measures counted in the requested metrics' own window, in routing order.
+    Cohort conditions and conversion matches can read a different interval."""
+    names: set[str] = set()
+    for metric in routed.call.metrics:
+        names.update(_formula_names(package, metric.formula, with_for=False, converted=False))
+        names.update(print_tree(count) for count in _call_counts(metric.formula))
+    return tuple(measure for measure in routed.measures if measure.name in names)
 
 
 def _formula_names(

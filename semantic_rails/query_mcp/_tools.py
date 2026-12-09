@@ -269,7 +269,7 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             else repeats.text(leave_out=("include",))
         )
         package = loaded.package()
-        connection = operator.connection()
+        connection = None if arguments.get("dry_run") is True else operator.connection()
         result = query(
             package,
             call,

@@ -222,13 +222,12 @@ def _what(r: QueryResult) -> list[str]:
     t = r.time
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
+        declared = any(m.declared_through for m in t.measures)
+        if t.grain is None and t.coverage_through is not None and t.first_day > t.coverage_through:
+            parts.append(f"The window lies after the common coverage date ({t.coverage_through}).")
         late: dict[dt.date, list[str]] = {}
-        for m in t.measures if t.grain is None else ():
-            if (
-                m.declared_through is None
-                and m.data_through is not None
-                and t.first_day > m.data_through
-            ):
+        for m in t.measures if t.grain is None and not declared else ():
+            if m.data_through is not None and t.first_day > m.data_through:
                 late.setdefault(m.data_through, []).append(m.measure)
         for day, names in sorted(late.items()):
             scope = " for " + ", ".join(names) if len(names) < len(t.measures) else ""
@@ -422,7 +421,7 @@ def _empty_periods(r: QueryResult) -> list[str]:
                 f"{e.omitted:,} {periods} after the coverage date ({r.time.coverage_through}) are not shown."
             )
             return lines
-        if any(m.declared_through and m.clock for m in r.time.measures):
+        if any(m.declared_through for m in r.time.measures):
             lines.append(
                 f"Coverage is unknown for some measures. {e.omitted:,} empty {periods} are not shown."
             )

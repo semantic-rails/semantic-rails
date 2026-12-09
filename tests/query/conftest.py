@@ -243,6 +243,7 @@ TYPES = {
         "text": "VARCHAR",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
+        "instant": "TIMESTAMPTZ",
         "money": "DECIMAL(10, 2)",
     },
     "postgres": {
@@ -252,6 +253,7 @@ TYPES = {
         "text": "TEXT",
         "date": "DATE",
         "timestamp": "TIMESTAMP",
+        "instant": "TIMESTAMPTZ",
         "money": "NUMERIC(10, 2)",
     },
     "clickhouse": {
@@ -261,6 +263,7 @@ TYPES = {
         "text": "String",
         "date": "Date",
         "timestamp": "DateTime",
+        "instant": "DateTime64(6, 'UTC')",
         "money": "Decimal(10, 2)",
     },
 }

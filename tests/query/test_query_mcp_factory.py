@@ -19,6 +19,8 @@ def test_operator_connection_factory(shop, monkeypatch, use_executor, flag, expe
     def run_tools(name, version, instructions, tools, *, typed):
         catalog, values, run_query = tools
         assert catalog.run({}, None).structured
+        preview = run_query.run({"metrics": ["orders"], "dry_run": True}, None).structured
+        assert preview["verdict"] == "defined" and preview["rows"] is None
         assert not supplied
         page = values.run({"name": "customer.tier"}, None).structured
         assert page["values"] and page["warehouse_error"] is None
@@ -46,4 +48,4 @@ def test_operator_connection_factory(shop, monkeypatch, use_executor, flag, expe
         query_mcp.main(argv, connection_factory=factory)
 
     assert len(supplied) == 2
-    assert seen_timeout == [expected_timeout]
+    assert seen_timeout[-1] == expected_timeout

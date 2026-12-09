@@ -74,7 +74,13 @@ from semantic_rails.result import (
     run_null_reasons,
     withhold_from_caller,
 )
-from semantic_rails.routing import RoutedCall, RoutedMeasure, UnmatchedCheck, unmatched_checks
+from semantic_rails.routing import (
+    RoutedCall,
+    RoutedMeasure,
+    UnmatchedCheck,
+    answer_measures,
+    unmatched_checks,
+)
 from semantic_rails.seam import BoundView, not_permitted_message, verify_statement
 from semantic_rails.sql_ast import Statement, StatementSet
 
@@ -425,7 +431,7 @@ class _Shape:
         got = _Read(self, ran)
         columns = self._columns(got)
         time = self._time(got)
-        for_entries = self._for(got)
+        for_entries = self._for(got, time)
         rows = got.page_rows(columns)
         rows_total = got.rows_total()
         next_offset = None
@@ -797,11 +803,6 @@ class _Shape:
             else self.loaded.empty_periods_set_by
         )
         measures = [self._measure_time(m, got) for m in self.routed.measures]
-        covered = [
-            m
-            for route, m in zip(self.routed.measures, measures, strict=True)
-            if route.clock is not None and route.window_applied is not False
-        ]
         listed = self.routed.listing
         if listed is not None and listed.moments:  # a listing says when it read a dated table
             measures.append(self._measure_time(listed, got))
@@ -812,10 +813,15 @@ class _Shape:
         as_of = next(iter(declarations)) if not asked and len(declarations) == 1 else None
         coverage = None
         through = data_through
-        if asked and any(m.declared_through for m in covered):
+        if asked and any(declarations):
+            names = {m.name for m in answer_measures(self.loaded, self.routed) if m.clock}
             today = self.now.astimezone(ZoneInfo(self.loaded.timezone)).date()
-            bounds = [m.declared_through or m.data_through for m in covered]
-            if None not in bounds:
+            bounds = [
+                m.declared_through or m.data_through
+                for route, m in zip(self.routed.measures, measures, strict=False)
+                if route.name in names and route.window_applied is not False
+            ]
+            if bounds and None not in bounds:
                 coverage = min([today, *(day for day in bounds if day is not None)])
             through = coverage
         partial = got.partial_periods(first, last, grain, through) if asked else None
@@ -876,7 +882,7 @@ class _Shape:
         return name
 
     # ------------------------------------------------------------ for
-    def _for(self, got: _Read) -> list[ForResult]:
+    def _for(self, got: _Read, result_time: ResultTime) -> list[ForResult]:
         """The call's entries, then each for: entry of a metric the call reads, which states its
         scope as the call's form does, in the order of the statement that counts them."""
         out = []
@@ -902,7 +908,7 @@ class _Shape:
                     scope=scope_word,
                     scope_text=text,
                     clock=clock,
-                    passing=got.passing(index, per_period),
+                    passing=got.passing(index, per_period, result_time),
                     of=got.for_of(index),
                 )
             )
@@ -1712,7 +1718,7 @@ class _Read:
                 return _int(row["for_count"]) or 0
         return None
 
-    def passing(self, index: int, per_period: bool) -> list[ForPassing] | None:
+    def passing(self, index: int, per_period: bool, time: ResultTime) -> list[ForPassing] | None:
         """How many entities pass, per period of the window in order, or once with period
         null; where an entity with no row passes, the members less those that fail."""
         rows = self._for_rows(index)
@@ -1737,16 +1743,15 @@ class _Read:
             day = _day(row["for_start"])
             if day is not None and _int(row["for_part"]) == part:
                 counts[day] = row["for_count"]
-        shape = self.shape
-        time = shape.call.time
-        assert time is not None and time.grain is not None
-        first = None if time.start is None else time.start.first_day
-        last = None if time.end is None else time.end.last_day
-        through = min(
-            (d for d in (self.data_through(m.name) for m in shape.routed.measures) if d),
-            default=None,
+        assert time.grain is not None
+        through = (
+            time.coverage_through
+            if any(m.declared_through for m in time.measures)
+            else time.data_through
         )
-        periods = self._answer_periods(first, last, time.grain, through) or sorted(counts)
+        periods = self._answer_periods(
+            time.first_day, time.last_day, time.grain, through
+        ) or sorted(counts)
         return [ForPassing(period=p, entities=passed(counts.get(p))) for p in periods]
 
 

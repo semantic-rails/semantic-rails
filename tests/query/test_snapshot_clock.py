@@ -28,7 +28,7 @@ measures:
         timezone="America/Los_Angeles",
         tables={
             "levels": (
-                [("on_day", "timestamp"), ("amount", "int")],
+                [("on_day", "timestamp?"), ("amount", "int")],
                 [
                     ("2026-01-05 15:00:00", 2),
                     ("2026-01-18 15:00:00", 8),
@@ -68,6 +68,52 @@ def test_entityless_snapshot_and_replay_clock(verifier_warehouse, levels):
 
     assert check_grain() == ("ok", 0)
     verifier_warehouse.run(
-        f"INSERT INTO {verifier_warehouse.schema}.levels VALUES ('2026-01-05 22:00:00', 12)"
+        f"INSERT INTO {verifier_warehouse.schema}.levels VALUES ('2026-01-06 03:00:00', 12)"
     )
     assert check_grain() == ("fail", 1)
+    verifier_warehouse.run(f"INSERT INTO {verifier_warehouse.schema}.levels VALUES (NULL, 99)")
+    result = query(levels, {"metrics": ["carried"]}, connection=connection)
+    assert result.rows == [[3]]
+    undated = query(
+        levels, {"metrics": ["carried"], "where": ["on_day is null"]}, connection=connection
+    )
+    assert undated.rows == [[None]]
+
+
+def test_replay_clock_with_zoned_and_plain_timestamps(verifier_warehouse):
+    wh = verifier_warehouse
+    offset = "" if wh.name == "clickhouse" else "+00:00"
+    times = ["2026-01-01 23:59:00", "2026-01-02 00:00:00", "2026-01-02 01:00:00"]
+    package = wh.build(
+        graph="entities: []",
+        models={
+            "moments": """
+table: moments
+derived:
+  replay: now()
+  later: coalesce(now(), occurred_at)
+  age_days: date_diff('day', occurred_at, now())
+measures:
+  before_instant: count() where occurred_at < replay
+  before_timestamp: count() where replay > plain_at
+  before_later: count() where occurred_at < later
+  total_age: sum(age_days)
+"""
+        },
+        tables={
+            "moments": (
+                [("occurred_at", "instant"), ("plain_at", "timestamp")],
+                [(ts + offset, ts) for ts in times],
+            )
+        },
+        timezone="America/Los_Angeles",
+    )
+    result = query(
+        package,
+        {
+            "metrics": ["before_instant", "before_timestamp", "before_later", "total_age"],
+            "time": {"now": "2026-01-02T00:30:00Z"},
+        },
+        connection=wh.connection,
+    )
+    assert result.rows == [[2, 2, 2, 1]], (result.message, result.warehouse_error)

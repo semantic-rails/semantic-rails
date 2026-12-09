@@ -280,7 +280,8 @@ jobs:
               expected = [f"test_verifier_{scenario}_live[{warehouse}]" for scenario in verifier]
               expected += [f"{test}[{warehouse}]" for test in (
                   "test_declared_as_of_and_fill_coverage", "test_per_grain_empty_measure_periods",
-                  "test_entityless_snapshot_and_replay_clock",
+                  "test_cohort_and_conversion_coverage", "test_entityless_snapshot_and_replay_clock",
+                  "test_replay_clock_with_zoned_and_plain_timestamps",
               )]
               expected += [f"test_independent_parent_reads[{warehouse}]",
                            f"test_parent_only_detail_anchor[{warehouse}]",

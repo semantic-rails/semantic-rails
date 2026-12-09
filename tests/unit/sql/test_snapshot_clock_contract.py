@@ -29,8 +29,11 @@ def test_single_level_and_now_compile(warehouse):
 table: levels
 clocks: [at_day]
 snapshot: {every: at_day}
-derived: {age_days: "date_diff('day', at_day, now())"}
-dimensions: [age_days]
+derived:
+  age_days: date_diff('day', at_day, now())
+  midnight: date_diff('day', '2025-01-01 23:59:00', now())
+  replay_day: date_trunc('day', coalesce(now(), now()))
+dimensions: [age_days, midnight, replay_day]
 measures: {balance: last(amount)}
 """,
         }
@@ -40,7 +43,7 @@ measures: {balance: last(amount)}
         loaded.package,
         {
             "metrics": ["balance"],
-            "by": ["age_days"],
+            "by": ["age_days", "midnight", "replay_day"],
             "time": {"now": "2025-01-02T03:04:05Z"},
         },
         dry_run=True,
@@ -49,4 +52,6 @@ measures: {balance: last(amount)}
     assert "2025-01-02 03:04:05" in result.sql
     assert "NOW()" not in result.sql.upper()
     if warehouse == "athena":
-        assert "DATE_DIFF('day', CAST(" in result.sql
+        assert "DATE_DIFF('day', CAST(TIMESTAMP '2025-01-01 23:59:00' AS DATE)" in result.sql
+    if warehouse == "bigquery":
+        assert "COALESCE(CAST('2025-01-02 03:04:05' AS DATETIME)," in result.sql

@@ -47,9 +47,12 @@ class AthenaDialect(SqlDialect):
     date_diff_units = ("day",)
 
     def call_date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
-        return SqlCall(
-            "DATE_DIFF", [SqlLiteral(unit), SqlCast(start_expr, "DATE"), SqlCast(end_expr, "DATE")]
-        )
+        def day(value: Any) -> Any:
+            if isinstance(value, SqlLiteral) and isinstance(value.value, str):
+                value = SqlLiteral(value.value, temporal=True)
+            return SqlCast(value, "DATE")
+
+        return SqlCall("DATE_DIFF", [SqlLiteral(unit), day(start_expr), day(end_expr)])
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         return PreparedQuery(float_nullif_divisions(sql, cast_type="DOUBLE"))

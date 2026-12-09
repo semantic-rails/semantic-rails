@@ -83,6 +83,7 @@ class Shape:
     grain: str | None
     for_: tuple[ForEntry, ...]
     filters: bool = True  # whether the call's where entries apply (not to a for entry's measure)
+    keep_empty_periods: bool = False  # the inner grain of a per-period statistic counts zeros
 
 
 @dataclass
@@ -207,10 +208,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     aggregates = {leaf: reader.aggregate(leaf, conditions[leaf]) for leaf in leaves}
     # A statistic over periods must see an observed period in which only the measure's
     # own condition failed when that period contributes zero.
-    keep_periods = any(k.kind == "per" and k.grain for k in shape.keys) and any(
-        additive and (_empty(ctx, leaf) == "zero" or ctx.fill_zero)
-        for leaf, (_, additive) in aggregates.items()
-    )
+    keep_periods = shape.keep_empty_periods and any(additive for _, additive in aggregates.values())
     if not keep_periods and all(c is not None for c in conditions.values()) and conditions:
         either = [c for c in conditions.values() if c is not None]
         reader.source.where.append(boolean_chain("OR", either))
@@ -763,7 +761,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     reader.prepare(leaves[0].for_)
     if reader.local is None:
         raise Unsupported(lead.name, "a snapshot is read by its clock")
-    member = reader.source.snapshot_member(snapshot.of)
+    member = reader.source.snapshot_member(snapshot.of, lead.name)
     day = ctx.bucket("day", reader.local)
     # The closing day is the last day of the finest period read: a per-grain statistic's own
     # period, else the call's.
@@ -782,7 +780,8 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         if test is not None
     ]
     rows = ctx.name("snapshot_rows")
-    ctes = [SqlCte(rows, reader.source.select(fields))]
+    dated = SqlBinary(day, "IS NOT", SqlLiteral(None))
+    ctes = [SqlCte(rows, reader.source.select(fields, where=[dated]))]
     pick = _pick(ctx, leaves[0]) or "last"
     gaps = _gaps(ctx, leaves, snapshot.gaps)
 
@@ -921,7 +920,14 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
                 stat.stat, "a statistic is not nested in a statistic or a time function"
             )
         inner_atoms.append(item)
-    inner_shape = replace(shape, keys=(*shape.keys, member))
+    all_zero = bool(inner_atoms) and all(
+        isinstance(a, Leaf) and _empty(ctx, a) == "zero" for a in inner_atoms
+    )
+    inner_shape = replace(
+        shape,
+        keys=(*shape.keys, member),
+        keep_empty_periods=isinstance(stat.per, str) and (all_zero or ctx.fill_zero),
+    )
     inner = grouped(ctx, inner_shape, inner_atoms)
     ctes, relation = materialize(ctx, inner, "per_member")
     value = evaluate(
@@ -939,11 +945,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     member_key = SqlIdentifier([values, f"k{len(shape.keys)}"])
     read = SqlIdentifier([values, "v"])
     # A sum over members of measures that all set empty: zero reads 0 where no member has a row.
-    zero = (
-        stat.stat == "sum"
-        and bool(inner_atoms)
-        and all(isinstance(a, Leaf) and _empty(ctx, a) == "zero" for a in inner_atoms)
-    )
+    zero = stat.stat == "sum" and all_zero
     found: dict[Atom, SqlExpr] = {}
     for atom in atoms:
         if isinstance(atom, Members):

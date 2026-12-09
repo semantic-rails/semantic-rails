@@ -1490,10 +1490,12 @@ class _Run:
         snapshot = defn.snapshot
         assert snapshot is not None
         file = defn.file
+        member = f"of: {snapshot.of}, " if snapshot.of else ""
         subject = CheckSubject(
             file=file,
             line=snapshot.line,
-            text=self.lines.text(file, snapshot.line) or f"snapshot: {{every: {snapshot.every}}}",
+            text=self.lines.text(file, snapshot.line)
+            or f"snapshot: {{{member}every: {snapshot.every}}}",
         )
         grain_names = (
             "rows",

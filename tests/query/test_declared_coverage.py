@@ -9,6 +9,7 @@ from semantic_rails import query, render_text
 def recorded(verifier_warehouse):
     model = """table: entries
 as_of: 2026-01-06
+keys: {event_id: primary entry, account_id: foreign account}
 clocks: [recorded_on]
 dimensions: [kind]
 measures:
@@ -18,13 +19,19 @@ measures:
   trials_blank: {is: "sum(amount) where kind = 'trial'", empty: blank}
 """
     package = verifier_warehouse.build(
-        graph="entities: [account]",
+        graph="entities: [account, entry, renewal]",
         timezone="America/New_York",
         models={
             "entries": model,
             "status": "table: entries\nas_of: '2026-01-05'\nmeasures: {statuses: count()}",
             "events": "table: entries\nclocks: [recorded_on]\nmeasures: {events: count()}",
             "pending": "table: pending\nclocks: [recorded_on]\nmeasures: {pending: count()}",
+            "renewals": """table: renewals
+as_of: 2025-12-31
+keys: {renewal_id: primary renewal, account_id: foreign account}
+clocks: [renewed_on]
+measures: {renewals: count()}
+""",
             "balances": """table: entries
 keys: {account_id: foreign account}
 clocks: [recorded_on]
@@ -41,15 +48,20 @@ measures:
                     ("kind", "text"),
                     ("amount", "int?"),
                     ("account_id", "int"),
+                    ("event_id", "int"),
                 ],
                 [
-                    ("2026-01-01", "paid", 10, 1),
-                    ("2026-01-02", "trial", 6, 1),
-                    ("2026-01-03", "paid", 10, 1),
-                    ("2026-01-04", "trial", None, 1),
+                    ("2026-01-01", "paid", 10, 1, 1),
+                    ("2026-01-02", "trial", 6, 1, 2),
+                    ("2026-01-03", "paid", 10, 1, 3),
+                    ("2026-01-04", "trial", None, 1, 4),
                 ],
             ),
             "pending": ([("recorded_on", "date")], []),
+            "renewals": (
+                [("renewal_id", "int"), ("account_id", "int"), ("renewed_on", "date")],
+                [(1, 1, "2025-12-30")],
+            ),
         },
     )
 
@@ -116,7 +128,40 @@ def test_per_grain_empty_measure_periods(recorded, verifier_warehouse):
     assert recorded(metrics=metrics, where=["kind = 'trial'"]).rows == [[6, 6, 6]]
     filled = recorded(metrics=metrics, time={"grain": "month", "fill": "zero"})
     assert filled.rows == [["2026-01-01", 2, 2, 6]]
+    combined = recorded(
+        metrics=[
+            {"mixed": "avg(trials + trials_plain per day)"},
+            {"all_zero": "avg(trials + trials per day)"},
+            {"with_blank": "avg(trials + trials_blank per day)"},
+        ]
+    )
+    assert combined.rows == [[12, 4, 12]]
     balances = recorded(
         metrics=[{"zeroed": "avg(trial_balance per day)"}, {"plain": "avg(plain_balance per day)"}]
     )
     assert balances.rows == [[2, 6]]
+
+
+def test_cohort_and_conversion_coverage(recorded):
+    window = {"from": "2026-01-04", "to": "2026-01-06", "grain": "day", "fill": "zero"}
+    for scope in ("2025", "all time"):
+        reply = recorded(
+            metrics=["entries"], time=window, **{"for": [f"account with renewals > 0 over {scope}"]}
+        )
+        assert str(reply.time.coverage_through) == "2026-01-06"
+        assert reply.rows == [["2026-01-04", 1], ["2026-01-05", 0], ["2026-01-06", 0]]
+    rate = {"rate": "conversion(entries, renewals per account, within 7 days)"}
+    converted = recorded(metrics=[rate], time=window)
+    assert str(converted.time.coverage_through) == "2026-01-06"
+    assert converted.rows == [["2026-01-04", 0], ["2026-01-05", None], ["2026-01-06", None]]
+    paired = recorded(metrics=[rate, "renewals"], time=window)
+    assert str(paired.time.coverage_through) == "2025-12-31"
+    assert recorded(metrics=[rate]).time.as_of is None
+    by_day = recorded(
+        metrics=["entries"],
+        time={"grain": "day", "fill": "zero"},
+        **{"for": ["account with entries > 0"]},
+    )
+    assert [(str(p.period), p.entities) for p in by_day.for_[0].passing] == [
+        (day, int(count)) for day, count in by_day.rows
+    ]

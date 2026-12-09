@@ -37,6 +37,7 @@ from semantic_rails.routing import (
     Reading,
     RoutedMeasure,
     UnmatchedCheck,
+    answer_measures,
     unmatched_checks,
 )
 from semantic_rails.sql_ast import (
@@ -71,10 +72,10 @@ from ._source import Source, visible
 
 
 # ---------------------------------------------------------------- data_through
-def _dated(ctx: Ctx) -> dict[tuple[str, str], list[RoutedMeasure]]:
+def _dated(sources: Sequence[RoutedMeasure]) -> dict[tuple[str, str], list[RoutedMeasure]]:
     """The measures whose table has a clock, by table and clock."""
     groups: dict[tuple[str, str], list[RoutedMeasure]] = {}
-    for measure in ctx.routed.measures:
+    for measure in sources:
         if measure.clock is not None and measure.window_applied is not False:
             groups.setdefault((measure.model, measure.clock), []).append(measure)
     return groups
@@ -121,14 +122,17 @@ def data_through(ctx: Ctx) -> list[Statement]:
             _latest(ctx, measures[0], None),
             tuple(m.name for m in measures),
         )
-        for measures in _dated(ctx).values()
+        for measures in _dated(ctx.routed.measures).values()
     ]
 
 
 def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
     """The common coverage for filling periods, declared per model or read from its clock."""
     reads: list[SqlSelect] = []
-    dated = _dated(ctx)
+    declared_coverage = any(ctx.model(m.model).as_of for m in ctx.routed.measures)
+    dated = _dated(
+        answer_measures(ctx.package, ctx.routed) if declared_coverage else ctx.routed.measures
+    )
     for (model, _clock), measures in dated.items():
         declared = ctx.model(model).as_of
         if declared is None:
@@ -145,7 +149,7 @@ def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
     name = ctx.name("data_through")
     period = SqlIdentifier([each, "p"])
     bound: SqlExpr = SqlCall("MIN", [period])
-    if any(ctx.model(model).as_of for model, _clock in dated):
+    if declared_coverage:
         # With a declared horizon, an undeclared empty source cannot vouch for any period.
         known = SqlBinary(SqlCall("COUNT", [period]), "=", SqlLiteral(len(reads)))
         bound = SqlCase([SqlCaseWhen(known, bound)])
@@ -525,7 +529,7 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
     rows = ctx.name(f"unmatched_rows_{measure.model}")
     if snapshot is None or reader.local is None:
         return [SqlCte(rows, source.select(fields))], rows
-    member = source.snapshot_member(snapshot.of)
+    member = source.snapshot_member(snapshot.of, measure.name)
     period = ctx.bucket(ctx.grain, reader.local) if ctx.grain is not None else SqlLiteral(1)
     # Only a where part that reads nothing but the snapshot's clock moves the closing day; the
     # call's other filters choose among that day's rows.
@@ -1069,7 +1073,7 @@ def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
             if names and names <= {measure.clock}:
                 source.where.append(condition(ctx, part, lambda _: (local, True), None))
     source.apply_view(local)
-    member = source.snapshot_member(model.snapshot.of)
+    member = source.snapshot_member(model.snapshot.of, measure.name)
     grain = ctx.grain
     fields = [SqlField(member, "mk"), SqlField(ctx.bucket("day", local), "d")]
     if grain is not None:

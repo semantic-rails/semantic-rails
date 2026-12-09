@@ -236,6 +236,8 @@ matching the measure's condition contributes zero when `empty: zero` is set. The
 applies under `fill: zero` to a measure that reads zero in a missing group. A matched
 day containing only blank amounts still contributes a blank. The call's own filters
 select the rows before these days are counted.
+For a statistic of a formula with several measures, every input must set `empty: zero`
+to include a day none of them matched, unless the call fills with zero.
 
 ```yaml
 # models/credit_balances_daily.yml
@@ -266,7 +268,8 @@ One row per member per date, `snapshot: {of: account, every: count_date, gaps: c
 `of` is an entity this table holds a plain key of; `every` is one of its own clocks. Its measures
 are `last(col)`, `first(col)` or `count_distinct(...)`. For a table holding a single level per day,
 write `snapshot: {every: count_date}` and omit the member key. The opening and closing values come
-from the first and last recorded days of the period. The live `snapshot_grain` check detects repeated days.
+from the first and last recorded days of the period. Rows with a blank snapshot clock are
+excluded, including when carrying a balance forward. The live `snapshot_grain` check detects repeated days.
 
 - `last(col)` is each member's value on the period's closing day, the last day in the period with
   any row; `first(col)` on its opening day. Both add up across members, never across days.

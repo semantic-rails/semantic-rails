@@ -61,6 +61,32 @@ _CLICKHOUSE_DAY_AFTER_LAST = dt.date(2300, 1, 1)
 _CLICKHOUSE_DAYS = "ClickHouse holds days from 1900-01-01 to 2299-12-31"
 
 
+class ReplayTimestamp(SqlCast):
+    """A replay-clock expression in UTC coordinates on a session-zone warehouse."""
+
+    @staticmethod
+    def together(values: list[SqlExpr]) -> list[SqlExpr]:
+        """Read timestamp operands beside now() in UTC, including native zoned instants."""
+        if not any(isinstance(value, ReplayTimestamp) for value in values):
+            return values
+
+        def utc(value: SqlExpr) -> SqlExpr:
+            if isinstance(value, ReplayTimestamp):
+                return value
+            kind = SqlCast(SqlCall("PG_TYPEOF", [value]), "VARCHAR")
+            aware = SqlBinary(kind, "=", SqlLiteral("timestamp with time zone"))
+            instant = SqlCall("TIMEZONE", [SqlLiteral("UTC"), SqlCast(value, "TIMESTAMPTZ")])
+            return ReplayTimestamp(
+                SqlCase([SqlCaseWhen(aware, instant)], SqlCast(value, "TIMESTAMP")), "TIMESTAMP"
+            )
+
+        return [utc(value) for value in values]
+
+    @staticmethod
+    def result(value: SqlExpr, like: SqlExpr) -> SqlExpr:
+        return ReplayTimestamp(value, "TIMESTAMP") if isinstance(like, ReplayTimestamp) else value
+
+
 class Unsupported(Exception):
     """A shape the builder cannot build: the call is refused ``not_available``, ``unsupported``."""
 
@@ -279,7 +305,9 @@ class Ctx:
         literal = self.day_literal(instant)
         if isinstance(self.dialect, ClickHouseDialect):
             return SqlCall("TO_DATE_TIME64", [literal, SqlLiteral(6), SqlLiteral("UTC")])
-        return self.dialect.timestamp_cast(literal)
+        if isinstance(self.dialect, DuckDbDialect | PostgresDialect):
+            return ReplayTimestamp(literal, "TIMESTAMP")
+        return SqlCast(literal, self.dialect.timestamp_type_name())
 
     def now_literal(self) -> SqlLiteral:
         return self.day_literal(self.now_local().replace(microsecond=0))

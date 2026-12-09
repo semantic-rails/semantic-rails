@@ -332,6 +332,9 @@ With no `time` window at all the default scope is every row.
   model uses its coverage date for filling, up to the call's local day. The earliest of
   these bounds and the other dated models' last rows is `time.coverage_through`.
   If one of those other models has no dated rows, there is no common fill horizon.
+  With declared coverage, this bound follows the selected metrics' period clocks.
+  A cohort filter can read its own interval, and a conversion follows the base events'
+  clock. Check the converted model's date separately when judging follow-up completeness.
 - For a window with no grain, `time.partial_periods` lists the window's first day with
   `why: "data_not_through"` when the window ends after its coverage (by default, `data_through`). If the window
   starts after that day, the text names the last day of data. Each measure keeps its usual
