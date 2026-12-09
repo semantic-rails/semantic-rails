@@ -1,7 +1,0 @@
-{
-  "measures": ["storefront_sessions.session_to_order_conversion_rate_7d"],
-  "timeDimensions": [
-    { "dimension": "storefront_sessions.started_at", "granularity": "month" }
-  ],
-  "order": { "storefront_sessions.started_at": "asc" }
-}

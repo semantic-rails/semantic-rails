@@ -8,8 +8,7 @@ compare latency, token use or cost.
 runner and its release check, and the script that applied the rubric, were written for the 0.3
 engine and its package format, and 0.4.0 removes them with that engine. Everything below about
 Semantic Rails is the record of the 0.3 captures: the results under `shared/results/`, and the
-labels and claims built from them, are kept as they were captured. The other layers' runners,
-the answer key and the output check are unchanged.
+labels and claims built from them, are kept as they were captured. Cube's captured results are also available under `shared/results/cube/`. The local Cube runner has been retired.
 
 ## Read This First
 
@@ -81,7 +80,7 @@ the answer key and the output check are unchanged.
 | --- | --- | --- | --- |
 | Semantic Rails | 0.3.2, not a release (engine tree 8a13b98) | 2026-10-27 | no: the 0.3 layer is not in 0.4.0 |
 | MetricFlow | `dbt-metricflow 0.15.0` (`metricflow 0.213.0`), `dbt-core 1.12.5`, `dbt-duckdb 1.11.0` (`metricflow/requirements.lock`) | 2026-09-26 | yes; installs the locked packages |
-| Cube | Cube Core `1.7.45` (`@cubejs-backend/server`, `@cubejs-backend/duckdb-driver`; `cube/package-lock.json`) | 2026-09-26 | yes, on darwin-arm64 (the only platform whose native binary is pinned); installs the locked packages and starts Cube locally |
+| Cube | Cube Core 1.7.45 | 2026-09-26 | archived capture |
 | Malloy | `@malloydata/cli 0.0.57` (`malloy/package-lock.json`) | 2026-09-26 | yes; installs the locked CLI |
 | Snowflake Semantic Views | Snowflake CLI + semantic view trial account | stale: 2026-04-07, on an earlier dataset | needs a live Snowflake account |
 | KtX | `@kaelio/ktx 0.16.0` (its bundled `ktx-sl` wheel, pinned by sha256) | 2026-09-26 | yes; fetches the npm package and checks the wheel's hash |
@@ -254,8 +253,6 @@ instead of being guessed from its name.
   Canonical question suite, methodology, generated JSON contracts, bootstrap scripts, and captured results.
 - `metricflow/`
   Minimal dbt + MetricFlow project on the shared DuckDB dataset.
-- `cube/`
-  Cube Core project: models, REST and SQL API queries, the locked npm install, its recorded `npm audit`, a live runner, and an offline check of the install surface.
 - `malloy/`
   Minimal Malloy project: one model with a named query per question for q01-q16, and one query file per frozen-model question that imports the unchanged model.
 - `snowflake_semantic_views/`
@@ -268,7 +265,6 @@ instead of being guessed from its name.
 - Rebuildable local runtime state is intentionally ignored:
   - `shared/data/jaffle_comparison.duckdb`
   - `metricflow/.venv`, `metricflow/logs`, `metricflow/target`
-  - `cube/node_modules`, `cube/.cubestore`
   - `malloy/node_modules`, `malloy/.home`, `malloy/.cache`
   - `snowflake_semantic_views/trial_data/*.csv`
 - Executed result artifacts under `shared/results/` are kept because they are part of the comparison evidence.
@@ -284,15 +280,10 @@ instead of being guessed from its name.
 2. The Semantic Rails layer is not run: its runner and release check are not in 0.4.0. Its
    captured results under `shared/results/semantic_rails/` stay as the record.
 
-3. Execute the external runnable layers. Cube needs its locked npm install first, plus the
-   prebuilt native binary that one `postinstall` downloads and `cube/index.js` pins by sha256
-   (see [`cube/README.md`](cube/README.md)):
+3. Execute the local runners.
 
    ```bash
-   (cd comparisons/semantic_layers/cube && CUBESTORE_SKIP_POST_INSTALL=true npm ci --ignore-scripts \
-     && npm rebuild @cubejs-backend/native)
    uv run python comparisons/semantic_layers/metricflow/scripts/run_questions.py
-   uv run python comparisons/semantic_layers/cube/scripts/run_questions.py
    uv run python comparisons/semantic_layers/malloy/scripts/run_questions.py
    uv run --with sqlglot==30.19.0 --with pydantic==2.13.5 --with pyyaml==6.0.3 \
      python comparisons/semantic_layers/ktx/scripts/run_questions.py
@@ -301,14 +292,7 @@ instead of being guessed from its name.
    Run them one at a time: MetricFlow's `dbt build` writes to the shared DuckDB, and DuckDB
    allows one writer at a time.
 
-4. Check the Cube install surface offline (exact pins, registry-only lockfile, and a recorded
-   `npm audit` with no high or critical advisory):
-
-   ```bash
-   python3 comparisons/semantic_layers/cube/scripts/verify_evidence.py
-   ```
-
-5. Rebuild the Snowflake trial pack with the default `semantic_views_trial` connection:
+4. Rebuild the Snowflake trial pack with the default `semantic_views_trial` connection:
 
    ```bash
    snow sql -c semantic_views_trial -f comparisons/semantic_layers/snowflake_semantic_views/trial_setup.sql
@@ -317,17 +301,17 @@ instead of being guessed from its name.
    uv run python comparisons/semantic_layers/snowflake_semantic_views/scripts/run_questions.py
    ```
 
-6. Answer every question with the independent answer key, then check every layer against it:
+5. Answer every question with the independent answer key, then check every layer against it:
 
    ```bash
    uv run python comparisons/semantic_layers/shared/scripts/run_oracle.py
    uv run python comparisons/semantic_layers/shared/scripts/validate_output_consistency.py
    ```
 
-7. The rubric script is not in 0.4.0, so the labels are not recomputed: the labels under
+6. The rubric script is not in 0.4.0, so the labels are not recomputed: the labels under
    `shared/results/rubric/` stay as the record.
 
-8. Regenerate the shared contracts. They read the validation report and the rubric labels, so
+7. Regenerate the shared contracts. They read the validation report and the rubric labels, so
    run this last:
 
    ```bash

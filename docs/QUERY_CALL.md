@@ -323,6 +323,10 @@ With no `time` window at all the default scope is every row.
   that is listed only if it has rows, and is never filled, so a window that runs into the future
   stops where the data does. With no window the periods start at the first one that has a row.
   With a `by`, each period is paired with every group the answer has a row for.
+- For a window with no grain, `time.partial_periods` lists the window's first day with
+  `why: "data_not_through"` when the window ends after `data_through`. If the window
+  starts after that day, the text names the last day of data. Each measure keeps its usual
+  value for the rows it matched.
 - A filled period reads `0` for a count, a distinct count, a sum that may be added up and a
   measure whose package sets `empty: zero`; every other column reads blank there, a snapshot
   balance and a statistic among them. `time.empty_periods` in the reply counts the periods
