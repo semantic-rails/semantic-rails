@@ -429,6 +429,20 @@ CASES = [
         "gaps:",
         None,
     ),
+    (
+        "empty on a statistic",
+        sms_long("    empty: zero\n", "avg(cost_usd) as usd"),
+        "empty_not_summable",
+        "empty:",
+        "remove empty:",
+    ),
+    (
+        "empty on a count",
+        (ES, "  emails_sent: count()\n", "  emails_sent:\n    is: count()\n    empty: blank\n"),
+        "empty_not_summable",
+        "empty:",
+        "remove empty:",
+    ),
     # clocks
     (
         "by a clock the table does not list",
@@ -755,6 +769,8 @@ LOADS = [
     ("first on a snapshot", [(CB, "last(balance_usd)", "first(balance_usd)")]),
     ("count_distinct on a snapshot", [(CB, "last(balance_usd) as usd", "count_distinct(account)")]),
     ("gaps on a snapshot measure", [credit_long("    gaps: carry_forward\n")]),
+    ("empty on a snapshot measure", [credit_long("    empty: zero\n")]),
+    ("empty on a sum", [sms_long("    allow: []\n    empty: zero\n")]),
     ("allow narrowing a sum", [sms_long("    allow: [avg, max, previous]\n")]),
     ("allow empty", [sms_long("    allow: []\n")]),
     (
@@ -867,6 +883,26 @@ def test_count_distinct_of_a_declared_dimension_is_in_the_distinct_class(pigeon_
         load(pigeon_texts).loaded.measures["sending_accounts"].governance.measure_class
         == "distinct"
     )
+
+
+def test_empty_is_blank_or_zero_and_changes_the_revision_only_when_set(
+    pigeon_texts, load, edit, has, show, pigeon_load
+):
+    edit(pigeon_texts, *credit_long("    empty: zero\n"))
+    result = load(dict(pigeon_texts))
+    assert result.loaded.measures["credit_balance"].empty == "zero"
+    assert result.loaded.measures["sms_cost"].empty is None
+    assert result.loaded.revision != pigeon_load.loaded.revision
+    edit(pigeon_texts, CB, "    empty: zero\n", "")  # the long form alone is the same package
+    assert load(dict(pigeon_texts)).loaded.revision == pigeon_load.loaded.revision
+    edit(
+        pigeon_texts,
+        CB,
+        "    is: last(balance_usd) as usd\n",
+        "    is: last(balance_usd) as usd\n    empty: scoped_zero\n",
+    )
+    refused = load(pigeon_texts)
+    assert has(refused, "bad_value", CB, 9), show(refused)
 
 
 def test_a_sum_whose_allow_leaves_out_sum_is_non_additive(pigeon_texts, load, edit):

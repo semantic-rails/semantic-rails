@@ -284,3 +284,21 @@ def test_offset_without_limit_in_each_dialect(package_on, warehouse):
     capped = export(package_on(warehouse), call, "rows.csv", max_rows=7).sql
     assert capped is not None and capped.count("LIMIT") == 1
     assert ("OFFSET 3\nLIMIT 7" if warehouse == "athena" else "LIMIT 7\nOFFSET 3") in capped
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on, warehouse):
+    """A balance with empty: zero reads 0 where its SELECT counted no row, on every dialect; the
+    same balance without it is written with no guard."""
+    call = {"metrics": ["credit_balance"], "where": ["account.plan = 'pro'"]}
+    plain = query(package_on(warehouse), call, dry_run=True)
+    line = "  credit_balance: last(balance_usd) as usd\n"
+    model = pigeon_texts["models/credit_balances_daily.yml"]
+    assert line in model
+    pigeon_texts["models/credit_balances_daily.yml"] = model.replace(
+        line, "  credit_balance: {is: last(balance_usd) as usd, empty: zero}\n"
+    )
+    zero = query(package_on(warehouse), call, dry_run=True)
+    assert plain.verdict == zero.verdict == "defined", (plain.message, zero.message)
+    assert plain.sql is not None and zero.sql is not None
+    assert "= 0 THEN 0" in zero.sql and "= 0 THEN 0" not in plain.sql

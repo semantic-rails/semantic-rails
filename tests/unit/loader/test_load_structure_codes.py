@@ -77,6 +77,24 @@ def test_a_duckdb_connection_path_loads_and_is_kept_as_data(pigeon_texts, load, 
     assert dict(result.loaded.connection) == {"path": "pigeon.duckdb"}
 
 
+def test_a_duckdb_path_env_loads_as_a_name_and_reads_no_variable(
+    pigeon_texts, load, edit, monkeypatch
+):
+    edit(
+        pigeon_texts,
+        "package.yml",
+        "schema: pigeon\n",
+        "schema: pigeon\nconnection: {path_env: PIGEON_DUCKDB}\n",
+    )
+    monkeypatch.delenv("PIGEON_DUCKDB", raising=False)
+    unset = load(dict(pigeon_texts))
+    monkeypatch.setenv("PIGEON_DUCKDB", "a-path-the-loader-must-not-read.duckdb")
+    set_ = load(dict(pigeon_texts))
+    assert unset.findings == set_.findings == ()
+    assert unset.loaded.revision == set_.loaded.revision
+    assert dict(set_.loaded.connection) == {"path_env": "PIGEON_DUCKDB"}
+
+
 def test_the_reference_postgres_sketch_loads_and_keeps_the_env_names_as_data(pigeon_texts, load):
     pigeon_texts["package.yml"] = POSTGRES_PACKAGE
     result = load(pigeon_texts)
@@ -105,7 +123,7 @@ def test_a_connection_key_duckdb_does_not_take_is_unknown_key_naming_its_options
     )
     (finding,) = found(load(pigeon_texts), "unknown_key")
     assert (finding.file, finding.line) == ("package.yml", line_of(text, f"  {key}:"))
-    assert "path" in finding.fix
+    assert "path, path_env" in finding.fix
 
 
 @pytest.mark.parametrize("key", ["schema", "statement_timeout_seconds"])

@@ -136,6 +136,7 @@ class _ModelDefinitions(_LoadState):
                     technical_owner=(long.technical_owner if long else None)
                     or model.defn.technical_owner,
                     label=long.label if long else None,
+                    empty=long.empty if long else None,
                     file=model.file,
                     line=lines.line(("measures", name)),
                 )

@@ -392,6 +392,7 @@ _KEYS: dict[str, tuple[str, ...]] = {
         "internal",
         "allow",
         "gaps",
+        "empty",
         "tags",
         "business_owner",
         "technical_owner",

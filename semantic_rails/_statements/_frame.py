@@ -149,13 +149,23 @@ def no_row(rows: SqlExpr) -> SqlExpr:
     return SqlBinary(rows, "=", SqlLiteral(0))
 
 
+def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
+    """What a measure's ``empty:`` says its own value reads where no row of its matched. A
+    statistic of its rows and a sort attribute are not that value, and are never set by it."""
+    definition = ctx.package.measures.get(leaf.measure)
+    if definition is None or leaf.stat is not None or leaf.sort_attribute is not None:
+        return None
+    return definition.empty
+
+
 def _is_count(value: SqlExpr) -> bool:
     """A COUNT reads 0 over no rows as it is, and is never blank."""
     return isinstance(value, SqlCall) and value.name.upper() == "COUNT"
 
 
 def _groups(ctx: Ctx, atoms: list[Atom]) -> list[list[Atom]]:
-    """The atoms cut by the SELECT that reads them: table, clock, snapshot day and for set."""
+    """The atoms cut by the SELECT that reads them: table, clock, snapshot day, a measure's own
+    ``gaps:`` and for set."""
     groups: dict[tuple[object, ...], list[Atom]] = {}
     for atom in atoms:
         if isinstance(atom, PerStat | Members):
@@ -166,9 +176,9 @@ def _groups(ctx: Ctx, atoms: list[Atom]) -> list[list[Atom]]:
             groups.setdefault(("conversion", atom), []).append(atom)
             continue
         measure = ctx.measure(atom.measure)
-        groups.setdefault((measure.model, measure.clock, _pick(ctx, atom), atom.for_), []).append(
-            atom
-        )
+        own = ctx.package.measures.get(atom.measure)
+        cut = (measure.model, measure.clock, _pick(ctx, atom), own and own.gaps, atom.for_)
+        groups.setdefault(cut, []).append(atom)
     return list(groups.values())
 
 
@@ -489,7 +499,10 @@ class Reader:
             function == "sum" and definition is not None and "sum" in definition.governance.allows
         )
         # Only a count, a sum that may be added up and a distinct count read 0 where a group has
-        # no rows of theirs; a non-additive sum and a statistic read blank.
+        # no rows of theirs; a non-additive sum and a statistic read blank. A sum's own empty:
+        # decides for it instead.
+        if function == "sum" and _empty(self.ctx, leaf) is not None:
+            additive = _empty(self.ctx, leaf) == "zero"
         whole = definition is not None and whole_row_value(definition.tree.argument)
         return aggregate(self.ctx, function, value, test, p, whole=whole), additive
 
@@ -769,6 +782,13 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     conditions = leaf_conditions(reader, leaves)
     picks = {leaf: _snapshot_value(reader, leaf, member, conditions[leaf]) for leaf in leaves}
     fields += [SqlField(value, f"v{j}") for j, (value, _) in enumerate(picks.values())]
+    # A balance with empty: zero counts the rows its own condition keeps on the day read.
+    zero = {leaf: conditions[leaf] for leaf in leaves if _empty(ctx, leaf) == "zero"}
+    fields += [
+        SqlField(SqlCase([SqlCaseWhen(test, SqlLiteral(1))]), f"c{leaves.index(leaf)}")
+        for leaf, test in zero.items()
+        if test is not None
+    ]
     rows = ctx.name("snapshot_rows")
     ctes = [SqlCte(rows, reader.source.select(fields))]
     pick = _pick(ctx, leaves[0]) or "last"
@@ -823,10 +843,15 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
             atoms[leaf] = SqlCall("COUNT", [value], distinct=True)
         else:
             atoms[leaf] = SqlCall("SUM", [value])
-        # A balance reads blank where it has no rows; a distinct count reads 0.
-        additive[leaf] = function == "count_distinct"
+            if leaf in zero:
+                counted = SqlLiteral(1) if zero[leaf] is None else col(source, f"c{j}")
+                rows_read = SqlCall("COUNT", [counted])
+                atoms[leaf] = zero_where_no_row(atoms[leaf], no_row(rows_read))
+        # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
+        # reads 0.
+        additive[leaf] = function == "count_distinct" or leaf in zero
     keys = [col(source, f"k{i}") for i in range(len(reader.keys))]
-    return Grouped(replace(base, ctes=ctes), keys, atoms, additive)
+    return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero))
 
 
 def _snapshot_days(
@@ -921,6 +946,12 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     group: list[SqlExpr] = [SqlIdentifier([values, f"k{i}"]) for i in range(len(shape.keys))]
     member_key = SqlIdentifier([values, f"k{len(shape.keys)}"])
     read = SqlIdentifier([values, "v"])
+    # A sum over members of measures that all set empty: zero reads 0 where no member has a row.
+    zero = (
+        stat.stat == "sum"
+        and bool(inner_atoms)
+        and all(isinstance(a, Leaf) and _empty(ctx, a) == "zero" for a in inner_atoms)
+    )
     found: dict[Atom, SqlExpr] = {}
     for atom in atoms:
         if isinstance(atom, Members):
@@ -928,13 +959,17 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         else:
             whole = whole_valued(ctx, stat.input)
             found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
+            if zero:
+                members = SqlCall("COUNT", [member_key])
+                found[atom] = zero_where_no_row(found[atom], no_row(members))
     base = SqlSelect(
         select=[],
         from_table=SqlTableRef(values, values),
         where=[SqlBinary(member_key, "IS NOT", SqlLiteral(None))],
         ctes=ctes,
     )
-    return Grouped(base, group, found, {atom: False for atom in atoms})
+    sums = frozenset(atom for atom in atoms if zero and isinstance(atom, PerStat))
+    return Grouped(base, group, found, {atom: atom in sums for atom in atoms}, sums)
 
 
 # ---------------------------------------------------------------- side by side

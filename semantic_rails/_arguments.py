@@ -34,7 +34,7 @@ class ConnectionFault:
 def package_keys(warehouse: str) -> tuple[str, ...]:
     """The keys of the `connection:` map of `package.yml` for a warehouse."""
     if warehouse == "duckdb":
-        return ("path",)  # DuckDB's one option in 0.4.0
+        return ("path", "path_env")  # one database file, named here or by a variable
     return tuple(key for key in adapter_keys(warehouse) if key not in _NOT_CONNECTION_KEYS)
 
 

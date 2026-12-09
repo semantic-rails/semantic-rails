@@ -57,6 +57,7 @@ from semantic_rails.grammar import (
 from semantic_rails.shapes import (
     Cell,
     ColumnName,
+    Empty,
     Gaps,
     Grain,
     Name,
@@ -383,6 +384,7 @@ class MeasureLong(OwnerFields):  # a measure's long form
     internal: bool = False
     allow: list[Operation] | None = None  # narrows only
     gaps: Gaps | None = None  # only on a measure of a snapshot table
+    empty: Empty | None = None  # only on a sum, last or first measure
     tags: list[Name] = []  # shown with the measure's catalog entry
 
 
@@ -717,6 +719,16 @@ class ModelRules:
                     (*loc, "gaps"),
                     f"{name} sets gaps:, which is only for a measure of a snapshot table.",
                     "remove gaps:",
+                )
+            summable = line.function in ("sum", "last", "first")
+            if isinstance(entry, MeasureLong) and entry.empty is not None and not summable:
+                reads = "0" if line.function.startswith("count") else "blank"
+                self.add(
+                    "empty_not_summable",
+                    (*loc, "empty"),
+                    f"{name} sets empty:, which is only for a sum(), last() or first() measure; "
+                    f"{line.function}() always reads {reads} where no row matched.",
+                    "remove empty:",
                 )
             if line.by is not None:
                 pinned = print_tree(line.by)
