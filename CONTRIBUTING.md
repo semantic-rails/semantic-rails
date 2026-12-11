@@ -14,8 +14,8 @@ This repository holds the Semantic Rails engine, its command line and its two MC
 - `tools/check_agent_surfaces.py`: the check of what an agent reads and of every example in the docs
 - `scripts/`: maintenance scripts (changelog fragments, the dependency audit)
 
-Keep Cloud identity, credential storage, billing and tenant orchestration outside this public
-repository.
+Keep application identity, credential storage, billing and deployment
+orchestration outside this repository.
 
 ## Where things live
 
@@ -63,7 +63,10 @@ with its answer written from the data in plain SQL, never copied from what the e
 
 ## Validation
 
-Run these before opening a pull request; CI runs the same:
+During development, run the checks and tests for the affected area.
+Before merging, the applicable CI checks must pass for the current
+commit. The commands below reproduce the validation checks locally.
+Record what you ran and identify any checks that remain outstanding.
 
 ```bash
 uv sync --group dev --all-extras --locked
