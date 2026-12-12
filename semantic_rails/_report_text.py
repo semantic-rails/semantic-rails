@@ -472,7 +472,12 @@ def check_text(report: CheckReport) -> str:
             body.append(warehouse_said(live.warehouse_error))
     else:
         body.append(f"Live checks: {plural(len(live.items), 'item')}, {seconds(live.seconds)}.")
-        body.extend(_passing_groups(live.items))
+        reused = sum(item.reused for item in live.items)
+        if reused:
+            body.append(
+                f"  Reused {plural(reused, 'previous check')}. Use --recheck to verify current rows."
+            )
+        body.extend(_passing_groups([item for item in live.items if not item.reused]))
         for item in live.items:
             body.extend(_item_lines(item))
     if compare is not None and patch is None:

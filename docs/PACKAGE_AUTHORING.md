@@ -573,6 +573,34 @@ keys. Leave the primary model absent. Member-table checks can report `no_member_
 the entity IDs still support grouping and distinct counts. Declare a `primary` key when a
 table actually provides one row per member.
 
+### Recheck keys and relationships
+
+Run `semantic-rails check --path examples/pigeon` with a connection. The first run measures
+key uniqueness and checks whether references reach their members. Later runs reuse a
+successful whole-table check when its declaration and dependencies still match. Editing
+one foreign key rechecks the affected link. Editing a comment leaves the evidence usable.
+The command still opens the warehouse, reads catalog metadata and runs other checks.
+Ordinary loading and queries never run verification probes.
+
+The text report counts reused checks separately. In `--json`, a reused item has
+`reused: true`, zero statements and no fresh counts, examples or SQL. Warnings, failures,
+samples, missing evidence and time-dependent lookups require another measurement.
+Changing the physical bindings, relevant derived expressions, source location, schema,
+check version or `--snapshot-id` invalidates the affected evidence.
+
+Data can change under an unchanged declaration. Use `--recheck` after a load or on a
+schedule. Use `--only key_unique,link_orphans` or `--model purchases` to refresh a selection.
+`--full` also requests fresh measurements and allows whole-table reads over the sampling
+threshold. Use `--static` for an offline check.
+
+The CLI keeps fingerprints under `$XDG_CACHE_HOME/semantic-rails/checks`, defaulting to
+`~/.cache/semantic-rails/checks`. Use `--cache-dir DIR` to retain the directory in CI.
+Use a trusted directory outside the package and separate it by warehouse access scope,
+especially when changing credentials behind an unchanged connection. A missing history
+triggers fresh checks. Python callers opt in with `check_package(folder, cache_dir=directory)`
+and can refresh with `recheck=True`. A caller-supplied connection or executor always
+gets fresh checks.
+
 ### Check a package edit
 
 Run `semantic-rails check --path candidate --against baseline` before publishing a package edit.

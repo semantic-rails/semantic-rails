@@ -68,9 +68,10 @@ from semantic_rails.sql_ast import (
 )
 
 if TYPE_CHECKING:
+    from semantic_rails._check_history import CheckHistory
     from semantic_rails.db_parts.base import WarehouseAdapter
     from semantic_rails.grammar import MeasureLine
-    from semantic_rails.package_model import KeyLine, LoadedPackage, ModelDef
+    from semantic_rails.package_model import KeyLine, LinkDef, LoadedPackage, ModelDef
 
 CHECKS: tuple[str, ...] = get_args(CheckName)  # in the report's order of checks
 # Warehouses whose catalog names are matched exactly: ClickHouse names are case-sensitive.
@@ -92,6 +93,7 @@ def live_items(
     timeout_s: float,
     max_rows: int,
     reopen: Callable[[], WarehouseAdapter | None] | None = None,
+    history: CheckHistory | None = None,
 ) -> list[CheckItem]:
     """Every item of the checks in `only` (all when None), on the models in `models` (all when
     None), in the report's order of checks, then the package's order of models and
@@ -110,6 +112,7 @@ def live_items(
         timeout_s=timeout_s,
         max_rows=max_rows,
         kept=None if models is None else frozenset(models),
+        history=history,
     )
     makers: dict[str, Callable[[], Iterator[CheckItem]]] = {
         "columns_exist": run.columns_exist,
@@ -275,6 +278,7 @@ class _Run:
     timeout_s: float
     max_rows: int
     kept: frozenset[str] | None
+    history: CheckHistory | None = None
     _tables: dict[str, _Table] = field(default_factory=dict)
 
     # ------------------------------------------------------------ helpers
@@ -924,8 +928,48 @@ class _Run:
 
     # ------------------------------------------------------------ key_unique
 
+    def _verify(
+        self,
+        check: str,
+        subject: CheckSubject,
+        names: Sequence[str],
+        bindings: Sequence[tuple[str, Sequence[str]]],
+        claim: Sequence[object],
+        measure: Callable[[], CheckItem],
+    ) -> CheckItem:
+        """Describe the physical bindings a check relies on. Always remeasure dated lookups."""
+        if self.history is None or any(self.model(name).valid for name, _ in bindings):
+            return measure()
+        dependencies = []
+        for name, columns in bindings:
+            model = self.model(name)
+            table = self.table(name)
+            if table.found is not True:
+                return measure()
+            types = {
+                col: (table.spelling(col), table.type_of(col))
+                for column in columns
+                for col in self.real_columns(name, column)
+            }
+            derived = {
+                col: repr(model.derived[col].value) for col in columns if col in model.derived
+            }
+            dependencies.append((name, table.relation, columns, types, derived))
+        return self.history.verify(
+            (check, *claim),
+            dependencies,
+            measure=measure,
+            reuse=lambda: self.item(
+                check,
+                subject,
+                status="ok",
+                counts=dict.fromkeys(names),
+                fix=None,
+                message="Reused a successful whole-table check. No rows read this time. Use --recheck to check current rows.",
+            ).model_copy(update={"reused": True}),
+        )
+
     def key_unique(self) -> Iterator[CheckItem]:
-        names = _profiler.UNIQUE_COUNTS
         for name, defn in self.loaded.models.items():
             if not self.wanted(name) or defn.valid is not None:
                 continue
@@ -933,30 +977,43 @@ class _Run:
                 if key.kind not in ("primary", "unique"):
                     continue
                 subject = self.key_subject(name, key)
-                unread = self.unread(name)
-                if unread is not None:
-                    yield self._catalog_ended("key_unique", subject, unread, names)
-                    continue
-                if self.missing(name, key.columns):
-                    yield self._missing("key_unique", subject, names, [name])
-                    continue
-                try:
-                    exprs = [self.expr(name, column) for column in key.columns]
-                except _NotLowered as fault:
-                    yield self._not_lowered("key_unique", subject, names, fault)
-                    continue
-                found = _profiler.check_unique(
-                    self.adapter,
-                    self.loaded.warehouse,
-                    table=self.table(name).relation,
-                    key=exprs,
-                    counts_only=self.counts_only,
-                    full=self.full,
-                    timeout_s=self.timeout_s,
-                    max_rows=self.max_rows,
-                    time_zone=self.zone,
-                )
-                yield self._key_unique(subject, key, found, names)
+                yield self._unique(name, key, subject)
+
+    def _unique(self, name: str, key: KeyLine, subject: CheckSubject) -> CheckItem:
+        names = _profiler.UNIQUE_COUNTS
+        return self._verify(
+            "key_unique",
+            subject,
+            names,
+            [(name, key.columns)],
+            (name, key.entity, key.role, key.kind, key.columns),
+            lambda: self._measure_unique(name, key, subject, names),
+        )
+
+    def _measure_unique(
+        self, name: str, key: KeyLine, subject: CheckSubject, names: Sequence[str]
+    ) -> CheckItem:
+        unread = self.unread(name)
+        if unread is not None:
+            return self._catalog_ended("key_unique", subject, unread, names)
+        if self.missing(name, key.columns):
+            return self._missing("key_unique", subject, names, [name])
+        try:
+            exprs = [self.expr(name, column) for column in key.columns]
+        except _NotLowered as fault:
+            return self._not_lowered("key_unique", subject, names, fault)
+        found = _profiler.check_unique(
+            self.adapter,
+            self.loaded.warehouse,
+            table=self.table(name).relation,
+            key=exprs,
+            counts_only=self.counts_only,
+            full=self.full,
+            timeout_s=self.timeout_s,
+            max_rows=self.max_rows,
+            time_zone=self.zone,
+        )
+        return self._key_unique(subject, key, found, names)
 
     def _key_unique(
         self, subject: CheckSubject, key: KeyLine, found: TableCounts, names: Sequence[str]
@@ -1125,7 +1182,14 @@ class _Run:
             if link.arrow == "<->" and target == link.source:
                 keys = self.model(link.model).keys
                 peer = next((k for k in keys if k.entity == link.target and k.role is None), None)
-            item = self._orphans("link_orphans", link.model, key, subject, peer)
+            item = self._orphans(
+                "link_orphans",
+                link.model,
+                key,
+                subject,
+                peer,
+                link=link,
+            )
             yield item.model_copy(
                 update={"technical_owner": self.model(link.model).technical_owner}
             )
@@ -1187,12 +1251,44 @@ class _Run:
         key: KeyLine,
         subject: CheckSubject,
         peer_key: KeyLine | None = None,
+        link: LinkDef | None = None,
     ) -> CheckItem:
         names = _profiler.LINK_COUNTS + (("bridge",) if peer_key is not None else ())
         lookup = self._lookup(model, key, check, subject, names)
         if isinstance(lookup, CheckItem):
             return lookup
         peer = None if peer_key is None else self._lookup(model, peer_key, check, subject, names)
+        bindings: list[tuple[str, Sequence[str]]] = []
+        claim: tuple[object, ...] = (model, key.entity, key.role, key.kind)
+        if link is not None:
+            claim += (link.source, link.target, link.arrow, link.cardinality)
+            for endpoint in self.model(model).keys:
+                if endpoint.entity in (link.source, link.target) and endpoint.role is None:
+                    bindings.append((model, endpoint.columns))
+        for binding in (key, peer_key):
+            if binding is not None and (member := self._member(binding.entity)) is not None:
+                if link is None:
+                    bindings.append((model, binding.columns))
+                bindings.append((member, self.ctx.entity_key(member, binding.entity) or ()))
+        return self._verify(
+            check,
+            subject,
+            names,
+            bindings,
+            claim,
+            lambda: self._measure_orphans(check, subject, model, key.entity, lookup, peer, names),
+        )
+
+    def _measure_orphans(
+        self,
+        check: str,
+        subject: CheckSubject,
+        model: str,
+        entity: str,
+        lookup: _profiler.MemberLookup,
+        peer: _profiler.MemberLookup | CheckItem | None,
+        names: Sequence[str],
+    ) -> CheckItem:
         found = _profiler.check_link(
             self.adapter,
             self.loaded.warehouse,
@@ -1206,7 +1302,7 @@ class _Run:
             time_zone=self.zone,
         )
         counts: dict[str, Any] = dict(found.counts)
-        if peer_key is not None:
+        if peer is not None:
             counts["bridge"] = found.bridge
         ended = self.ended(check, subject, found, names, counts, found.read, found.tables_read)
         if ended is not None:
@@ -1216,9 +1312,9 @@ class _Run:
             | ({"member_key": e.member_key} if check == "key_orphans" else {})
             for e in found.examples
         ]
-        member = self._member(key.entity)
+        member = self._member(entity)
         assert member is not None
-        return self._orphan_item(check, subject, found, counts, examples, key.entity, member)
+        return self._orphan_item(check, subject, found, counts, examples, entity, member)
 
     def _orphan_item(
         self,

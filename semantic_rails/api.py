@@ -119,6 +119,8 @@ def check_package(
     snapshot_id: str | None = None,
     suggest_links: bool | int = False,
     source_column: str | None = None,
+    cache_dir: str | Path | None = None,
+    recheck: bool = False,
 ) -> CheckReport:
     _require_loaded(package)
     _check_connection_argument(package, connection)
@@ -126,6 +128,7 @@ def check_package(
     from contextlib import ExitStack
 
     from semantic_rails._catalog import summarize_reachability
+    from semantic_rails._check_history import CheckHistory
     from semantic_rails._connection import ConnectionFailed, opened_connection
     from semantic_rails._connection_executor import timed_out
     from semantic_rails._live_checks import CHECKS, live_items, summary_of
@@ -170,6 +173,9 @@ def check_package(
         return texts
 
     _require_type(live, bool, "live is true or false")
+    _require_type(recheck, bool, "recheck is true or false")
+    if cache_dir is not None:
+        _require_type(cache_dir, str | Path, "cache_dir is a folder")
     _require_type(suggest_links, bool | int, "suggest_links is true, false or a whole number")
     if suggest_links < 0:
         raise _invalid_argument("suggest_links cannot be negative.", "pass true or a pair limit")
@@ -313,6 +319,17 @@ def check_package(
 
         # an executor's row that lacks a column fails its own item where the row is read
         # (`_profiler._Session`), never the whole run
+        history = None
+        # A caller-supplied connection or executor can change tenancy between calls.
+        if cache_dir is not None and connection is None and loaded.root and loaded.connection:
+            selective = only is not None or models is not None
+            history = CheckHistory(
+                Path(cache_dir),
+                loaded,
+                snapshot_id=snapshot_id,
+                refresh=recheck or full or selective,
+                partial=selective,
+            )
         items = live_items(
             adapter,
             loaded,
@@ -324,7 +341,10 @@ def check_package(
             timeout_s=seconds,
             max_rows=max_rows,
             reopen=reopen,
+            history=history,
         )
+        if history is not None:
+            history.save()
         items = [  # an executor's TimeoutError is kind timeout
             item.model_copy(update={"warehouse_error": timed_out(item.warehouse_error, adapters)})
             for item in items

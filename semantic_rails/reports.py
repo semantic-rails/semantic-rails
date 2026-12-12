@@ -188,6 +188,7 @@ CheckName = Literal[
 
 class CheckItem(DeclaredMetadata):
     check: CheckName
+    reused: bool = Field(default=False, exclude_if=lambda value: not value)
     subject: CheckSubject
     status: Literal["ok", "warn", "fail", "not_measured", "stopped", "failed"]
     reason: (

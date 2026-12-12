@@ -1,0 +1,153 @@
+"""Exercise real package checks and the CLI cache against a small, mutable warehouse."""
+
+import json
+import re
+
+import pytest
+
+from semantic_rails import check_package
+
+pytestmark = pytest.mark.smoke
+
+
+@pytest.fixture
+def shop(tmp_path):
+    import duckdb
+
+    root = tmp_path / "shop"
+    (root / "models").mkdir(parents=True)
+    (root / "package.yml").write_text(
+        "package: shop\nwarehouse: duckdb\nschema: main\nconnection: {path: goods.duckdb}\n"
+    )
+    (root / "graph.yml").write_text(
+        "entities: [purchase, store]\nlinks:\n  purchase -> store: purchases\n"
+    )
+    (root / "models/stores.yml").write_text(
+        "table: stores\nkeys:\n  store_id: primary store\ndimensions: [city]\n"
+    )
+    (root / "models/purchases.yml").write_text(
+        "table: purchases\nkeys:\n  id: primary purchase\n  store_id: foreign store\nmeasures:\n  purchases: count()\n"
+    )
+    with duckdb.connect(str(root / "goods.duckdb")) as db:
+        db.execute("CREATE TABLE stores AS SELECT 1 AS store_id, 'Example' AS city")
+        db.execute(
+            "CREATE TABLE purchases AS SELECT * FROM (VALUES (2, 1, 1), (3, 1, 2)) t(id, store_id, other_id)"
+        )
+    return root
+
+
+def claims(report):
+    assert report.live.ran, report
+    return [
+        i for i in report.live.items if i.check in ("key_unique", "link_orphans", "key_orphans")
+    ]
+
+
+def test_basic_check_reuses_whole_successes_and_rechecks_on_request(
+    shop, tmp_path, run_cli, monkeypatch
+):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+
+    def run(*args):
+        result = run_cli("check", "--path", str(shop), "--json", *args)
+        assert result.code == 0, result.stderr
+        return [
+            i for i in result.json["live"]["items"] if i["check"] in ("key_unique", "link_orphans")
+        ]
+
+    assert run("--static") == [] and not (cache / "semantic-rails").exists()
+    first = run()
+    assert len(first) == 3 and all(i["read"]["statements"] > 0 for i in first)
+    again = run()
+    assert len(again) == 3 and all(i["read"]["statements"] == 0 for i in again)
+    assert all("Reused" in i["message"] and i["sql"] == [] and i["examples"] == [] for i in again)
+    assert all(i["read"]["statements"] > 0 for i in run("--recheck"))
+    (link,) = run("--only", "link_orphans")
+    assert link["read"]["statements"] > 0
+    (history,) = (cache / "semantic-rails/checks").glob("*.json")
+    content = json.loads(history.read_bytes())
+    assert len(content) == 3 and all(
+        re.fullmatch("[0-9a-f]{64}", v) for v in [*content, *content.values()]
+    )
+
+
+def test_changed_binding_missing_history_and_changed_snapshot(shop, tmp_path):
+    cache = tmp_path / "cache"
+
+    def check(**opts):
+        return claims(check_package(shop, cache_dir=cache, **opts))
+
+    assert all(i.read.statements for i in check())
+    model = shop / "models/purchases.yml"
+    model.write_text("# A comment\n" + model.read_text())
+    assert not any(i.read.statements for i in check())
+    model.write_text(model.read_text().replace("store_id:", "other_id:"))
+    changed = check()
+    assert [i.check for i in changed if not i.reused] == ["link_orphans"]
+    (link,) = [i for i in changed if i.check == "link_orphans"]
+    assert link.status == "warn" and link.counts["orphan_rows"] == 1
+    assert not next(i for i in changed if i.subject.file == "models/stores.yml").read.statements
+    assert [i.check for i in check() if i.read.statements] == ["link_orphans"]
+    assert all(i.read.statements for i in check(snapshot_id="next"))
+    (history,) = cache.glob("*.json")
+    history.write_text("{incomplete")
+    assert all(i.read.statements for i in check(snapshot_id="next"))
+    assert all(i.read.statements for i in check(connection={"path": str(shop / "goods.duckdb")}))
+    assert all(i.read.statements for i in claims(check_package(shop)))
+
+
+def test_failure_and_samples_are_never_reused(shop, tmp_path):
+    import duckdb
+
+    def check(**opts):
+        return claims(check_package(shop, cache_dir=tmp_path / "cache", **opts))
+
+    for _ in range(2):
+        sampled = check(max_rows=1)
+        assert any(i.reason == "sampled" and i.read.statements for i in sampled)
+    assert all(i.status == "ok" for i in check())
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO stores SELECT * FROM stores")
+    for options in ({"recheck": True}, {}):
+        measured = check(**options)
+        assert {i.check for i in measured if i.status == "fail"} == {"key_unique", "link_orphans"}
+
+
+def test_environment_change_and_drift_are_distinct(shop, tmp_path, monkeypatch):
+    import shutil
+
+    import duckdb
+
+    from semantic_rails import render_text
+
+    cache = tmp_path / "checks"
+    package = shop / "package.yml"
+    package.write_text(package.read_text().replace("path: goods.duckdb", "path_env: STORE_FILE"))
+    (shop / "goods.duckdb").rename(tmp_path / "goods.duckdb")
+    shutil.copyfile(tmp_path / "goods.duckdb", tmp_path / "other.duckdb")
+    with duckdb.connect(str(tmp_path / "other.duckdb")) as db:
+        db.execute("INSERT INTO stores SELECT * FROM stores")
+    monkeypatch.setenv("STORE_FILE", str(tmp_path / "goods.duckdb"))
+    first = check_package(shop, cache_dir=cache)
+    assert all(i.status == "ok" and not i.reused for i in claims(first))
+    again = check_package(shop, cache_dir=cache)
+    assert all(i.reused and i.read.statements == 0 for i in claims(again))
+    assert "Reused 3 previous checks" in render_text(again)
+    monkeypatch.setenv("STORE_FILE", str(tmp_path / "other.duckdb"))
+    changed = check_package(shop, cache_dir=cache)
+    assert all(not i.reused for i in claims(changed))
+    assert any(i.status == "fail" for i in claims(changed))
+
+
+def test_deleted_link_cannot_recover_older_success(shop, tmp_path):
+    def check():
+        return claims(check_package(shop, cache_dir=tmp_path / "checks"))
+
+    graph = shop / "graph.yml"
+    original = graph.read_text()
+    check()
+    graph.write_text(original.split("links:")[0])
+    assert any(i.check == "key_orphans" and not i.reused for i in check())
+    graph.write_text(original)
+    assert [i.check for i in check() if not i.reused] == ["link_orphans"]
