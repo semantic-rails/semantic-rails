@@ -412,21 +412,19 @@ def catalog(
     # _require_package has refused a Package rebuilt from its dump. Under a view, a hidden name
     # is absent and nothing says it exists: a name asked for that the view hides is refused as
     # one the package never defined
-    entries = catalog_entries(loaded, caller_view)
-    if name is not None:
-        kept = [e for e in entries if e.name == name]
-        if not kept:
-            closest = difflib.get_close_matches(
-                name, sorted({e.name for e in entries}), n=3, cutoff=0.5
-            )
-            return refused(
-                "not_defined",
-                f"{name} is not a name this package defines.",
-                ("the closest names: " + ", ".join(closest))
-                if closest
-                else "call catalog() with no name to see every name the package defines",
-            )
-        entries = kept
+    entries = catalog_entries(loaded, caller_view, exact=name)
+    if name is not None and not entries:
+        visible = catalog_entries(loaded, caller_view, names_only=True)
+        closest = difflib.get_close_matches(
+            name, sorted({e.name for e in visible}), n=3, cutoff=0.5
+        )
+        return refused(
+            "not_defined",
+            f"{name} is not a name this package defines.",
+            ("the closest names: " + ", ".join(closest))
+            if closest
+            else "call catalog() with no name to see every name the package defines",
+        )
     if kind is not None:
         entries = [e for e in entries if e.kind == kind]
     if search is not None:

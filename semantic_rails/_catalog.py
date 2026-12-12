@@ -13,19 +13,17 @@ of them on each call.
 
 from __future__ import annotations
 
-import threading
-import weakref
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import get_args
 
 from semantic_rails._hidden import entry_hidden, hidden_names, reference_hidden
 from semantic_rails._ownership import agreed_owner, metric_models
+from semantic_rails._routing.memo import _once
 from semantic_rails.call import Call, parse_call
 from semantic_rails.caller_view import CallerView
 from semantic_rails.grammar import (
     ChainStep,
-    Formula,
     GrammarError,
     MeasureFacts,
     Reference,
@@ -44,9 +42,16 @@ KINDS = ("measure", "metric", "dimension", "attribute", "entity", "role", "clock
 Entry = MeasureEntry | MetricEntry | CatalogEntry
 
 
-def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> list[Entry]:
+def catalog_entries(
+    package: LoadedPackage,
+    view: CallerView | None = None,
+    *,
+    exact: str | None = None,
+    names_only: bool = False,
+) -> list[Entry]:
     """Every name a caller may use, under one of the seven kinds, sorted by kind then name.
     An internal measure or metric is never listed; no model or table name is.
+    Suggestion lookups only consume the name and kind and can skip grouping calculations.
 
     Under a caller's view the catalog follows the seam's answer and decides nothing of its own: a
     name the view hides, in any spelling, a metric hidden by what it reads among them, is left out;
@@ -63,6 +68,8 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
     entries: dict[tuple[str, str], Entry] = {}
 
     for measure in package.measures.values():
+        if exact is not None and measure.name != exact:
+            continue
         if measure.internal or measure.name in hidden:
             continue
         gov = measure.governance
@@ -90,12 +97,14 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                     if held not in hidden and how.removeprefix("role of ") not in hidden
                 },
                 "dimensions": []
-                if cannot
+                if cannot or names_only
                 else _visible_dimensions(package, reach, measure, hidden),
                 "cannot_reach": cannot,
             }
         )
     for metric in package.metrics.values():
+        if exact is not None and metric.name != exact:
+            continue
         if metric.internal or metric.name in hidden:
             continue
         measures = reach.metric_measures[metric.name]
@@ -104,9 +113,14 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
         )
         if hidden.intersection(cannot):
             continue
-        dimensions = [
-            set(_visible_dimensions(package, reach, package.measures[m], hidden)) for m in measures
-        ]
+        dimensions = (
+            []
+            if names_only or cannot
+            else [
+                set(_visible_dimensions(package, reach, package.measures[m], hidden))
+                for m in measures
+            ]
+        )
         clocks = [set(_visible_clocks(reach, m, hidden)) for m in measures]
         entries[("metric", metric.name)] = MetricEntry.model_validate(
             {
@@ -146,6 +160,8 @@ def catalog_entries(package: LoadedPackage, view: CallerView | None = None) -> l
                 for attribute, supplier in package.graph.entities[key.entity].attributes.items():
                     suppliers.setdefault(("role", f"{key.role}.{attribute}"), set()).add(supplier)
     for (kind, name), models in suppliers.items():
+        if exact is not None and name != exact:
+            continue
         cannot = (
             sorted({entity for model in models for entity in unreached.get(model, [])})
             if kind in ("dimension", "attribute")
@@ -201,14 +217,19 @@ class _Reach:
     """What each measure of one package can be grouped by and dated by, before any view."""
 
     def __init__(self, package: LoadedPackage) -> None:
-        # measure -> the names a call may group it by
-        self.dimensions: dict[str, list[str]] = {}
         self.clocks: dict[str, list[tuple[str, frozenset[str]]]] = {}
         formulas = {name: metric.tree for name, metric in package.metrics.items()}
-        facts = _facts(package)
+        self.facts = _facts(package)
+        self.formulas = formulas
+        self.prefixes = _prefixes(package)
+        self.edges: dict[str, set[str]] = {}
+        for link in package.graph.links:
+            if link.arrow == "->":
+                self.edges.setdefault(link.source, set()).add(link.target)
+                if link.cardinality == "one_to_one":
+                    self.edges.setdefault(link.target, set()).add(link.source)
         for measure in package.measures.values():
-            self.dimensions[measure.name] = _grouped_by(package, measure, facts, formulas)
-            self.clocks[measure.name] = _dated_by(package, measure)
+            self.clocks[measure.name] = _dated_by(package, measure, self.prefixes)
         # the measures a metric's value reads, at any depth; a measure read only inside a for:
         # entry groups and dates nothing of the value and is not among them
         self.metric_measures: dict[str, list[str]] = {}
@@ -222,35 +243,15 @@ class _Reach:
         self.metric_models = metric_models(package)
 
 
-_LOCK = threading.Lock()
-_REACH: dict[int, tuple[weakref.ref[LoadedPackage], _Reach]] = {}
-
-
 def _reach(package: LoadedPackage) -> _Reach:
-    """The package's lists, worked out once for each loaded package, under a lock.
-
-    The weak references carry no callback: a callback can run inside the cycle collector while
-    this thread holds the lock. Entries of packages already freed are dropped here instead."""
-    with _LOCK:
-        held = _REACH.get(id(package))
-        if held is not None and held[0]() is package:
-            return held[1]
-    reach = _Reach(package)
-    with _LOCK:
-        held = _REACH.get(id(package))
-        if held is not None and held[0]() is package:
-            return held[1]
-        for key in [key for key, (ref, _) in _REACH.items() if ref() is None]:
-            del _REACH[key]
-        _REACH[id(package)] = (weakref.ref(package), reach)
-    return reach
+    """Share package-scoped data with the router's existing thread-safe memo."""
+    return _once(package, ("catalog_reach",), lambda: _Reach(package))
 
 
 def _grouped_by(
     package: LoadedPackage,
     measure: MeasureDef,
-    facts: Mapping[str, MeasureFacts],
-    formulas: Mapping[str, Formula],
+    reach: _Reach,
 ) -> list[str]:
     """The measure's `dimensions`: each name whose `by: [<name>]` beside the measure alone is
     answered with no ask-back and no refusal, by the router and by `check_formula` both, as `query`
@@ -264,13 +265,24 @@ def _grouped_by(
     An `internal: true` measure cannot be named alone, yet a metric's list is read from its
     measures' lists; it is checked as if it could be named, so only its grouping rules count."""
     defn = package.models[measure.model]
-    prefixes = _prefixes(package)
+    # A conservative superset of possible destinations. Keep every role and every
+    # explicitly routed endpoint. The router still decides all ambiguous paths.
+    possible = {k.entity for k in defn.keys if k.role is None}
+    possible.update(r.entity for r in package.graph.routes if r.model == measure.model)
+    pending = list(possible)
+    while pending:
+        for target in reach.edges.get(pending.pop(), ()):
+            if target not in possible:
+                possible.add(target)
+                pending.append(target)
     candidates = list(defn.dimensions)
-    for prefix, entity in prefixes.items():
+    for prefix, entity in reach.prefixes.items():
+        if prefix == entity and entity not in possible:
+            continue
         candidates += [
             f"{prefix}.{attribute}" for attribute in package.graph.entities[entity].attributes
         ]
-    named = {**facts, measure.name: replace(facts[measure.name], internal=False)}
+    named = {**reach.facts, measure.name: replace(reach.facts[measure.name], internal=False)}
     clocks: list[str | None] = [None]
     if measure.pinned_clock is None and len(defn.clocks) > 1:
         clocks = [clock.name for clock in defn.clocks]
@@ -284,7 +296,10 @@ def _grouped_by(
             parsed = parse_call(Call.model_validate(asked))
             routed = route_call(package, parsed)
             if not isinstance(routed, RoutedCall) or check_formula(
-                parsed.metrics[0].formula, measures=named, metrics=formulas, by=list(parsed.by)
+                parsed.metrics[0].formula,
+                measures=named,
+                metrics=reach.formulas,
+                by=list(parsed.by),
             ):
                 answered = False
                 break
@@ -321,7 +336,9 @@ def _prefixes(package: LoadedPackage) -> Mapping[str, str]:
     return prefixes
 
 
-def _dated_by(package: LoadedPackage, measure: MeasureDef) -> list[tuple[str, frozenset[str]]]:
+def _dated_by(
+    package: LoadedPackage, measure: MeasureDef, prefixes: Mapping[str, str]
+) -> list[tuple[str, frozenset[str]]]:
     """A measure's `clocks`: the clock its line pins, else its table's; each
     with the entities and roles a borrowed clock passes (the names before its last dot) and the
     entity each of those names."""
@@ -329,7 +346,6 @@ def _dated_by(package: LoadedPackage, measure: MeasureDef) -> list[tuple[str, fr
         names = [measure.pinned_clock]
     else:
         names = [clock.name for clock in package.models[measure.model].clocks]
-    prefixes = _prefixes(package)
     found = []
     for name in names:
         steps = name.split(".")[:-1]
@@ -344,9 +360,13 @@ def _visible_dimensions(
     writes a hidden name, in any spelling, is refused at the seam;
     a route through a hidden entity is no name the call writes."""
     models = {measure.model}
+    # Cache a complete unfiltered list only. Apply the caller's view on every read.
+    dimensions = _once(
+        package, ("catalog_dimensions", measure.name), lambda: _grouped_by(package, measure, reach)
+    )
     return sorted(
         name
-        for name in reach.dimensions[measure.name]
+        for name in dimensions
         if not hidden or reference_hidden(package, _spelled(name), hidden, models) is None
     )
 
