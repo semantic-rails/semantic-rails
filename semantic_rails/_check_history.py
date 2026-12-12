@@ -85,6 +85,9 @@ class CheckHistory:
             pass
         self.current = self.previous.copy() if partial else {}
 
+    def forget(self, *identity: object) -> None:
+        self.current.pop(_digest(*identity), None)
+
     def verify(
         self,
         identity: Sequence[object],
