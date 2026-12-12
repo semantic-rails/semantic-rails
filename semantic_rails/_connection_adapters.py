@@ -148,7 +148,7 @@ def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) 
             f"The DuckDB connection.{option} names no "
             "database file that exists: give the path of the .duckdb file.",
         )
-    return _attached_duckdb(str(file.absolute()), catalog)  # never read as `md:` or `sqlite:`
+    return _attached_duckdb(str(file.absolute()), catalog, options.get("memory_limit"))
 
 
 # The catalog name a DuckDB file is attached under when its own name cannot be used. Attached
@@ -184,7 +184,9 @@ class _UsingCatalog:
         return getattr(self._connection, name)
 
 
-def _attached_duckdb(path: str, named: str | None) -> WarehouseAdapter:
+def _attached_duckdb(
+    path: str, named: str | None, memory_limit: str | None = None
+) -> WarehouseAdapter:
     """The DuckDB adapter of `db.py` on a database file attached read-only under the catalog a
     dotted `schema:` names, else under its own catalog name, or under the engine's when its own
     cannot be used (above)."""
@@ -193,7 +195,8 @@ def _attached_duckdb(path: str, named: str | None) -> WarehouseAdapter:
 
     class AttachedDuckDB(DuckDBAdapter):
         def __init__(self, db_path: str) -> None:
-            connection = connect_duckdb(":memory:")
+            config = {"memory_limit": memory_limit} if memory_limit else None
+            connection = connect_duckdb(":memory:", config=config)
             try:
                 catalog = _attach_file(connection, db_path, named)
                 # The settings again, now that the file is attached: a macro of the file named

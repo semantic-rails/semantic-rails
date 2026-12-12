@@ -46,7 +46,7 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 
 | Warehouse | `connection:` options |
 |---|---|
-| `duckdb` | `path`, `path_env` |
+| `duckdb` | `path`, `path_env`, `memory_limit` |
 | `postgres` | `host`, `host_env`, `hostaddr`, `port`, `database`, `user`, `user_env`, `password_env`, `password_file`, `sslmode`, `connect_timeout_seconds`, `read_timeout_seconds` |
 | `clickhouse` | `host`, `host_env`, `port`, `database`, `user`, `user_env`, `password_env`, `password_file`, `secure`, `connect_timeout_seconds`, `read_timeout_seconds` |
 | `snowflake` | `account`, `account_env`, `user`, `user_env`, `password_env`, `password_file`, `private_key_file`, `private_key_env`, `private_key_passphrase_env`, `private_key_passphrase_file`, `token_env`, `token_file`, `authenticator`, `database`, `warehouse`, `role`, `query_tag`, `cert_revocation_check_mode`, `use_high_precision`, `connect_timeout_seconds`, `read_timeout_seconds` |
@@ -58,6 +58,10 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 
 DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
 the adapter and its SQL dialect ship, and no test runs on a live one.
+
+For embedded DuckDB, `connection: {path: shop.duckdb, memory_limit: 512MB}` limits buffer memory.
+Use a positive whole number with MB, GB, MiB or GiB. Omitting the limit keeps DuckDB's default
+unless the [Query MCP operator](QUERY_CALL.md) sets a ceiling.
 
 DuckDB reads one database file. `path` names it; `path_env` names an environment variable that
 holds its path, read when a call opens the connection and never when the package loads, so one

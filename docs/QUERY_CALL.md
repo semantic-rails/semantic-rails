@@ -410,6 +410,9 @@ print(result.verdict, result.rows_total)
   and time limits; `timeout_s` and `query_tag` are then refused: set them in the executor.
 - **timeout_s**: bounds the call's whole warehouse time; reaching it is `failed` with
   `warehouse_error.kind` `timeout`, and nothing partial comes back.
+- On embedded DuckDB, `connection={"path": "shop.duckdb", "memory_limit": "512MB"}` limits
+  buffer memory. If DuckDB cannot allocate memory, the verdict is `failed` with
+  `warehouse_error.kind` `memory_limit_exceeded`. The reply contains no partial results.
 - **query_tag**: goes to the warehouse's own query tag, or a leading SQL comment; at most 200
   characters of ASCII letters, digits, space and `_ - . : = , /`.
 - **caller_view**: limits what one caller may see; a hidden name is `not_available`,
@@ -584,6 +587,12 @@ and run their statements. Set `--timeout-s 120` for a longer call or `--timeout-
 the bound. After a timeout, the server waits for connection cleanup before starting another
 managed warehouse call. Dataset exports use the same opening deadline and a warehouse-side streaming
 timeout.
+
+The Query MCP sets a 1 GB ceiling on buffer memory for each managed DuckDB connection.
+Use `--duckdb-memory-limit 2GiB` to change it. A smaller connection limit still applies.
+Total process memory can exceed the buffer limit. Allow headroom for other allocations and
+concurrent calls. Disabling the timeout keeps the memory ceiling in effect.
+
 A Python embedder can start stdio with
 `semantic_rails.query_mcp.main(["--path", folder], connection_factory=factory)`.
 The zero-argument factory supplies an options map or a borrowed `SqlExecutor` per warehouse call.

@@ -16,14 +16,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from typing import Literal
 
 from pydantic import ValidationError
 
 from semantic_rails.errors import SemanticLayerError
-from semantic_rails.result import WarehouseError
-
-Kind = Literal["warehouse_error", "timeout", "connection_failed"]
+from semantic_rails.result import WarehouseError, WarehouseErrorKind
 
 # Shorter than this, a value is taken out only as a whole word, so a one-letter value does not
 # blank every such letter of the warehouse's sentence.
@@ -48,6 +45,18 @@ def driver_fault(fault: BaseException) -> BaseException:
     ):
         root = root.__cause__
     return root
+
+
+def driver_kind(
+    fault: BaseException, warehouse: str, default: WarehouseErrorKind
+) -> WarehouseErrorKind:
+    """Classify the native exception, never words from a driver message."""
+    if warehouse == "duckdb":
+        import duckdb
+
+        if isinstance(driver_fault(fault), duckdb.OutOfMemoryException):
+            return "memory_limit_exceeded"
+    return default
 
 
 def warehouse_text(fault: BaseException) -> str:
@@ -134,7 +143,11 @@ def scrubbed(text: str, hidden: Iterable[object]) -> str:
 
 
 def warehouse_error(
-    kind: Kind, message: str, *, code: str | None = None, hidden: Iterable[object] = ()
+    kind: WarehouseErrorKind,
+    message: str,
+    *,
+    code: str | None = None,
+    hidden: Iterable[object] = (),
 ) -> WarehouseError:
     return WarehouseError(kind=kind, message=scrubbed(message, hidden), code=code)
 
