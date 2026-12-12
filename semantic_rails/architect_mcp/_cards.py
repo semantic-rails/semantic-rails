@@ -233,8 +233,9 @@ avg_daily_balance:
 week, month, quarter, year): avg(credit_balance per account). percentile(m per account, 0.9).
 - Time: ytd(m), qtd(m), mtd(m), previous(m), previous(m, 1 year), running(m), \
 rolling(m, 7 days), share(m), share(m across <by column>).
-- conversion(base, converted per <entity>, within 7 days): both event counts on tables with a \
-primary key. The converted event may occur at the base event time and must precede that time plus seven days.
+- conversion(base, converted per user + account, within 7 days): both event counts on tables with a \
+primary key. Match one name or several joined by +. The converted event may occur at the base \
+event time and must precede that time plus seven days.
 - Long form keys: is, description, internal, for: [account with sms_sent > 1 over window].
 - Which operations a measure allows follows from its function (a count may be summed over time; \
 a snapshot may not); catalog lists them as allows. A refusal names the allowed form."""
@@ -339,8 +340,8 @@ a grain. busiest_day is the most emails sent on one day.
 where restricts the denominator. having hides groups after their shares are computed.
 - running: the running total from the window's first day; add over all time to start at the \
 first row.
-- conversion: the fraction of base events followed, within the time given, by a converted event \
-of the same member of the per entity.
+- conversion: the fraction of base events with a converted event in the window matching every \
+name after per, such as per user + account.
 - for ... over: keep the members whose measure passes the test; over window, over all time or \
 over a period sets where that measure is counted. A date means one day. Even over all time,
 a measure on a multi-clock model needs a clock pin or time.clock.

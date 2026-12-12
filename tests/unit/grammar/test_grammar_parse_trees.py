@@ -428,15 +428,19 @@ CALL_FORMULAS = [
     ),
     (
         "conversion(sessions, orders per customer, within 7 days)",
-        Conversion("sessions", "orders", "customer", 7, "day"),
+        Conversion("sessions", "orders", ("customer",), 7, "day"),
+    ),
+    (
+        "conversion(sessions, orders per customer+store + region, within 7 days)",
+        Conversion("sessions", "orders", ("customer", "store", "region"), 7, "day"),
     ),
     (
         "conversion(sessions, orders per customer, within 30 minutes)",
-        Conversion("sessions", "orders", "customer", 30, "minute"),
+        Conversion("sessions", "orders", ("customer",), 30, "minute"),
     ),
     (
         "conversion(sessions, orders per customer, within 1 hour)",
-        Conversion("sessions", "orders", "customer", 1, "hour"),
+        Conversion("sessions", "orders", ("customer",), 1, "hour"),
     ),
     ("avg(emails_sent)", Statistic("avg", NameRef("emails_sent"), None, None)),
     ("max(emails_sent per day)", Statistic("max", NameRef("emails_sent"), "day", None)),

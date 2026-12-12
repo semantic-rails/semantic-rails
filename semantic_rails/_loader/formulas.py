@@ -78,10 +78,8 @@ class _MetricReads:
                 refs.append((node.across, node.input))
             elif isinstance(node, NameRef) and node.where is not None:
                 refs += [(ref, node) for ref in references_in(node.where)]
-            elif isinstance(node, Conversion) and node.per in listed:
-                for operand in (node.base, node.converted):
-                    for name in self.measures_of(NameRef(operand)):
-                        out.setdefault((name, node.per))
+            elif isinstance(node, Conversion):
+                refs += [(ref, node) for ref in node.match_refs]
             for ref, scope in refs:
                 first = ref.steps[0].name
                 if first in listed and not ref.steps[0].any:

@@ -25,7 +25,7 @@ import json
 
 import pytest
 
-from semantic_rails import QueryResult, query
+from semantic_rails import CallerView, QueryResult, query
 
 WINDOW = {"from": "2026-01", "to": "2026-03"}
 
@@ -230,3 +230,28 @@ def test_a_conversions_by_and_where_are_read_on_the_base_side_only(pkg_with_conv
         if e.asked_by in ("user.country", "where[0]") or (e.asked_by or "").startswith("user")
     ]
     assert "purchases" not in {e.measure for e in asked}
+
+
+def test_a_conversion_routes_every_key_on_both_measures(pkg_with_conversion):
+    formula = "conversion(signups, purchases per user + account, within 7 days)"
+    call = {"metrics": [{"rate": formula}], "time": WINDOW}
+    result = _dry(pkg_with_conversion, call)
+    assert result.verdict == "composed", result.message
+    assert {(entry.measure, entry.asked_by) for entry in result.routing} == {
+        (measure, key)
+        for measure in ("signups", "purchases")
+        for key in ("per user", "per account")
+    }
+    for key in ("user", "account"):
+        hidden = CallerView(hidden_names=frozenset({key}))
+        denied = query(pkg_with_conversion, call, caller_view=hidden, dry_run=True)
+        assert denied.reason == "not_permitted" and denied.sql is None
+
+
+@pytest.mark.parametrize("keys", ["user + source", "user + missing_key"])
+def test_every_conversion_key_must_resolve_on_both_sides(pkg_with_conversion, keys):
+    formula = f"conversion(signups, purchases per {keys}, within 7 days)"
+    for pair in ("signups, purchases", "purchases, signups"):
+        metric = {"rate": formula.replace("signups, purchases", pair)}
+        result = _dry(pkg_with_conversion, {"metrics": [metric], "time": WINDOW})
+        assert result.verdict == "not_available" and result.sql is None

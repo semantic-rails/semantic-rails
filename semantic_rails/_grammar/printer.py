@@ -170,7 +170,7 @@ def _print_formula(node: Any) -> str:
         return f"share({_print_formula(node.input)}{across})"
     if isinstance(node, Conversion):
         return (
-            f"conversion({node.base}, {node.converted} per {node.per}, "
+            f"conversion({node.base}, {node.converted} per {' + '.join(node.per)}, "
             f"within {_units(node.count, node.unit)})"
         )
     if isinstance(node, DistinctCount):
