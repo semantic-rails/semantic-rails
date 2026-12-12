@@ -1,2 +1,2 @@
-- The check command reuses successful whole-table key and relationship checks
-  when their inputs are unchanged. Use `--recheck` after data changes or on a schedule.
+- Live checks read current rows by default. Supply both `--cache-dir` and an immutable
+  `--snapshot-id` to reuse successful whole-table key and relationship checks.

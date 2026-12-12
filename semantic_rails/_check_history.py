@@ -57,7 +57,7 @@ class CheckHistory:
         folder: Path,
         package: LoadedPackage,
         *,
-        snapshot_id: str | None,
+        snapshot_id: str,
         refresh: bool,
         partial: bool,
     ) -> None:
