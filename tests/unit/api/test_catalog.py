@@ -889,3 +889,31 @@ def test_a_hidden_attribute_is_left_out_of_dimensions_in_its_bare_spelling_too(p
     cat = catalog(pkg, kind="measure", caller_view=CallerView(hidden_names=frozenset([hide])))
     dims = {d for entry in _entries(cat) for d in entry.get("dimensions", [])}
     assert "plan" not in dims and "account.plan" not in dims
+
+
+def test_exact_lookup_does_not_route_unrelated_measures_or_cache_caller_restrictions(
+    pigeon_files, pkg, monkeypatch
+):
+    from semantic_rails import _catalog
+    from semantic_rails.loader import load_package_texts
+
+    full = catalog(pkg)
+    fresh = load_package_texts(dict(pigeon_files), root="pigeon").package
+    seen = set()
+    original = _catalog._grouped_by
+
+    def record(package, measure, reach):
+        seen.add(measure.name)
+        return original(package, measure, reach)
+
+    monkeypatch.setattr(_catalog, "_grouped_by", record)
+    restricted = CallerView(hidden_names=frozenset({"account.plan", "sms_cost"}))
+    assert not catalog(fresh, name="sms_cost", caller_view=restricted).entries
+    assert not seen
+    entry = catalog(fresh, name="emails_sent", caller_view=restricted).entries[0]
+    assert "account.plan" not in entry.dimensions and seen == {"emails_sent"}
+    assert "account.plan" in catalog(fresh, name="emails_sent").entries[0].dimensions
+    catalog(fresh, name="delivery_rate")
+    assert seen == {"emails_sent", "emails_delivered"}
+    assert catalog(fresh) == full
+    assert catalog(fresh, caller_view=ON_USER) == catalog(pkg, caller_view=ON_USER)

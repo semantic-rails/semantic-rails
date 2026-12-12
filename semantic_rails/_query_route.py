@@ -759,7 +759,7 @@ def _with_closest(
     subject = refusal.subject or ""
     entries = {
         e.name: e
-        for e in catalog_entries(package)
+        for e in catalog_entries(package, names_only=True)
         if not _hidden.entry_hidden(package, e.name, e.kind, hidden)
     }
     named: list[str] = []
