@@ -55,6 +55,9 @@ def test_check_reuse_needs_both_cache_and_snapshot(shop, tmp_path, run_cli):
             i for i in result.json["live"]["items"] if i["check"] in ("key_unique", "link_orphans")
         ]
 
+    for blank in ("", "  \t"):
+        bad = run_cli("check", "--path", str(shop), *opt_in[:-1], blank)
+        assert bad.code == 1 and "snapshot_id" in bad.stdout
     assert run("--static", *opt_in) == [] and not cache.exists()
     fresh = ((), opt_in[:2], opt_in[2:])
     for args in (*fresh, opt_in):
@@ -197,7 +200,7 @@ def test_unique_row_grain_is_checked_as_a_tuple(shop, tmp_path):
     (shop / "graph.yml").write_text("entities: [store]\n")
     model = shop / "models/purchases.yml"
     model.write_text(
-        "table: purchases\nunique: store_id + other_id\nkeys:\n  store_id: foreign store\n"
+        "table: purchases\nunique:\n  - store_id\n  - other_id\nkeys:\n  store_id: foreign store\n"
         "measures:\n  purchases: count()\n"
     )
 
@@ -227,7 +230,7 @@ def test_unique_row_grain_is_checked_as_a_tuple(shop, tmp_path):
 
 def test_repeating_primary_key_as_row_grain_does_not_repeat_the_scan(shop):
     model = shop / "models/purchases.yml"
-    model.write_text("unique: id\n" + model.read_text())
+    model.write_text("unique: [id]\n" + model.read_text())
     items = claims(check_package(shop, only=["key_unique"], models=["purchases"]))
     assert len(items) == 1 and items[0].status == "ok"
 
@@ -236,7 +239,7 @@ def test_optional_link_missing_keys_and_changed_declaration(shop, link):
     import duckdb
 
     graph = shop / "graph.yml"
-    graph.write_text("entities: [purchase, store]\nlinks:\n  purchase >? store:\n")
+    graph.write_text("entities: [purchase, store]\nlinks:\n  purchase ->? store:\n")
     with duckdb.connect(str(shop / "goods.duckdb")) as db:
         db.execute("INSERT INTO purchases VALUES (4, NULL, 3)")
     item = link()
@@ -244,10 +247,10 @@ def test_optional_link_missing_keys_and_changed_declaration(shop, link):
     assert "models/purchases.yml" in item.message and link().reused
     graph.write_text(graph.read_text().replace("store:", "store: via purchases.yml"))
     assert link().reused
-    graph.write_text(graph.read_text().replace(">?", ">"))
+    graph.write_text(graph.read_text().replace("->?", "->"))
     required = link()
     assert not required.reused and required.status == "warn"
-    graph.write_text(graph.read_text().replace(" > ", " >? "))
+    graph.write_text(graph.read_text().replace(" -> ", " ->? "))
     with duckdb.connect(str(shop / "goods.duckdb")) as db:
         db.execute("INSERT INTO purchases VALUES (5, 999, 4)")
     missing = link()

@@ -205,7 +205,7 @@ _PARSERS: dict[str, pp.ParserElement] = {
     "period": _period_literal(),
     "key_columns": _key_columns(),
     "key_line": _key_line(),
-    "link_key": _arrowed((">", ">?", "<>", "->", "<->"), ("entity", "entity")).add_parse_action(
+    "link_key": _arrowed(("->", "->?", "<->"), ("entity", "entity")).add_parse_action(
         lambda s, loc, toks: LinkKey(toks[0][0], toks[0][2], toks[0][1])
     ),
     "route_key": _arrowed(("->",), ("model", "entity")).add_parse_action(

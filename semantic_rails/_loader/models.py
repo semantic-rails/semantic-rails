@@ -89,15 +89,13 @@ class _ModelDefinitions(_LoadState):
                 )
                 for table, rollup in spec.rollups.items()
             }
-            unique = parse(spec.unique, "key_columns") if spec.unique else ()
-            assert isinstance(unique, tuple)
             model.defn = ModelDef(
                 name=model.name,
                 file=model.file,
                 table=spec.table,
                 as_of=spec.as_of,
-                unique=unique,
-                unique_line=lines.line(("unique",)) if unique else None,
+                unique=tuple(spec.unique),
+                unique_line=lines.line(("unique",)) if spec.unique else None,
                 keys=tuple(keys),
                 derived=MappingProxyType(derived),
                 clocks=clocks,

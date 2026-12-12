@@ -23,8 +23,8 @@ def records(source=""):
     "source, expected",
     [
         ("", ()),
-        ("unique: event_id\n", ("event_id",)),
-        ("unique: site_id + device_id + seq_no\n", ("site_id", "device_id", "seq_no")),
+        ("unique: [event_id]\n", ("event_id",)),
+        ("unique:\n  - site_id\n  - device_id\n  - seq_no\n", ("site_id", "device_id", "seq_no")),
     ],
 )
 def test_model_row_key_never_adds_an_entity_or_a_link(load, source, expected):
@@ -50,9 +50,9 @@ def test_primary_entity_identifies_rows_but_a_side_table_key_does_not(load):
 
 
 def test_row_key_revision_and_lineage_follow_its_physical_columns(load):
-    source = "unique: clean_site + seq_no\nderived:\n  clean_site: trim(raw_site)\n"
+    source = "unique: [clean_site, seq_no]\nderived:\n  clean_site: trim(raw_site)\n"
     a = load(records(source))
-    b = load(records(source.replace(" + ", "+")))
+    b = load(records(source.replace("[clean_site, seq_no]", "\n  - clean_site\n  - seq_no")))
     assert a.loaded.sha256 == b.loaded.sha256
     assert a.loaded.sha256 != load(records()).loaded.sha256
     assert a.loaded.sha256 != load(records(source.replace("seq_no", "position_no"))).loaded.sha256
@@ -64,7 +64,7 @@ def test_row_key_revision_and_lineage_follow_its_physical_columns(load):
     assert uses["raw_site"] == uses["seq_no"] == ["key:readings.unique"]
 
 
-@pytest.mark.parametrize("value", ["site_id, device_id", "a + a", "a +", "[a, b]", "count(x)", ""])
+@pytest.mark.parametrize("value", ["a", "a + b", "[]", "[a, a]", "[a + b]", "[1]", ""])
 def test_bad_model_row_key_is_reported_on_its_line(load, value):
     result = load(records(f"unique: {value}\n"))
     assert result.loaded is None

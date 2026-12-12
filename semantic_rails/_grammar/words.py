@@ -353,7 +353,7 @@ _FORM_SHAPES: dict[str, str] = {
     "key_columns": "a column, or columns joined by +, such as currency + rate_date",
     "key_line": "<kind> <entity>[ as <role>], the kind primary, unique or foreign, such as "
     "foreign user as owner",
-    "link_key": "write a > b, a >? b or a <> b, or use -> or <-> with a model",
+    "link_key": "write a -> b, a ->? b or a <-> b",
     "route_key": "<model> -> <entity>",
     "route_value": "through <name>[.<name>...][ as <role>], or as <role>",
 }
