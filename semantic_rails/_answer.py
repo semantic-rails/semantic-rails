@@ -773,8 +773,6 @@ class _Shape:
             if measure is None:
                 return False, False
             return measure.governance.across_groups, measure.governance.across_periods
-        if isinstance(node, Lit):
-            return True, True
         if isinstance(node, Negative):
             return self._addable(node.operand)
         if isinstance(node, Arithmetic):

@@ -163,7 +163,19 @@ def test_different_sources_are_grouped_before_windowing(duckdb_built, tmp_path):
     )
     result = query(
         stats.package,
-        {"metrics": [{"rate": "rolling(buyers / visits, 2 days)"}], "time": {"grain": "day"}},
+        {
+            "metrics": [
+                {"rate": "rolling(buyers / visits, 2 days)"},
+                {"plus": "rolling((buyers + visits) / visits, 2 days)"},
+                {"minus": "rolling(visits / (visits - buyers), 2 days)"},
+                {"offset": "buyers + 10"},
+                {"scaled": "buyers * 10"},
+            ],
+            "time": {"grain": "day"},
+        },
         connection=stats.connection,
     )
     assert [r[1] for r in result.rows] == pytest.approx([1, 2 / 10, 2 / 9])
+    # On May 3 there are buyers but no visits. Include both days' buyers.
+    assert result.rows[-1][2:4] == pytest.approx([11 / 9, 9 / 7])
+    assert [c.may_be_added_up.across_periods for c in result.columns[-2:]] == [False, True]
