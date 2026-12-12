@@ -48,7 +48,7 @@ from semantic_rails.call import ParsedCall
 from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.findings import read_yaml_text
-from semantic_rails.grammar import Reference
+from semantic_rails.grammar import CallNode, Reference
 from semantic_rails.reports import (
     CheckExample,
     CheckItem,
@@ -940,23 +940,31 @@ class _Run:
         measure: Callable[[], CheckItem],
     ) -> CheckItem:
         """Describe the physical bindings a check relies on. Always remeasure dated lookups."""
-        if self.history is None or any(self.model(name).valid for name, _ in bindings):
+        if self.history is None:
             return measure()
         dependencies = []
         for name, columns in bindings:
             model = self.model(name)
             table = self.table(name)
-            if table.found is not True:
+            derived = {c: model.derived[c].value for c in columns if c in model.derived}
+            if (
+                table.found is not True
+                or model.valid
+                or any(
+                    isinstance(n, CallNode) and n.name == "now"
+                    for v in derived.values()
+                    for n in _walk(v)
+                )
+            ):
+                self.history.forget(check, *claim)
                 return measure()
             types = {
                 col: (table.spelling(col), table.type_of(col))
                 for column in columns
                 for col in self.real_columns(name, column)
             }
-            derived = {
-                col: repr(model.derived[col].value) for col in columns if col in model.derived
-            }
-            dependencies.append((name, table.relation, columns, types, derived))
+            expressions = (self.loaded.week_start, repr(derived)) if derived else None
+            dependencies.append((name, table.relation, columns, types, expressions))
         return self.history.verify(
             (check, *claim),
             dependencies,
@@ -1214,14 +1222,7 @@ class _Run:
             if link.arrow == "<->" and target == link.source:
                 keys = self.model(link.model).keys
                 peer = next((k for k in keys if k.entity == link.target and k.role is None), None)
-            item = self._orphans(
-                "link_orphans",
-                link.model,
-                key,
-                subject,
-                peer,
-                link=link,
-            )
+            item = self._orphans("link_orphans", link.model, key, subject, peer, link=link)
             holder = self.model(link.model)
             message = f"Inferred {holder.file}. {item.message}" if link.inferred else item.message
             yield item.model_copy(
@@ -1288,29 +1289,26 @@ class _Run:
         link: LinkDef | None = None,
     ) -> CheckItem:
         names = _profiler.LINK_COUNTS + (("bridge",) if peer_key is not None else ())
-        lookup = self._lookup(model, key, check, subject, names)
-        if isinstance(lookup, CheckItem):
-            return lookup
-        peer = None if peer_key is None else self._lookup(model, peer_key, check, subject, names)
         bindings: list[tuple[str, Sequence[str]]] = []
         claim: tuple[object, ...] = (model, key.entity, key.role, key.kind)
         if link is not None:
             claim += (link.source, link.target, link.arrow, link.cardinality, link.optional)
-            for endpoint in self.model(model).keys:
-                if endpoint.entity in (link.source, link.target) and endpoint.role is None:
-                    bindings.append((model, endpoint.columns))
+            keys = {k.entity: k.columns for k in self.model(model).keys if k.role is None}
+            bindings.extend((model, keys[e]) for e in (link.source, link.target))
+        lookup = self._lookup(model, key, check, subject, names)
+        if isinstance(lookup, CheckItem):
+            if self.history is not None:
+                self.history.forget(check, *claim)
+            return lookup
+        peer = None if peer_key is None else self._lookup(model, peer_key, check, subject, names)
         for binding in (key, peer_key):
             if binding is not None and (member := self._member(binding.entity)) is not None:
                 if link is None:
                     bindings.append((model, binding.columns))
                 bindings.append((member, self.ctx.entity_key(member, binding.entity) or ()))
-        return self._verify(
-            check,
-            subject,
-            names,
-            bindings,
-            claim,
-            lambda: self._measure_orphans(
+
+        def measure() -> CheckItem:
+            return self._measure_orphans(
                 check,
                 subject,
                 model,
@@ -1319,8 +1317,9 @@ class _Run:
                 peer,
                 names,
                 optional=link is not None and link.optional,
-            ),
-        )
+            )
+
+        return self._verify(check, subject, names, bindings, claim, measure)
 
     def _measure_orphans(
         self,

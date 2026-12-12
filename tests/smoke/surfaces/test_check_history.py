@@ -97,6 +97,34 @@ def test_changed_binding_missing_history_and_changed_snapshot(shop, tmp_path):
     assert all(i.read.statements for i in claims(check_package(shop)))
 
 
+@pytest.fixture
+def link(shop, tmp_path):
+    def read(**opts):
+        report = check_package(shop, cache_dir=tmp_path / "cache", **opts)
+        (item,) = [i for i in claims(report) if i.check == "link_orphans"]
+        return item
+
+    return read
+
+
+def test_swapping_roles_and_failed_refresh_invalidate_a_link(shop, link):
+    model = shop / "models/purchases.yml"
+    old = model.read_text()
+    assert link().status == "ok"
+    model.write_text(
+        old.replace("primary purchase", "foreign store").replace(
+            "store_id: foreign store", "store_id: primary purchase"
+        )
+    )
+    assert link().counts["orphan_rows"] == 2
+    model.write_text(old)
+    assert link().status == "ok"
+    model.write_text(old.replace("store_id:", "missing_id:"))
+    assert link(only=["link_orphans"]).status != "ok"
+    model.write_text(old)
+    assert not link().reused
+
+
 def test_failure_and_samples_are_never_reused(shop, tmp_path):
     import duckdb
 
@@ -194,16 +222,8 @@ def test_repeating_primary_key_as_row_grain_does_not_repeat_the_scan(shop):
     assert len(items) == 1 and items[0].status == "ok"
 
 
-def test_optional_link_missing_keys_and_changed_declaration(shop, tmp_path):
+def test_optional_link_missing_keys_and_changed_declaration(shop, link):
     import duckdb
-
-    def link(**kwargs):
-        (item,) = [
-            i
-            for i in claims(check_package(shop, cache_dir=tmp_path / "checks", **kwargs))
-            if i.check == "link_orphans"
-        ]
-        return item
 
     graph = shop / "graph.yml"
     graph.write_text("entities: [purchase, store]\nlinks:\n  purchase >? store:\n")
