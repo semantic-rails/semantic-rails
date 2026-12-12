@@ -145,22 +145,29 @@ def test_per_day_mean_weights_days_equally_and_remains_unsummable(traffic):
     assert refused.reason == "forbidden_by_rule"
 
 
-def test_different_sources_are_grouped_before_windowing(duckdb_built, tmp_path):
-    stats = duckdb_built(
+@pytest.fixture
+def stats(duckdb_built, tmp_path):
+    return duckdb_built(
         tmp_path,
         graph="entities: []\n",
         models={
-            "sales": "table: sales\nclocks: [paid_on]\nmeasures: {buyers: count()}\n",
+            "sales": "table: sales\nclocks: [paid_on]\nmeasures: {buyers: count(), amount: sum(amt)}\n",
             "traffic": "table: traffic\nclocks: [seen_on]\nmeasures: {visits: sum(people)}\n",
         },
         tables={
-            "sales": ([("paid_on", "date")], [("2026-05-01",), ("2026-05-02",), ("2026-05-03",)]),
+            "sales": (
+                [("paid_on", "date"), ("amt", "int?")],
+                [("2026-05-01", 10), ("2026-05-02", None), ("2026-05-03", 5)],
+            ),
             "traffic": (
                 [("seen_on", "date"), ("people", "int")],
                 [("2026-05-01", 1), ("2026-05-02", 9)],
             ),
         },
     )
+
+
+def test_different_sources_are_grouped_before_windowing(stats):
     result = query(
         stats.package,
         {
@@ -179,3 +186,25 @@ def test_different_sources_are_grouped_before_windowing(duckdb_built, tmp_path):
     # On May 3 there are buyers but no visits. Include both days' buyers.
     assert result.rows[-1][2:4] == pytest.approx([11 / 9, 9 / 7])
     assert [c.may_be_added_up.across_periods for c in result.columns[-2:]] == [False, True]
+
+
+def test_window_totals_keep_other_inputs_on_blank_and_missing_days(stats):
+    result = query(
+        stats.package,
+        {
+            "metrics": [
+                {"combined": "rolling(amount + visits, 2 days)"},
+                {"separate": "rolling(amount, 2 days) + rolling(visits, 2 days)"},
+                {"net": "running(2 * amount - visits)"},
+                {"expanded": "2 * running(amount) - running(visits)"},
+            ],
+            "time": {"grain": "day"},
+        },
+        connection=stats.connection,
+    )
+    assert result.rows is not None, result.message
+    assert [row[1:] for row in result.rows] == [
+        [11, 11, 19, 19],
+        [20, 20, 10, 10],
+        [14, 14, 20, 20],
+    ]

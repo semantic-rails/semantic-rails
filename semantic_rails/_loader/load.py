@@ -131,7 +131,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
         for m in self.defs():
             models[m.name] = {
                 "table": m.table,
-                **({"unique": m.unique} if m.unique else {}),
+                **({"unique": sorted(m.unique)} if m.unique else {}),
                 **({"distinct": m.distinct} if m.distinct else {}),
                 **({"as_of": m.as_of.isoformat()} if m.as_of else {}),
                 "keys": sorted([list(k.columns), k.kind, k.entity, k.role] for k in m.keys),

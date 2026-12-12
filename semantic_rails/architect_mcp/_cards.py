@@ -202,7 +202,7 @@ routes:
 (many to one) or unique (one to one). `a ->? b:` allows a missing b.
 - `a <-> b:` is a membership bridge. A model holds foreign keys of both. Use only in by with any().
 - Declare each link once. Exactly one model with both plain keys allows inference. Select a \
-source with `user -> account: users.yml` or `user -> account: via users.yml` when several qualify. \
+source with `user -> account: users.yml` when several qualify. \
 Role keys never supply a link. The long form takes `model` and an optional `description`.
 - A table reaches an entity by its own key, or along links from the many side to the one side. \
 When a model reaches one entity by two ways, a route line names the one the business means: \

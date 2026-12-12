@@ -476,7 +476,8 @@ def check_text(report: CheckReport) -> str:
         reused = sum(item.reused for item in live.items)
         if reused:
             body.append(
-                f"  Reused {plural(reused, 'previous check')}. Use --recheck to verify current rows."
+                f"  Reused {plural(reused, 'previous check')}. "
+                "Use --recheck (recheck=True in Python) to verify current rows."
             )
         body.extend(_passing_groups([item for item in live.items if not item.reused]))
         for item in live.items:

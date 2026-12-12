@@ -81,11 +81,6 @@ class ModelDef:  # one model file
     unique_line: int | None = None
     distinct: tuple[str, ...] = ()  # project these physical columns and remove repeated tuples
 
-    @property
-    def row_key(self) -> tuple[str, ...]:
-        """The declared row grain, falling back to an entity primary key if known."""
-        return self.unique or next((k.columns for k in self.keys if k.kind == "primary"), ())
-
 
 @dataclass(frozen=True)
 class MeasureDef:
