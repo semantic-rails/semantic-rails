@@ -674,3 +674,43 @@ def test_a_metric_line_read_two_metrics_deep_is_still_read_by_its_formula():
 def test_parent_and_rank_fail_closed(text, reason):
     refusal = check(parse(text, "call_formula"), by=[Reference((ChainStep("page"),))])
     assert refusal is not None and refusal.reason == reason
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "emails_sent + 10",
+        "10 - emails_sent",
+        "1 / emails_sent",
+        "emails_sent * emails_delivered",
+        "emails_sent / (emails_delivered + 1)",
+        "delivery_rate * emails_sent",
+        "delivery_rate + delivery_rate",
+        "emails_sent / delivery_rate",
+        "sum(1 / emails_sent per account)",
+    ],
+)
+def test_window_requires_additive_operands_through_named_metrics(expression):
+    metrics = dict(METRICS, wrapped=parse(expression, "metric_line"))
+    tree = parse("rolling(wrapped, 7 days)", "call_formula")
+    for scope in (CALL, LOAD):
+        refusal = check(tree, metrics=metrics, **scope)
+        assert refusal.reason == "forbidden_by_rule"
+        assert refusal.subject == "rolling(wrapped, 7 days)"
+        assert "window totals" in refusal.instead[0].means
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "running(-delivery_rate * (10 + 90))",
+        "qtd(emails_delivered / (emails_sent + sms_sent))",
+        "rolling((emails_sent - emails_delivered) / emails_sent, 7 days)",
+        "running(sum(emails_sent per account))",
+        "mtd((emails_sent + sms_sent) / -2)",
+        "ytd(emails_sent / (2 + 3))",
+        "previous(1 / emails_sent)",
+    ],
+)
+def test_window_keeps_scaling_and_linear_totals(expression):
+    assert check(parse(expression, "call_formula")) is None
