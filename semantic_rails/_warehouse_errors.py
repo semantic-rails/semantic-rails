@@ -52,7 +52,10 @@ def driver_kind(
 ) -> WarehouseErrorKind:
     """Classify the native exception, never words from a driver message."""
     if warehouse == "duckdb":
-        import duckdb
+        try:
+            import duckdb
+        except ImportError:  # the driver itself may be why opening the connection failed
+            return default
 
         if isinstance(driver_fault(fault), duckdb.OutOfMemoryException):
             return "memory_limit_exceeded"

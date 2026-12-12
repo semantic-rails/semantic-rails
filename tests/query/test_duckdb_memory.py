@@ -27,6 +27,16 @@ def test_a_real_allocation_failure_has_no_partial_answer(shop):
     assert result.null_reasons["rows"] == "failed"
 
 
+def test_a_missing_driver_still_reports_the_original_connection_failure(shop, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "duckdb", None)
+    result = query(shop.package, {"metrics": ["orders"]}, connection=shop.connection)
+    assert result.verdict == "failed"
+    assert result.warehouse_error.kind == "connection_failed"
+    assert "DuckDB isn't installed" in result.warehouse_error.message
+
+
 def test_mcp_limits_the_managed_connection_and_honors_a_smaller_package_limit(
     shop, tmp_path, monkeypatch
 ):
