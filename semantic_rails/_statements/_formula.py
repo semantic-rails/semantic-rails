@@ -11,10 +11,12 @@ read through its own formula, its ``where`` and ``for:`` carried to every measur
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
+from semantic_rails._grammar.checks import window_form
+from semantic_rails._grammar.words import _SUMMING
 from semantic_rails.grammar import (
     Arithmetic,
     At,
@@ -129,8 +131,23 @@ def evaluate(
     calc: CalcSql = _no_calc,
     where: tuple[Any, ...] = (),
     for_: tuple[ForEntry, ...] = (),
+    window: TimeFunction | None = None,
 ) -> SqlExpr:
     """The formula as one expression over its atoms' and calcs' values."""
+    if window is not None:
+        # A rate is evaluated once over the window. Stop at each additive operand,
+        # keeping the complete operand and all inherited conditions on its Calc.
+        def metric_of(ref: NameRef) -> Any:
+            metric = ctx.package.metrics.get(ref.name)
+            return metric.tree if metric is not None else None
+
+        form = window_form(formula, metric_of, ctx.window_forms)
+        if form == "total":
+            return calc(Calc(replace(window, input=formula), where, for_))
+        if form == "constant":
+            window = None
+        elif form != "ratio":
+            raise Unsupported(window.function, "This expression cannot be added across periods.")
     if isinstance(formula, Leaf):  # internal sort value over the same governed rows
         return atom(formula)
     if isinstance(formula, Lit):
@@ -138,13 +155,13 @@ def evaluate(
     if isinstance(formula, Negative):
         require_numeric(ctx, formula.operand)
         return SqlBinary(
-            SqlLiteral(0), "-", evaluate(ctx, formula.operand, atom, calc, where, for_)
+            SqlLiteral(0), "-", evaluate(ctx, formula.operand, atom, calc, where, for_, window)
         )
     if isinstance(formula, Arithmetic):
         require_numeric(ctx, formula.left)
         require_numeric(ctx, formula.right)
-        left = evaluate(ctx, formula.left, atom, calc, where, for_)
-        right = evaluate(ctx, formula.right, atom, calc, where, for_)
+        left = evaluate(ctx, formula.left, atom, calc, where, for_, window)
+        right = evaluate(ctx, formula.right, atom, calc, where, for_, window)
         if formula.op == "/":
             return divide(ctx.dialect, left, right)
         return SqlBinary(left, formula.op, right)
@@ -152,7 +169,7 @@ def evaluate(
         extra = where if formula.where is None else (*where, formula.where)
         metric = ctx.package.metrics.get(formula.name)
         if metric is not None:
-            return evaluate(ctx, metric.tree, atom, calc, extra, (*for_, *metric.for_))
+            return evaluate(ctx, metric.tree, atom, calc, extra, (*for_, *metric.for_), window)
         return atom(Leaf(formula.name, extra, for_))
     if isinstance(formula, DistinctCount):
         return atom(_distinct(formula, where, for_))
@@ -160,6 +177,8 @@ def evaluate(
         if formula.stat in {"avg", "median", "percentile"}:
             require_numeric(ctx, formula.input)
         return atom(_statistic(ctx, formula, where, for_))
+    if isinstance(formula, TimeFunction) and formula.function in _SUMMING:
+        return evaluate(ctx, formula.input, atom, calc, where, for_, formula)
     if isinstance(formula, TimeFunction | Share | At | Rank):
         return calc(Calc(formula, where, for_))
     if isinstance(formula, Conversion):

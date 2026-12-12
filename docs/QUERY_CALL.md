@@ -75,6 +75,12 @@ in the denominator. A `having` on the computed share hides result rows afterward
 shares may sum to less than one. At day grain, `rolling(emails_sent, 7 days)` sums each trailing
 seven-day window, and `running(emails_sent)` accumulates from the window start.
 
+For a delivery rate of 1 out of 1 on Monday and 1 out of 9 on Tuesday,
+`rolling(delivery_rate, 2 days)` at day grain gives 20% on Tuesday (2 out of 10).
+For an equal-weight average of the two daily rates, ask for `avg(delivery_rate per day)`
+over those two days without a time grain. The result is 55.56%. Days with an undefined
+rate drop out of that average.
+
 In a call composition, `at(emails_sent, account.plan)` computes the measure independently at
 the named grouping. Use `at(emails_sent)` for the grand total. Each grouping argument must
 occur in `by`. Both reads use the call’s row filters and entity cohorts. A blank grouping key

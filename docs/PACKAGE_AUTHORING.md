@@ -461,6 +461,12 @@ metric    := formula [ as unit_label ]
 - At day grain, `rolling(emails_sent, 7 days)` sums the current and preceding six days.
   `running(emails_sent)` accumulates from the start of the query window.
   `running(emails_sent over all time)` includes earlier visible history.
+- `rolling`, `running`, `ytd`, `qtd` and `mtd` accept additive totals and ratios of two such
+  totals. For `delivery_rate: emails_delivered / emails_sent as percent`,
+  `rolling(delivery_rate, 7 days)` divides the seven-day deliveries by the seven-day sends.
+  Both totals keep the metric's filters. A zero or blank denominator gives null.
+  You can add or subtract totals and scale a total or rate by a constant. For products of
+  measures or fixed offsets, apply the window first, as in `running(emails_sent) + 10`.
 - `previous` may wrap one other time function (`previous(ytd(emails_sent), 1 year)`); no other
   nesting (`nested_time_function`).
 - `conversion`: both measures are `count()` on tables with a `primary` key
