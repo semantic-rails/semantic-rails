@@ -134,20 +134,13 @@ def evaluate(
     window: TimeFunction | None = None,
 ) -> SqlExpr:
     """The formula as one expression over its atoms' and calcs' values."""
-    if window is not None:
-        # A rate is evaluated once over the window. Stop at each additive operand,
-        # keeping the complete operand and all inherited conditions on its Calc.
-        def metric_of(ref: NameRef) -> Any:
-            metric = ctx.package.metrics.get(ref.name)
-            return metric.tree if metric is not None else None
-
-        form = window_form(formula, metric_of, ctx.window_forms)
-        if form == "total":
-            return calc(Calc(replace(window, input=formula), where, for_))
-        if form == "constant":
-            window = None
-        elif form != "ratio":
-            raise Unsupported(window.function, "This expression cannot be added across periods.")
+    # A missing addend in one period must not discard the other inputs to a rate.
+    if window is not None and (
+        isinstance(formula, Statistic)
+        or isinstance(formula, NameRef)
+        and formula.name not in ctx.package.metrics
+    ):
+        return calc(Calc(replace(window, input=formula), where, for_))
     if isinstance(formula, Leaf):  # internal sort value over the same governed rows
         return atom(formula)
     if isinstance(formula, Lit):
@@ -178,7 +171,16 @@ def evaluate(
             require_numeric(ctx, formula.input)
         return atom(_statistic(ctx, formula, where, for_))
     if isinstance(formula, TimeFunction) and formula.function in _SUMMING:
-        return evaluate(ctx, formula.input, atom, calc, where, for_, formula)
+
+        def metric_of(ref: NameRef) -> Any:
+            metric = ctx.package.metrics.get(ref.name)
+            return metric.tree if metric is not None else None
+
+        form = window_form(formula.input, metric_of, ctx.window_forms)
+        if form == "ratio":
+            return evaluate(ctx, formula.input, atom, calc, where, for_, formula)
+        if form != "total":
+            raise Unsupported(formula.function, "This expression cannot be added across periods.")
     if isinstance(formula, TimeFunction | Share | At | Rank):
         return calc(Calc(formula, where, for_))
     if isinstance(formula, Conversion):
