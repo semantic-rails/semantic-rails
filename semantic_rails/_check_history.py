@@ -31,6 +31,7 @@ def _source(package: LoadedPackage) -> dict[str, str]:
         "account",
         "region",
         "project",
+        "credentials_file",
         "path",
         "catalog_path",
         "data_path",
@@ -101,11 +102,10 @@ class CheckHistory:
         if not self.refresh and self.previous.get(key) == stamp:
             self.current[key] = stamp
             return reuse()
+        self.current.pop(key, None)  # a failed refresh cannot leave a previous pass in place
         item = measure()
         if item.status == "ok" and item.read.whole is True and item.read.statements:
             self.current[key] = stamp
-        else:
-            self.current.pop(key, None)
         return item
 
     def save(self) -> None:

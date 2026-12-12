@@ -132,6 +132,12 @@ def _values(args: argparse.Namespace) -> int:
 
 def _check(args: argparse.Namespace) -> int:
     folder = _folder(args)
+    if args.recheck and (args.cache_dir is None or args.snapshot_id is None):
+        _stderr("--recheck requires both --cache-dir and --snapshot-id")
+        return 1
+    if args.cache_dir is not None and args.snapshot_id is None:
+        _stderr("--cache-dir requires --snapshot-id")
+        return 1
     options: dict[str, Any] = {
         "cache_dir": args.cache_dir,
         "recheck": args.recheck,
@@ -378,10 +384,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     k.add_argument("--snapshot-id", help="immutable data snapshot or load epoch for live evidence")
     k.add_argument("--static", action="store_true", help="the load findings only, no warehouse")
-    k.add_argument("--recheck", action="store_true", help="repeat successful key and link checks")
     k.add_argument(
-        "--cache-dir", type=Path, help="reuse verified keys and links with --snapshot-id"
+        "--recheck", action="store_true", help="refresh checks with --cache-dir and --snapshot-id"
     )
+    k.add_argument("--cache-dir", help="reuse verified keys and links with --snapshot-id")
     k.add_argument("--only", action="append", default=[], help="check names, comma separated")
     k.add_argument("--model", action="append", default=[], help="one model (repeatable)")
     k.add_argument("--full", action="store_true", help="read whole tables above --max-rows")

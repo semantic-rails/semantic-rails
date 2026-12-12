@@ -176,6 +176,8 @@ def check_package(
     _require_type(recheck, bool, "recheck is true or false")
     if cache_dir is not None:
         _require_type(cache_dir, str | Path, "cache_dir is a folder")
+        if not str(cache_dir).strip():
+            raise _invalid_argument("cache_dir must name a folder.", "supply a nonempty path")
     _require_type(suggest_links, bool | int, "suggest_links is true, false or a whole number")
     if suggest_links < 0:
         raise _invalid_argument("suggest_links cannot be negative.", "pass true or a pair limit")
@@ -336,6 +338,7 @@ def check_package(
                 refresh=recheck or full or selective,
                 partial=selective,
             )
+            stack.callback(history.save)  # persist invalidations even if a later check raises
         items = live_items(
             adapter,
             loaded,
@@ -349,8 +352,6 @@ def check_package(
             reopen=reopen,
             history=history,
         )
-        if history is not None:
-            history.save()
         items = [  # an executor's TimeoutError is kind timeout
             item.model_copy(update={"warehouse_error": timed_out(item.warehouse_error, adapters)})
             for item in items
