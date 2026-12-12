@@ -43,40 +43,50 @@ def claims(report):
     ]
 
 
-def test_basic_check_reuses_whole_successes_and_rechecks_on_request(
-    shop, tmp_path, run_cli, monkeypatch
-):
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+def test_check_reuse_needs_both_cache_and_snapshot(shop, tmp_path, run_cli):
+    import duckdb
+
+    cache = tmp_path / "checks"
+    opt_in = ("--cache-dir", str(cache), "--snapshot-id", "batch-1")
 
     def run(*args):
         result = run_cli("check", "--path", str(shop), "--json", *args)
-        assert result.code == 0, result.stderr
         return [
             i for i in result.json["live"]["items"] if i["check"] in ("key_unique", "link_orphans")
         ]
 
-    assert run("--static") == [] and not (cache / "semantic-rails").exists()
-    first = run()
-    assert len(first) == 3 and all(i["read"]["statements"] > 0 for i in first)
-    again = run()
+    assert run("--static", *opt_in) == [] and not cache.exists()
+    fresh = ((), opt_in[:2], opt_in[2:])
+    for args in (*fresh, opt_in):
+        first = run(*args)
+        assert len(first) == 3 and all(i["read"]["statements"] > 0 for i in first)
+    again = run(*opt_in)
     assert len(again) == 3 and all(i["read"]["statements"] == 0 for i in again)
     assert all("Reused" in i["message"] and i["sql"] == [] and i["examples"] == [] for i in again)
-    assert all(i["read"]["statements"] > 0 for i in run("--recheck"))
-    (link,) = run("--only", "link_orphans")
+    assert all(i["read"]["statements"] > 0 for i in run(*opt_in, "--recheck"))
+    (link,) = run(*opt_in, "--only", "link_orphans")
     assert link["read"]["statements"] > 0
-    (history,) = (cache / "semantic-rails/checks").glob("*.json")
+    (history,) = cache.glob("*.json")
     content = json.loads(history.read_bytes())
     assert len(content) == 3 and all(
         re.fullmatch("[0-9a-f]{64}", v) for v in [*content, *content.values()]
     )
 
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO stores SELECT * FROM stores")
+    for args in fresh:
+        items = run(*args)
+        assert {i["check"] for i in items if i["status"] == "fail"} == {
+            "key_unique",
+            "link_orphans",
+        }
+
 
 def test_changed_binding_missing_history_and_changed_snapshot(shop, tmp_path):
     cache = tmp_path / "cache"
 
-    def check(**opts):
-        return claims(check_package(shop, cache_dir=cache, **opts))
+    def check(snapshot_id="one", **opts):
+        return claims(check_package(shop, snapshot_id=snapshot_id, cache_dir=cache, **opts))
 
     assert all(i.read.statements for i in check())
     model = shop / "models/purchases.yml"
@@ -100,7 +110,7 @@ def test_changed_binding_missing_history_and_changed_snapshot(shop, tmp_path):
 @pytest.fixture
 def link(shop, tmp_path):
     def read(**opts):
-        report = check_package(shop, cache_dir=tmp_path / "cache", **opts)
+        report = check_package(shop, snapshot_id="one", cache_dir=tmp_path / "cache", **opts)
         (item,) = [i for i in claims(report) if i.check == "link_orphans"]
         return item
 
@@ -129,7 +139,7 @@ def test_failure_and_samples_are_never_reused(shop, tmp_path):
     import duckdb
 
     def check(**opts):
-        return claims(check_package(shop, cache_dir=tmp_path / "cache", **opts))
+        return claims(check_package(shop, snapshot_id="one", cache_dir=tmp_path / "cache", **opts))
 
     for _ in range(2):
         sampled = check(max_rows=1)
@@ -157,20 +167,20 @@ def test_environment_change_and_drift_are_distinct(shop, tmp_path, monkeypatch):
     with duckdb.connect(str(tmp_path / "other.duckdb")) as db:
         db.execute("INSERT INTO stores SELECT * FROM stores")
     monkeypatch.setenv("STORE_FILE", str(tmp_path / "goods.duckdb"))
-    first = check_package(shop, cache_dir=cache)
+    first = check_package(shop, snapshot_id="one", cache_dir=cache)
     assert all(i.status == "ok" and not i.reused for i in claims(first))
-    again = check_package(shop, cache_dir=cache)
+    again = check_package(shop, snapshot_id="one", cache_dir=cache)
     assert all(i.reused and i.read.statements == 0 for i in claims(again))
     assert "Reused 3 previous checks" in render_text(again)
     monkeypatch.setenv("STORE_FILE", str(tmp_path / "other.duckdb"))
-    changed = check_package(shop, cache_dir=cache)
+    changed = check_package(shop, snapshot_id="one", cache_dir=cache)
     assert all(not i.reused for i in claims(changed))
     assert any(i.status == "fail" for i in claims(changed))
 
 
 def test_deleted_link_cannot_recover_older_success(shop, tmp_path):
     def check():
-        return claims(check_package(shop, cache_dir=tmp_path / "checks"))
+        return claims(check_package(shop, snapshot_id="one", cache_dir=tmp_path / "checks"))
 
     graph = shop / "graph.yml"
     original = graph.read_text()
@@ -192,7 +202,7 @@ def test_unique_row_grain_is_checked_as_a_tuple(shop, tmp_path):
     )
 
     def grain(**kwargs):
-        report = check_package(shop, cache_dir=tmp_path / "checks", **kwargs)
+        report = check_package(shop, snapshot_id="one", cache_dir=tmp_path / "checks", **kwargs)
         (item,) = [
             i
             for i in claims(report)

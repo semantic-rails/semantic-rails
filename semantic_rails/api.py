@@ -321,7 +321,13 @@ def check_package(
         # (`_profiler._Session`), never the whole run
         history = None
         # A caller-supplied connection or executor can change tenancy between calls.
-        if cache_dir is not None and connection is None and loaded.root and loaded.connection:
+        if (
+            cache_dir is not None
+            and snapshot_id is not None
+            and connection is None
+            and loaded.root
+            and loaded.connection
+        ):
             selective = only is not None or models is not None
             history = CheckHistory(
                 Path(cache_dir),

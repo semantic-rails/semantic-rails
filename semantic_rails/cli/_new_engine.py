@@ -132,9 +132,8 @@ def _values(args: argparse.Namespace) -> int:
 
 def _check(args: argparse.Namespace) -> int:
     folder = _folder(args)
-    default_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     options: dict[str, Any] = {
-        "cache_dir": args.cache_dir or default_cache / "semantic-rails" / "checks",
+        "cache_dir": args.cache_dir,
         "recheck": args.recheck,
         "live": not args.static,
         "suggest_links": args.suggest_links,
@@ -380,7 +379,9 @@ def _parser() -> argparse.ArgumentParser:
     k.add_argument("--snapshot-id", help="immutable data snapshot or load epoch for live evidence")
     k.add_argument("--static", action="store_true", help="the load findings only, no warehouse")
     k.add_argument("--recheck", action="store_true", help="repeat successful key and link checks")
-    k.add_argument("--cache-dir", type=Path, help="directory for key and link verification history")
+    k.add_argument(
+        "--cache-dir", type=Path, help="reuse verified keys and links with --snapshot-id"
+    )
     k.add_argument("--only", action="append", default=[], help="check names, comma separated")
     k.add_argument("--model", action="append", default=[], help="one model (repeatable)")
     k.add_argument("--full", action="store_true", help="read whole tables above --max-rows")
