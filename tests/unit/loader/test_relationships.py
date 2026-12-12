@@ -5,7 +5,7 @@ import pytest
 from semantic_rails.routing import plain_ways
 
 
-def shop(link="order > customer:", extra=None):
+def shop(link="order -> customer:", extra=None):
     return {
         "package.yml": "warehouse: duckdb\nschema: main\n",
         "graph.yml": "entities: [order, customer]\nlinks:\n  " + link + "\n",
@@ -19,10 +19,9 @@ def shop(link="order > customer:", extra=None):
 @pytest.mark.parametrize(
     "spelling,inferred",
     [
-        ("order > customer:", True),
-        ("order > customer: via orders.yml", False),
-        ("order > customer: orders.yml", False),
-        ("order > customer: orders", False),
+        ("order -> customer:", True),
+        ("order -> customer: via orders.yml", False),
+        ("order -> customer: orders.yml", False),
         ("order -> customer: orders", False),
     ],
 )
@@ -44,7 +43,7 @@ def test_spelling_does_not_change_the_resolved_route_or_revision(load, spelling,
 
 
 def test_optional_link_records_missing_parent_policy_and_keeps_direction(load):
-    current = load(shop("order >? customer:"))
+    current = load(shop("order ->? customer:"))
     (link,) = current.loaded.graph.links
     assert link.optional and link.cardinality == "many_to_one"
     assert current.loaded.sha256 != load(shop()).loaded.sha256
@@ -62,9 +61,9 @@ def test_two_eligible_models_require_an_explicit_choice(load):
     diagnostic = problem.problem + problem.fix
     assert "orders.yml" in diagnostic and "history.yml" in diagnostic
     assert "via" in problem.fix
-    picked = load(shop("order > customer: via history.yml", extra=other))
+    picked = load(shop("order -> customer: via history.yml", extra=other))
     assert picked.loaded.graph.links[0].model == "history"
-    pinned = load(shop("order > customer: orders.yml", extra=other))
+    pinned = load(shop("order -> customer: orders.yml", extra=other))
     assert pinned.loaded.sha256 != picked.loaded.sha256
 
 
@@ -83,13 +82,13 @@ def test_role_and_wrong_key_kind_cannot_create_a_second_candidate(load):
 
 def test_two_foreign_keys_only_supply_an_explicit_membership_link(load):
     other = {
-        "models/history.yml": "table: history\nunique: order_id + cust_id\nkeys:\n  order_id: foreign order\n  cust_id: foreign customer\n"
+        "models/history.yml": "table: history\nunique: [order_id, cust_id]\nkeys:\n  order_id: foreign order\n  cust_id: foreign customer\n"
     }
-    members = load(shop("order <> customer:", extra=other)).loaded
+    members = load(shop("order <-> customer:", extra=other)).loaded
     (link,) = members.graph.links
     assert (link.model, link.arrow, link.cardinality) == ("history", "<->", None)
     assert not plain_ways(members, "payments", "customer")
-    assert load(shop("order > customer: via history.yml", extra=other)).loaded is None
+    assert load(shop("order -> customer: via history.yml", extra=other)).loaded is None
 
 
 def test_independently_unique_endpoints_enable_reverse_readings(load):
@@ -108,10 +107,10 @@ def test_two_event_tables_and_a_membership_are_distinct_bridge_choices(load):
         f"models/{name}.yml": f"table: {name}{pair}"
         for name in ("activity", "logins", "memberships")
     }
-    failed = load(shop("order <> customer:", extra=files))
+    failed = load(shop("order <-> customer:", extra=files))
     assert failed.loaded is None
     assert any("activity.yml, logins.yml, memberships.yml" in f.problem for f in failed.findings)
-    bridge = load(shop("order <> customer: memberships.yml", extra=files))
+    bridge = load(shop("order <-> customer: memberships.yml", extra=files))
     legacy = load(shop("order <-> customer: memberships", extra=files))
     assert bridge.loaded.sha256 == legacy.loaded.sha256
     assert bridge.loaded.graph.links[0].model == "memberships"
@@ -120,14 +119,13 @@ def test_two_event_tables_and_a_membership_are_distinct_bridge_choices(load):
 @pytest.mark.parametrize(
     "line",
     [
-        "order -> customer:",
-        "order <> customer: via orders.yml",
-        "order > customer: via ../orders.yml",
-        "order > customer: via orders.sql",
-        "order > customer: via no_such_model.yml",
-        "order > customer: via payments.yml",
-        "order > customer:\n  order -> customer: orders",
-        "order > customer:\n  order>customer:",
+        "order <-> customer: via orders.yml",
+        "order -> customer: via ../orders.yml",
+        "order -> customer: via orders.sql",
+        "order -> customer: via no_such_model.yml",
+        "order -> customer: via payments.yml",
+        "order -> customer:\n  order ->? customer: orders",
+        "order ->? customer:\n  order->?customer:",
     ],
 )
 def test_bad_binding_is_refused_on_the_link_line(load, line):

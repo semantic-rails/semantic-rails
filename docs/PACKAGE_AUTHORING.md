@@ -101,25 +101,23 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
 - An entity's `disallowed_names: [...]` may never be used, in any letter case, as the name of
   another entity, a dimension, a measure, a metric or a role; a key line may still map such a
   column, which is how it joins the entity under its one name. An entity no key line names is the warning `unused_entity`.
-- `user > account:` means each user belongs to one account. One model must hold both a
+- `user -> account:` means each user belongs to one account. One model must hold both a
   `primary` or `unique` user key and a `foreign` (many to one) or `unique` (one to one)
   account key. One-to-one links can also be read in reverse.
-- `user >? account:` allows a user to have no account. This affects the
+- `user ->? account:` allows a user to have no account. This affects the
   [live check](#recheck-keys-and-relationships). Both forms preserve rows with a missing
   lookup in a grouping. An account can have no users under either form.
-- `user <> account:` describes membership through a model with two `foreign` keys.
+- `user <-> account:` describes membership through a model with two `foreign` keys.
   A call uses this bridge only with `any()` in `by`.
 - Declare each link once, in `graph.yml`. The loader infers the source for a declared link
   only when exactly one model has both plain keys of the right kinds. Keys with a role
   stay local to that role. Merely carrying the keys never publishes a link.
-  If two models qualify, select one with `user > account: users.yml` or
-  `user > account: via users.yml`. For example, a membership table and an activity log
-  might both carry two foreign keys. Choose `user <> account: memberships.yml` to include
+  If two models qualify, select one with `user -> account: users.yml` or
+  `user -> account: via users.yml`. For example, a membership table and an activity log
+  might both carry two foreign keys. Choose `user <-> account: memberships.yml` to include
   members who have never been active. The filename names a model in `models/`.
-- A model name without `.yml` also works. Existing `user -> account: users` and
-  `user <-> account: memberships` forms still require a model. The long form takes
-  `model` and an optional `description`. Rewriting a link with the same meaning and
-  source preserves the package revision.
+- A model name without `.yml` also works. The long form takes `model` and an optional
+  `description`. Rewriting a link with the same meaning and source preserves the package revision.
 - A table reaches an entity by its own key, or along links from the many side to the one side. A
   route line picks one of two ways: `through` every name between the two sides, joined by dots, and
   `as` a role (`campaigns -> user: through account as owner`). It must match exactly one way;
@@ -152,7 +150,7 @@ example below uses one model for a dated lookup and another to count changes.
 | Key | Value |
 |---|---|
 | `table` | required: the table or view; a name with dots overrides `schema` |
-| `unique` | optional column or group of columns that identifies one row, e.g. `unique: Store_ID + Order_ID` |
+| `unique` | optional list of one or more columns that together identify a row |
 | `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. |
 | `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link |
 | `derived`, `keys`, `clocks`, `measures`, `snapshot`, `valid` | below |
@@ -162,12 +160,21 @@ example below uses one model for a dated lookup and another to count changes.
 One more key, `rollups`, is read and checked and used by no call yet. No other key: any
 other is `unknown_key`, whose fix lists these.
 
-**Row uniqueness.** With `unique: Store_ID + Order_ID`, each store can have many orders
-and an order number can recur in different stores. The pair must identify one row. Use
-real or derived columns and join them with `+`. A `primary` entity key already identifies
-the row, so you can omit `unique`. Leave it out when the row grain is unknown.
-The declaration adds no entity or join and never removes repeated rows. To join on
-the pair as a single entity, use a multi-column key under `keys`.
+**Row uniqueness.** An order number can recur in different stores. In this example
+the store and order number together identify one row.
+
+```yaml
+# models/store_orders.yml
+table: store_orders
+unique:
+  - Store_ID
+  - Order_ID
+```
+
+List real or derived columns, even for a single column (`unique: [id]`). Omit `unique`
+when a `primary` entity key already identifies rows or the row grain is unknown.
+This declaration adds no entity or join and never removes repeated rows. To join on
+the pair as one entity, use a multi-column key under `keys`.
 
 **keys**: `<column>: <kind> <entity>[ as <role>]`, the kind `primary`, `unique` (a side table) or
 `foreign`. A table holds one plain key and any number of role keys of an entity. A role is never on
@@ -617,7 +624,7 @@ an ID after rows change can hide a failed check. With either option absent, or w
 caller-supplied connection or executor, checks run fresh.
 
 A model's `unique` check compares the entire tuple. A repeated complete tuple fails the
-check. A missing component raises a warning. A missing key on an optional `>?` link is
+check. A missing component raises a warning. A missing key on an optional `->?` link is
 counted without a warning. A populated key with no parent still raises a warning and
 multiple matches fail the check. For inferred links the live item's message names the
 model supplying the lookup.

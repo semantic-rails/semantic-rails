@@ -23,7 +23,7 @@ Form = Literal[
     "period",  # a period literal                         -> Period
     "key_columns",  # the left of a key line: "a + b"          -> tuple[str, ...]
     "key_line",  # "<kind> <entity>[ as <role>]"            -> KeySpec
-    "link_key",  # "a > b", "a >? b", "a <> b", "a -> b", "a <-> b" -> LinkKey
+    "link_key",  # "a -> b", "a ->? b", "a <-> b"            -> LinkKey
     "route_key",  # "<model> -> <entity>"                    -> RouteKey
     "route_value",  # "through x.y[ as r]", "as r"             -> RouteValue
 ]
@@ -268,7 +268,7 @@ class KeySpec:  # the value of a key line
 class LinkKey:  # the key of a links: line
     source: str
     target: str
-    arrow: Literal[">", ">?", "<>", "->", "<->"]
+    arrow: Literal["->", "->?", "<->"]
 
 
 @dataclass(frozen=True)

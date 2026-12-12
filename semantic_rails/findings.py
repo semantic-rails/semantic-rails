@@ -93,7 +93,7 @@ class _Unreadable(Exception):
 # Where a key repeated after removing the spaces around an arrow or a plus is still a repeat
 # (repeated_key): graph.yml's links and routes, and the
 # columns of a model's key lines.
-_SPACED = re.compile(r"\s*(<->|->|<>|>\??|\+)\s*")
+_SPACED = re.compile(r"\s*(<->|->\??|\+)\s*")
 
 
 def _normalised_places(file: str) -> frozenset[Loc]:
@@ -458,6 +458,7 @@ _SHAPES: dict[tuple[str, str], str] = {
     ): "a map from the rollup table's name to its grain, clock, date and measures",
     ("ModelFile", "shared"): "true or false",
     ("ModelFile", "table"): "the warehouse table's name, as text",
+    ("ModelFile", "unique"): "a list of row key columns, such as unique: [store_id, order_id]",
     ("MeasureLong", "allow"): "a list of operations, such as allow: [avg, max, previous]",
     ("MeasureLong", "tags"): "a list of tags, such as tags: [finance]",
     ("MeasureLong", "internal"): "true or false",

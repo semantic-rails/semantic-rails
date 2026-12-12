@@ -243,7 +243,7 @@ class _EntityGraph(_LoadState):
                     f"name entities graph.yml lists: {', '.join(self.entities) or 'none'}",
                 )
                 continue
-            bridge = key.arrow in ("<>", "<->")
+            bridge = key.arrow == "<->"
             sources = by_entity.get(key.source, {})
             targets = by_entity.get(key.target, {})
             from_kinds = ("foreign",) if bridge else ("primary", "unique")
@@ -326,7 +326,7 @@ class _EntityGraph(_LoadState):
                 model.valid is not None,
                 value.description if isinstance(value, LinkLong) else None,
                 line,
-                optional=key.arrow == ">?",
+                optional=key.arrow == "->?",
                 inferred=value is None,
             )
             pair = frozenset((key.source, key.target))

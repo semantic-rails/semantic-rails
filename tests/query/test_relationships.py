@@ -6,7 +6,7 @@ from semantic_rails import query
 
 
 @pytest.mark.parametrize(
-    "link", ["order >? customer:", "order > customer: orders.yml", "order -> customer: orders"]
+    "link", ["order ->? customer:", "order -> customer: orders.yml", "order -> customer: orders"]
 )
 def test_group_keeps_unmatched_and_repeated_payments(tmp_path, duckdb_built, link):
     built = duckdb_built(
@@ -16,7 +16,7 @@ def test_group_keeps_unmatched_and_repeated_payments(tmp_path, duckdb_built, lin
             "customers": "table: customers\nkeys:\n  id: primary customer\ndimensions: [tier]\n",
             "orders": "table: orders\nkeys:\n  id: primary order\n  customer_id: foreign customer\n",
             "payments": (
-                "table: payments\nunique: order_id + installment\nkeys:\n"
+                "table: payments\nunique: [order_id, installment]\nkeys:\n"
                 "  order_id: foreign order\nmeasures:\n  paid: sum(amount)\n"
             ),
         },

@@ -990,7 +990,7 @@ class _Run:
                 subject = CheckSubject(
                     file=defn.file,
                     line=line,
-                    text=self.lines.text(defn.file, line) or "unique: " + " + ".join(defn.unique),
+                    text=self.lines.text(defn.file, line) or f"unique: [{', '.join(defn.unique)}]",
                 )
                 yield self._unique(name, None, subject)
             if defn.valid is not None:
