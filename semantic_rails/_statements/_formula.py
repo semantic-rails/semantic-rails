@@ -134,7 +134,7 @@ def evaluate(
     window: TimeFunction | None = None,
 ) -> SqlExpr:
     """The formula as one expression over its atoms' and calcs' values."""
-    # A missing addend in one period must not discard the other inputs to a rate.
+    # Window each input first so a blank in one period cannot discard another input.
     if window is not None and (
         isinstance(formula, Statistic)
         or isinstance(formula, NameRef)
@@ -177,10 +177,9 @@ def evaluate(
             return metric.tree if metric is not None else None
 
         form = window_form(formula.input, metric_of, ctx.window_forms)
-        if form == "ratio":
-            return evaluate(ctx, formula.input, atom, calc, where, for_, formula)
-        if form != "total":
+        if form not in {"ratio", "total"}:
             raise Unsupported(formula.function, "This expression cannot be added across periods.")
+        return evaluate(ctx, formula.input, atom, calc, where, for_, formula)
     if isinstance(formula, TimeFunction | Share | At | Rank):
         return calc(Calc(formula, where, for_))
     if isinstance(formula, Conversion):
