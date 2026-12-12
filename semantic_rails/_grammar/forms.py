@@ -32,7 +32,7 @@ from .trees import (
     RouteKey,
     RouteValue,
 )
-from .words import _IDENT, GRAINS, RESERVED
+from .words import _FORM_SHAPES, _IDENT, GRAINS, RESERVED
 
 
 # ---- the other forms
@@ -133,7 +133,7 @@ def _key_line() -> pp.ParserElement:
 
 
 def _arrowed(arrows: Sequence[str], what: tuple[str, str]) -> pp.ParserElement:
-    word = pp.Regex(r"[^\s<>=\-]+")
+    word = pp.Regex(r"[^\s<>=?\-]+")
 
     def build(s: str, loc: int, toks: pp.ParseResults) -> tuple[str, str, str]:
         left, arrow, right = str(toks[0]), str(toks[1]), str(toks[2])
@@ -141,9 +141,7 @@ def _arrowed(arrows: Sequence[str], what: tuple[str, str]) -> pp.ParserElement:
             _fail(
                 "bad_arrow",
                 f"{arrow} is not an arrow of graph.yml.",
-                "write -> or <->, such as user -> account or tag <-> account"
-                if len(arrows) == 2
-                else "write ->, such as email_sends -> account (a link takes -> or <->)",
+                _FORM_SHAPES["link_key" if what[0] == "entity" else "route_key"],
                 s,
                 s.find(arrow),
             )
@@ -151,7 +149,7 @@ def _arrowed(arrows: Sequence[str], what: tuple[str, str]) -> pp.ParserElement:
         _check_name(right, what[1], s, s.rfind(right))
         return (left, arrow, right)
 
-    return (word + pp.Regex(r"[<>=\-]+") + word).set_parse_action(
+    return (word + pp.Regex(r"[<>=?\-]+") + word).set_parse_action(
         lambda s, loc, toks: [build(s, loc, toks)]
     )
 
@@ -207,7 +205,7 @@ _PARSERS: dict[str, pp.ParserElement] = {
     "period": _period_literal(),
     "key_columns": _key_columns(),
     "key_line": _key_line(),
-    "link_key": _arrowed(("->", "<->"), ("entity", "entity")).add_parse_action(
+    "link_key": _arrowed((">", ">?", "<>", "->", "<->"), ("entity", "entity")).add_parse_action(
         lambda s, loc, toks: LinkKey(toks[0][0], toks[0][2], toks[0][1])
     ),
     "route_key": _arrowed(("->",), ("model", "entity")).add_parse_action(

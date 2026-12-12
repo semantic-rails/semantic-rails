@@ -131,6 +131,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
         for m in self.defs():
             models[m.name] = {
                 "table": m.table,
+                **({"unique": m.unique} if m.unique else {}),
                 **({"as_of": m.as_of.isoformat()} if m.as_of else {}),
                 "keys": sorted([list(k.columns), k.kind, k.entity, k.role] for k in m.keys),
                 "derived": {n: print_tree(d.value) for n, d in m.derived.items()},
@@ -175,7 +176,9 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
                 [e.name, sorted(e.disallowed_names)] for e in self.entities.values()
             ),
             "links": sorted(
-                [lk.source, lk.target, lk.arrow, lk.model, lk.description] for lk in self.links
+                [lk.source, lk.target, lk.arrow, lk.model, lk.description]
+                + ([True] if lk.optional else [])
+                for lk in self.links
             ),
             "routes": sorted([r.model, r.entity, list(r.through), r.as_role] for r in self.routes),
         }

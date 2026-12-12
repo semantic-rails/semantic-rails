@@ -114,6 +114,9 @@ keys: `<column>: <kind> <entity>[ as <role>]`. primary: one row per member, the 
 list (one table per entity). unique: at most one row per member. foreign: any number. A role names \
 a second key of one entity (owner, billing). Several columns: `currency + rate_date: primary rate`.
 
+Model-level `unique: store_id + order_id` declares the pair that identifies a row. It adds no \
+entity or link. Omit it when a primary key already identifies rows or the grain is unknown.
+
 clocks: the time columns. With more than one, a measure pins its own: `count() by paid_at`.
 dimensions: the columns a call may split or filter by. A column keeps the warehouse's spelling.
 
@@ -187,17 +190,19 @@ graph.yml names the entities, the links between them, and the routes.
 # graph.yml
 entities: [account, user, campaign]
 links:
-  user -> account: users
-  campaign -> account: campaigns
+  user > account:
+  campaign > account: campaigns.yml
 routes:
   email_sends -> account: through user
 ```
 
 - entities: a list, or a map for an option: `customer_account: {disallowed_names: [caid]}`.
-- `a -> b: t` reads "each a has one b", held in model t: t holds a as primary or unique and b as \
-foreign (many to one) or unique (one to one). Only links are travelled for a caller. The long form \
-is `model: t` with description.
-- `a <-> b: t` is a bridge: t holds foreign keys of both; it is read only by any() in a call's by.
+- `a > b:` means each a has one b. A model holds a as primary or unique and b as foreign \
+(many to one) or unique (one to one). `a >? b:` allows a missing b.
+- `a <> b:` is a membership bridge. A model holds foreign keys of both. Use only in by with any().
+- Declare each link once. Exactly one model with both plain keys allows inference. Select a \
+source with `user > account: users.yml` or `user > account: via users.yml` when several qualify. \
+Role keys never supply a link. `a -> b: t`, `a <-> b: t` and `model: t` with description still work.
 - A table reaches an entity by its own key, or along links from the many side to the one side. \
 When a model reaches one entity by two ways, a route line names the one the business means: \
 `email_sends -> account: through user`. A role is chosen with `as`: `accounts -> user: as owner`.

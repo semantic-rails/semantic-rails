@@ -45,6 +45,7 @@ from semantic_rails.grammar import (
     InList,
     IsNull,
     KeySpec,
+    LinkKey,
     MeasureLine,
     Negative,
     Not,
@@ -334,7 +335,7 @@ class LinkLong(StrictShape):  # graph.yml, a link's long form
 
 class GraphFile(StrictShape):  # graph.yml
     entities: list[Name] | dict[Name, EntityOptions] = []
-    links: dict[str, str | LinkLong] = {}  # key: "a -> b" or "a <-> b" (validator: parse link_key)
+    links: dict[str, str | LinkLong | None] = {}  # only shorthand links can omit the model
     routes: dict[str, str] = {}  # key: "<model> -> <entity>"; value: "through ..." or "as ..."
 
     @model_validator(mode="after")
@@ -347,9 +348,19 @@ class GraphFile(StrictShape):  # graph.yml
                     ("entities", name) if isinstance(self.entities, dict) else ("entities", index)
                 )
                 issues.append(_reserved(name, "an entity", loc, f"{name}_entity"))
-        for key in self.links:
+        for key, binding in self.links.items():
             try:
-                parse(key, "link_key")
+                link = parse(key, "link_key")
+                assert isinstance(link, LinkKey)
+                if binding is None and link.arrow in ("->", "<->"):
+                    issues.append(
+                        Issue(
+                            "bad_value",
+                            ("links", key),
+                            f"A link written with {link.arrow} needs a model.",
+                            "name the model or use > or <> to infer one",
+                        )
+                    )
             except GrammarError as fault:
                 issues.append(_grammar_issue(fault, ("links", key)))
         for key, value in self.routes.items():
@@ -401,6 +412,7 @@ class Rollup(StrictShape):  # one entry of a model's rollups:; used by no call i
 class ModelFile(OwnerFields):  # models/<name>.yml
     table: WarehouseName  # a name
     as_of: dt.date | None = None
+    unique: str | None = None  # the columns that jointly identify a row
     derived: dict[Name, str] = {}  # new column -> row value (validator: parse row_value)
     keys: dict[str, str] = {}  # column(s) -> "<kind> <entity>[ as <role>]"; each column of
     # the key is a ColumnName, checked
@@ -569,6 +581,19 @@ class ModelRules:
 
     # keys:
     def key_lines(self) -> None:
+        if "unique" in self.m.model_fields_set:
+            try:
+                columns = parse(self.m.unique or "", "key_columns")
+                assert isinstance(columns, tuple)
+                if len(set(columns)) != len(columns):
+                    self.add(
+                        "bad_key_line",
+                        ("unique",),
+                        "The row key repeats a column.",
+                        "name each column once, joined by +",
+                    )
+            except GrammarError as fault:
+                self.issues.append(_grammar_issue(fault, ("unique",)))
         for raw, value in self.m.keys.items():
             loc: Loc = ("keys", raw)
             try:
