@@ -151,3 +151,77 @@ def test_deleted_link_cannot_recover_older_success(shop, tmp_path):
     assert any(i.check == "key_orphans" and not i.reused for i in check())
     graph.write_text(original)
     assert [i.check for i in check() if not i.reused] == ["link_orphans"]
+
+
+def test_unique_row_grain_is_checked_as_a_tuple(shop, tmp_path):
+    import duckdb
+
+    (shop / "graph.yml").write_text("entities: [store]\n")
+    model = shop / "models/purchases.yml"
+    model.write_text(
+        "table: purchases\nunique: store_id + other_id\nkeys:\n  store_id: foreign store\n"
+        "measures:\n  purchases: count()\n"
+    )
+
+    def grain(**kwargs):
+        report = check_package(shop, cache_dir=tmp_path / "checks", **kwargs)
+        (item,) = [
+            i
+            for i in claims(report)
+            if i.subject.file == "models/purchases.yml" and i.check == "key_unique"
+        ]
+        return item
+
+    whole = grain()
+    assert whole.status == "ok" and whole.counts["distinct_keys"] == 2
+    assert grain().reused
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO purchases VALUES (4, 1, NULL)")
+    assert grain(recheck=True).status == "warn"
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO purchases VALUES (5, 1, 2)")
+    repeated = grain()
+    assert repeated.status == "fail" and repeated.counts["repeated_keys"] == 1
+    assert repeated.subject.line == 2 and repeated.counts["blank_keys"] == 1
+    model.write_text(model.read_text().replace("other_id", "absent"))
+    assert grain().reason == "missing_column"
+
+
+def test_repeating_primary_key_as_row_grain_does_not_repeat_the_scan(shop):
+    model = shop / "models/purchases.yml"
+    model.write_text("unique: id\n" + model.read_text())
+    items = claims(check_package(shop, only=["key_unique"], models=["purchases"]))
+    assert len(items) == 1 and items[0].status == "ok"
+
+
+def test_optional_link_missing_keys_and_changed_declaration(shop, tmp_path):
+    import duckdb
+
+    def link(**kwargs):
+        (item,) = [
+            i
+            for i in claims(check_package(shop, cache_dir=tmp_path / "checks", **kwargs))
+            if i.check == "link_orphans"
+        ]
+        return item
+
+    graph = shop / "graph.yml"
+    graph.write_text("entities: [purchase, store]\nlinks:\n  purchase >? store:\n")
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO purchases VALUES (4, NULL, 3)")
+    item = link()
+    assert item.status == "ok" and item.counts["blank"] == 1
+    assert "models/purchases.yml" in item.message and link().reused
+    graph.write_text(graph.read_text().replace("store:", "store: via purchases.yml"))
+    assert link().reused
+    graph.write_text(graph.read_text().replace(">?", ">"))
+    required = link()
+    assert not required.reused and required.status == "warn"
+    graph.write_text(graph.read_text().replace(" > ", " >? "))
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO purchases VALUES (5, 999, 4)")
+    missing = link()
+    assert missing.status == "warn" and missing.counts["orphan_rows"] == 1
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO stores SELECT * FROM stores")
+    assert link().status == "fail"

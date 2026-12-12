@@ -561,17 +561,20 @@ def test_a_comma_between_the_columns_of_one_key_is_bad_key_line(columns):
         "user - account",
         "user --> account",
         "user <=> account",
-        "user > account",
+        "user < account",
+        "user >?? account",
+        "user <? account",
     ],
 )
-def test_a_link_arrow_other_than_the_two_is_bad_arrow(key):
-    # "An arrow other than -> or <-> is refused"; fix names -> or <->
+def test_an_unknown_link_arrow_is_bad_arrow(key):
     error = raised(key, "link_key")
     assert error.code == "bad_arrow"
     assert "->" in error.fix and "<->" in error.fix
 
 
-@pytest.mark.parametrize("key", ["email_sends => account", "email_sends <- account"])
+@pytest.mark.parametrize(
+    "key", ["email_sends => account", "email_sends <- account", "email_sends > account"]
+)
 def test_a_route_key_arrow_other_than_the_arrow_is_bad_arrow(key):
     assert raised(key, "route_key").code == "bad_arrow"
 

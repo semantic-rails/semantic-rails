@@ -750,6 +750,8 @@ class _Run:
         for key in defn.keys:
             for column in key.columns:
                 add(column, key.line)
+        for column in defn.unique:
+            add(column, defn.unique_line)
         for derived in defn.derived.values():
             for column in sorted(_column_names(derived.value)):
                 add(column, derived.line)
@@ -971,7 +973,19 @@ class _Run:
 
     def key_unique(self) -> Iterator[CheckItem]:
         for name, defn in self.loaded.models.items():
-            if not self.wanted(name) or defn.valid is not None:
+            if not self.wanted(name):
+                continue
+            if defn.unique and not any(
+                k.kind == "primary" and k.columns == defn.unique for k in defn.keys
+            ):
+                line = defn.unique_line
+                subject = CheckSubject(
+                    file=defn.file,
+                    line=line,
+                    text=self.lines.text(defn.file, line) or "unique: " + " + ".join(defn.unique),
+                )
+                yield self._unique(name, None, subject)
+            if defn.valid is not None:
                 continue
             for key in defn.keys:
                 if key.kind not in ("primary", "unique"):
@@ -979,27 +993,34 @@ class _Run:
                 subject = self.key_subject(name, key)
                 yield self._unique(name, key, subject)
 
-    def _unique(self, name: str, key: KeyLine, subject: CheckSubject) -> CheckItem:
+    def _unique(self, name: str, key: KeyLine | None, subject: CheckSubject) -> CheckItem:
         names = _profiler.UNIQUE_COUNTS
+        columns = key.columns if key else self.model(name).unique
+        claim = (name, key.entity, key.role, key.kind, columns) if key else (name, "row", columns)
         return self._verify(
             "key_unique",
             subject,
             names,
-            [(name, key.columns)],
-            (name, key.entity, key.role, key.kind, key.columns),
-            lambda: self._measure_unique(name, key, subject, names),
+            [(name, columns)],
+            claim,
+            lambda: self._measure_unique(name, key, subject, names, columns),
         )
 
     def _measure_unique(
-        self, name: str, key: KeyLine, subject: CheckSubject, names: Sequence[str]
+        self,
+        name: str,
+        key: KeyLine | None,
+        subject: CheckSubject,
+        names: Sequence[str],
+        columns: Sequence[str],
     ) -> CheckItem:
         unread = self.unread(name)
         if unread is not None:
             return self._catalog_ended("key_unique", subject, unread, names)
-        if self.missing(name, key.columns):
+        if self.missing(name, columns):
             return self._missing("key_unique", subject, names, [name])
         try:
-            exprs = [self.expr(name, column) for column in key.columns]
+            exprs = [self.expr(name, column) for column in columns]
         except _NotLowered as fault:
             return self._not_lowered("key_unique", subject, names, fault)
         found = _profiler.check_unique(
@@ -1016,7 +1037,7 @@ class _Run:
         return self._key_unique(subject, key, found, names)
 
     def _key_unique(
-        self, subject: CheckSubject, key: KeyLine, found: TableCounts, names: Sequence[str]
+        self, subject: CheckSubject, key: KeyLine | None, found: TableCounts, names: Sequence[str]
     ) -> CheckItem:
         if found.sampled:
             return self._sampled("key_unique", subject, names, found)
@@ -1026,7 +1047,6 @@ class _Run:
         if ended is not None:
             return ended
         c = found.counts
-        entity = key.entity
         common: dict[str, Any] = {
             "counts": c,
             "examples": found.examples,
@@ -1034,6 +1054,18 @@ class _Run:
             "scope": found.read,
             "tables_read": found.tables_read,
         }
+        if key is None:
+            repeated, blank = c["repeated_keys"], c["blank_keys"]
+            return self.item(
+                "key_unique",
+                subject,
+                status="fail" if repeated else "warn" if blank else "ok",
+                message=f"Checked {c['rows']:,} rows. Repeated row keys: {repeated:,}. "
+                f"Rows with an incomplete key: {blank:,}.",
+                fix="choose columns that identify one row together and check for missing values",
+                **common,
+            )
+        entity = key.entity
         if c["repeated_keys"]:
             return self.item(
                 "key_unique",
@@ -1190,8 +1222,10 @@ class _Run:
                 peer,
                 link=link,
             )
+            holder = self.model(link.model)
+            message = f"Inferred {holder.file}. {item.message}" if link.inferred else item.message
             yield item.model_copy(
-                update={"technical_owner": self.model(link.model).technical_owner}
+                update={"technical_owner": holder.technical_owner, "message": message}
             )
 
     def key_orphans(self) -> Iterator[CheckItem]:
@@ -1261,7 +1295,7 @@ class _Run:
         bindings: list[tuple[str, Sequence[str]]] = []
         claim: tuple[object, ...] = (model, key.entity, key.role, key.kind)
         if link is not None:
-            claim += (link.source, link.target, link.arrow, link.cardinality)
+            claim += (link.source, link.target, link.arrow, link.cardinality, link.optional)
             for endpoint in self.model(model).keys:
                 if endpoint.entity in (link.source, link.target) and endpoint.role is None:
                     bindings.append((model, endpoint.columns))
@@ -1276,7 +1310,16 @@ class _Run:
             names,
             bindings,
             claim,
-            lambda: self._measure_orphans(check, subject, model, key.entity, lookup, peer, names),
+            lambda: self._measure_orphans(
+                check,
+                subject,
+                model,
+                key.entity,
+                lookup,
+                peer,
+                names,
+                optional=link is not None and link.optional,
+            ),
         )
 
     def _measure_orphans(
@@ -1288,6 +1331,8 @@ class _Run:
         lookup: _profiler.MemberLookup,
         peer: _profiler.MemberLookup | CheckItem | None,
         names: Sequence[str],
+        *,
+        optional: bool,
     ) -> CheckItem:
         found = _profiler.check_link(
             self.adapter,
@@ -1314,7 +1359,7 @@ class _Run:
         ]
         member = self._member(entity)
         assert member is not None
-        return self._orphan_item(check, subject, found, counts, examples, entity, member)
+        return self._orphan_item(check, subject, found, counts, examples, entity, member, optional)
 
     def _orphan_item(
         self,
@@ -1325,6 +1370,7 @@ class _Run:
         examples: Sequence[Mapping[str, Any]],
         entity: str,
         primary: str,
+        optional: bool,
     ) -> CheckItem:
         about = "about " if not found.read.whole else ""
         sample = (
@@ -1350,6 +1396,16 @@ class _Run:
                 fix="correct the duplicate member keys or overlapping versions",
                 **common,
             )
+        if optional and blank and not orphans:
+            return self.item(
+                check,
+                subject,
+                status="ok",
+                message=f"Of {about}{_count(rows, 'row')}{sample}, {blank:,} have no {entity} key. "
+                "This link permits missing keys. All populated keys matched.",
+                fix=None,
+                **common,
+            )
         if orphans or blank:
             parts = []
             if orphans:
@@ -1358,7 +1414,7 @@ class _Run:
                     f"a key of {entity} that no row of {primary_file} holds "
                     f"({_count(counts['orphan_keys'] or 0, 'key')})"
                 )
-            if blank:
+            if blank and not optional:
                 parts.append(
                     f"{about}{_count(blank, 'row')} {'has' if blank == 1 else 'have'} no "
                     f"{entity} key"

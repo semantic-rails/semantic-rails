@@ -14,7 +14,8 @@ spells it: ``measure:emails_sent``, ``metric:delivery_rate``, ``attribute:accoun
 ``dimension:status`` (a column of a table's own rows that is no entity's attribute),
 ``snapshot:<model>`` and ``valid:<model>``. The statements, per definition:
 
-- each key line, travelled to the member table of its entity; each link line, travelled from the
+- each model's explicit row key, then each entity key line, travelled to the member table
+  of its entity; each link line, travelled from the
   table that holds it to the member table of each end, read at a moment when it is dated;
 - each clock, a borrowed one through its chain; each snapshot's ``every`` column and member key;
   each ``valid:`` pair, read at a moment; each listed dimension;
@@ -128,6 +129,8 @@ def named_columns(package: LoadedPackage) -> dict[str, dict[str, set[str]]]:
         named: dict[str, set[str]] = {}
         add = partial(_name_column, named, model)
 
+        for column in model.unique:
+            add(column, f"key:{model.name}.unique")
         for key in model.keys:
             for column in key.columns:
                 add(column, _key_label(key.entity, key.role))
@@ -307,6 +310,12 @@ class _Walker:
         """Each key line, travelled to the member table of its entity (a key line on a derived
         column reads the columns its expression names)."""
         out: list[Walked] = []
+        if model.unique:
+            out += self._statement(
+                f"key:{model.name}.unique",
+                model.name,
+                lambda source: [source.column(column) for column in model.unique],
+            )
         for key in model.keys:
 
             def read(source: Source, key: Any = key) -> list[SqlExpr]:

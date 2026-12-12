@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 from types import MappingProxyType
-from typing import Any
+from typing import Literal
 
 from semantic_rails._loader.routes import _meet, _plain_unique
 from semantic_rails._loader.state import _LoadState
@@ -220,24 +220,68 @@ class _EntityGraph(_LoadState):
     def build_links(self, glines: LineMap) -> None:
         graph = self.graph
         assert graph is not None
-        listed = self.entity_names()
+        if not graph.links:
+            return
+        # Only declared links can travel. Index their possible holders by plain entity keys.
+        by_entity: dict[str, dict[str, KeyLine]] = {}
+        for definition in self.defs():
+            for binding in definition.keys:
+                if binding.role is None:
+                    by_entity.setdefault(binding.entity, {})[definition.name] = binding
         pairs: dict[frozenset[str], LinkDef] = {}
         for raw, value in graph.links.items():
             line = glines.line(("links", raw))
             key = parse(raw, "link_key")
             assert isinstance(key, LinkKey)
-            model_name = value if isinstance(value, str) else value.model
-            long = value if isinstance(value, LinkLong) else None
-            missing = [e for e in (key.source, key.target) if e not in listed]
+            missing = [e for e in (key.source, key.target) if e not in self.entities]
             if missing:
                 self.add(
                     "unknown_entity",
                     "graph.yml",
                     line,
                     f"The link names {', '.join(missing)}, which entities: does not list.",
-                    f"name entities graph.yml lists: {', '.join(listed) or 'none'}",
+                    f"name entities graph.yml lists: {', '.join(self.entities) or 'none'}",
                 )
                 continue
+            bridge = key.arrow in ("<>", "<->")
+            sources = by_entity.get(key.source, {})
+            targets = by_entity.get(key.target, {})
+            from_kinds = ("foreign",) if bridge else ("primary", "unique")
+            to_kinds = ("foreign",) if bridge else ("foreign", "unique")
+            needs = (
+                f"plain foreign keys of both {key.source} and {key.target}"
+                if bridge
+                else f"a plain primary or unique key of {key.source} and a plain foreign or unique key "
+                f"of {key.target}"
+            )
+            model_name = value.model if isinstance(value, LinkLong) else value
+            # A filename selects an existing model. It is never opened as a path.
+            if model_name is not None:
+                model_name = model_name.removeprefix("via ").removesuffix(".yml")
+            candidates = sources.keys() & targets.keys() if model_name is None else {model_name}
+            eligible = sorted(
+                name
+                for name in candidates
+                if name in sources
+                and sources[name].kind in from_kinds
+                and name in targets
+                and targets[name].kind in to_kinds
+            )
+            if model_name is None:
+                if len(eligible) != 1:
+                    self.add(
+                        "link_keys_not_held",
+                        "graph.yml",
+                        line,
+                        f"Several models can supply {raw}: {', '.join(n + '.yml' for n in eligible)}."
+                        if eligible
+                        else f"No model can supply {raw}. It needs {needs}.",
+                        f"choose one, e.g. {raw}: {eligible[0]}.yml or {raw}: via {eligible[0]}.yml"
+                        if eligible
+                        else f"declare {needs} on one model",
+                    )
+                    continue
+                model_name = eligible[0]
             holder = self.models.get(model_name)
             model = holder.defn if holder is not None else None
             if holder is None:
@@ -253,31 +297,7 @@ class _EntityGraph(_LoadState):
             if model is None:
                 self.links_dropped = True
                 continue  # the model file has its own findings
-            plain = {k.entity: k for k in model.keys if k.role is None}
-            source, target = plain.get(key.source), plain.get(key.target)
-            cardinality: Any = None
-            if key.arrow == "->":
-                ok = (
-                    source is not None
-                    and source.kind in ("primary", "unique")
-                    and target is not None
-                    and target.kind in ("foreign", "unique")
-                )
-                needs = (
-                    f"a plain primary or unique key of {key.source} and a plain foreign or unique key "
-                    f"of {key.target}"
-                )
-                if ok and target is not None:
-                    cardinality = "many_to_one" if target.kind == "foreign" else "one_to_one"
-            else:
-                ok = (
-                    source is not None
-                    and source.kind == "foreign"
-                    and target is not None
-                    and target.kind == "foreign"
-                )
-                needs = f"plain foreign keys of both {key.source} and {key.target}"
-            if not ok:
+            if not eligible:
                 held = ", ".join(
                     f"{' + '.join(k.columns)}: {k.kind} {k.entity}"
                     + (f" as {k.role}" if k.role else "")
@@ -292,15 +312,22 @@ class _EntityGraph(_LoadState):
                     "add the key lines to it",
                 )
                 continue
+            cardinality: Literal["many_to_one", "one_to_one"] | None = None
+            if not bridge:
+                cardinality = (
+                    "many_to_one" if targets[model_name].kind == "foreign" else "one_to_one"
+                )
             link = LinkDef(
                 key.source,
                 key.target,
-                key.arrow,
+                "<->" if bridge else "->",
                 model_name,
                 cardinality,
                 model.valid is not None,
-                long.description if long else None,
+                value.description if isinstance(value, LinkLong) else None,
                 line,
+                optional=key.arrow == ">?",
+                inferred=value is None,
             )
             pair = frozenset((key.source, key.target))
             if pair in pairs:

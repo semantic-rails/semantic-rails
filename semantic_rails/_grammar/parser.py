@@ -98,7 +98,7 @@ def _diagnose(text: str, form: str, position: int) -> GrammarError:
     if form in ("link_key", "route_key"):
         return GrammarError(
             "bad_arrow",
-            "The text does not read as <name> -> <name>.",
+            "The text does not read as two names with an arrow between them.",
             _FORM_SHAPES[form],
             text,
             position,

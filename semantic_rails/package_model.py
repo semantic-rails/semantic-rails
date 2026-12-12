@@ -77,6 +77,13 @@ class ModelDef:  # one model file
     business_owner: str | None = None
     technical_owner: str | None = None
     as_of: dt.date | None = None
+    unique: tuple[str, ...] = ()  # only an explicit model-level row key
+    unique_line: int | None = None
+
+    @property
+    def row_key(self) -> tuple[str, ...]:
+        """The declared row grain, falling back to an entity primary key if known."""
+        return self.unique or next((k.columns for k in self.keys if k.kind == "primary"), ())
 
 
 @dataclass(frozen=True)
@@ -137,6 +144,8 @@ class LinkDef:  # one line of links:
     dated: bool  # the model has valid:
     description: str | None
     line: int  # 1-based line in graph.yml
+    optional: bool = False
+    inferred: bool = False
 
 
 @dataclass(frozen=True)

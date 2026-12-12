@@ -34,7 +34,9 @@ semantic-rails export-contract --path examples/pigeon --format metrics
 
 The contract lists one resource per model: its `semantic_model_id`, its `relation`, and each column
 the package reads, with `required_by` naming each definition that names it, that reads it from a
-table holding a measure or a link, or that reads it as a table's own key of an entity. `semantic_hash` is
+table holding a measure or a link, or that reads it as a table's own key of an entity.
+For a model-level `unique` declaration, the physical columns that identify a row carry
+`key:<model>.unique`, including the inputs of a derived key column. `semantic_hash` is
 `sha256:` and the digest of the package's parsed definitions; the metric document carries the same hash.
 
 With `physical_types=True` (the default) and a DuckDB connection, the export reads the column

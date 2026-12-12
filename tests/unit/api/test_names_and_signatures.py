@@ -69,6 +69,8 @@ SIGNATURES = {
         ("snapshot_id", KW, None),
         ("suggest_links", KW, False),
         ("source_column", KW, None),
+        ("cache_dir", KW, None),
+        ("recheck", KW, False),
     ],
     "catalog": [
         ("package", POK, NO),

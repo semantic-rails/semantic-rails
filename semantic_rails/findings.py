@@ -93,7 +93,7 @@ class _Unreadable(Exception):
 # Where a key repeated after removing the spaces around an arrow or a plus is still a repeat
 # (repeated_key): graph.yml's links and routes, and the
 # columns of a model's key lines.
-_SPACED = re.compile(r"\s*(<->|->|\+)\s*")
+_SPACED = re.compile(r"\s*(<->|->|<>|>\??|\+)\s*")
 
 
 def _normalised_places(file: str) -> frozenset[Loc]:
