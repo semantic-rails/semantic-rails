@@ -300,7 +300,7 @@ ALLOWED = [
     ("previous(sending_accounts)", tf("previous", N("sending_accounts"))),
     (
         "conversion(sessions, orders per customer, within 7 days)",
-        Conversion("sessions", "orders", "customer", 7, "day"),
+        Conversion("sessions", "orders", ("customer",), 7, "day"),
     ),
     (
         "emails_sent where status = 'bounced'",
@@ -361,15 +361,15 @@ def test_a_time_function_inside_a_statistic_is_unsupported(written, formula):
     [
         (
             "conversion(sms_cost, sms_sent per account, within 7 days)",
-            Conversion("sms_cost", "sms_sent", "account", 7, "day"),
+            Conversion("sms_cost", "sms_sent", ("account",), 7, "day"),
         ),
         (
             "conversion(sending_accounts, emails_sent per account, within 1 day)",
-            Conversion("sending_accounts", "emails_sent", "account", 1, "day"),
+            Conversion("sending_accounts", "emails_sent", ("account",), 1, "day"),
         ),
         (
             "conversion(sessions, credit_balance per customer, within 7 days)",
-            Conversion("sessions", "credit_balance", "customer", 7, "day"),
+            Conversion("sessions", "credit_balance", ("customer",), 7, "day"),
         ),
     ],
     ids=lambda v: v if isinstance(v, str) else "",

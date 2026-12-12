@@ -642,7 +642,7 @@ def as_double(ctx: Ctx, value: SqlExpr) -> SqlExpr:
 # ---------------------------------------------------------------- conversion
 def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     """The base events of the call's groups, window and filters, each once, and of them the
-    ones whose entity has a converted event at or after the base event and before it plus the
+    ones whose keys match a converted event at or after the base event and before it plus the
     window. A conversion is grouped and filtered by its base side: converted
     events keep their own measure's condition and the caller's condition, but not the call's
     filters or window, which pick base events only. Every
@@ -659,16 +659,21 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     if node.count * _DAYS_IN[node.unit] > _LONGEST_DAYS:
         # A window past every date a warehouse holds would fail there, not here.
         raise Unsupported(node.base, "a conversion window is at most 1,000 years long")
-    events = _conversion_events(ctx, shape, node.converted, node.per)
+    keys = [(key, f"k{i}" if i else "k") for i, key in enumerate(node.per)]
+    events = _conversion_events(ctx, shape, node.converted, keys)
     reader.source.ctes.append(events)
     alias = ctx.name("converted")
-    entity = reader.read(base, node.per, ("per",))
-    match = SqlIdentifier([alias, "k"])
     at = SqlIdentifier([alias, "t"])
     ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), reader.clock)
-    # Joined on the entity alone, the time test inside the count: ClickHouse takes no inequality
+    # Joined on every key, the time test inside the count: ClickHouse takes no inequality
     # between two tables in a join's ON under join_use_nulls.
-    on = SqlBinary(match, "=", entity)
+    on = boolean_chain(
+        "AND",
+        [
+            SqlBinary(SqlIdentifier([alias, column]), "=", reader.read(base, key, ("per",)))
+            for key, column in keys
+        ],
+    )
     reader.source.joins_after.append(SqlJoin("LEFT", SqlTableRef(events.name, alias), on))
     own = _primary(ctx, base)
     event = reader.source.column(own)
@@ -693,8 +698,8 @@ def _primary(ctx: Ctx, measure: RoutedMeasure) -> str:
     raise Unsupported(measure.name, f"{measure.name}'s events are keyed by no primary key line")
 
 
-def _conversion_events(ctx: Ctx, shape: Shape, name: str, per: str) -> SqlCte:
-    """The converted measure's events: each one's entity key and clock, each pair once."""
+def _conversion_events(ctx: Ctx, shape: Shape, name: str, keys: list[tuple[str, str]]) -> SqlCte:
+    """The converted measure's distinct combinations of matching keys and clock."""
     measure = ctx.measure(name)
     reader = Reader(ctx, Shape((), Window(None, None), shape.grain, (), filters=False), measure)
     reader.prepare(())
@@ -704,14 +709,13 @@ def _conversion_events(ctx: Ctx, shape: Shape, name: str, per: str) -> SqlCte:
     test = reader.leaf_condition(Leaf(name))
     if test is not None:
         reader.source.where.append(test)
-    entity = reader.read(measure, per, ("per",))
-    reader.source.where += [
-        SqlBinary(entity, "IS NOT", SqlLiteral(None)),
-        SqlBinary(reader.clock, "IS NOT", SqlLiteral(None)),
-    ]
-    query = reader.source.select(
-        [SqlField(entity, "k"), SqlField(reader.clock, "t")], distinct=True
-    )
+    fields = []
+    for key, column in keys:
+        value = reader.read(measure, key, ("per",))
+        reader.source.where.append(SqlBinary(value, "IS NOT", SqlLiteral(None)))
+        fields.append(SqlField(value, column))
+    reader.source.where.append(SqlBinary(reader.clock, "IS NOT", SqlLiteral(None)))
+    query = reader.source.select([*fields, SqlField(reader.clock, "t")], distinct=True)
     return SqlCte(ctx.name("conversion_events"), query)
 
 

@@ -283,6 +283,11 @@ the measure ([authoring](PACKAGE_AUTHORING.md#blank-or-0-where-no-row-matched)).
 no row matched: where rows matched and every value of theirs is blank, a sum or a balance reads
 blank.
 
+**Matching conversion events.** In `conversion(actions, logins per user + account, within 7 days)`,
+a login must match both keys and fall in the [conversion window](PACKAGE_AUTHORING.md#metric-files).
+Each action counts once, even with several matching logins. An action with a blank key or no
+matching login stays in the denominator. A group with actions and no matches has a rate of zero.
+
 **`conversion` is filtered by its base side.** A call's `where`, its `by`, its window, and a
 `where` after a conversion metric's name all pick base events; converted events keep only their
 own measure's condition. A condition only the converted table can read is `no_route`. A filter

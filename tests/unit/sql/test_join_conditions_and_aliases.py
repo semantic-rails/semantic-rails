@@ -31,6 +31,10 @@ DATED_CALLS = {
 }
 CONVERSION_CALLS = {
     "purchase_rate": {"metrics": ["purchase_rate"], "time": WINDOW},
+    "match both keys": {
+        "metrics": [{"rate": "conversion(signups, purchases per user + account, within 7 days)"}],
+        "time": WINDOW,
+    },
     "purchase_rate by month": {"metrics": ["purchase_rate"], "time": {**WINDOW, "grain": "month"}},
     "purchase_rate by user.country": {
         "metrics": ["purchase_rate"],

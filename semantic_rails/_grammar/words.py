@@ -94,7 +94,7 @@ _FORMULA_FORMS: dict[str, str] = {
     "previous(emails_sent, 1 year)",
     "rolling": "rolling(<formula>, <n> <unit>), such as rolling(emails_sent, 7 days)",
     "share": "share(<formula>) or share(<formula> across <by column>)",
-    "conversion": "conversion(<base>, <converted> per <entity>, within <n> <unit>), such as "
+    "conversion": "conversion(<base>, <converted> per <name> [+ <name> ...], within <n> <unit>), such as "
     "conversion(sessions, orders per customer, within 7 days)",
     "count_distinct": "count_distinct(<dimension>), such as count_distinct(status)",
 }

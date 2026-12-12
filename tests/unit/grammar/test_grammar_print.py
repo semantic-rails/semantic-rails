@@ -58,6 +58,7 @@ CORPUS = [
     ("running(emails_sent over all time)", "call_formula"),
     ("share(emails_sent across account.plan)", "call_formula"),
     ("conversion(sessions, orders per customer, within 7 days)", "call_formula"),
+    ("conversion(sessions, orders per customer + store, within 7 days)", "call_formula"),
     ("percentile(sms_cost per account, 0.9)", "call_formula"),
     ("sum(max(credit_balance per account) per day)", "call_formula"),
     ("avg(sms_cost) * sms_sent", "call_formula"),

@@ -537,8 +537,8 @@ class _Walker:
                 more = extras if item.across is None else (*extras, _Extra("by", item.across))
                 stack.append((item.input, opened, more))
             elif isinstance(item, Conversion):
-                per = Reference((_step(item.per),))
-                more = (*extras, _Extra("per", per), _Extra("clocks", None))
+                keys = (_Extra("per", ref) for ref in item.match_refs)
+                more = (*extras, *keys, _Extra("clocks", None))
                 stack.append((NameRef(item.converted), opened, more))
                 stack.append((NameRef(item.base), opened, more))
             elif isinstance(item, Arithmetic):

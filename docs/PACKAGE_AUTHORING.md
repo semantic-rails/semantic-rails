@@ -445,7 +445,7 @@ factor    := number | -factor | (formula)
            | percentile(formula [ per ... ], p)
            | ytd(f) | qtd(f) | mtd(f) | previous(f [, n unit]) | running(f [ over all time ])
            | rolling(f, n unit) | share(f [ across by_column ])
-           | conversion(base, converted per entity, within n unit)
+           | conversion(base, converted per name { + name }, within n unit)
 stat      := sum | avg | min | max | median
 grain     := day | week | month | quarter | year
 unit      := day(s) | week(s) | month(s) | quarter(s) | year(s); minute(s) and hour(s) in conversion
@@ -470,8 +470,11 @@ metric    := formula [ as unit_label ]
   define the filtered measure and convert to it: `paid_orders: count() where status = 'paid'`,
   then `conversion(sessions, paid_orders per customer, within 7 days)`. A paid order at the
   session start qualifies. One exactly seven days later falls outside the window
-  ([what a call's `where` reaches](QUERY_CALL.md#where)). The other forms are on the
-  `guide("keywords")` card.
+  ([what a call's `where` reaches](QUERY_CALL.md#where)).
+  Each name after `per` must resolve on both measures. Use
+  `conversion(actions, logins per user + account, within 7 days)` to match the same user in
+  the same account. Each name appears once. A single dimension such as `per region` matches
+  any two events in the same region, even when their users differ.
 - Names in a formula are measures or metrics, `internal` ones included, never columns
   (`raw_column`); an unknown name is `unknown_name`, with the closest names. One measure's name
   alone is the warning `pass_through_metric`; a loop of metrics is `metric_cycle`;

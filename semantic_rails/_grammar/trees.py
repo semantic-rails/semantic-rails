@@ -209,12 +209,17 @@ class Rank:
 
 
 @dataclass(frozen=True)
-class Conversion:  # conversion(base, converted per <entity>, within <n> <unit>);
+class Conversion:
     base: str
     converted: str
-    per: str
+    per: tuple[str, ...]
     count: int
     unit: Literal["minute", "hour", "day", "week", "month", "quarter", "year"]
+
+    @property
+    def match_refs(self) -> tuple[Reference, ...]:
+        """Each name is resolved independently on both operands."""
+        return tuple(Reference((ChainStep(key),)) for key in self.per)
 
 
 @dataclass(frozen=True)

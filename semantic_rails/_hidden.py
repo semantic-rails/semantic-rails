@@ -242,7 +242,10 @@ def reached(
 def _nodes(node: Any) -> Iterator[Any]:
     """Every node of a parsed tree, in the order its fields are written."""
     yield node
-    if isinstance(node, list | tuple):
+    if isinstance(node, Conversion):
+        # Bare dimensions can also be hidden by a qualified attribute on either table.
+        yield from node.match_refs
+    elif isinstance(node, list | tuple):
         for item in node:
             yield from _nodes(item)
     elif is_dataclass(node) and not isinstance(node, type):
@@ -258,7 +261,7 @@ def _names_written(formula: Any, for_entries: Collection[ForEntry] = ()) -> Iter
         elif isinstance(node, Conversion):
             yield node.base
             yield node.converted
-            yield node.per
+            yield from node.per
         elif isinstance(node, ForEntry):
             yield node.entity
             yield node.measure
@@ -371,7 +374,7 @@ def written_hidden(
             if isinstance(part, NameRef) and part.name in hidden:
                 found.setdefault(part.name)
             elif isinstance(part, Conversion):
-                for name in (part.base, part.converted, part.per):
+                for name in (part.base, part.converted):
                     if name in hidden:
                         found.setdefault(name)
             elif isinstance(part, ForEntry):

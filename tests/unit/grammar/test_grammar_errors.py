@@ -652,6 +652,11 @@ def test_a_time_count_or_unit_outside_the_grammar_is_refused(formula):
     raised(formula, "call_formula")
 
 
+@pytest.mark.parametrize("keys", ["", "+ user", "user +", "user ++ shop", "user + shop + user"])
+def test_conversion_needs_distinct_nonempty_matching_names(keys):
+    raised(f"conversion(sessions, orders per {keys}, within 7 days)", "call_formula")
+
+
 @pytest.mark.parametrize(
     "text, form",
     [

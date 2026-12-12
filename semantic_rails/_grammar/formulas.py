@@ -153,6 +153,19 @@ def _formula(allow_distinct: bool) -> pp.ParserElement:
     share = (
         _skw("share") + _LP + formula + pp.Optional(_skw("across") + _reference()) + _RP
     ).set_parse_action(lambda s, loc, toks: Share(toks[0], toks[1] if len(toks) == 2 else None))
+
+    def conversion_node(s: str, loc: int, toks: pp.ParseResults) -> Conversion:
+        keys = tuple(toks[2])
+        if len(keys) != len(set(keys)):
+            _fail(
+                "bad_call",
+                "A conversion repeats a matching key.",
+                "Write each name after per only once.",
+                s,
+                loc,
+            )
+        return Conversion(toks[0], toks[1], keys, toks[3], toks[4])
+
     conversion = (
         _skw("conversion")
         + _LP
@@ -160,15 +173,13 @@ def _formula(allow_distinct: bool) -> pp.ParserElement:
         + _COMMA
         + _name()
         + _skw("per")
-        + _name()
+        + pp.Group(pp.DelimitedList(_name(), delim="+"))
         + _COMMA
         + _skw("within")
         + _count_of("conversion")
         + _unit_of("conversion", _CONVERSION_UNITS)
         + _RP
-    ).set_parse_action(
-        lambda s, loc, toks: Conversion(str(toks[0]), str(toks[1]), str(toks[2]), toks[3], toks[4])
-    )
+    ).set_parse_action(conversion_node)
     calls = stat | pct | to_date | running | previous | rolling | share | conversion
     if allow_distinct:
         at = (
