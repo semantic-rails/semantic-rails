@@ -34,6 +34,7 @@ TOOLS = [
     "profile_table",
     "project_status",
     "query",
+    "solve_links",
     "write_files",
 ]
 
@@ -45,7 +46,7 @@ def architect(architect_mcp_argv, connected_pigeon, mcp):
     return client, init
 
 
-def test_the_server_lists_the_eight_tools(architect):
+def test_the_server_lists_the_nine_tools(architect):
     client, _ = architect
     assert sorted(t["name"] for t in client.tools()) == TOOLS
 
@@ -805,6 +806,10 @@ def test_source_column_pages_retain_competing_entities_and_match_counts(
         (models / f"{entity}.yml").write_text(f"table: members\nkeys: {{id: primary {entity}}}\n")
     client = mcp([*architect_mcp_argv, "--workspace-root", str(tmp_path)])
     client.start()
+    assert "Advisory links:" in _tool(client, "check", ".")
+    off = _tool(client, "check", ".", suggest_links=False)
+    assert "Advisory links:" not in off and len(off) <= 2000
+    assert "solve_links" in off and "shipments" in off.split("Isolated or entityless: ")[1]
     args = dict(
         only=[], models=["shipments"], source_column="pickup_depot_code", suggest_links=True
     )
@@ -912,3 +917,210 @@ def test_null_for_the_guides_topic_is_the_topic_left_out(architect):
     # "A `null` given for an optional parameter is read as the parameter left out, on both servers"
     client, _ = architect
     assert _guide(client, {"topic": None}) == _guide(client, {})
+
+
+@pytest.fixture()
+def link_project(tmp_path):
+    import duckdb
+
+    db = tmp_path / "primary.duckdb"
+    with duckdb.connect(str(db)) as con:
+        con.execute("CREATE TABLE shops (id INTEGER PRIMARY KEY, opened DATE)")
+        con.execute("INSERT INTO shops VALUES (1,NULL),(2,NULL),(3,NULL)")
+        con.execute("CREATE TABLE orders AS SELECT * FROM (VALUES (1,1),(1,2),(2,1)) v(shop_id,id)")
+        con.execute(
+            "CREATE TABLE lines AS SELECT * FROM (VALUES (1,1),(1,1),(2,1),(2,3),(NULL,1)) v(shop_id,order_id)"
+        )
+        con.execute("CREATE TABLE users AS SELECT * FROM (VALUES (1),(2)) v(id)")
+        con.execute(
+            "CREATE TABLE visits AS SELECT * FROM (VALUES (1,1),(1,1),(2,1),(2,2)) v(shop_id,user_id)"
+        )
+        con.execute("CREATE TABLE stray (notes TEXT)")
+    (tmp_path / "package.yml").write_text(
+        f"package: sales\nwarehouse: duckdb\nschema: main\nconnection: {{path: '{db}'}}\n"
+    )
+    return tmp_path
+
+
+def test_inventory_and_candidate_links_are_advisory(link_project, architect_mcp_argv, mcp):
+    client = mcp([*architect_mcp_argv, "--workspace-root", str(link_project)])
+    client.start()
+    info = _tool(client, "list_tables", ".", keys_only=True)
+    assert "shops 3 int=id* datetime=opened" in info and "stray 0" in info
+    entities = dict(
+        shop=["shops.id", "orders.shop_id", "visits.shop_id"],
+        user=["users.id", "visits.user_id"],
+        order=["orders.(shop_id + id)", "lines.(shop_id + order_id)"],
+    )
+    text = _tool(
+        client,
+        "solve_links",
+        ".",
+        entities=entities,
+        candidates=[{"from": "shops", "from_cols": ["id"], "to": "orders", "to_cols": ["shop_id"]}],
+    )
+    assert "orders.(shop_id + id) unique" in text
+    assert "orders.shop_id -> shops.id [0,3,0,0] reverse=2/3 PARTIAL_UPSTREAM_OK" in text
+    assert "[1,3,0,1] reverse=2/3 ORPHANS" in text
+    assert "FANOUT_RISK" in text
+    assert "distinct_pair_cardinality=M:N pairs=3/4" in text
+    assert "distinct_pair_cardinality=1:N pairs=3/3" in text
+    assert "Unprofiled (1): stray" in text
+    partial = _tool(client, "solve_links", ".", entities={"user": ["users.id", "visits.user_id"]})
+    assert "unverified" in partial and "shop_id in lines, orders, visits" in partial
+    assert "5/6 tables compared" in partial and "Unprofiled (1): stray" in partial
+    assert not (link_project / "graph.yml").exists()
+    for refs in [
+        ["orders.id", "shops.missing"],
+        ["orders.id", "lines.(shop_id + order_id)"],
+        ["orders.(id + id)"],
+        ["x.id"],
+    ]:
+        assert client.call("solve_links", dict(project=".", entities={"example": refs}))["isError"]
+
+
+def test_check_prioritizes_uncompared_tables_for_this_project(
+    link_project, architect_mcp_argv, mcp
+):
+    models = link_project / "models"
+    models.mkdir()
+    (link_project / "graph.yml").write_text("entities: []\n")
+    (models / "activity.yml").write_text("table: visits\n")
+    (models / "sales.yml").write_text("table: orders\n")
+    client = mcp([*architect_mcp_argv, "--workspace-root", str(link_project)])
+    client.start()
+    args = {"user": ["users.id", "visits.user_id"]}
+    _tool(client, "solve_links", ".", entities=args)
+    text = _tool(client, "check", ".", suggest_links=False)
+    assert "2 isolated or entityless models" in text and "Inspect first: orders." in text
+    assert len(text) <= 2000
+    project = link_project / "package.yml"
+    project.write_text(project.read_text().replace("package: sales", "package: retail"))
+    text = _tool(client, "check", ".", suggest_links=False)
+    assert "Inspect first:" not in text and "Isolated or entityless: activity, sales" in text
+
+
+def test_duplicate_lookup_keeps_raw_fanout_and_rechecks_payload(link_project):
+    import duckdb
+
+    from semantic_rails.architect_mcp._links import inventory
+
+    db = str(link_project / "primary.duckdb")
+    with duckdb.connect(db) as con:
+        con.execute(
+            "CREATE TABLE labels AS SELECT * FROM (VALUES (1,'a'),(1,'a'),(2,'b')) v(id,label)"
+        )
+    history = {}
+    args = dict(
+        entities={"buyer": ["labels.id", "visits.user_id"]},
+        candidates=[
+            {"from": "visits", "from_cols": ["user_id"], "to": "labels", "to_cols": ["id"]}
+        ],
+    )
+
+    def solve():
+        return inventory(link_project, args, 10, solve=True, history=history).text
+
+    text = solve()
+    assert "labels.id lookup candidate" in text and "FANOUT_RISK" in text
+    assert "visits.user_id -> labels.id [distinct lookup only] [0,4,0,0]" in text
+    assert "visits.user_id lookup candidate" not in text
+    args["max_rows"] = 5
+    text = solve()
+    assert "Wide projection untested" in text and "lookup candidate" not in text
+    del args["max_rows"]
+    with duckdb.connect(db) as con:
+        con.execute("INSERT INTO labels VALUES (1,'other')")
+    assert "lookup candidate" not in solve()
+    args["max_rows"] = 2
+    assert "lookup candidate" not in solve()
+
+
+def test_profile_once_and_never_prove_from_partial_evidence(link_project, monkeypatch):
+    from semantic_rails.architect_mcp import _links
+
+    original = _links.sql.check_unique
+    calls = []
+
+    def count(*args, **kwargs):
+        calls.append((kwargs["table"], repr(kwargs["key"])))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(_links.sql, "check_unique", count)
+    args = dict(
+        entities=dict(left=["visits.shop_id", "shops.id"], other=["visits.shop_id", "shops.id"]),
+        max_rows=2,
+    )
+    text = _links.inventory(link_project, args, 10, solve=True).text
+    assert len(calls) == len(set(calls)) == 2
+    assert "INCOMPLETE" in text and " COMPLETE" not in text and " unique " not in text
+
+
+def test_alternate_routes_and_repeated_pairs(link_project):
+    import duckdb
+
+    from semantic_rails.architect_mcp._links import inventory
+
+    with duckdb.connect(str(link_project / "primary.duckdb")) as con:
+        for table in ("recent", "past", "history"):
+            con.execute(f"CREATE TABLE {table} AS SELECT * FROM (VALUES (1,1),(2,1)) v(a_id,b_id)")
+        con.execute("INSERT INTO history VALUES (1,1)")
+    args = dict(
+        entities={
+            "a": ["recent.a_id", "past.a_id", "history.a_id"],
+            "b": ["users.id", "recent.b_id", "past.b_id", "history.b_id"],
+        }
+    )
+    text = inventory(link_project, args, 10, solve=True).text
+    assert "distinct_pair_cardinality=N:1 pairs=2/3" in text
+    assert "competing a -> b via recent" in text
+    assert "competing a -> b via history" not in text
+
+
+def test_pair_degree_uses_only_complete_tuples(link_project):
+    import duckdb
+
+    from semantic_rails.architect_mcp._links import inventory
+
+    args = {
+        "entities": {
+            "order": ["orders.(shop_id + id)", "sales.(shop + order_id)"],
+            "buyer": ["users.id", "sales.buyer"],
+        }
+    }
+    with duckdb.connect(str(link_project / "primary.duckdb")) as con:
+        con.execute("CREATE TABLE sales(shop INT, order_id INT, buyer INT)")
+        con.execute("INSERT INTO sales VALUES (NULL,1,2),(1,NULL,2),(2,1,NULL),(NULL,NULL,NULL)")
+    text = inventory(link_project, args, 10, solve=True).text
+    assert "NO_PAIRS null_rows=4" in text
+    assert "distinct_pair_cardinality" not in text
+    with duckdb.connect(str(link_project / "primary.duckdb")) as con:
+        con.execute("INSERT INTO sales VALUES (1,1,1),(1,1,1),(1,2,1)")
+    text = inventory(link_project, args, 10, solve=True).text
+    assert "distinct_pair_cardinality=N:1 pairs=2/3 null_rows=4" in text
+    # Only three pairs are populated, but the budget applies to all seven rows.
+    limited = inventory(link_project, dict(args, max_rows=4), 10, solve=True).text
+    assert "INCOMPLETE" in limited and "distinct_pair_cardinality" not in limited
+
+
+def test_wide_inventory_pages_are_complete(link_project):
+    import duckdb
+
+    from semantic_rails.architect_mcp._links import inventory
+
+    with duckdb.connect(str(link_project / "primary.duckdb")) as con:
+        for i in range(150):
+            con.execute(
+                f'CREATE TABLE store_{i}(user_id INT, paid_at DATE, "{"name" * 24}_key" TEXT)'
+            )
+    found = []
+    while True:
+        page = inventory(link_project, dict(offset=len(found)), 10, solve=False).text
+        assert len(page.encode()) < 16384
+        lines = page.splitlines()[1:]
+        more = lines[-1].startswith("Continue ")
+        found.extend(line.split()[0] for line in (lines[:-1] if more else lines))
+        if not more:
+            break
+        assert f"offset={len(found)}" in lines[-1]
+    assert len(set(found)) == len(found) == 156

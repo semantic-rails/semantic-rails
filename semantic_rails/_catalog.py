@@ -40,14 +40,28 @@ from semantic_rails.shapes import Operation
 KINDS = ("measure", "metric", "dimension", "attribute", "entity", "role", "clock")
 
 Entry = MeasureEntry | MetricEntry | CatalogEntry
+Suppliers = dict[tuple[str, str], set[str]]
+
+
+def inspection_index(
+    package: LoadedPackage, view: CallerView | None
+) -> tuple[list[Entry], Suppliers]:
+    """Match visible metadata before routing. Never cache a caller's view."""
+
+    def build() -> tuple[list[Entry], Suppliers]:
+        suppliers: Suppliers = {}
+        return catalog_entries(package, view, names_only=True, suppliers=suppliers), suppliers
+
+    return build() if view is not None else _once(package, ("catalog_inspection",), build)
 
 
 def catalog_entries(
     package: LoadedPackage,
     view: CallerView | None = None,
     *,
-    exact: str | None = None,
+    exact: set[str] | None = None,
     names_only: bool = False,
+    suppliers: Suppliers | None = None,
 ) -> list[Entry]:
     """Every name a caller may use, under one of the seven kinds, sorted by kind then name.
     An internal measure or metric is never listed; no model or table name is.
@@ -68,7 +82,7 @@ def catalog_entries(
     entries: dict[tuple[str, str], Entry] = {}
 
     for measure in package.measures.values():
-        if exact is not None and measure.name != exact:
+        if exact is not None and measure.name not in exact:
             continue
         if measure.internal or measure.name in hidden:
             continue
@@ -103,7 +117,7 @@ def catalog_entries(
             }
         )
     for metric in package.metrics.values():
-        if exact is not None and metric.name != exact:
+        if exact is not None and metric.name not in exact:
             continue
         if metric.internal or metric.name in hidden:
             continue
@@ -139,7 +153,8 @@ def catalog_entries(
             }
         )
     # A bare dimension, clock or role can be supplied by several models.
-    suppliers: dict[tuple[str, str], set[str]] = {}
+    if suppliers is None:
+        suppliers = {}
     for entity in package.graph.entities.values():
         suppliers["entity", entity.name] = (
             {entity.primary_model}
@@ -160,7 +175,7 @@ def catalog_entries(
                 for attribute, supplier in package.graph.entities[key.entity].attributes.items():
                     suppliers.setdefault(("role", f"{key.role}.{attribute}"), set()).add(supplier)
     for (kind, name), models in suppliers.items():
-        if exact is not None and name != exact:
+        if exact is not None and name not in exact:
             continue
         cannot = (
             sorted({entity for model in models for entity in unreached.get(model, [])})

@@ -19,8 +19,8 @@ What each tool takes, and how it replies:
   `values` without its `name`, is the refusal `argument_invalid` with its fix, `isError` false,
   which echoes no value sent. A whole number sent as 50.0 is a wrong type,
   as `values()` reads it: refused, never coerced.
-- A reply is `render_text` of the typed result, compact by default; with `--typed` it is one line and the typed result
-  as `structuredContent`, never both.
+- Oversized text catalog listings summarize matches by kind. With `--typed` a reply is one
+  line and the typed result as `structuredContent`.
 - The operator may supply a connection factory for warehouse tools and set the query timeout and tag.
 - A package that does not load is a tool error that gives the count of its errors; the check
   report, which names model files, goes to the operator's log.
@@ -34,6 +34,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -127,8 +128,8 @@ QUERY_DESCRIPTION = (
     "share(m across key), rolling(m, 7 days) and running(m)."
 )
 CATALOG_DESCRIPTION = (
-    "List the names a question may use: measures with what they allow, metrics, dimensions, "
-    "entity.attribute, roles, entities, clocks. Filter by a word, a kind, or one name in full."
+    "Find measures, metrics, dimensions, entity.attribute, roles, entities and clocks. "
+    "Search names, descriptions or source columns. Use an exact name for full details."
 )
 VALUES_DESCRIPTION = (
     "List the values of one attribute (entity.attribute), with how many members hold each, "
@@ -216,6 +217,59 @@ def _fingerprint(root: Path) -> tuple[tuple[str, int, int], ...]:
     return tuple(found)
 
 
+_CATALOG_BYTES = 16 * 1024
+# Match render_text's visible escapes for controls and Unicode line separators.
+_ESCAPES = {
+    code: chr(code).encode("unicode_escape").decode("ascii")
+    for code in (*range(32), *range(127, 160), 0x2028, 0x2029)
+}
+
+
+def _catalog_overview(found: Catalog) -> str:
+    """Use only visible matches. Share space across kinds and keep names before details."""
+    head = text_of(found.model_copy(update={"entries": []}))
+    if len(head.encode()) > _CATALOG_BYTES // 2:
+        head = f"Catalog with {found.total} matches."
+    head += "\nNarrow with catalog(search=...) or use catalog(name=...) for full details."
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for entry in found.entries:
+        name = entry.name.translate(_ESCAPES) + (" [restricted]" if entry.cannot_reach else "")
+        detail = "" if entry.cannot_reach else " | ".join(entry.details).translate(_ESCAPES)
+        groups.setdefault(entry.kind, []).append((name, detail))
+
+    def heading(kind: str, shown: int, omitted: int) -> str:
+        return f"\n{kind} ({shown} shown, {omitted} omitted)"
+
+    # Reserve the widest possible count labels. Include only whole names and details.
+    left = (
+        _CATALOG_BYTES
+        - len(head.encode())
+        - sum(len(heading(kind, len(items), len(items)).encode()) for kind, items in groups.items())
+    )
+    shown: dict[str, list[str]] = {kind: [] for kind in groups}
+    extras = []
+    for batch in zip_longest(*groups.values()):
+        for kind, item in zip(groups, batch, strict=True):
+            if item is None:
+                continue
+            name, detail = item
+            size = len(name.encode()) + 1
+            if size <= left:
+                left -= size
+                if detail:
+                    extras.append((kind, len(shown[kind]), "  " + detail))
+                shown[kind].append("\n" + name)
+    for kind, i, suffix in extras:
+        size = len(suffix.encode())
+        if size <= left:
+            shown[kind][i] += suffix
+            left -= size
+    return head + "".join(
+        heading(kind, len(lines), len(groups[kind]) - len(lines)) + "".join(lines)
+        for kind, lines in shown.items()
+    )
+
+
 def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
     """List tools enabled by the operator."""
 
@@ -243,7 +297,15 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             if found.refusal is not None
             else f"catalog: {found.total} entries"
         )
-        return typed_or_text(found, line)
+        reply = typed_or_text(found, line)
+        if (
+            not operator.typed
+            and arguments.get("name") is None
+            and found.refusal is None
+            and len(reply.text.encode()) > _CATALOG_BYTES
+        ):
+            return Reply(_catalog_overview(found))
+        return reply
 
     def run_values(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
         refused = repeat_refused(repeats, typed=operator.typed) or argument_refused(
@@ -300,7 +362,7 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             {
                 "type": "object",
                 "properties": {
-                    "search": {**text, "description": "Keep names whose name or text holds it"},
+                    "search": {**text, "description": "Match name, description or source column"},
                     "kind": {**text, "description": KIND_DESCRIPTION},
                     "name": {**text, "description": "One name, returned in full"},
                 },

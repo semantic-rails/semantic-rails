@@ -1608,6 +1608,7 @@ def check_unique(
     *,
     table: SqlTableRef,
     key: Key,
+    require_non_null: Key = (),
     as_of: tuple[SqlExpr, SqlExpr, SqlExpr] | None = None,
     counts_only: bool = False,
     full: bool = False,
@@ -1617,7 +1618,9 @@ def check_unique(
 ) -> TableCounts:
     """`key_unique`: rows, distinct non-blank keys, rows with a blank in any
     key column, keys on more than one row and the rows beyond one per key; unless `counts_only`,
-    up to 3 repeated keys with their rows. A key of several columns is one tuple. Read whole."""
+    up to 3 repeated keys with their rows. A key of several columns is one tuple. Read whole.
+    For pair degree, count a side only where both keys are populated. The read limit
+    still applies to the full table."""
     if not key:
         raise ValueError("key holds one expression per key column")
     session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
@@ -1637,13 +1640,13 @@ def check_unique(
                 group_by=_keys("check_keyed", width),
             ),
         )
-        where = []
+        where: list[SqlExpr] = [_not_null(expr) for expr in require_non_null]
         if as_of:
             # An advisory anchor must be non-null across its history. Test uniqueness
             # among current members, retaining every blank key as disqualifying evidence.
             blank = build_negation(boolean_chain("AND", [_not_null(expr) for expr in key]))
             active = boolean_chain("AND", _valid_at(as_of))
-            where = [boolean_chain("OR", [blank, active])]
+            where.append(boolean_chain("OR", [blank, active]))
         ctes = [_keyed(table, key, where=where), groups]
         group_rows = _col("check_key_groups", "row_count")
         valued = _valued("check_key_groups", width)
@@ -1705,7 +1708,9 @@ def check_unique(
             )
         return rows
 
-    return _table_counts(session, names, {table: [*key, *(as_of or ())[:2]]}, run)
+    return _table_counts(
+        session, names, {table: [*key, *require_non_null, *(as_of or ())[:2]]}, run
+    )
 
 
 def _pairs_ctes(table: SqlTableRef, key: Key, date: SqlExpr) -> list[SqlCte]:

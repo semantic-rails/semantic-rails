@@ -398,7 +398,7 @@ def catalog(
         _check_view_argument(package, caller_view)
     import difflib
 
-    from semantic_rails._catalog import KINDS, catalog_entries
+    from semantic_rails._catalog import KINDS, catalog_entries, inspection_index
     from semantic_rails.reports import ListRefusal
 
     loaded = package._loaded
@@ -418,9 +418,13 @@ def catalog(
     # _require_package has refused a Package rebuilt from its dump. Under a view, a hidden name
     # is absent and nothing says it exists: a name asked for that the view hides is refused as
     # one the package never defined
-    entries = catalog_entries(loaded, caller_view, exact=name)
+    inspecting = name is not None or bool(search)
+    if inspecting:
+        visible, suppliers = inspection_index(loaded, caller_view)
+        entries = [e for e in visible if name is None or e.name == name]
+    else:
+        entries = catalog_entries(loaded, caller_view)
     if name is not None and not entries:
-        visible = catalog_entries(loaded, caller_view, names_only=True)
         closest = difflib.get_close_matches(
             name, sorted({e.name for e in visible}), n=3, cutoff=0.5
         )
@@ -433,16 +437,21 @@ def catalog(
         )
     if kind is not None:
         entries = [e for e in entries if e.kind == kind]
-    if search is not None:
-        word = search.lower()
-        entries = [
-            e
-            for e in entries
-            if any(word in (text or "").lower() for text in (e.name, e.description))
-        ]
+    if inspecting:
+        from semantic_rails._discovery import inspect_entries
+
+        entries = inspect_entries(loaded, caller_view, suppliers, entries, name, search)
     if tag is not None:
         tags = {tag} if isinstance(tag, str) else set(tag)
         entries = [e for e in entries if tags & set(e.tags)]
+    if inspecting and entries:
+        # Resolve dimensions only for selected measures and metrics. Never expose cached lists.
+        selected = {(e.kind, e.name): e.details for e in entries}
+        entries = [
+            e.model_copy(update={"details": list(selected[e.kind, e.name])})
+            for e in catalog_entries(loaded, caller_view, exact={e.name for e in entries})
+            if (e.kind, e.name) in selected
+        ]
     return Catalog(
         package=package.name,
         revision=package.revision,

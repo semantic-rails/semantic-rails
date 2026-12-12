@@ -3,7 +3,7 @@ file.
 
 Rules held:
 - The `catalog` tool's typed reply carries a measure's `dimensions` and a metric's `dimensions` and
-  `clocks`. In the default mode its text has one `Group by:` line and one `Clocks:` line for a
+  `clocks`. In the default mode an exact lookup has one `Group by:` line and one `Clocks:` line for a
   measure's entry and for a metric's.
 - The text of an invalid request ends with the package line too.
 - Every parameter is typed in the input schema; no parameter is an untyped object.
@@ -391,6 +391,71 @@ def _text(result: dict) -> str:
     assert [c["type"] for c in result["content"]] == ["text"]
     assert result.get("structuredContent") is None and result.get("isError") is False
     return result["content"][0]["text"]
+
+
+def test_catalog_source_match(text_mode):
+    hit = _text(text_mode.call("catalog", {"search": "cost_usd"}))
+    assert "sms_cost" in hit and "from cost_usd" in hit
+
+
+def test_large_catalog_listings_keep_names_and_offer_exact_detail(query_mcp_argv, mcp, tmp_path):
+    from semantic_rails import CallerView, catalog, load_package, render_text
+    from semantic_rails.query_mcp._tools import _catalog_overview
+
+    names = [f"line_item_attribute_{i:04d}" for i in range(800)]
+    (tmp_path / "package.yml").write_text("package: shop\nwarehouse: duckdb\nschema: main\n")
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "items.yml").write_text(
+        "table: items\ndimensions: [" + ", ".join(names) + "]\n"
+        "measures:\n  revenue: sum(list_price)\n  highest: max(list_price)\n"
+        "  private_total: {is: sum(list_price), internal: true}\n"
+    )
+    pkg = load_package(tmp_path)
+    argv = [*query_mcp_argv, "--path", str(tmp_path)]
+    client = mcp(argv)
+    client.start()
+    for request in ({}, {"kind": "dimension"}, {"search": "line_item_attribute"}):
+        overview = _text(client.call("catalog", request))
+        assert len(overview.encode()) <= 16 * 1024
+        assert "catalog(name=...)" in overview and "catalog(search=...)" in overview
+        shown = sum(line in names for line in overview.splitlines())
+        assert 0 < shown < len(names)
+        assert f"dimension ({shown} shown, {len(names) - shown} omitted)" in overview
+        if not request:
+            assert "measure (2 shown, 0 omitted)" in overview and "private_total" not in overview
+            assert overview == _text(client.call("catalog", request))
+
+    search = {"search": "list_price"}
+    brief = _text(client.call("catalog", search))
+    assert "Group by:" not in brief and "measure (2 shown, 0 omitted)" in brief
+    assert brief.count("from list_price") == 2 and "private_total" not in brief
+    view = CallerView(hidden_names=frozenset({"highest"}), sees_sql=False)
+    scoped = _catalog_overview(catalog(pkg, caller_view=view))
+    assert "highest" not in scoped and "measure (1 shown, 0 omitted)" in scoped
+
+    for request in ({"name": "highest"}, {"name": "missing"}, {"search": names[-1]}):
+        assert _text(client.call("catalog", request)) == render_text(catalog(pkg, **request))
+    complete = mcp([*argv, "--typed"])
+    complete.start()
+    result = complete.call("catalog", search)["structuredContent"]
+    assert result == catalog(pkg, **search).model_dump(mode="json")
+    assert all(e["dimensions"] == names for e in result["entries"])
+
+
+def test_catalog_overview_escapes_text_and_withholds_restricted_details(connected_pigeon):
+    from semantic_rails import catalog, load_package, render_text
+    from semantic_rails.query_mcp._tools import _catalog_overview
+
+    found = catalog(load_package(connected_pigeon), name="sms_cost")
+    entry = found.entries[0].model_copy(
+        update={"name": "cost\n\t\x1b", "details": ["from price\r\x85\u2028\u2029"]}
+    )
+    visible = found.model_copy(update={"entries": [entry]})
+    for text in (render_text(visible), _catalog_overview(visible)):
+        assert r"cost\n\t\x1b" in text and r"from price\r\x85\u2028\u2029" in text
+    restricted = entry.model_copy(update={"cannot_reach": ["private_entity"]})
+    text = _catalog_overview(found.model_copy(update={"entries": [restricted]}))
+    assert "[restricted]" in text and "private_entity" not in text and "price" not in text
 
 
 def test_the_text_of_an_answer_is_compact_by_default(text_mode):

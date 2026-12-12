@@ -1,13 +1,11 @@
-"""The Architect MCP's eight tools, on the public boundary only.
+"""The Architect MCP's nine tools, for package authors.
 
-Implements the eight tools and what each calls, the operator's `--counts-only`, `--timeout-s`
+Implements the nine tools and what each calls, the operator's `--counts-only`, `--timeout-s`
 and `--query-tag` (which no tool takes), and the profiling tools' parameters and bounds, with these
 budgets:
 
-- `guide` returns shipped text; every other tool reads the package through `load_package`,
-  `check_package`, `profile` or `query`, and replies with `render_text` of the typed result, which
-  names files and warehouse tables, as a reply to a package author does. The Architect
-  always replies in text.
+- All replies are text. The guide is shipped text. Inventory and candidate link checks read
+  the warehouse through the profiler. Other tools use the package functions.
 - `write_files` writes in one transaction, then loads the whole package and replies with every
   finding in at most 1,000 characters, errors first; nothing it wrote is echoed.
 - `create_project` writes the starter package, `package.yml` and a `graph.yml` with no entities,
@@ -20,11 +18,11 @@ budgets:
   accepted and ignored); `query` holds a call to its `project` and `include`
   only and hands the rest to `query()`, which refuses an unknown key with its fix. A
   parameter sent as null is left out.
-- The operator's `--timeout-s` bounds `list_tables`, `profile_table` (per call) and `check` (per
+- The operator's `--timeout-s` bounds `list_tables`, `solve_links`, `profile_table` (per call) and `check` (per
   item) as well as `query`, 30 seconds when it is not given; `query` has no
   bound then.
 - No reply points at `--json`: `list_tables` and `profile_table` reply
-  within the profiling tools' 1,000 characters, `list_tables(table=...)`
+  within 1,000 characters by default. A key inventory pages by table. `list_tables(table=...)`
   names every column with its type within 4,000, `profile_table` takes `columns` and otherwise
   names the columns it could not show; `check`, `project_status` and a write reply show the
   errors first and say how many findings are not shown (`_replies`).
@@ -66,6 +64,7 @@ from ._files import (
     read_files,
     write_transaction,
 )
+from ._links import Coverage, gap_reply, inventory, scoped_links
 from ._replies import (
     CHECK_BUDGET,
     PROFILE_BUDGET,
@@ -82,12 +81,12 @@ from ._replies import (
 )
 
 INSTRUCTIONS = (
-    "Builds and checks a semantic package in the workspace: YAML files, no SQL. Start with "
-    "guide. Loop: create_project; list_tables and profile_table to see the data; write_files "
-    "with whole files; check tests the files' claims on the rows; query tries a question. Every "
-    "finding names its file, line and fix. project is the package folder, relative to the "
-    "workspace."
+    "Build a semantic package in YAML, without SQL. Start with guide. After create_project, "
+    "use list_tables(keys_only=true) and solve_links for all plausible entity groups. "
+    "Review, write_files, then check with project alone. Revisit gaps before testing with query. "
+    "project is the package folder relative to the workspace."
 )
+
 
 WAREHOUSES = [
     "duckdb",
@@ -152,8 +151,9 @@ def show_report(report: CheckReport) -> str:
 
 
 def tools(operator: Operator) -> list[Tool]:
-    """The eight tools of the Architect MCP."""
+    """The nine tools of the Architect MCP."""
     workspace = operator.workspace
+    history: dict[Path, Coverage] = {}
 
     def counts_only(arguments: dict[str, Any]) -> bool:
         """Forced on by the operator's `--counts-only`."""
@@ -270,6 +270,12 @@ def tools(operator: Operator) -> list[Tool]:
             folder = project_folder(workspace, arguments["project"])
         except PathRefused as problem:
             return Reply(str(problem), is_error=True)
+        if arguments.get("keys_only"):
+            if "table" in arguments:
+                return Reply("Use keys_only without table.", is_error=True)
+            return inventory(folder, arguments, operator.bound_s, solve=False)
+        if "offset" in arguments:
+            return Reply("Use offset with keys_only.", is_error=True)
         listing = profile_of(folder, timeout_s=operator.bound_s)
         table = arguments.get("table")
         if table is None or listing.tables is None:
@@ -278,6 +284,16 @@ def tools(operator: Operator) -> list[Tool]:
         if not kept:
             return Reply(not_in_schema(table, listing, shown(table)), is_error=True)
         return Reply(table_reply(listing.model_copy(update={"tables": kept})))
+
+    def run_solve_links(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
+        refused = repeat_refused(repeats, typed=False)
+        if refused is not None:
+            return refused
+        try:
+            folder = project_folder(workspace, arguments["project"])
+        except PathRefused as problem:
+            return Reply(str(problem), is_error=True)
+        return inventory(folder, arguments, operator.bound_s, solve=True, history=history)
 
     def run_profile_table(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
         refused = repeat_refused(repeats, typed=False)
@@ -324,7 +340,10 @@ def tools(operator: Operator) -> list[Tool]:
             not discover
             and {"source_column", "suggestion_pair_limit", "suggestion_offset"} & arguments.keys()
         ):
-            return Reply("Set suggest_links to true to use suggestion options.", is_error=True)
+            return Reply(
+                "Omit suggestion options for automatic scoped checks. Set suggest_links to true for custom probes.",
+                is_error=True,
+            )
         report = check_package(
             folder,
             only=arguments.get("only"),
@@ -336,12 +355,23 @@ def tools(operator: Operator) -> list[Tool]:
             max_rows=arguments.get("max_rows", 1_000_000),
             timeout_s=operator.bound_s,
         )
+        if not {"only", "models", "suggest_links"} & arguments.keys():
+            report = scoped_links(folder, report, operator.bound_s, arguments)
+        # Names come from the static report, even when optional warehouse probes are off.
+        gap = ""
+        reach = report.static.reachability
+        if reach and not {"only", "models"} & arguments.keys():
+            names = sorted(set(reach.isolated_models + reach.entityless_models))
+            if names:
+                gap = "\n" + gap_reply(folder, names, history.get(folder))
         return Reply(
             check_reply(
                 report,
                 again="call check again, or narrow it with only or models",
                 suggestion_offset=arguments.get("suggestion_offset", 0),
+                budget=CHECK_BUDGET - len(gap),
             )
+            + gap
         )
 
     def run_query(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
@@ -454,16 +484,63 @@ def tools(operator: Operator) -> list[Tool]:
             ),
             Tool(
                 "list_tables",
-                "The tables and views in the package's schema, with row estimates, declared keys "
+                "Use keys_only for a schema-wide key inventory. Otherwise list tables, declared keys "
                 "and column types, from the warehouse's catalog; table gives one table's every "
                 "column and type.",
                 {
                     "type": "object",
-                    "properties": {"project": PROJECT, "table": _TEXT},
+                    "properties": {
+                        "project": PROJECT,
+                        "table": _TEXT,
+                        "keys_only": {
+                            "type": "boolean",
+                            "description": "List candidate keys, dates, types and available row counts across the schema",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Continue a keys_only inventory at this table offset",
+                        },
+                    },
                     "required": ["project"],
                     "additionalProperties": False,
                 },
                 run_list_tables,
+            ),
+            Tool(
+                "solve_links",
+                "Check candidate entity keys together, before writing YAML. Report uniqueness, coverage in both directions, fanout, pair cardinality and competing paths. Counts only. Changes no files.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "project": PROJECT,
+                        "entities": {
+                            "type": "object",
+                            "description": "Entity groups, e.g. order: [orders.(shop + id), items.(shop + oid)]",
+                            "additionalProperties": {**_PATHS, "minItems": 1},
+                        },
+                        "candidates": {
+                            "type": "array",
+                            "description": "Explicit directed pairs, including suspected non-unique targets",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "from": _TEXT,
+                                    "from_cols": _PATHS,
+                                    "to": _TEXT,
+                                    "to_cols": _PATHS,
+                                },
+                                "required": ["from", "from_cols", "to", "to_cols"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "full": _SCAN["full"],
+                        "max_rows": _SCAN["max_rows"],
+                    },
+                    "required": ["project"],
+                    "additionalProperties": False,
+                },
+                run_solve_links,
             ),
             Tool(
                 "profile_table",
@@ -495,7 +572,7 @@ def tools(operator: Operator) -> list[Tool]:
                         "models": {**_PATHS, "description": "Model names; default every model"},
                         "suggest_links": {
                             "type": "boolean",
-                            "description": "Probe unbound columns for advisory primary/unique key links (default false).",
+                            "description": "Probe unbound keys. Default scopes probes to isolated or entityless models.",
                         },
                         "source_column": {
                             "type": "string",
@@ -505,7 +582,7 @@ def tools(operator: Operator) -> list[Tool]:
                         "suggestion_pair_limit": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "Maximum column pairs to probe for advisory links (default 256)",
+                            "description": "Only with suggest_links=true. Pairs to probe (default 256)",
                         },
                         "suggestion_offset": {
                             "type": "integer",

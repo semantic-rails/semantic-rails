@@ -273,6 +273,7 @@ def _entry_lines(entry: MeasureEntry | MetricEntry | CatalogEntry) -> list[str]:
         lines = [f"{metric.name} (metric)", *_grouped_and_dated(metric.dimensions, metric.clocks)]
     else:
         lines = [f"{entry.name} ({entry.kind})"]
+    lines[1:1] = [f"  {detail}" for detail in entry.details]
     label = getattr(entry, "label", None)  # a measure's or a metric's display name, when it has one
     if label is not None:
         lines.insert(1, f"  label: {label}")

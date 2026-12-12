@@ -28,15 +28,50 @@ package's `package.yml` ([its options](PACKAGE_AUTHORING.md#packageyml); secrets
 variables), read when a tool needs the warehouse: set those variables in the environment the
 client starts the server with.
 
-## The eight tools
+## The nine tools
 
 | Tool | Beyond its listing |
 |---|---|
 | `guide` | topics `files`, `models`, `graph`, `metrics`, `keywords`, `check`, `query` |
 | `create_project` | writes no model file; the `from_dbt` tests are uniqueness, not-null and relationship; a reply that does not fit says how many models are not shown and how to read the rest |
 | `project_status` | reads no rows: its findings are a static check's, errors first, cut to fit beside the file list; `read` takes package files only |
-| `check` | the items of `guide("check")`, each pointing at the line that makes the claim. Set `suggest_links: true` to see candidate column pairs. Large replies retain catalog reachability and the strongest candidates |
+| `check` | the items of `guide("check")`, each pointing at the line that makes the claim. An unfiltered check probes up to eight pairs for isolated or entityless models. Set `suggest_links: false` to skip or `true` for broader discovery. Large replies retain catalog reachability and the strongest candidates |
 | `query` | the Query server's call, key for key; `include` (`definitions`, `lineage`, `sql`) adds those sections to the text |
+| `list_tables` | `keys_only: true` lists candidate keys, dates and types across the schema. DuckDB base tables have counts. A question mark means unknown. Use the returned offset for another page |
+| `profile_table` | inspect the selected columns of one table |
+| `solve_links` | test groups of ordered keys and individual pairs. Returns counts only and never edits files |
+| `write_files` | replace whole files, then check the package |
+
+### Build from a schema
+
+1. Start with `list_tables(keys_only=true)`. Check uncertain columns with `profile_table`.
+2. Group plausible keys by entity. Use the same order for every compound key.
+3. Test the groups together using `solve_links`. For example, send
+   `{"project":".","entities":{"order":["orders.(shop_id + id)","items.(shop_id + order_id)"],"shop":["shops.id","orders.shop_id"]}}`.
+   For a directed test use `{"project":".","candidates":[{"from":"orders","from_cols":["shop_id"],"to":"shops","to_cols":["id"]}]}`.
+4. Review coverage and competing paths. Write approved YAML and run `check`. For gaps,
+   inspect the untested tables, repeat `solve_links` on plausible groups and check the revisions.
+5. Smoke-test totals, repeated associations and parents without children with `query`.
+
+A group tests each distinct endpoint once for uniqueness, then compares members to each
+unique target. Counts separate null, single, multiple and missing matches. Partial reverse
+coverage can mean a parent has no children. It cannot excuse multiple parents for one child.
+Cardinality uses distinct source tuples with every component of both keys present.
+`pairs` reports distinct pairs over complete rows. `null_rows` counts excluded rows once,
+even if both sides have missing components. `NO_PAIRS` means no complete pair was observed.
+Repeated pairs do not establish physical uniqueness.
+When a group has no unique target, the solver can test a lookup after collapsing exact
+duplicate rows across all columns. This extra probe skips tables whose row count times
+column count exceeds the single-column read budget (`max_rows`, even with `full`).
+The requested key checks still run. This is a separate candidate. Preserve the raw facts,
+review the lookup grain and verify `key_unique` on the authored `distinct:` model.
+
+Candidate isolation and entity coverage describe this batch. The server remembers which tables
+it profiled and compared for this project during the session. It never reuses a previous
+uniqueness or match result. Shared column names are unverified prompts for another pass.
+Review their business meaning before probing. The package check reports the
+actual model graph. A partial read or an exhausted budget leaves
+evidence incomplete. Narrow a batch above 512 endpoints or 512 comparisons.
 
 To inspect one unbound column, call `check` with
 `{"project": ".", "models": ["shipments"], "source_column": "pickup_depot_code", "suggest_links": true}`.
@@ -52,7 +87,7 @@ the whole write. Nothing is echoed; the reply is at most 1,000 characters and li
 as file, line, problem and fix, or says the package loads. Only `package.yml`, `graph.yml`,
 `models/*.yml` and `metrics/*.yml` are package files.
 
-`list_tables` and `profile_table`:
+Ordinary `list_tables` and `profile_table` calls without `keys_only`
 
 - Read-only, with no temporary table. Each reply is at most 1,000 characters (`list_tables` with a
   `table`, 4,000): its first line says what was read, how many statements and seconds; its last

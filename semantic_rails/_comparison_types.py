@@ -58,6 +58,16 @@ _NUMERIC_TYPE = re.compile(
 )
 
 
+def scalar_type(raw: str | None) -> str | None:
+    """A compact catalog label for a known physical type. Do not guess from a column's name."""
+    if not raw:
+        return None
+    name = _unwrapped_type(raw)
+    if _NUMERIC_TYPE.fullmatch(name):
+        return "int" if "INT" in name else "decimal"
+    return {"time": "datetime", "text": "text", "boolean": "bool"}.get(family(raw) or "")
+
+
 def probe_problem(rows: tuple[tuple[Any, ...], ...], columns: tuple[str, ...]) -> Refusal | None:
     pairs = sum(name.startswith("t") for name in columns)
     if len(rows) != 1 or not columns or len(rows[0]) != len(columns) or pairs % 2:
