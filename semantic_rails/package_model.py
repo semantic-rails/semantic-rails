@@ -80,11 +80,6 @@ class ModelDef:  # one model file
     unique: tuple[str, ...] = ()  # only an explicit model-level row key
     unique_line: int | None = None
 
-    @property
-    def row_key(self) -> tuple[str, ...]:
-        """The declared row grain, falling back to an entity primary key if known."""
-        return self.unique or next((k.columns for k in self.keys if k.kind == "primary"), ())
-
 
 @dataclass(frozen=True)
 class MeasureDef:

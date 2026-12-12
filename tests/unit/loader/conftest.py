@@ -30,6 +30,7 @@ GRAPH_CODES = frozenset(
         "borrowed_clock_several_ways",
         "borrowed_clock_not_listed",
         "link_keys_not_held",
+        "link_model_ambiguous",
         "link_defined_twice",
         "route_not_one_way",
         "route_names_any",

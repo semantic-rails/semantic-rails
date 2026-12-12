@@ -257,7 +257,7 @@ class _EntityGraph(_LoadState):
             model_name = value.model if isinstance(value, LinkLong) else value
             # A filename selects an existing model. It is never opened as a path.
             if model_name is not None:
-                model_name = model_name.removeprefix("via ").removesuffix(".yml")
+                model_name = model_name.removesuffix(".yml")
             candidates = sources.keys() & targets.keys() if model_name is None else {model_name}
             eligible = sorted(
                 name
@@ -270,13 +270,13 @@ class _EntityGraph(_LoadState):
             if model_name is None:
                 if len(eligible) != 1:
                     self.add(
-                        "link_keys_not_held",
+                        "link_model_ambiguous" if eligible else "link_keys_not_held",
                         "graph.yml",
                         line,
                         f"Several models can supply {raw}: {', '.join(n + '.yml' for n in eligible)}."
                         if eligible
                         else f"No model can supply {raw}. It needs {needs}.",
-                        f"choose one, e.g. {raw}: {eligible[0]}.yml or {raw}: via {eligible[0]}.yml"
+                        f"choose one model, for example {raw}: {eligible[0]}.yml"
                         if eligible
                         else f"declare {needs} on one model",
                     )
@@ -338,7 +338,9 @@ class _EntityGraph(_LoadState):
                     line,
                     f"{model_name} relates {key.source} and {key.target}, which line {first.line} "
                     f"already links through {first.model}.",
-                    f"give that model's key a role: in {model.file}, write the key of "
+                    "keep one declaration, using -> for a required parent or ->? for an optional parent"
+                    if first.arrow == link.arrow and first.optional != link.optional
+                    else f"give that model's key a role: in {model.file}, write the key of "
                     f"{key.target} as <column>: foreign {key.target} as <role>, and remove this line",
                 )
                 continue

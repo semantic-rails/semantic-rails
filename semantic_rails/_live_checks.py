@@ -975,7 +975,10 @@ class _Run:
                 status="ok",
                 counts=dict.fromkeys(names),
                 fix=None,
-                message="Reused a successful whole-table check. No rows read this time. Use --recheck to check current rows.",
+                message=(
+                    "Reused a successful whole-table check. No rows read this time. "
+                    "Use --recheck (recheck=True in Python) to verify current rows."
+                ),
             ).model_copy(update={"reused": True}),
         )
 

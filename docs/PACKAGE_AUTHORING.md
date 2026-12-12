@@ -112,8 +112,8 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
 - Declare each link once, in `graph.yml`. The loader infers the source for a declared link
   only when exactly one model has both plain keys of the right kinds. Keys with a role
   stay local to that role. Merely carrying the keys never publishes a link.
-  If two models qualify, select one with `user -> account: users.yml` or
-  `user -> account: via users.yml`. For example, a membership table and an activity log
+  If several qualify (`link_model_ambiguous`), select one with `user -> account: users.yml`.
+  For example, a membership table and an activity log
   might both carry two foreign keys. Choose `user <-> account: memberships.yml` to include
   members who have never been active. The filename names a model in `models/`.
 - A model name without `.yml` also works. The long form takes `model` and an optional
@@ -494,8 +494,11 @@ metric    := formula [ as unit_label ]
   totals. For `delivery_rate: emails_delivered / emails_sent as percent`,
   `rolling(delivery_rate, 7 days)` divides the seven-day deliveries by the seven-day sends.
   Both totals keep the metric's filters. A zero or blank denominator gives null.
-  You can add or subtract totals and scale a total or rate by a constant. For products of
-  measures or fixed offsets, apply the window first, as in `running(emails_sent) + 10`.
+  You can add or subtract totals and scale a total or rate by a constant. Each input is
+  summed over the window before addition or subtraction. For example, `running(a + b)`
+  means `running(a) + running(b)`. A blank day for `b` still contributes that day's `a`
+  to its own total. For products of measures or fixed offsets, apply the window first,
+  as in `running(emails_sent) + 10`.
 - `previous` may wrap one other time function (`previous(ytd(emails_sent), 1 year)`); no other
   nesting (`nested_time_function`).
 - `conversion`: both measures are `count()` on tables with a `primary` key
@@ -574,7 +577,8 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
   `snapshot_composite_key`, `snapshot_every_not_clock`, `gaps_not_snapshot`, `empty_not_summable`, `allow_cannot_widen`.
 - **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `repeated_key_column`,
-  `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
+  `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`,
+  `link_model_ambiguous`, `link_defined_twice`,
   `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,
   `borrowed_clock_borrowed`, `borrowed_clock_no_way`, `borrowed_clock_several_ways`,
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,
@@ -620,8 +624,10 @@ To reuse successful whole-table key and relationship checks, supply **both**
 `--cache-dir DIR` and `--snapshot-id ID`. Python callers use
 `check_package(folder, cache_dir=directory, snapshot_id=load_id)`. Only opt in when
 you can guarantee an immutable snapshot. The engine trusts the ID you provide. Reusing
-an ID after rows change can hide a failed check. With either option absent, or with a
-caller-supplied connection or executor, checks run fresh.
+an ID after rows change can hide a failed check. Both values must be nonblank.
+The CLI requires `--snapshot-id` with `--cache-dir` and both options with `--recheck`.
+Python checks run fresh if either argument is omitted or if you supply a connection or
+executor.
 
 A model's `unique` check compares the entire tuple. A repeated complete tuple fails the
 check. A missing component raises a warning. A missing key on an optional `->?` link is

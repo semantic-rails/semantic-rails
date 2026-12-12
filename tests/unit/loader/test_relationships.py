@@ -20,7 +20,7 @@ def shop(link="order -> customer:", extra=None):
     "spelling,inferred",
     [
         ("order -> customer:", True),
-        ("order -> customer: via orders.yml", False),
+        ("order -> customer: {model: orders.yml}", False),
         ("order -> customer: orders.yml", False),
         ("order -> customer: orders", False),
     ],
@@ -59,9 +59,10 @@ def test_two_eligible_models_require_an_explicit_choice(load):
     assert failed.loaded is None
     (problem,) = [f for f in failed.findings if f.file == "graph.yml" and f.line == 3]
     diagnostic = problem.problem + problem.fix
+    assert problem.code == "link_model_ambiguous"
     assert "orders.yml" in diagnostic and "history.yml" in diagnostic
-    assert "via" in problem.fix
-    picked = load(shop("order -> customer: via history.yml", extra=other))
+    assert "order -> customer: history.yml" in problem.fix
+    picked = load(shop("order -> customer: history.yml", extra=other))
     assert picked.loaded.graph.links[0].model == "history"
     pinned = load(shop("order -> customer: orders.yml", extra=other))
     assert pinned.loaded.sha256 != picked.loaded.sha256
@@ -71,8 +72,8 @@ def test_role_and_wrong_key_kind_cannot_create_a_second_candidate(load):
     role = (
         "table: accounts\nkeys:\n  order_id: unique order\n  payer_id: foreign customer as payer\n"
     )
-    foreign = "table: receipts\nkeys:\n  order_id: foreign order\n  cust_id: foreign customer\n"
-    files = shop(extra={"models/accounts.yml": role, "models/receipts.yml": foreign})
+    foreign = "table: returns\nkeys:\n  order_id: foreign order\n  cust_id: foreign customer\n"
+    files = shop(extra={"models/accounts.yml": role, "models/returns.yml": foreign})
     assert load(files).loaded.graph.links[0].model == "orders"
     del files["models/orders.yml"]
     result = load(files)
@@ -88,7 +89,7 @@ def test_two_foreign_keys_only_supply_an_explicit_membership_link(load):
     (link,) = members.graph.links
     assert (link.model, link.arrow, link.cardinality) == ("history", "<->", None)
     assert not plain_ways(members, "payments", "customer")
-    assert load(shop("order -> customer: via history.yml", extra=other)).loaded is None
+    assert load(shop("order -> customer: history.yml", extra=other)).loaded is None
 
 
 def test_independently_unique_endpoints_enable_reverse_readings(load):
@@ -116,15 +117,23 @@ def test_two_event_tables_and_a_membership_are_distinct_bridge_choices(load):
     assert bridge.loaded.graph.links[0].model == "memberships"
 
 
+@pytest.mark.parametrize("first,second", [("->", "->?"), ("->?", "->")])
+def test_duplicate_parent_policies_offer_one_choice(load, first, second):
+    result = load(shop(f"order {first} customer:\n  order {second} customer: orders"))
+    (problem,) = [f for f in result.findings if f.code == "link_defined_twice"]
+    assert problem.line == 4 and "required" in problem.fix and "optional" in problem.fix
+    assert "role" not in problem.fix
+
+
 @pytest.mark.parametrize(
     "line",
     [
-        "order <-> customer: via orders.yml",
-        "order -> customer: via ../orders.yml",
-        "order -> customer: via orders.sql",
-        "order -> customer: via no_such_model.yml",
-        "order -> customer: via payments.yml",
-        "order -> customer:\n  order ->? customer: orders",
+        "order <-> customer: orders.yml",
+        "order -> customer: via orders.yml",
+        "order -> customer: ../orders.yml",
+        "order -> customer: orders.sql",
+        "order -> customer: no_such_model.yml",
+        "order -> customer: payments.yml",
         "order ->? customer:\n  order->?customer:",
     ],
 )
