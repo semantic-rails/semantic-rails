@@ -298,7 +298,10 @@ def _item(source: Any, ctes: Mapping[str, _Output], scope: _Scope) -> tuple[_Ite
         name = source.alias or source.name
         cte = ctes.get(source.name) if "." not in source.name else None
         if cte is None:
-            return _Item(name, source.name, None, _NONE), _NONE
+            grain = (
+                frozenset((source.name, c) for c in source.distinct) if source.distinct else _NONE
+            )
+            return _Item(name, source.name, None, grain), _NONE
         return _Item(name, None, dict(zip(cte.names, cte.columns, strict=True)), cte.rows), _NONE
     if isinstance(source, SqlTableFunction):
         args = _expression([source.args, source.named_args], scope, ctes, "plain")

@@ -663,6 +663,7 @@ SqlExpr = (
 class SqlTableRef:
     name: str
     alias: str = ""
+    distinct: tuple[str, ...] = ()  # physical projection, before any outer expressions
 
 
 @dataclass(frozen=True)

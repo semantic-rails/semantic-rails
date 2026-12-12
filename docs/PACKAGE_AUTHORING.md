@@ -151,6 +151,7 @@ example below uses one model for a dated lookup and another to count changes.
 |---|---|
 | `table` | required: the table or view; a name with dots overrides `schema` |
 | `unique` | optional list of one or more columns that together identify a row |
+| `distinct` | optional list of physical columns to keep once per complete tuple in a lookup |
 | `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. |
 | `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link |
 | `derived`, `keys`, `clocks`, `measures`, `snapshot`, `valid` | below |
@@ -175,6 +176,39 @@ List real or derived columns, even for a single column (`unique: [id]`). Omit `u
 when a `primary` entity key already identifies rows or the row grain is unknown.
 This declaration adds no entity or join and never removes repeated rows. To join on
 the pair as one entity, use a multi-column key under `keys`.
+
+**Repeated lookups.** A sales table can repeat an account's fee on each payment.
+Keep the payment measures in their original model. Read the fee from a separate
+model over the same table.
+
+```yaml
+# models/account_fees.yml
+table: sales
+distinct:
+  - account_id
+  - fee
+keys:
+  account_id: unique account
+dimensions: [fee]
+---
+# models/payments.yml
+table: sales
+keys:
+  account_id: foreign account
+measures:
+  paid: sum(amount)
+```
+
+Every payment contributes to `paid`. The lookup keeps each different
+`(account_id, fee)` pair once before any derived expressions, joins, listings,
+value counts or key checks. Two fees for one account still produce two rows.
+Run a live `check` before relying on the lookup. Its `key_unique` check fails
+for that account. The engine never chooses one of the conflicting fees.
+
+List each physical column once, including every input to a key, row key,
+dimension, local clock or derived expression. Omitted columns do not distinguish
+rows. Use `distinct` only for lookup or policy data. A projected model cannot
+use `now()`, measures, `valid`, `snapshot` or `rollups`.
 
 **keys**: `<column>: <kind> <entity>[ as <role>]`, the kind `primary`, `unique` (a side table) or
 `foreign`. A table holds one plain key and any number of role keys of an entity. A role is never on

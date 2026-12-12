@@ -70,7 +70,7 @@ from ._context import Ctx, Unsupported, Window, all_of, paired, reading_for, wri
 from ._formula import Converted, Leaf, PerStat, parts
 from ._frame import Reader, Shape, clock_of, for_scope
 from ._lower import condition
-from ._source import Source, visible
+from ._source import Source, lookup_source
 
 
 def coverage_sources(measures: Sequence[RoutedMeasure]) -> list[list[RoutedMeasure]]:
@@ -766,7 +766,7 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         A membership lookup needs one row per complete key, however many versions it has."""
         alias = ctx.alias(model)
         if not distinct and not any(column in ctx.model(model).derived for column in columns):
-            return SqlTableRef(ctx.table(model), alias), visible(ctx, alias, model, visible_on)
+            return lookup_source(ctx, alias, model, visible_on, lookup_ctes)
         source = Source(ctx, model)
         projected = [SqlField(source.column(column), column) for column in dict.fromkeys(columns)]
         source.apply_view(None)

@@ -34,6 +34,7 @@ from pydantic import (
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from semantic_rails.call import Call
+from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.grammar import (
     RESERVED,
     And,
@@ -51,6 +52,7 @@ from semantic_rails.grammar import (
     Or,
     Reference,
     TextMatch,
+    _walk,
     classify_measure,
     parse,
     print_tree,
@@ -398,10 +400,14 @@ class Rollup(StrictShape):  # one entry of a model's rollups:; used by no call i
     measures: Annotated[dict[Name, str], Field(min_length=1)]
 
 
+ColumnList = Annotated[list[ColumnName], Field(min_length=1)]
+
+
 class ModelFile(OwnerFields):  # models/<name>.yml
     table: WarehouseName  # a name
     as_of: dt.date | None = None
-    unique: Annotated[list[ColumnName], Field(min_length=1)] = []
+    unique: ColumnList = []
+    distinct: ColumnList = []
     derived: dict[Name, str] = {}  # new column -> row value (validator: parse row_value)
     keys: dict[str, str] = {}  # column(s) -> "<kind> <entity>[ as <role>]"; each column of
     # the key is a ColumnName, checked
@@ -513,11 +519,54 @@ class ModelRules:
         self.key_lines()
         self.clocks()
         self.dimensions()
+        if self.m.distinct:
+            self.projection()
         self.valid()
         self.snapshot()
         governance = self.measures()
         self.rollups(governance)
         return self.issues
+
+    def projection(self) -> None:
+        """Every local value must still be readable from the projected tuple."""
+        m = self.m
+        if m.measures or m.valid or m.snapshot or m.rollups:
+            self.add(
+                "bad_value",
+                ("distinct",),
+                "A distinct lookup cannot have measures, valid, snapshot or rollups.",
+                "keep those in a separate model over the original table",
+            )
+        held = set(m.distinct)
+        dialect = dialect_for_warehouse(self.context.warehouse or "")
+        names = held if dialect.quoted_identifiers_case_sensitive else {c.lower() for c in held}
+        if len(names) != len(m.distinct) or names.intersection(m.derived):
+            self.add(
+                "bad_value",
+                ("distinct",),
+                "distinct needs different physical columns.",
+                "list each real column once, before applying derived expressions",
+            )
+        needed = {*m.unique, *m.dimensions, *self.own_clocks}
+        for key in self.keys:
+            needed.update(key.columns)
+        for name, tree in self.derived_trees.items():
+            if any(isinstance(node, CallNode) and node.name == "now" for node in _walk(tree)):
+                self.add(
+                    "bad_value",
+                    ("derived", name),
+                    "A distinct lookup cannot depend on now().",
+                    "use a value determined by the projected columns",
+                )
+            needed.update(columns_read(tree))
+        missing = needed - m.derived.keys() - held
+        if missing:
+            self.add(
+                "bad_value",
+                ("distinct",),
+                f"distinct leaves out required columns: {', '.join(sorted(missing))}.",
+                "include every physical column the model reads",
+            )
 
     # derived:
     def derived(self) -> None:

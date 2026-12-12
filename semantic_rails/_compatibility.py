@@ -78,10 +78,14 @@ def _physical(
             item["on"] = _columns(table, matched(prior.columns, on, primary))
         if hop.dated and table.valid:
             item["valid"] = list(table.valid)
+        if table.distinct:
+            item["distinct"] = list(table.distinct)
         steps.append(item)
     if reading and reading.reads != "key":
         table = pkg.models[reading.supplier]
         value = dict(table=_table(pkg, table), columns=_columns(table, reading.columns))
+        if table.distinct:
+            value["distinct"] = list(table.distinct)
         if reading.entity:
             value["on"] = _columns(table, _key(table, reading.entity))
         steps.append(value)
@@ -106,8 +110,17 @@ def _scope(pkg: LoadedPackage, way: EntityWay) -> tuple[Any, ...]:
             held.unique_models[0] if len(held.unique_models) == 1 else ""
         )
         table = pkg.models.get(owner)
-        members.append(table and (_table(pkg, table), _columns(table, _key(table, hop.entity))))
-    return _table(pkg, source), grain, source.valid, snap and (snap.of, snap.every), members
+        members.append(
+            table and (_table(pkg, table), table.distinct, _columns(table, _key(table, hop.entity)))
+        )
+    return (
+        _table(pkg, source),
+        source.distinct,
+        grain,
+        source.valid,
+        snap and (snap.of, snap.every),
+        members,
+    )
 
 
 def _explicit(pkg: Package, call: Mapping[str, Any]) -> _Result:

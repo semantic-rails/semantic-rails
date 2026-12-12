@@ -235,6 +235,36 @@ def test_repeating_primary_key_as_row_grain_does_not_repeat_the_scan(shop):
     assert len(items) == 1 and items[0].status == "ok"
 
 
+def test_changing_the_projection_rechecks_parent_and_link(shop, tmp_path):
+    import duckdb
+
+    with duckdb.connect(str(shop / "goods.duckdb")) as db:
+        db.execute("INSERT INTO stores VALUES (1, 'Other')")
+    model = shop / "models/stores.yml"
+
+    def check(columns):
+        model.write_text(
+            f"table: stores\ndistinct: [{columns}]\nkeys: {{store_id: primary store}}\n"
+        )
+        report = check_package(shop, snapshot_id="same", cache_dir=tmp_path / "cache")
+        return [
+            i for i in report.live.items if i.subject.file in ("models/stores.yml", "graph.yml")
+        ]
+
+    first = check("store_id")
+    assert all(i.status == "ok" for i in first)
+    second = check("store_id")
+    assert {i.check for i in second if i.reused} == {"key_unique", "link_orphans"}
+    changed = check("store_id, city")
+    assert {i.check for i in changed if i.status == "fail"} == {"key_unique", "link_orphans"}
+    missing = check("store_id, absent")
+    assert any(i.check == "columns_exist" and i.status == "fail" for i in missing)
+    assert {i.check for i in missing if i.reason == "missing_column"} == {
+        "key_unique",
+        "link_orphans",
+    }
+
+
 def test_optional_link_missing_keys_and_changed_declaration(shop, link):
     import duckdb
 

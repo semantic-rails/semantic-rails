@@ -166,7 +166,7 @@ class OrphanExample:
 
 @dataclass(frozen=True)
 class MemberLookup:
-    table: str
+    table: SqlTableRef
     source_key: Key
     member_key: Key
     as_of: tuple[SqlExpr, SqlExpr, SqlExpr] | None = None
@@ -189,7 +189,7 @@ class RouteHop:
     """One hop of a way: the hop table, its key (matched to the values the way carries so far)
     and what it carries on (the next hop's values, or at the last hop the member's key)."""
 
-    table: str
+    table: SqlTableRef
     key: Key
     to: Key
     # A dated hop (a table with `valid:`): its start and end columns and the moment it is read
@@ -1013,7 +1013,7 @@ def _member_counts(
         name,
         SqlSelect(
             fields,
-            SqlTableRef(lookup.table),
+            lookup.table,
             where=[*(_not_null(expr) for expr in key), *_valid_at(lookup.as_of)],
             distinct=many,
             group_by=[] if many else list(key),
@@ -1039,7 +1039,11 @@ def _link_totals(
 
 
 def _bridge_counts(
-    session: _Session, table: str, left: MemberLookup, right: MemberLookup, limit: int | None
+    session: _Session,
+    table: SqlTableRef,
+    left: MemberLookup,
+    right: MemberLookup,
+    limit: int | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """At distinct resolved-pair grain, count the degree in each direction. A repeated
     bridge pair contributes its row weight to coverage and counts once towards overlap."""
@@ -1055,7 +1059,7 @@ def _bridge_counts(
     names = parts[0] + parts[1]
     source_keys = [*left.source_key, *right.source_key]
     fields = [_field(expr, col) for expr, col in zip(source_keys, names, strict=True)]
-    source = SqlCte("bridge_rows", SqlSelect(fields, SqlTableRef(table), limit=limit))
+    source = SqlCte("bridge_rows", SqlSelect(fields, table, limit=limit))
     ctes = [source]
     joins = []
     unique = []
@@ -1146,7 +1150,7 @@ def check_link(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
-    table: str,
+    table: SqlTableRef,
     lookup: MemberLookup,
     peer: MemberLookup | None = None,
     counts_only: bool = False,
@@ -1168,7 +1172,7 @@ def check_link(
     if not key or len(key) != len(member_key):
         raise ValueError("key and member_key hold one expression per key column, as many each")
     session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
-    reads: dict[str, list[SqlExpr]] = {table: []}
+    reads: dict[SqlTableRef, list[SqlExpr]] = {table: []}
     for end in (lookup, peer):
         if end is not None:
             reads[table].extend(end.source_key)
@@ -1191,13 +1195,13 @@ def check_link(
         )
 
     try:
-        sampled = not full and _count(session, SqlTableRef(table)) > max_rows
+        sampled = not full and _count(session, table) > max_rows
         width = range(len(key))
         source = SqlCte(
             "keyed",
             SqlSelect(
                 select=[_field(expr, f"k{i}") for i, expr in zip(width, key, strict=True)],
-                from_table=SqlTableRef(table),
+                from_table=table,
                 limit=max_rows if sampled else None,
             ),
         )
@@ -1273,7 +1277,7 @@ def check_link(
                     select=[
                         _field(expr, f"m{i}") for i, expr in zip(width, member_key, strict=True)
                     ],
-                    from_table=SqlTableRef(member_table),
+                    from_table=member_table,
                     where=[*(_not_null(expr) for expr in member_key), *_valid_at(lookup.as_of)],
                     order_by=[SqlOrder(_col("", f"m{i}"), "ASC") for i in width],
                     limit=EXAMPLES,
@@ -1304,7 +1308,7 @@ def compare_routes(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
-    table: str,
+    table: SqlTableRef,
     first: Route,
     second: Route,
     counts_only: bool = False,
@@ -1325,7 +1329,7 @@ def compare_routes(
     if len(first.hops[-1].to) != len(second.hops[-1].to):
         raise ValueError("both ways land on the same member key")
     session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
-    reads: dict[str, list[SqlExpr]] = {table: [*first.start, *second.start]}
+    reads: dict[SqlTableRef, list[SqlExpr]] = {table: [*first.start, *second.start]}
     for route in (first, second):
         for hop in route.hops:
             reads.setdefault(hop.table, []).extend([*hop.key, *hop.to, *(hop.as_of or ())[:2]])
@@ -1346,13 +1350,13 @@ def compare_routes(
         )
 
     try:
-        sampled = not full and _count(session, SqlTableRef(table)) > max_rows
+        sampled = not full and _count(session, table) > max_rows
         starts = [("a", expr) for expr in first.start] + [("b", expr) for expr in second.start]
         source = SqlCte(
             "routed",
             SqlSelect(
                 select=[_field(expr, f"{way}s{i}") for i, (way, expr) in enumerate(starts)],
-                from_table=SqlTableRef(table),
+                from_table=table,
                 limit=max_rows if sampled else None,
             ),
         )
@@ -1486,7 +1490,7 @@ def _hop_query(hop: RouteHop) -> SqlSelect:
             *[_field(low, f"e{i}") for i, low in enumerate(lows)],
             _field(SqlLiteral(1), "hit"),
         ],
-        from_table=SqlTableRef(hop.table),
+        from_table=hop.table,
         where=[*(_not_null(expr) for expr in [*hop.key, *hop.to]), *_valid_at(hop.as_of)],
         group_by=list(hop.key),
         having=[_eq(low, high) for low, high in zip(lows, highs, strict=True)],
@@ -1513,16 +1517,16 @@ class _Sampled(Exception):
     """The table holds more rows than the call may read whole."""
 
 
-def _whole_table(session: _Session, table: str, full: bool, max_rows: int) -> None:
+def _whole_table(session: _Session, table: SqlTableRef, full: bool, max_rows: int) -> None:
     """Raise `_Sampled` when the table is above `max_rows` and `full` was not given."""
-    if not full and _count(session, SqlTableRef(table)) > max_rows:
+    if not full and _count(session, table) > max_rows:
         raise _Sampled
 
 
 def _table_counts(
     session: _Session,
     names: Sequence[str],
-    reads: Mapping[str, Sequence[SqlExpr]],
+    reads: Mapping[SqlTableRef, Sequence[SqlExpr]],
     run: Any,
 ) -> TableCounts:
     """Run `run(counts, examples)` in the session and turn its end into a `TableCounts`."""
@@ -1553,7 +1557,7 @@ def _table_counts(
 
 
 def _keyed(
-    table: str,
+    table: SqlTableRef,
     key: Key,
     extra: Sequence[tuple[SqlExpr, str]] = (),
     *,
@@ -1567,7 +1571,7 @@ def _keyed(
                 *[_field(expr, f"k{i}") for i, expr in enumerate(key)],
                 *[_field(expr, alias) for expr, alias in extra],
             ],
-            from_table=SqlTableRef(table),
+            from_table=table,
             where=list(where),
         ),
     )
@@ -1602,7 +1606,7 @@ def check_unique(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
-    table: str,
+    table: SqlTableRef,
     key: Key,
     as_of: tuple[SqlExpr, SqlExpr, SqlExpr] | None = None,
     counts_only: bool = False,
@@ -1704,7 +1708,7 @@ def check_unique(
     return _table_counts(session, names, {table: [*key, *(as_of or ())[:2]]}, run)
 
 
-def _pairs_ctes(table: str, key: Key, date: SqlExpr) -> list[SqlCte]:
+def _pairs_ctes(table: SqlTableRef, key: Key, date: SqlExpr) -> list[SqlCte]:
     """The snapshot's (key, date) pairs with their rows: `check_pairs` holds every pair, a blank
     one included; `check_held` only those with a key and a date."""
     width = len(key)
@@ -1759,7 +1763,7 @@ def check_snapshot_grain(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
-    table: str,
+    table: SqlTableRef,
     key: Key,
     date: SqlExpr,
     counts_only: bool = False,
@@ -1892,7 +1896,7 @@ def check_snapshot_gaps(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
-    table: str,
+    table: SqlTableRef,
     key: Key,
     date: SqlExpr,
     counts_only: bool = False,
@@ -2201,7 +2205,7 @@ def check_overlaps(
     adapter: WarehouseAdapter,
     warehouse: str,
     *,
-    table: str,
+    table: SqlTableRef,
     key: Key,
     valid_from: SqlExpr,
     valid_to: SqlExpr,
@@ -2796,18 +2800,18 @@ def _cell(value: Any) -> Cell:
     return str(value)
 
 
-def _tables_read(reads: Mapping[str, Sequence[SqlExpr]]) -> dict[str, list[str]]:
-    """Each table read, as the SQL names it, mapped to the columns its expressions read, sorted."""
-    return {
-        table: sorted(
-            {
-                node.parts[-1]
-                for node in sql_nodes(list(expressions))
-                if isinstance(node, SqlIdentifier) and node.parts
-            }
+def _tables_read(reads: Mapping[SqlTableRef, Sequence[SqlExpr]]) -> dict[str, list[str]]:
+    """Combine every model's dependencies, even when several read one physical table."""
+    columns: dict[str, set[str]] = {}
+    for table, expressions in reads.items():
+        found = columns.setdefault(table.name, set())
+        found.update(table.distinct)
+        found.update(
+            node.parts[-1]
+            for node in sql_nodes(list(expressions))
+            if isinstance(node, SqlIdentifier) and node.parts
         )
-        for table, expressions in sorted(reads.items())
-    }
+    return {name: sorted(cols) for name, cols in sorted(columns.items())}
 
 
 __all__ = [

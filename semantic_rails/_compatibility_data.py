@@ -56,7 +56,7 @@ class _Evidence(_Run):
         # A moved roster with the same key can be compared on this snapshot. A derived
         # key with no catalog type needs the same underlying table and expression.
         domain = tuple((self.expr(roster, c), table.type_of(c) or table.relation) for c in key)
-        return self.table(model).relation, keys, definition.valid, snapshot, domain
+        return self.source(model), keys, definition.valid, snapshot, domain
 
     def _roster(self, entity: str) -> tuple[str, tuple[str, ...]]:
         roster = self._member(entity)
@@ -80,7 +80,7 @@ class _Evidence(_Run):
             # Carry a key only through a single hit. ClickHouse fills a missed join with zero.
             valid = self.model(model).valid
             lookup = sql.MemberLookup(
-                self.table(model).relation,
+                self.source(model),
                 carried,
                 [self.expr(model, c) for c in key],
                 self.as_of(model, valid) if valid else None,
@@ -121,7 +121,7 @@ class _Evidence(_Run):
 def _counts(
     session: sql._Session,
     sides: list[tuple[str, _Evidence, EntityWay]],
-    table: str,
+    table: SqlTableRef,
     limit: int | None,
 ) -> dict[str, int]:
     starts = [
@@ -131,7 +131,7 @@ def _counts(
     ]
     # Read the bounded sample once. Give each physical row an id before expanding it
     # onto the two comparison sides; the inactive side's lookup key is always NULL.
-    limited = SqlSelect(starts, SqlTableRef(table), limit=limit)
+    limited = SqlSelect(starts, table, limit=limit)
     numbered = [SqlField(sql._col("", f.alias), f.alias) for f in starts]
     numbered.append(SqlField(ast.SqlWindow(ast.SqlCall("ROW_NUMBER", [])), "source_id"))
     lanes = [SqlSelect([SqlField(ast.SqlLiteral(side), "side")]) for side, _, _ in sides]
@@ -220,8 +220,8 @@ def route_evidence(
     new.started = old.started
 
     @cache
-    def sample_limit(table: str) -> int | None:
-        return max_rows if not full and sql._count(session, SqlTableRef(table)) > max_rows else None
+    def sample_limit(table: SqlTableRef) -> int | None:
+        return max_rows if not full and sql._count(session, table) > max_rows else None
 
     @cache
     def observe(before: EntityWay, after: EntityWay) -> dict[str, Any]:
@@ -235,14 +235,14 @@ def route_evidence(
                 or old.scope(before) != new.scope(after)
             ):
                 raise _NotLowered("The source population, grain, time zone or endpoint differs.")
-            table = old.table(before.model).relation
+            table = old.source(before.model)
             limit = sample_limit(table)
             sides = [("old", old, before), ("new", new, after)]
             counts = _counts(session, sides, table, limit)
             item: dict[str, Any] = dict(
                 status="observed",
-                source=table,
-                source_grain="physical_source_row",
+                source=table.name,
+                source_grain="projected_tuple" if table.distinct else "physical_source_row",
                 tested_scope="complete" if limit is None else "bounded",
                 **counts,
             )

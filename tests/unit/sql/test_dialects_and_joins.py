@@ -24,8 +24,11 @@ from semantic_rails.sql_ast import (
     SqlBinary,
     SqlCall,
     SqlCase,
+    SqlField,
+    SqlIdentifier,
     SqlJoin,
     SqlLike,
+    SqlSelect,
     SqlTableRef,
     StatementSet,
     sql_nodes,
@@ -42,6 +45,17 @@ WAREHOUSES = (
     "athena",
     "clickhouse",
 )
+
+
+@pytest.mark.parametrize("warehouse", WAREHOUSES)
+def test_distinct_lookup_qualifies_physical_names_and_quotes_keywords(warehouse):
+    table = SqlTableRef("shop.sales", "fees_1", ("AccountID", "order"))
+    tree = SqlSelect([SqlField(SqlIdentifier(["fees_1", "order"]), "fee")], table)
+    sql = render_statement(tree, warehouse).sql
+    assert "(SELECT DISTINCT p0." in sql and "FROM shop.sales AS p0) AS fees_1" in sql
+    assert 'p0."order"' in sql or "p0.`order`" in sql
+    if warehouse == "postgres":
+        assert 'p0."AccountID"' in sql
 
 
 @pytest.mark.parametrize("warehouse", WAREHOUSES)

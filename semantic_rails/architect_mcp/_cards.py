@@ -117,6 +117,9 @@ a second key of one entity (owner, billing). Several columns: `currency + rate_d
 Model-level `unique: [store_id, order_id]` lists the columns that identify a row. It adds no \
 entity or link. Omit it when a primary key already identifies rows or the grain is unknown.
 
+`distinct: [order_id, fee]` keeps each pair once. List all physical inputs. Lookup models only, \
+without measures, valid, snapshot or rollups. Run check to detect conflicting fees per order.
+
 clocks: the time columns. With more than one, a measure pins its own: `count() by paid_at`.
 dimensions: the columns a call may split or filter by. A column keeps the warehouse's spelling.
 

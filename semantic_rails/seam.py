@@ -944,8 +944,8 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
         for ref, join in reads:
             if "." not in ref.name and ref.name in ctes:
                 continue
-            models = models_of.get(ref.name)
-            if models is None:
+            models = labels.models_for(ref)
+            if not models:
                 return True
             wanted = [c for c in bound.conditions if c.model in models]
             if not wanted:
@@ -966,7 +966,7 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
                     for given in by_model.values()
                 ):
                     return True
-            elif not expected.in_lookup(join, alias, {c.model for c in wanted}):
+            elif ref.distinct or not expected.in_lookup(join, alias, {c.model for c in wanted}):
                 return True
     return False
 
@@ -1000,6 +1000,13 @@ class _Labels:
         self.selects = [n for n in nodes if isinstance(n, SqlSelect)]
         self.ctes = {cte.name: cte.query for s in self.selects for cte in s.ctes}
         self.membership = {id(n.query) for n in nodes if isinstance(n, SqlInQuery)}
+
+    def models_for(self, ref: SqlTableRef) -> set[str]:
+        """A projected lookup and its raw facts may have different keys and conditions."""
+        definitions = self.expected.package.models
+        return {
+            m for m in self.models_of.get(ref.name, ()) if definitions[m].distinct == ref.distinct
+        }
 
     def only_labels(
         self, select: SqlSelect, ref: SqlTableRef, join: SqlJoin | None, models: set[str]
@@ -1127,7 +1134,7 @@ class _Labels:
                 }
             return {
                 key.entity
-                for m in self.models_of.get(ref.name, set())
+                for m in self.models_for(ref)
                 for key in self.expected.package.models[m].keys
                 if column in key.columns
             }
@@ -1248,8 +1255,10 @@ class _Names:
         if type(made) is not type(actual):
             return False
         if isinstance(made, SqlTableRef):
-            return made.name == actual.name and self.bind(
-                made.alias or made.name, actual.alias or actual.name
+            return (
+                made.name == actual.name
+                and made.distinct == actual.distinct
+                and self.bind(made.alias or made.name, actual.alias or actual.name)
             )
         if isinstance(made, SqlIdentifier):
             if len(made.parts) == 2 and len(actual.parts) == 2:

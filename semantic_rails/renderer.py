@@ -511,6 +511,11 @@ def _render_table_ref(table: SqlTableRef | SqlTableFunction) -> str:
                 rendered += "(" + ", ".join(_quote_ident(column) for column in table.columns) + ")"
         return rendered
     rendered = ".".join(_quote_ident(part) for part in str(table.name).split("."))
+    if table.distinct:
+        # Qualify each name so a missing column cannot bind to an enclosing query.
+        columns = ", ".join(f"p0.{_quote_ident(c)}" for c in table.distinct)
+        rendered = f"(SELECT DISTINCT {columns} FROM {rendered} AS p0)"
+        return f"{rendered} AS {_quote_ident(table.alias or 'projected_rows')}"
     if table.alias:
         return f"{rendered} AS {_quote_ident(table.alias)}"
     return rendered
