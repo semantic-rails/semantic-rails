@@ -52,6 +52,7 @@ from semantic_rails import (
     values,
 )
 from semantic_rails._connection_deadline import connection_deadline, deadline_scope
+from semantic_rails._connection_deadline import memory_bytes as memory_bytes
 
 from ._serve import Refused, Repeats, Reply, Tool, text_of
 
@@ -149,6 +150,7 @@ class Operator:
     timeout_s: float | None
     query_tag: str | None
     connection_factory: ConnectionFactory | None = None
+    duckdb_limit: int = 10**9
 
     opening: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
@@ -158,7 +160,9 @@ class Operator:
 
     def deadline(self) -> AbstractContextManager[None]:
         return connection_deadline(
-            self.timeout_s if self.timeout_s is not None else 30, self.opening
+            self.timeout_s if self.timeout_s is not None else 30,
+            self.opening,
+            duckdb_limit=self.duckdb_limit,
         )
 
     def timeout(self, connection: Connection | None) -> float | None:

@@ -199,6 +199,7 @@ def _periods_left_out_or_filled(r: QueryResult) -> bool:
 # a connection that could not be opened sent nothing, so it is told apart
 _FAILED_LINE = {
     "timeout": "the call ran past its time limit.",
+    "memory_limit_exceeded": "DuckDB ran out of memory.",
     "connection_failed": "the connection could not be opened, so nothing was sent.",
 }
 

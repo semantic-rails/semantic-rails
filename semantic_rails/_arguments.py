@@ -34,7 +34,7 @@ class ConnectionFault:
 def package_keys(warehouse: str) -> tuple[str, ...]:
     """The keys of the `connection:` map of `package.yml` for a warehouse."""
     if warehouse == "duckdb":
-        return ("path", "path_env")  # one database file, named here or by a variable
+        return ("path", "path_env", "memory_limit")
     return tuple(key for key in adapter_keys(warehouse) if key not in _NOT_CONNECTION_KEYS)
 
 
@@ -124,11 +124,20 @@ def takes_value(key: object, value: object) -> bool:
         return whole and (key != "port" or 1 <= value <= 65535)  # type: ignore[operator]
     if key in _TRUE_FALSE_KEYS:
         return isinstance(value, bool)
+    if key == "memory_limit" and isinstance(value, str):
+        from semantic_rails._connection_deadline import memory_bytes
+
+        try:
+            memory_bytes(value)
+        except ValueError:
+            return False
     return isinstance(value, str)
 
 
 def type_words(key: object) -> str:
     """The type a connection option takes, in the words of a fix."""
+    if key == "memory_limit":
+        return "a positive whole number with MB, GB, MiB or GiB, such as 512MB"
     if key == "port":
         return "a whole number from 1 to 65535"
     if key in _WHOLE_NUMBER_KEYS:

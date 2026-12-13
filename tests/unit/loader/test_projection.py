@@ -53,6 +53,8 @@ def test_projected_columns_decide_grain_even_when_not_exposed(load):
     got = load(package(model))
     assert not got.findings
     assert got.loaded.sha256 != load(package(model.replace(", source_id", ""))).loaded.sha256
+    reordered = model.replace("[id, fee, source_id]", "[source_id, id, fee]")
+    assert got.loaded.sha256 == load(package(reordered)).loaded.sha256
     contract = export_contract(got.package, physical_types=False)
     (resource,) = contract.semantic.packages[0].resources
     uses = {c.name: c.required_by for c in resource.columns}

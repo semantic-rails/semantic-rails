@@ -1,5 +1,7 @@
 """Raw facts and a lookup may read the same physical table at different grains."""
 
+import datetime as dt
+
 import pytest
 
 from semantic_rails import CallerView, RowCondition, check_package, query, values
@@ -100,3 +102,131 @@ def test_sibling_with_same_key_does_not_authorize_a_hidden_tuple(tmp_path, duckd
     assert not any(u.rows for u in result.unmatched)
     page = values(built.package, "order.cost", caller_view=view, connection=built.connection)
     assert [(v.value, v.count) for v in page.values] == [(4, 2)]
+
+
+SALES = (
+    [
+        ("account_id", "int"),
+        ("fee", "int"),
+        ("tag", "text"),
+        ("team_id", "int"),
+        ("paid_on", "date"),
+        ("amount", "int"),
+    ],
+    [
+        (1, 2, "open", 10, "2026-01-05", 5),
+        (1, 2, "open", 10, "2026-02-03", 7),
+        (2, 3, "open", 20, "2026-01-05", 5),
+        (3, 1, "closed", 10, "2026-01-05", 9),
+    ],
+)
+RESTRICTED = dict(
+    graph="entities: [account, team]\nlinks:\n  account <-> team: memberships\n",
+    models={
+        "accounts": (
+            "table: sales\ndistinct: [account_id, fee, tag]\n"
+            "keys: {account_id: primary account}\ndimensions: [fee, tag]\n"
+        ),
+        "memberships": (
+            "table: sales\ndistinct: [account_id, team_id]\n"
+            "keys: {account_id: foreign account, team_id: foreign team}\n"
+        ),
+        "teams": "table: teams\nkeys: {team_id: primary team}\ndimensions: [team_name]\n",
+        "payments": (
+            "table: sales\nkeys: {account_id: foreign account}\nclocks: [paid_on]\n"
+            "measures: {paid: 'sum(amount)', payments: 'count()'}\n"
+        ),
+        "refunds": (
+            "table: refunds\nkeys: {account_id: foreign account}\nmeasures: {refunds: 'count()'}\n"
+        ),
+    },
+    tables={
+        "sales": SALES,
+        "teams": ([("team_id", "int"), ("team_name", "text")], [(10, "ten"), (20, "twenty")]),
+        "refunds": ([("account_id", "int")], [(1,), (3,)]),
+    },
+)
+OPEN_ACCOUNTS = CallerView(
+    row_conditions={"account": RowCondition(where="tag = :t", params={"t": "open"})}
+)
+# Each call reads the restricted lookup in more than one place of a statement.
+SEVERAL_READS = {
+    "two measures": (
+        {"metrics": ["paid", "payments"], "by": ["account.fee"]},
+        [[2, 12, 2], [3, 5, 1]],
+    ),
+    "a ratio": (
+        {"metrics": [{"each": "paid / payments"}], "by": ["account.fee"]},
+        [[2, 6], [3, 5]],
+    ),
+    "two models": (
+        {"metrics": ["paid", "refunds"], "by": ["account.fee"]},
+        [[2, 12, 1], [3, 5, 0]],
+    ),
+    "a filter": ({"metrics": ["paid", "payments"], "where": ["account.fee = 2"]}, [[12, 2]]),
+    "members": (
+        {"metrics": ["payments"], "by": ["any(team).team_name"]},
+        [["ten", 2], ["twenty", 1]],
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def restricted(verifier_warehouse):
+    package = verifier_warehouse.build(**RESTRICTED, name="restricted")
+    return package, verifier_warehouse.connection
+
+
+@pytest.mark.parametrize(("call", "rows"), SEVERAL_READS.values(), ids=SEVERAL_READS)
+def test_a_row_condition_holds_wherever_a_statement_reads_the_lookup(restricted, plain, call, rows):
+    package, connection = restricted
+    result = query(package, call, caller_view=OPEN_ACCOUNTS, connection=connection)
+    assert result.verdict in {"defined", "composed"}, result.message
+    assert plain(result.rows) == plain(rows)
+    assert not any(u.rows for u in result.unmatched)
+
+
+def test_a_row_condition_holds_in_every_period(restricted, plain):
+    package, connection = restricted
+    call = {"metrics": ["payments"], "by": ["account.fee"], "time": {"grain": "month"}}
+    result = query(package, call, caller_view=OPEN_ACCOUNTS, connection=connection)
+    assert result.verdict == "defined", result.message
+    assert plain([row[1:] for row in result.rows]) == plain([[2, 1], [3, 1], [2, 1]])
+
+
+def test_a_second_read_of_the_lookup_must_be_the_same_restricted_rows(restricted):
+    """The second measure's lookup has a numbered name. It is accepted as built, and refused
+    when its query is no longer the one the conditions make."""
+    import dataclasses
+
+    from semantic_rails.call import Call, parse_call
+    from semantic_rails.compiler import build_statements
+    from semantic_rails.routing import route_call
+    from semantic_rails.seam import bind_view, verify_statement
+    from semantic_rails.sql_ast import SqlCte, field_names
+
+    loaded = restricted[0]._loaded
+    call = {"metrics": ["paid", "payments"], "by": ["account.fee"]}
+    routed = route_call(loaded, parse_call(Call.model_validate(call)))
+    bound = bind_view(loaded, routed, OPEN_ACCOUNTS)
+    built = build_statements(loaded, routed, now=dt.datetime(2026, 12, 1), view=bound)
+    changed = []
+
+    def rebuild(node):
+        if isinstance(node, list | tuple):
+            return type(node)(rebuild(n) for n in node)
+        names = field_names(node)
+        if names is None:
+            return node
+        node = dataclasses.replace(node, **{n: rebuild(getattr(node, n)) for n in names})
+        if isinstance(node, SqlCte) and node.name == "visible_accounts_2":
+            changed.append(node.name)
+            return dataclasses.replace(node, query=dataclasses.replace(node.query, limit=1))
+        return node
+
+    for statement in built.statements:
+        assert verify_statement(loaded, statement.tree, bound) is None
+        before = len(changed)
+        fault = verify_statement(loaded, rebuild(statement.tree), bound)
+        assert (fault is not None) == (len(changed) > before)
+    assert changed

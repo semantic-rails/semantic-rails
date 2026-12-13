@@ -62,12 +62,14 @@ from semantic_rails._connection_deadline import (
     DeadlineExpired,
     active_deadline,
     deadline_scope,
+    duckdb_ceiling,
+    memory_bytes,
 )
 from semantic_rails._connection_executor import ExecutorAdapter, ExecutorFailed, is_executor
 from semantic_rails._warehouse_errors import (
     ConnectionFailed,
-    Kind,
     StatementFailed,
+    driver_kind,
     warehouse_code,
     warehouse_error,
     warehouse_text,
@@ -196,6 +198,10 @@ def resolve(
         return None
     literal = set(argument_keys(warehouse)) - set(package_keys(warehouse))
     options = {key: _text(value) for key, value in given.items() if key not in literal}
+    if warehouse == "duckdb" and (ceiling := duckdb_ceiling.get()) is not None:
+        if "memory_limit" in options:
+            ceiling = min(ceiling, memory_bytes(options["memory_limit"]))
+        options["memory_limit"] = f"{ceiling}B"
     secrets = {key: _text(value) for key, value in given.items() if key in literal}
     if package.schema and "." not in package.schema and "schema" in adapter_keys(warehouse):
         # The top-level schema:, where the adapter reads it as the session's default. A
@@ -514,11 +520,12 @@ class WarehouseConnection:
         at the bound qualifies, since the time handed to the adapter is the time left, rounded up.
         Through an executor: `timeout` for a `TimeoutError` out of `execute`, and its own text."""
         if isinstance(fault, ExecutorFailed):
-            kind: Kind = "timeout" if fault.timed_out else "warehouse_error"
-            return warehouse_error(kind, fault.message, hidden=hidden)
+            return warehouse_error(
+                "timeout" if fault.timed_out else "warehouse_error", fault.message, hidden=hidden
+            )
         timed_out = self._timeout_s is not None and self._spent >= self._timeout_s
         return warehouse_error(
-            "timeout" if timed_out else "warehouse_error",
+            driver_kind(fault, self.warehouse, "timeout" if timed_out else "warehouse_error"),
             warehouse_text(fault),
             code=warehouse_code(fault, self.warehouse),
             hidden=hidden,
@@ -682,7 +689,7 @@ def _open(
     except Exception as fault:
         raise ConnectionFailed(
             warehouse_error(
-                "connection_failed",
+                driver_kind(fault, plan.warehouse, "connection_failed"),
                 warehouse_text(fault),
                 code=warehouse_code(fault, plan.warehouse),
                 hidden=hidden,
