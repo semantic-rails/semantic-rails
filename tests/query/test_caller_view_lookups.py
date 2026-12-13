@@ -343,6 +343,43 @@ def test_a_hidden_bridge_row_is_not_counted_beside_an_any_answer(bridge):
     assert cases["no_any_member"] == (1, None)
 
 
+def test_any_diagnostics_count_rows_once_and_keys_across_groups(duckdb_built, tmp_path):
+    # Users 1 and 3 share missing team 20. User 1 also has a second missing team,
+    # and only a hidden membership exists for user 2.
+    models = dict(
+        BRIDGE_MODELS,
+        visits="""table: visits
+keys: {user_id: foreign user, org_id: foreign org}
+dimensions: [status]
+measures: {visits: count()}
+""",
+    )
+    tables = dict(BRIDGE_TABLES)
+    columns, memberships = tables["memberships"]
+    tables["memberships"] = (columns, [*memberships, (1, 40, 1, "f"), (3, 20, 1, "g")])
+    tables["visits"] = (
+        [("user_id", "int"), ("org_id", "int"), ("status", "text")],
+        [(1, 1, "ok")] * 5
+        + [(2, 1, "ok")] * 3
+        + [(3, 1, "ok")] * 2
+        + [(1, 1, "out"), (1, 2, "ok")],
+    )
+    built = duckdb_built(tmp_path, graph=BRIDGE_GRAPH, models=models, tables=tables)
+    call = {
+        "metrics": ["visits"],
+        "by": ["user", "any(team).team_name"],
+        "where": ["status = 'ok'"],
+    }
+    result = query(built.package, call, caller_view=ORG_ONE, connection=built.connection)
+    assert result.verdict == "defined", result.message
+    cases = _counts(result, "user.any(team)")
+    assert cases["no_member"] == (7, 2)
+    assert cases["no_any_member"] == (3, None)
+    assert "unmatched_inputs_" in next(
+        sql.sql for sql in result.sql_also if sql.for_ == "unmatched"
+    )
+
+
 def test_the_same_calls_pass_the_lineage_check_on_live_warehouses(tmp_path, package_writer):
     """As dry runs on PostgreSQL copies of the two packages, every call is defined and sent."""
     package = package_writer(

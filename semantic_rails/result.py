@@ -209,9 +209,14 @@ class CallerViewEcho(Shape):
     sees_sql: bool
 
 
+WarehouseErrorKind = Literal[
+    "warehouse_error", "timeout", "connection_failed", "memory_limit_exceeded"
+]
+
+
 class WarehouseError(Shape):
     # connection_failed: the connection could not be opened, so nothing was sent
-    kind: Literal["warehouse_error", "timeout", "connection_failed"]
+    kind: WarehouseErrorKind
     message: str | None  # the warehouse's own text; null when withheld from the caller
     code: str | None
 
@@ -335,6 +340,7 @@ def failed_result(dry_run_reply: QueryResult, error: WarehouseError) -> QueryRes
             "reason": None,
             "message": {
                 "timeout": "the call ran past its time limit",
+                "memory_limit_exceeded": "DuckDB ran out of memory",
                 "connection_failed": "the connection could not be opened, so nothing was sent",
             }.get(error.kind, "the warehouse returned an error"),
             "subject": None,

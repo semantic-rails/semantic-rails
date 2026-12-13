@@ -1,5 +1,5 @@
 """The 0.4.0 Query MCP server: `semantic-rails-query-mcp [--path P] [--typed] [--timeout-s S]
-[--query-tag T] [--export-dir D]`, over stdio.
+[--duckdb-memory-limit SIZE] [--query-tag T] [--export-dir D]`, over stdio.
 
 The server, its tools, what a tool returns, the listing's size and how it starts, on the
 public boundary only: it imports names
@@ -26,7 +26,7 @@ from pathlib import Path
 from semantic_rails import __version__
 
 from ._serve import check_start_flags, serve
-from ._tools import INSTRUCTIONS, ConnectionFactory, Loaded, Operator, tools
+from ._tools import INSTRUCTIONS, ConnectionFactory, Loaded, Operator, memory_bytes, tools
 
 __all__ = ["ConnectionFactory", "main"]
 
@@ -49,6 +49,13 @@ def main(
         default=None,
         help="warehouse call timeout in seconds (default 30, 0 disables)",
     )
+    parser.add_argument(
+        "--duckdb-memory-limit",
+        type=memory_bytes,
+        default="1GB",
+        metavar="SIZE",
+        help="embedded DuckDB buffer limit, e.g. 512MB or 2GiB (default 1GB)",
+    )
     parser.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
     parser.add_argument("--export-dir", type=Path, help="enable dataset export in this directory")
     args = parser.parse_args(argv)
@@ -58,7 +65,9 @@ def main(
     root = Path(args.path).expanduser().resolve()
     if not root.is_dir():
         parser.error(f"--path {args.path} is not a folder")
-    operator = Operator(args.typed, args.timeout_s, args.query_tag, connection_factory)
+    operator = Operator(
+        args.typed, args.timeout_s, args.query_tag, connection_factory, args.duckdb_memory_limit
+    )
     loaded = Loaded(root)
     enabled = tools(loaded, operator)
     with ExitStack() as stack:

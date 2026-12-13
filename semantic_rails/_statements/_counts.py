@@ -271,6 +271,7 @@ class _Measure:
     starts: dict[str, tuple[str, ...]] = field(default_factory=dict)
     members: list[SqlExpr] = field(default_factory=list)  # each any() step's member key
     columns: tuple[frozenset[str], ...] = ()  # the flags each column counting the measure applies
+    weighted: bool = False  # each numbered input represents identical rows before an any() join
 
 
 def unmatched(ctx: Ctx) -> list[Statement]:
@@ -296,10 +297,10 @@ def _counts(ctx: Ctx, measures: list[_Measure]) -> Statement:
     fields: list[SqlField] = []
     for item in measures:
         rows = plans.get(item.measure.name, _Rows(ctx.call.where, ctx.call.for_, ctx.call_window()))
-        measure_ctes, name, columns = _measure_counts(ctx, item, rows)
+        measure_ctes, columns = _measure_counts(ctx, item, rows)
         ctes += measure_ctes
-        names.append(name)
-        fields += [SqlField(SqlIdentifier([name, c]), c) for c in columns]
+        names.extend(dict.fromkeys(name for name, _ in columns))
+        fields += [SqlField(SqlIdentifier([name, c]), c) for name, c in columns]
     joins = [SqlJoin("CROSS", SqlTableRef(n, n)) for n in names[1:]]
     query = SqlSelect(
         select=fields, from_table=SqlTableRef(names[0], names[0]), joins=joins, ctes=ctes
@@ -466,7 +467,7 @@ def _all_lookups(ctx: Ctx, measure: RoutedMeasure, step: _Step) -> None:
 
 def _measure_counts(
     ctx: Ctx, item: _Measure, rows_plan: _Rows
-) -> tuple[list[SqlCte], str, list[str]]:
+) -> tuple[list[SqlCte], list[tuple[str, str]]]:
     measure = item.measure
     for _, check in item.checks:
         if check.case == "blank_clock" or check.step in item.steps:
@@ -478,33 +479,49 @@ def _measure_counts(
                 item.steps[chain] = _Step(chain, step.way, index, step.reading, lookup)
     for step in item.steps.values():
         _all_lookups(ctx, measure, step)
+    item.weighted = (
+        ctx.package.warehouse == "duckdb"
+        and ctx.model(measure.model).snapshot is None
+        and any(s.way.hops[s.index].kind == "any" for s in item.steps.values())
+    )
     rows_ctes, rows = _numbered(ctx, item, rows_plan)
     per_row_cte, per_row = _per_row(ctx, item, rows)
+    ctes = [*rows_ctes, per_row_cte]
     counts = ctx.name(f"unmatched_{measure.model}")
+    row_counts = ctx.name(f"unmatched_totals_{measure.model}") if item.weighted else counts
     fields: list[SqlField] = []
-    columns: list[str] = []
+    weights: list[SqlField] = []
+    columns: list[tuple[str, str]] = []
+    rid = SqlIdentifier([per_row, "rid"])
     for index, check in item.checks:
         rows_test, key = _case(ctx, item, check, per_row)
-        # past an any() step a counted row stands once per member: it is counted once
-        rows_count = (
-            SqlCall(
-                "COUNT",
-                [SqlCase([SqlCaseWhen(rows_test, SqlIdentifier([per_row, "rid"]))])],
-                distinct=True,
-            )
-            if item.members
-            else SqlCall("COUNT", [SqlCase([SqlCaseWhen(rows_test, SqlLiteral(1))])])
-        )
-        fields.append(SqlField(rows_count, f"u{index}_rows"))
-        columns.append(f"u{index}_rows")
+        # Count an input once for each condition, even if several members fail it.
+        if item.weighted:
+            weight = SqlCase([SqlCaseWhen(rows_test, SqlIdentifier([per_row, "weight"]))])
+            weights.append(SqlField(SqlCall("MAX", [weight]), f"u{index}_rows"))
+        else:
+            matched = SqlCase([SqlCaseWhen(rows_test, rid if item.members else SqlLiteral(1))])
+            total = SqlCall("COUNT", [matched], distinct=bool(item.members))
+            fields.append(SqlField(total, f"u{index}_rows"))
+        columns.append((row_counts, f"u{index}_rows"))
         if check.case in {"no_member", "no_version", "two_versions"}:
             if key is None:
                 raise Unsupported(check.step, f"{check.case} has no key to count")
             keys = SqlCall("COUNT", [SqlCase([SqlCaseWhen(rows_test, key)])], distinct=True)
             fields.append(SqlField(keys, f"u{index}_keys"))
-            columns.append(f"u{index}_keys")
-    query = SqlSelect(select=fields, from_table=SqlTableRef(per_row, per_row))
-    return [*rows_ctes, per_row_cte, SqlCte(counts, query)], counts, columns
+            columns.append((counts, f"u{index}_keys"))
+    source = SqlTableRef(per_row, per_row)
+    if fields:  # Distinct missing keys are global across inputs.
+        ctes.append(SqlCte(counts, SqlSelect(select=fields, from_table=source)))
+    if weights:
+        name = ctx.name(f"unmatched_weights_{measure.model}")
+        ctes.append(SqlCte(name, SqlSelect(select=weights, from_table=source, group_by=[rid])))
+        sums = []
+        for field in weights:
+            summed = SqlCall("SUM", [SqlIdentifier([name, field.alias])])
+            sums.append(SqlField(SqlCall("COALESCE", [summed, SqlLiteral(0)]), field.alias))
+        ctes.append(SqlCte(row_counts, SqlSelect(select=sums, from_table=SqlTableRef(name, name))))
+    return ctes, columns
 
 
 def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
@@ -571,6 +588,18 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
                     SqlField(source.column(c), n) for c, n in zip(columns, carried, strict=True)
                 ]
     rows = ctx.name(f"unmatched_rows_{measure.model}")
+    if item.weighted:
+        # Group the complete visible input, including clock, filter flags and every carried key.
+        # No later join or diagnostic can distinguish rows sharing all these values.
+        name = ctx.name(f"unmatched_inputs_{measure.model}")
+        inputs = SqlCte(name, source.select(fields[1:]))
+        keys = [SqlField(SqlIdentifier([name, f.alias]), f.alias) for f in fields[1:]]
+        grouped = SqlSelect(
+            select=[fields[0], *keys, SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "weight")],
+            from_table=SqlTableRef(name, name),
+            group_by=[k.expression for k in keys],
+        )
+        return [inputs, SqlCte(rows, grouped)], rows
     if snapshot is None or reader.local is None:
         return [SqlCte(rows, source.select(fields))], rows
     member = source.snapshot_member(snapshot.of, measure.name)
@@ -745,6 +774,8 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
     fields += [
         SqlField(SqlCall("MAX", [SqlIdentifier([rows, f.flag])]), f.flag) for f in item.filters
     ]
+    if item.weighted:
+        fields.append(SqlField(SqlCall("MAX", [SqlIdentifier([rows, "weight"])]), "weight"))
     joins: list[SqlJoin] = []
     lookup_ctes: list[SqlCte] = []
     walked: dict[str, tuple[SqlExpr, ...]] = {}  # chain -> the key carried there

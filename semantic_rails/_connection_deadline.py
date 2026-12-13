@@ -1,8 +1,9 @@
-"""A caller-supplied wall-clock deadline for managed warehouse connections."""
+"""Caller-supplied limits for managed warehouse connections."""
 
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -113,19 +114,35 @@ class ConnectionDeadline:
 active_deadline: ContextVar[ConnectionDeadline | None] = ContextVar(
     "connection_deadline", default=None
 )
+duckdb_ceiling: ContextVar[int | None] = ContextVar("duckdb_ceiling", default=None)
+
+
+def memory_bytes(value: str) -> int:
+    """Positive sizes only. DuckDB's special unlimited values cannot bypass a ceiling."""
+    units = {"MB": 10**6, "GB": 10**9, "MIB": 2**20, "GIB": 2**30}
+    match = re.fullmatch(r"([1-9][0-9]{0,8}) *([MG]I?B)", value.upper())
+    if not match:
+        raise ValueError("give a positive whole number with MB, GB, MiB or GiB")
+    return int(match[1]) * units[match[2]]
 
 
 @contextmanager
-def connection_deadline(seconds: float | None, slot: threading.Lock) -> Iterator[None]:
+def connection_deadline(
+    seconds: float | None, slot: threading.Lock, *, duckdb_limit: int | None = None
+) -> Iterator[None]:
     current = ConnectionDeadline(time.monotonic() + seconds, slot) if seconds else None
-    with deadline_scope(current):
+    with deadline_scope(current, duckdb_limit):
         yield
 
 
 @contextmanager
-def deadline_scope(current: ConnectionDeadline | None) -> Iterator[None]:
+def deadline_scope(
+    current: ConnectionDeadline | None, duckdb_limit: int | None = None
+) -> Iterator[None]:
     token = active_deadline.set(current)
+    limit = duckdb_ceiling.set(duckdb_limit)
     try:
         yield
     finally:
+        duckdb_ceiling.reset(limit)
         active_deadline.reset(token)
