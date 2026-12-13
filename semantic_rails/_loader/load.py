@@ -132,7 +132,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
             models[m.name] = {
                 "table": m.table,
                 **({"unique": sorted(m.unique)} if m.unique else {}),
-                **({"distinct": m.distinct} if m.distinct else {}),
+                **({"distinct": sorted(m.distinct)} if m.distinct else {}),
                 **({"as_of": m.as_of.isoformat()} if m.as_of else {}),
                 "keys": sorted([list(k.columns), k.kind, k.entity, k.role] for k in m.keys),
                 "derived": {n: print_tree(d.value) for n, d in m.derived.items()},
