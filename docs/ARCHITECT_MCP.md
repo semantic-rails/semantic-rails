@@ -35,7 +35,7 @@ client starts the server with.
 | `guide` | topics `files`, `models`, `graph`, `metrics`, `keywords`, `check`, `query` |
 | `create_project` | writes no model file; the `from_dbt` tests are uniqueness, not-null and relationship; a reply that does not fit says how many models are not shown and how to read the rest |
 | `project_status` | reads no rows: its findings are a static check's, errors first, cut to fit beside the file list; `read` takes package files only |
-| `check` | the items of `guide("check")`, each pointing at the line that makes the claim. An unfiltered check probes up to eight pairs for isolated or entityless models. Set `suggest_links: false` to skip or `true` for broader discovery. Large replies retain catalog reachability and the strongest candidates |
+| `check` | the items of `guide("check")`, each pointing at the line that makes the claim. An unfiltered check probes up to eight pairs for isolated or entityless models. Set `suggest_links: false` to skip or `true` for broader discovery. Large replies retain catalog reachability and the strongest candidates. Warnings where no populated key matched come before other warnings |
 | `query` | the Query server's call, key for key; `include` (`definitions`, `lineage`, `sql`) adds those sections to the text |
 | `list_tables` | `keys_only: true` lists candidate keys, dates and types across the schema. DuckDB base tables have counts. A question mark means unknown. Use the returned offset for another page |
 | `profile_table` | inspect the selected columns of one table |

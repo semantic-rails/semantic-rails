@@ -3,3 +3,5 @@
   for isolated and entityless models. The server tracks untested tables across batches
   and tests exact duplicate rows as possible lookups. Pair cardinality uses complete tuples
   and reports excluded rows separately. All suggestions require author review.
+  Check summaries show warnings for links and foreign keys with no matches among
+  populated keys before other warnings.

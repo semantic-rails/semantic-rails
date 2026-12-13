@@ -979,6 +979,42 @@ def test_inventory_and_candidate_links_are_advisory(link_project, architect_mcp_
         assert client.call("solve_links", dict(project=".", entities={"example": refs}))["isError"]
 
 
+@pytest.mark.parametrize("check", ["link_orphans", "key_orphans"])
+def test_compact_check_shows_unmatched_keys_before_minor_warnings(link_project, check):
+    import duckdb
+
+    from semantic_rails import check_package, render_text
+    from semantic_rails.architect_mcp._replies import check_reply
+
+    with duckdb.connect(str(link_project / "primary.duckdb")) as db:
+        db.execute(
+            "CREATE TABLE sales AS SELECT * FROM (VALUES (1, NULL, 1, 99), (2, NULL, 98, NULL)) "
+            "t(id, blank_id, partial_id, unmatched_id)"
+        )
+    models = link_project / "models"
+    models.mkdir()
+    (models / "shops.yml").write_text("table: shops\nkeys: {id: primary shop}\n")
+    keys = ["blank_id"] + ["partial_id"] * 10 + ["unmatched_id"]
+    names = [f"sale_{i:02}" for i in range(len(keys))]
+    graph = f"entities: [shop, {', '.join(names)}]\n"
+    if check == "link_orphans":
+        graph += "links:\n" + "".join(f"  {name} -> shop: {name}\n" for name in names)
+    (link_project / "graph.yml").write_text(graph)
+    for name, key in zip(names, keys, strict=True):
+        (models / f"{name}.yml").write_text(
+            f"table: sales\nkeys: {{id: primary {name}, {key}: foreign shop}}\n"
+        )
+
+    report = check_package(link_project, only=[check], counts_only=True)
+    full = render_text(report)
+    compact = check_reply(report, again="call check again")
+    assert "--json" in full and "not shown" in compact
+    for text in (full, compact):
+        assert text.index(names[-1]) < text.index(names[0]) < text.index(names[1])
+    assert report.live.items[-1].counts["orphan_rows"] == 1
+    assert report.live.items[-1].counts["matched"] == 0
+
+
 def test_check_prioritizes_uncompared_tables_for_this_project(
     link_project, architect_mcp_argv, mcp
 ):
