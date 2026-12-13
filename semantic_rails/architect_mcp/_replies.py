@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from semantic_rails import CheckItem, CheckReport, Finding, Profile
-from semantic_rails._report_text import check_header
+from semantic_rails._report_text import check_header, zero_match_warning
 from semantic_rails.query_mcp._serve import text_of
 
 from ._dbt import DbtProject, model_line
@@ -221,11 +221,12 @@ def check_reply(
         live_summary = f"Live checks: {plural(len(live.items), 'item')}, {live.seconds:.1f} s."
     blocks: list[tuple[int, bool, list[str]]] = []  # (rank, is an error, lines)
     for finding in report.static.findings:
-        blocks.append((2 * _rank(finding), finding.severity == "error", finding_lines(finding)))
-    order = {"fail": 1, "warn": 3, "failed": 4, "stopped": 4, "not_measured": 5}
+        blocks.append((3 * _rank(finding), finding.severity == "error", finding_lines(finding)))
+    order = {"fail": 1, "warn": 4, "failed": 5, "stopped": 5, "not_measured": 6}
     for item in live.items if live.ran else []:
         if item.status != "ok":
-            blocks.append((order[item.status], item.status == "fail", item_lines(item)))
+            rank = 2 if zero_match_warning(item) else order[item.status]
+            blocks.append((rank, item.status == "fail", item_lines(item)))
     blocks.sort(key=lambda block: block[0])
     passing = _passing(live.items) if live.ran else []
     room = budget // 2 if blocks else budget - len(live_summary) - 1

@@ -23,14 +23,12 @@ A package is one folder of YAML files:
   metrics/*.yml      formulas over measures
 No SQL anywhere: every definition is one line of a small grammar.
 
-The loop:
-1. create_project writes package.yml and graph.yml (from_dbt: also lists the dbt models).
-2. list_tables, then profile_table on each table: rows, unique columns, short value lists, date \
-ranges, whether it is a snapshot.
-3. write_files with whole files. The reply lists every finding: file, line, problem, fix.
-4. check tests what the files claim against the rows: keys unique, links without orphans, \
-routes that agree, snapshot grain and gaps.
-5. query asks a question as the Query server will answer it; dry_run shows the SQL.
+After create_project:
+1. list_tables(keys_only=true) inventories the schema. profile_table clarifies keys and grain.
+2. Group plausible keys across the entire inventory by business entity. Include lookups, foreign-only and multi-key tables. Keep roles separate and tuple order consistent.
+3. Test with solve_links(entities={"order":["orders.(shop + id)","items.(shop + order_id)"]}). Review pair counts, fanout and orphans. For duplicate lookups verify a distinct: projection. Preserve raw measures.
+4. write_files with whole YAML files, then check with project alone. For remaining gaps inspect untested tables, repeat solve_links on plausible keys, review competing routes, write approved links and check again. Never infer identity from names or force unrelated links.
+5. Smoke-test with query, including totals and groups with no children. dry_run shows SQL.
 
 project is the package folder, relative to the workspace.
 Topics: guide("files"), guide("models"), guide("graph"), guide("metrics"), guide("keywords") \
@@ -263,7 +261,7 @@ counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness
 measured. Read the reason for each “not measured” item. If an entity only appears as foreign keys,
 leave its primary model absent. Its IDs still support grouping.
 Without a connection in package.yml only the file checks run.
-Use suggest_links: true to probe undeclared links. Restrict probes with models and source_column.
+By default check probes isolated or entityless models. Set suggest_links to false to skip, or true for a broader search. Restrict probes with models and source_column.
 Review target entities and match counts alongside isolated and entityless models. Use suggestion_offset for more.
 
 Read profile_table first: its short value lists and smallest and largest text values show a key \

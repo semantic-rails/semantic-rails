@@ -1,0 +1,1 @@
+- Search permitted physical and derived column names in `catalog`. Exact lookups can show the measure definition.

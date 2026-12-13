@@ -140,6 +140,7 @@ _RESERVED_WORDS = {
     "OR",
     "ORDER",
     "OUTER",
+    "PRIMARY",
     "RIGHT",
     "SELECT",
     "TRUE",

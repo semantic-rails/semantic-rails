@@ -273,6 +273,7 @@ def _entry_lines(entry: MeasureEntry | MetricEntry | CatalogEntry) -> list[str]:
         lines = [f"{metric.name} (metric)", *_grouped_and_dated(metric.dimensions, metric.clocks)]
     else:
         lines = [f"{entry.name} ({entry.kind})"]
+    lines[1:1] = [f"  {detail}" for detail in entry.details]
     label = getattr(entry, "label", None)  # a measure's or a metric's display name, when it has one
     if label is not None:
         lines.insert(1, f"  label: {label}")
@@ -443,6 +444,16 @@ def check_header(report: CheckReport, budget: int, suggestion_offset: int | None
     return head
 
 
+def zero_match_warning(item: CheckItem) -> bool:
+    """Some populated keys were checked, but none matched a member."""
+    return (
+        item.status == "warn"
+        and item.check in ("link_orphans", "key_orphans")
+        and item.counts.get("matched") == 0
+        and (item.counts.get("orphan_rows") or 0) > 0
+    )
+
+
 def check_text(report: CheckReport) -> str:
     head = check_header(report, CHECK_LIMIT - 160, None)
     report = visible_result(report)
@@ -454,6 +465,17 @@ def check_text(report: CheckReport) -> str:
             body.append(f"  {change.kind.replace('_', ' ')}: {change.selector}")
         for key, value in list(patch.routes.items())[:3]:
             body.append(f"  proposed pin: {key}: {value}")
+    # Put failures and wholly unmatched relationships ahead of lesser warnings.
+    live = report.live
+    items = live.items if live.ran else []
+    unmatched = [item for item in items if zero_match_warning(item)]
+    if unmatched:
+        for item in items:
+            if item.status == "fail":
+                body.extend(_item_lines(item))
+        for item in unmatched:
+            body.extend(_item_lines(item))
+        items = [i for i in items if i.status != "fail" and not zero_match_warning(i)]
     findings = report.static.findings
     if findings:
         body.append("")
@@ -464,7 +486,6 @@ def check_text(report: CheckReport) -> str:
             body.append(f"  {where}{line}: {f.severity} {f.code}. {sentence(f.problem)}")
             body.append(f"    Write: {f.fix}")
     body.append("")
-    live = report.live
     if not live.ran:
         reason = _NOT_RUN[live.reason] if live.reason is not None else "they were not asked for"
         body.append(f"Live checks not run: {reason}.")
@@ -479,7 +500,7 @@ def check_text(report: CheckReport) -> str:
                 "Use --recheck (recheck=True in Python) to verify current rows."
             )
         body.extend(_passing_groups([item for item in live.items if not item.reused]))
-        for item in live.items:
+        for item in items:
             body.extend(_item_lines(item))
     if compare is not None and patch is None:
         body.append("")

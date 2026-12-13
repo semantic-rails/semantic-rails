@@ -61,7 +61,12 @@ class ListRefusal(Shape):
     not_permitted: NotPermitted | None = None  # filled with code not_permitted only
 
 
-class CatalogEntry(DeclaredMetadata):  # every kind but a measure and a metric
+class _CatalogEntry(DeclaredMetadata):
+    # Only present on an exact inspection or a source-column match.
+    details: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+
+class CatalogEntry(_CatalogEntry):  # every kind but a measure and a metric
     name: str
     kind: Literal["dimension", "attribute", "entity", "role", "clock"]
     # with measure and metric, the seven kinds (a metric's entry is
@@ -76,7 +81,7 @@ class CatalogEntry(DeclaredMetadata):  # every kind but a measure and a metric
     technical_owner: str | None = None
 
 
-class MeasureEntry(DeclaredMetadata):
+class MeasureEntry(_CatalogEntry):
     name: str
     kind: Literal["measure"]
     description: str | None
@@ -95,7 +100,7 @@ class MeasureEntry(DeclaredMetadata):
     label: str | None = None
 
 
-class MetricEntry(DeclaredMetadata):
+class MetricEntry(_CatalogEntry):
     name: str
     kind: Literal["metric"]
     description: str | None

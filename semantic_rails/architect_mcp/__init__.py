@@ -1,7 +1,7 @@
 """The 0.4.0 Architect MCP server: `semantic-rails-architect-mcp [--workspace-root P]
 [--counts-only] [--timeout-s S] [--query-tag T]`, over stdio.
 
-The server, its eight tools, the profiling tools' bounds and how it starts, on the public
+The server, its nine tools, the profiling tools' bounds and how it starts, on the public
 boundary only: it imports names of
 `semantic_rails`'s frozen list and modules of the surface folders, nothing else of the engine.
 

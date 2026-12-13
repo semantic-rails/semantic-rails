@@ -563,6 +563,17 @@ A name that parses but has no definition is not `invalid_request`; it is `not_av
 be grouped and dated by), metrics, dimensions, `entity.attribute`, roles, entities and clocks, each
 with its `description`. It reads the files only.
 
+`catalog(search="cost_usd")` also finds measures and dimensions that read that column, including
+through a derived value. A source match or exact `name` may add short `details` lines. Use
+`catalog(name="sms_cost")` to see the measure definition when source access permits.
+Hidden dependencies and physical sources under `sees_sql=False` do not participate in source search.
+An unfiltered catalog shows no added provenance.
+
+When a Query MCP text listing exceeds 16 KiB, it groups matching names by kind and reports
+how many it shows or omits. Source details appear as space permits. Narrow the matches with
+`catalog(search=...)` or request a full entry with `catalog(name=...)`. Exact lookups and
+`--typed` replies always keep their full detail.
+
 A catalog entry carries its resolved `business_owner` and `technical_owner`, and a measure's or
 a metric's entry its display `label`; the catalog's text shows a label on a `label:` line. Each
 of the three keys is written only when it has a value, so an entry of a package that declares
