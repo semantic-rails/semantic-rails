@@ -114,6 +114,9 @@ keys: `<column>: <kind> <entity>[ as <role>]`. primary: one row per member, the 
 list (one table per entity). unique: at most one row per member. foreign: any number. A role names \
 a second key of one entity (owner, billing). Several columns: `currency + rate_date: primary rate`.
 
+Model-level `unique: [store_id, order_id]` lists the columns that identify a row. It adds no \
+entity or link. Omit it when a primary key already identifies rows or the grain is unknown.
+
 clocks: the time columns. With more than one, a measure pins its own: `count() by paid_at`.
 dimensions: the columns a call may split or filter by. A column keeps the warehouse's spelling.
 
@@ -187,17 +190,19 @@ graph.yml names the entities, the links between them, and the routes.
 # graph.yml
 entities: [account, user, campaign]
 links:
-  user -> account: users
-  campaign -> account: campaigns
+  user -> account:
+  campaign -> account: campaigns.yml
 routes:
   email_sends -> account: through user
 ```
 
 - entities: a list, or a map for an option: `customer_account: {disallowed_names: [caid]}`.
-- `a -> b: t` reads "each a has one b", held in model t: t holds a as primary or unique and b as \
-foreign (many to one) or unique (one to one). Only links are travelled for a caller. The long form \
-is `model: t` with description.
-- `a <-> b: t` is a bridge: t holds foreign keys of both; it is read only by any() in a call's by.
+- `a -> b:` means each a has one b. A model holds a as primary or unique and b as foreign \
+(many to one) or unique (one to one). `a ->? b:` allows a missing b.
+- `a <-> b:` is a membership bridge. A model holds foreign keys of both. Use only in by with any().
+- Declare each link once. Exactly one model with both plain keys allows inference. Select a \
+source with `user -> account: users.yml` when several qualify. \
+Role keys never supply a link. The long form takes `model` and an optional `description`.
 - A table reaches an entity by its own key, or along links from the many side to the one side. \
 When a model reaches one entity by two ways, a route line names the one the business means: \
 `email_sends -> account: through user`. A role is chosen with `as`: `accounts -> user: as owner`.
@@ -228,8 +233,9 @@ avg_daily_balance:
 week, month, quarter, year): avg(credit_balance per account). percentile(m per account, 0.9).
 - Time: ytd(m), qtd(m), mtd(m), previous(m), previous(m, 1 year), running(m), \
 rolling(m, 7 days), share(m), share(m across <by column>).
-- conversion(base, converted per <entity>, within 7 days): both event counts on tables with a \
-primary key. The converted event may occur at the base event time and must precede that time plus seven days.
+- conversion(base, converted per user + account, within 7 days): both event counts on tables with a \
+primary key. Match one name or several joined by +. The converted event may occur at the base \
+event time and must precede that time plus seven days.
 - Long form keys: is, description, internal, for: [account with sms_sent > 1 over window].
 - Which operations a measure allows follows from its function (a count may be summed over time; \
 a snapshot may not); catalog lists them as allows. A refusal names the allowed form."""
@@ -334,8 +340,8 @@ a grain. busiest_day is the most emails sent on one day.
 where restricts the denominator. having hides groups after their shares are computed.
 - running: the running total from the window's first day; add over all time to start at the \
 first row.
-- conversion: the fraction of base events followed, within the time given, by a converted event \
-of the same member of the per entity.
+- conversion: the fraction of base events with a converted event in the window matching every \
+name after per, such as per user + account.
 - for ... over: keep the members whose measure passes the test; over window, over all time or \
 over a period sets where that measure is counted. A date means one day. Even over all time,
 a measure on a multi-clock model needs a clock pin or time.clock.

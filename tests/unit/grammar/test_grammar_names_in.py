@@ -75,7 +75,7 @@ PIGEON_METRICS = {
         (Share(N("emails_sent"), ref("account", "plan")), ("emails_sent",)),
         (AVG_ACCOUNT_BALANCE, ("credit_balance",)),
         (AVG_DAILY_BALANCE, ("credit_balance",)),
-        (Conversion("sessions", "orders", "customer", 7, "day"), ("sessions", "orders")),
+        (Conversion("sessions", "orders", ("customer",), 7, "day"), ("sessions", "orders")),
         # A row condition on a measure and a per target name no definition
         (
             NameRef("emails_sent", Comparison(ref("status"), "=", Lit("text", "bounced"))),

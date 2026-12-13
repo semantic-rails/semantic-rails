@@ -48,7 +48,7 @@ from semantic_rails.call import ParsedCall
 from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.findings import read_yaml_text
-from semantic_rails.grammar import Reference
+from semantic_rails.grammar import CallNode, Reference
 from semantic_rails.reports import (
     CheckExample,
     CheckItem,
@@ -68,9 +68,10 @@ from semantic_rails.sql_ast import (
 )
 
 if TYPE_CHECKING:
+    from semantic_rails._check_history import CheckHistory
     from semantic_rails.db_parts.base import WarehouseAdapter
     from semantic_rails.grammar import MeasureLine
-    from semantic_rails.package_model import KeyLine, LoadedPackage, ModelDef
+    from semantic_rails.package_model import KeyLine, LinkDef, LoadedPackage, ModelDef
 
 CHECKS: tuple[str, ...] = get_args(CheckName)  # in the report's order of checks
 # Warehouses whose catalog names are matched exactly: ClickHouse names are case-sensitive.
@@ -92,6 +93,7 @@ def live_items(
     timeout_s: float,
     max_rows: int,
     reopen: Callable[[], WarehouseAdapter | None] | None = None,
+    history: CheckHistory | None = None,
 ) -> list[CheckItem]:
     """Every item of the checks in `only` (all when None), on the models in `models` (all when
     None), in the report's order of checks, then the package's order of models and
@@ -110,6 +112,7 @@ def live_items(
         timeout_s=timeout_s,
         max_rows=max_rows,
         kept=None if models is None else frozenset(models),
+        history=history,
     )
     makers: dict[str, Callable[[], Iterator[CheckItem]]] = {
         "columns_exist": run.columns_exist,
@@ -275,6 +278,7 @@ class _Run:
     timeout_s: float
     max_rows: int
     kept: frozenset[str] | None
+    history: CheckHistory | None = None
     _tables: dict[str, _Table] = field(default_factory=dict)
 
     # ------------------------------------------------------------ helpers
@@ -746,6 +750,8 @@ class _Run:
         for key in defn.keys:
             for column in key.columns:
                 add(column, key.line)
+        for column in defn.unique:
+            add(column, defn.unique_line)
         for derived in defn.derived.values():
             for column in sorted(_column_names(derived.value)):
                 add(column, derived.line)
@@ -924,42 +930,125 @@ class _Run:
 
     # ------------------------------------------------------------ key_unique
 
+    def _verify(
+        self,
+        check: str,
+        subject: CheckSubject,
+        names: Sequence[str],
+        bindings: Sequence[tuple[str, Sequence[str]]],
+        claim: Sequence[object],
+        measure: Callable[[], CheckItem],
+    ) -> CheckItem:
+        """Describe the physical bindings a check relies on. Always remeasure dated lookups."""
+        if self.history is None:
+            return measure()
+        dependencies = []
+        for name, columns in bindings:
+            model = self.model(name)
+            table = self.table(name)
+            derived = {c: model.derived[c].value for c in columns if c in model.derived}
+            if (
+                table.found is not True
+                or model.valid
+                or any(
+                    isinstance(n, CallNode) and n.name == "now"
+                    for v in derived.values()
+                    for n in _walk(v)
+                )
+            ):
+                self.history.forget(check, *claim)
+                return measure()
+            types = {
+                col: (table.spelling(col), table.type_of(col))
+                for column in columns
+                for col in self.real_columns(name, column)
+            }
+            expressions = (self.loaded.week_start, repr(derived)) if derived else None
+            dependencies.append((name, table.relation, columns, types, expressions))
+        return self.history.verify(
+            (check, *claim),
+            dependencies,
+            measure=measure,
+            reuse=lambda: self.item(
+                check,
+                subject,
+                status="ok",
+                counts=dict.fromkeys(names),
+                fix=None,
+                message=(
+                    "Reused a successful whole-table check. No rows read this time. "
+                    "Use --recheck (recheck=True in Python) to verify current rows."
+                ),
+            ).model_copy(update={"reused": True}),
+        )
+
     def key_unique(self) -> Iterator[CheckItem]:
-        names = _profiler.UNIQUE_COUNTS
         for name, defn in self.loaded.models.items():
-            if not self.wanted(name) or defn.valid is not None:
+            if not self.wanted(name):
+                continue
+            if defn.unique and not any(
+                k.kind == "primary" and k.columns == defn.unique for k in defn.keys
+            ):
+                line = defn.unique_line
+                subject = CheckSubject(
+                    file=defn.file,
+                    line=line,
+                    text=self.lines.text(defn.file, line) or f"unique: [{', '.join(defn.unique)}]",
+                )
+                yield self._unique(name, None, subject)
+            if defn.valid is not None:
                 continue
             for key in defn.keys:
                 if key.kind not in ("primary", "unique"):
                     continue
                 subject = self.key_subject(name, key)
-                unread = self.unread(name)
-                if unread is not None:
-                    yield self._catalog_ended("key_unique", subject, unread, names)
-                    continue
-                if self.missing(name, key.columns):
-                    yield self._missing("key_unique", subject, names, [name])
-                    continue
-                try:
-                    exprs = [self.expr(name, column) for column in key.columns]
-                except _NotLowered as fault:
-                    yield self._not_lowered("key_unique", subject, names, fault)
-                    continue
-                found = _profiler.check_unique(
-                    self.adapter,
-                    self.loaded.warehouse,
-                    table=self.table(name).relation,
-                    key=exprs,
-                    counts_only=self.counts_only,
-                    full=self.full,
-                    timeout_s=self.timeout_s,
-                    max_rows=self.max_rows,
-                    time_zone=self.zone,
-                )
-                yield self._key_unique(subject, key, found, names)
+                yield self._unique(name, key, subject)
+
+    def _unique(self, name: str, key: KeyLine | None, subject: CheckSubject) -> CheckItem:
+        names = _profiler.UNIQUE_COUNTS
+        columns = key.columns if key else self.model(name).unique
+        claim = (name, key.entity, key.role, key.kind, columns) if key else (name, "row", columns)
+        return self._verify(
+            "key_unique",
+            subject,
+            names,
+            [(name, columns)],
+            claim,
+            lambda: self._measure_unique(name, key, subject, names, columns),
+        )
+
+    def _measure_unique(
+        self,
+        name: str,
+        key: KeyLine | None,
+        subject: CheckSubject,
+        names: Sequence[str],
+        columns: Sequence[str],
+    ) -> CheckItem:
+        unread = self.unread(name)
+        if unread is not None:
+            return self._catalog_ended("key_unique", subject, unread, names)
+        if self.missing(name, columns):
+            return self._missing("key_unique", subject, names, [name])
+        try:
+            exprs = [self.expr(name, column) for column in columns]
+        except _NotLowered as fault:
+            return self._not_lowered("key_unique", subject, names, fault)
+        found = _profiler.check_unique(
+            self.adapter,
+            self.loaded.warehouse,
+            table=self.table(name).relation,
+            key=exprs,
+            counts_only=self.counts_only,
+            full=self.full,
+            timeout_s=self.timeout_s,
+            max_rows=self.max_rows,
+            time_zone=self.zone,
+        )
+        return self._key_unique(subject, key, found, names)
 
     def _key_unique(
-        self, subject: CheckSubject, key: KeyLine, found: TableCounts, names: Sequence[str]
+        self, subject: CheckSubject, key: KeyLine | None, found: TableCounts, names: Sequence[str]
     ) -> CheckItem:
         if found.sampled:
             return self._sampled("key_unique", subject, names, found)
@@ -969,7 +1058,6 @@ class _Run:
         if ended is not None:
             return ended
         c = found.counts
-        entity = key.entity
         common: dict[str, Any] = {
             "counts": c,
             "examples": found.examples,
@@ -977,6 +1065,18 @@ class _Run:
             "scope": found.read,
             "tables_read": found.tables_read,
         }
+        if key is None:
+            repeated, blank = c["repeated_keys"], c["blank_keys"]
+            return self.item(
+                "key_unique",
+                subject,
+                status="fail" if repeated else "warn" if blank else "ok",
+                message=f"Checked {c['rows']:,} rows. Repeated row keys: {repeated:,}. "
+                f"Rows with an incomplete key: {blank:,}.",
+                fix="choose columns that identify one row together and check for missing values",
+                **common,
+            )
+        entity = key.entity
         if c["repeated_keys"]:
             return self.item(
                 "key_unique",
@@ -1125,9 +1225,11 @@ class _Run:
             if link.arrow == "<->" and target == link.source:
                 keys = self.model(link.model).keys
                 peer = next((k for k in keys if k.entity == link.target and k.role is None), None)
-            item = self._orphans("link_orphans", link.model, key, subject, peer)
+            item = self._orphans("link_orphans", link.model, key, subject, peer, link=link)
+            holder = self.model(link.model)
+            message = f"Inferred {holder.file}. {item.message}" if link.inferred else item.message
             yield item.model_copy(
-                update={"technical_owner": self.model(link.model).technical_owner}
+                update={"technical_owner": holder.technical_owner, "message": message}
             )
 
     def key_orphans(self) -> Iterator[CheckItem]:
@@ -1187,12 +1289,53 @@ class _Run:
         key: KeyLine,
         subject: CheckSubject,
         peer_key: KeyLine | None = None,
+        link: LinkDef | None = None,
     ) -> CheckItem:
         names = _profiler.LINK_COUNTS + (("bridge",) if peer_key is not None else ())
+        bindings: list[tuple[str, Sequence[str]]] = []
+        claim: tuple[object, ...] = (model, key.entity, key.role, key.kind)
+        if link is not None:
+            claim += (link.source, link.target, link.arrow, link.cardinality, link.optional)
+            keys = {k.entity: k.columns for k in self.model(model).keys if k.role is None}
+            bindings.extend((model, keys[e]) for e in (link.source, link.target))
         lookup = self._lookup(model, key, check, subject, names)
         if isinstance(lookup, CheckItem):
+            if self.history is not None:
+                self.history.forget(check, *claim)
             return lookup
         peer = None if peer_key is None else self._lookup(model, peer_key, check, subject, names)
+        for binding in (key, peer_key):
+            if binding is not None and (member := self._member(binding.entity)) is not None:
+                if link is None:
+                    bindings.append((model, binding.columns))
+                bindings.append((member, self.ctx.entity_key(member, binding.entity) or ()))
+
+        def measure() -> CheckItem:
+            return self._measure_orphans(
+                check,
+                subject,
+                model,
+                key.entity,
+                lookup,
+                peer,
+                names,
+                optional=link is not None and link.optional,
+            )
+
+        return self._verify(check, subject, names, bindings, claim, measure)
+
+    def _measure_orphans(
+        self,
+        check: str,
+        subject: CheckSubject,
+        model: str,
+        entity: str,
+        lookup: _profiler.MemberLookup,
+        peer: _profiler.MemberLookup | CheckItem | None,
+        names: Sequence[str],
+        *,
+        optional: bool,
+    ) -> CheckItem:
         found = _profiler.check_link(
             self.adapter,
             self.loaded.warehouse,
@@ -1206,7 +1349,7 @@ class _Run:
             time_zone=self.zone,
         )
         counts: dict[str, Any] = dict(found.counts)
-        if peer_key is not None:
+        if peer is not None:
             counts["bridge"] = found.bridge
         ended = self.ended(check, subject, found, names, counts, found.read, found.tables_read)
         if ended is not None:
@@ -1216,9 +1359,9 @@ class _Run:
             | ({"member_key": e.member_key} if check == "key_orphans" else {})
             for e in found.examples
         ]
-        member = self._member(key.entity)
+        member = self._member(entity)
         assert member is not None
-        return self._orphan_item(check, subject, found, counts, examples, key.entity, member)
+        return self._orphan_item(check, subject, found, counts, examples, entity, member, optional)
 
     def _orphan_item(
         self,
@@ -1229,6 +1372,7 @@ class _Run:
         examples: Sequence[Mapping[str, Any]],
         entity: str,
         primary: str,
+        optional: bool,
     ) -> CheckItem:
         about = "about " if not found.read.whole else ""
         sample = (
@@ -1254,6 +1398,16 @@ class _Run:
                 fix="correct the duplicate member keys or overlapping versions",
                 **common,
             )
+        if optional and blank and not orphans:
+            return self.item(
+                check,
+                subject,
+                status="ok",
+                message=f"Of {about}{_count(rows, 'row')}{sample}, {blank:,} have no {entity} key. "
+                "This link permits missing keys. All populated keys matched.",
+                fix=None,
+                **common,
+            )
         if orphans or blank:
             parts = []
             if orphans:
@@ -1262,7 +1416,7 @@ class _Run:
                     f"a key of {entity} that no row of {primary_file} holds "
                     f"({_count(counts['orphan_keys'] or 0, 'key')})"
                 )
-            if blank:
+            if blank and not optional:
                 parts.append(
                     f"{about}{_count(blank, 'row')} {'has' if blank == 1 else 'have'} no "
                     f"{entity} key"

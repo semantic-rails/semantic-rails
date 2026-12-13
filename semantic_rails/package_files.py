@@ -334,7 +334,7 @@ class LinkLong(StrictShape):  # graph.yml, a link's long form
 
 class GraphFile(StrictShape):  # graph.yml
     entities: list[Name] | dict[Name, EntityOptions] = []
-    links: dict[str, str | LinkLong] = {}  # key: "a -> b" or "a <-> b" (validator: parse link_key)
+    links: dict[str, str | LinkLong | None] = {}  # missing value infers the model from its keys
     routes: dict[str, str] = {}  # key: "<model> -> <entity>"; value: "through ..." or "as ..."
 
     @model_validator(mode="after")
@@ -401,6 +401,7 @@ class Rollup(StrictShape):  # one entry of a model's rollups:; used by no call i
 class ModelFile(OwnerFields):  # models/<name>.yml
     table: WarehouseName  # a name
     as_of: dt.date | None = None
+    unique: Annotated[list[ColumnName], Field(min_length=1)] = []
     derived: dict[Name, str] = {}  # new column -> row value (validator: parse row_value)
     keys: dict[str, str] = {}  # column(s) -> "<kind> <entity>[ as <role>]"; each column of
     # the key is a ColumnName, checked
@@ -569,6 +570,13 @@ class ModelRules:
 
     # keys:
     def key_lines(self) -> None:
+        if len(set(self.m.unique)) != len(self.m.unique):
+            self.add(
+                "bad_key_line",
+                ("unique",),
+                "The row key repeats a column.",
+                "list each column once",
+            )
         for raw, value in self.m.keys.items():
             loc: Loc = ("keys", raw)
             try:

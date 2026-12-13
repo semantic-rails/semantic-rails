@@ -77,6 +77,8 @@ class ModelDef:  # one model file
     business_owner: str | None = None
     technical_owner: str | None = None
     as_of: dt.date | None = None
+    unique: tuple[str, ...] = ()  # only an explicit model-level row key
+    unique_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,8 @@ class LinkDef:  # one line of links:
     dated: bool  # the model has valid:
     description: str | None
     line: int  # 1-based line in graph.yml
+    optional: bool = False
+    inferred: bool = False
 
 
 @dataclass(frozen=True)

@@ -101,11 +101,23 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
 - An entity's `disallowed_names: [...]` may never be used, in any letter case, as the name of
   another entity, a dimension, a measure, a metric or a role; a key line may still map such a
   column, which is how it joins the entity under its one name. An entity no key line names is the warning `unused_entity`.
-- `a -> b: t` reads "each a has one b", held in model t: t holds a as `primary` or `unique` and b
-  as `foreign` (many to one) or `unique` (one to one). Only links are travelled for a caller. One
-  link line per pair of entities.
-- `a <-> b: t` is a bridge: t holds `foreign` keys of both. Nothing travels through it on its own;
-  it is read only by `any()` in a call's `by`.
+- `user -> account:` means each user belongs to one account. One model must hold both a
+  `primary` or `unique` user key and a `foreign` (many to one) or `unique` (one to one)
+  account key. One-to-one links can also be read in reverse.
+- `user ->? account:` allows a user to have no account. This affects the
+  [live check](#recheck-keys-and-relationships). Both forms preserve rows with a missing
+  lookup in a grouping. An account can have no users under either form.
+- `user <-> account:` describes membership through a model with two `foreign` keys.
+  A call uses this bridge only with `any()` in `by`.
+- Declare each link once, in `graph.yml`. The loader infers the source for a declared link
+  only when exactly one model has both plain keys of the right kinds. Keys with a role
+  stay local to that role. Merely carrying the keys never publishes a link.
+  If several qualify (`link_model_ambiguous`), select one with `user -> account: users.yml`.
+  For example, a membership table and an activity log
+  might both carry two foreign keys. Choose `user <-> account: memberships.yml` to include
+  members who have never been active. The filename names a model in `models/`.
+- A model name without `.yml` also works. The long form takes `model` and an optional
+  `description`. Rewriting a link with the same meaning and source preserves the package revision.
 - A table reaches an entity by its own key, or along links from the many side to the one side. A
   route line picks one of two ways: `through` every name between the two sides, joined by dots, and
   `as` a role (`campaigns -> user: through account as owner`). It must match exactly one way;
@@ -138,6 +150,7 @@ example below uses one model for a dated lookup and another to count changes.
 | Key | Value |
 |---|---|
 | `table` | required: the table or view; a name with dots overrides `schema` |
+| `unique` | optional list of one or more columns that together identify a row |
 | `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. |
 | `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link |
 | `derived`, `keys`, `clocks`, `measures`, `snapshot`, `valid` | below |
@@ -146,6 +159,22 @@ example below uses one model for a dated lookup and another to count changes.
 
 One more key, `rollups`, is read and checked and used by no call yet. No other key: any
 other is `unknown_key`, whose fix lists these.
+
+**Row uniqueness.** An order number can recur in different stores. In this example
+the store and order number together identify one row.
+
+```yaml
+# models/store_orders.yml
+table: store_orders
+unique:
+  - Store_ID
+  - Order_ID
+```
+
+List real or derived columns, even for a single column (`unique: [id]`). Omit `unique`
+when a `primary` entity key already identifies rows or the row grain is unknown.
+This declaration adds no entity or join and never removes repeated rows. To join on
+the pair as one entity, use a multi-column key under `keys`.
 
 **keys**: `<column>: <kind> <entity>[ as <role>]`, the kind `primary`, `unique` (a side table) or
 `foreign`. A table holds one plain key and any number of role keys of an entity. A role is never on
@@ -445,7 +474,7 @@ factor    := number | -factor | (formula)
            | percentile(formula [ per ... ], p)
            | ytd(f) | qtd(f) | mtd(f) | previous(f [, n unit]) | running(f [ over all time ])
            | rolling(f, n unit) | share(f [ across by_column ])
-           | conversion(base, converted per entity, within n unit)
+           | conversion(base, converted per name { + name }, within n unit)
 stat      := sum | avg | min | max | median
 grain     := day | week | month | quarter | year
 unit      := day(s) | week(s) | month(s) | quarter(s) | year(s); minute(s) and hour(s) in conversion
@@ -461,6 +490,15 @@ metric    := formula [ as unit_label ]
 - At day grain, `rolling(emails_sent, 7 days)` sums the current and preceding six days.
   `running(emails_sent)` accumulates from the start of the query window.
   `running(emails_sent over all time)` includes earlier visible history.
+- `rolling`, `running`, `ytd`, `qtd` and `mtd` accept additive totals and ratios of two such
+  totals. For `delivery_rate: emails_delivered / emails_sent as percent`,
+  `rolling(delivery_rate, 7 days)` divides the seven-day deliveries by the seven-day sends.
+  Both totals keep the metric's filters. A zero or blank denominator gives null.
+  You can add or subtract totals and scale a total or rate by a constant. Each input is
+  summed over the window before addition or subtraction. For example, `running(a + b)`
+  means `running(a) + running(b)`. A blank day for `b` still contributes that day's `a`
+  to its own total. For products of measures or fixed offsets, apply the window first,
+  as in `running(emails_sent) + 10`.
 - `previous` may wrap one other time function (`previous(ytd(emails_sent), 1 year)`); no other
   nesting (`nested_time_function`).
 - `conversion`: both measures are `count()` on tables with a `primary` key
@@ -470,8 +508,11 @@ metric    := formula [ as unit_label ]
   define the filtered measure and convert to it: `paid_orders: count() where status = 'paid'`,
   then `conversion(sessions, paid_orders per customer, within 7 days)`. A paid order at the
   session start qualifies. One exactly seven days later falls outside the window
-  ([what a call's `where` reaches](QUERY_CALL.md#where)). The other forms are on the
-  `guide("keywords")` card.
+  ([what a call's `where` reaches](QUERY_CALL.md#where)).
+  Each name after `per` must resolve on both measures. Use
+  `conversion(actions, logins per user + account, within 7 days)` to match the same user in
+  the same account. Each name appears once. A single dimension such as `per region` matches
+  any two events in the same region, even when their users differ.
 - Names in a formula are measures or metrics, `internal` ones included, never columns
   (`raw_column`); an unknown name is `unknown_name`, with the closest names. One measure's name
   alone is the warning `pass_through_metric`; a loop of metrics is `metric_cycle`;
@@ -536,7 +577,8 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
   `snapshot_composite_key`, `snapshot_every_not_clock`, `gaps_not_snapshot`, `empty_not_summable`, `allow_cannot_widen`.
 - **Across files**: `unknown_entity`, `key_column_count`, `key_column_order`, `repeated_key_column`,
-  `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`, `link_defined_twice`,
+  `two_primary_tables`, `role_name_taken`, `attribute_defined_twice`, `link_keys_not_held`,
+  `link_model_ambiguous`, `link_defined_twice`,
   `route_left_not_model`, `route_not_one_way`, `route_names_any`, `route_over_own_key`,
   `borrowed_clock_borrowed`, `borrowed_clock_no_way`, `borrowed_clock_several_ways`,
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,
@@ -572,6 +614,38 @@ exists only as IDs in event tables, list it in `graph.yml` and declare those IDs
 keys. Leave the primary model absent. Member-table checks can report `no_member_table`, while
 the entity IDs still support grouping and distinct counts. Declare a `primary` key when a
 table actually provides one row per member.
+
+### Recheck keys and relationships
+
+Run `semantic-rails check --path examples/pigeon` with a connection. Each live check
+reads current rows by default. Ordinary loading and queries never run verification probes.
+
+To reuse successful whole-table key and relationship checks, supply **both**
+`--cache-dir DIR` and `--snapshot-id ID`. Python callers use
+`check_package(folder, cache_dir=directory, snapshot_id=load_id)`. Only opt in when
+you can guarantee an immutable snapshot. The engine trusts the ID you provide. Reusing
+an ID after rows change can hide a failed check. Both values must be nonblank.
+The CLI requires `--snapshot-id` with `--cache-dir` and both options with `--recheck`.
+Python checks run fresh if either argument is omitted or if you supply a connection or
+executor.
+
+A model's `unique` check compares the entire tuple. A repeated complete tuple fails the
+check. A missing component raises a warning. A missing key on an optional `->?` link is
+counted without a warning. A populated key with no parent still raises a warning and
+multiple matches fail the check. For inferred links the live item's message names the
+model supplying the lookup.
+
+The text report counts reused checks separately. In `--json`, a reused item has
+`reused: true`, zero statements and no fresh counts, examples or SQL. Warnings, failures,
+samples, missing evidence and time-dependent lookups require another measurement.
+Changing the physical bindings, relevant derived expressions, source location, schema,
+check version or `--snapshot-id` invalidates the affected evidence.
+
+Use a trusted directory outside the package, separate for each warehouse access scope.
+Metadata and other live checks still run. Use `--recheck` (`recheck=True` in Python) to
+force a new measurement, or `--only key_unique,link_orphans` or `--model purchases` to
+refresh a selection. `--full` requests fresh measurements and allows whole-table reads
+over the sampling threshold. Use `--static` for an offline check.
 
 ### Check a package edit
 

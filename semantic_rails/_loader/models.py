@@ -94,6 +94,8 @@ class _ModelDefinitions(_LoadState):
                 file=model.file,
                 table=spec.table,
                 as_of=spec.as_of,
+                unique=tuple(spec.unique),
+                unique_line=lines.line(("unique",)) if spec.unique else None,
                 keys=tuple(keys),
                 derived=MappingProxyType(derived),
                 clocks=clocks,

@@ -23,7 +23,7 @@ Form = Literal[
     "period",  # a period literal                         -> Period
     "key_columns",  # the left of a key line: "a + b"          -> tuple[str, ...]
     "key_line",  # "<kind> <entity>[ as <role>]"            -> KeySpec
-    "link_key",  # "a -> b", "a <-> b"                      -> LinkKey
+    "link_key",  # "a -> b", "a ->? b", "a <-> b"            -> LinkKey
     "route_key",  # "<model> -> <entity>"                    -> RouteKey
     "route_value",  # "through x.y[ as r]", "as r"             -> RouteValue
 ]
@@ -209,12 +209,17 @@ class Rank:
 
 
 @dataclass(frozen=True)
-class Conversion:  # conversion(base, converted per <entity>, within <n> <unit>);
+class Conversion:
     base: str
     converted: str
-    per: str
+    per: tuple[str, ...]
     count: int
     unit: Literal["minute", "hour", "day", "week", "month", "quarter", "year"]
+
+    @property
+    def match_refs(self) -> tuple[Reference, ...]:
+        """Each name is resolved independently on both operands."""
+        return tuple(Reference((ChainStep(key),)) for key in self.per)
 
 
 @dataclass(frozen=True)
@@ -263,7 +268,7 @@ class KeySpec:  # the value of a key line
 class LinkKey:  # the key of a links: line
     source: str
     target: str
-    arrow: Literal["->", "<->"]
+    arrow: Literal["->", "->?", "<->"]
 
 
 @dataclass(frozen=True)

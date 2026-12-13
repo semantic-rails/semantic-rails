@@ -149,6 +149,7 @@ class Ctx:
     view: BoundView | None
     dialect: SqlDialect = field(init=False)
     numeric_inputs: dict[str, None] = field(default_factory=dict, init=False)
+    window_forms: dict[int, tuple[Any, str]] = field(default_factory=dict, init=False)
     comparisons: dict[tuple[ComparisonOperand, ComparisonOperand], None] = field(
         default_factory=dict, init=False
     )

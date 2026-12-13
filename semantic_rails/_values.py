@@ -232,7 +232,7 @@ def _not_an_attribute(loaded: LoadedPackage, name: str, view: CallerView | None)
     names = sorted(
         {
             e.name
-            for e in catalog_entries(loaded, view)
+            for e in catalog_entries(loaded, view, names_only=True)
             if e.kind in ("attribute", "dimension", "role")
         }
     )

@@ -75,6 +75,12 @@ in the denominator. A `having` on the computed share hides result rows afterward
 shares may sum to less than one. At day grain, `rolling(emails_sent, 7 days)` sums each trailing
 seven-day window, and `running(emails_sent)` accumulates from the window start.
 
+For a delivery rate of 1 out of 1 on Monday and 1 out of 9 on Tuesday,
+`rolling(delivery_rate, 2 days)` at day grain gives 20% on Tuesday (2 out of 10).
+For an equal-weight average of the two daily rates, ask for `avg(delivery_rate per day)`
+over those two days without a time grain. The result is 55.56%. Days with an undefined
+rate drop out of that average.
+
 In a call composition, `at(emails_sent, account.plan)` computes the measure independently at
 the named grouping. Use `at(emails_sent)` for the grand total. Each grouping argument must
 occur in `by`. Both reads use the call’s row filters and entity cohorts. A blank grouping key
@@ -282,6 +288,11 @@ balance and a sum that may not be added up read blank, unless the package sets `
 the measure ([authoring](PACKAGE_AUTHORING.md#blank-or-0-where-no-row-matched)). `0` always means
 no row matched: where rows matched and every value of theirs is blank, a sum or a balance reads
 blank.
+
+**Matching conversion events.** In `conversion(actions, logins per user + account, within 7 days)`,
+a login must match both keys and fall in the [conversion window](PACKAGE_AUTHORING.md#metric-files).
+Each action counts once, even with several matching logins. An action with a blank key or no
+matching login stays in the denominator. A group with actions and no matches has a rate of zero.
 
 **`conversion` is filtered by its base side.** A call's `where`, its `by`, its window, and a
 `where` after a conversion metric's name all pick base events; converted events keep only their

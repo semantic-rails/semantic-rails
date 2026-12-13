@@ -562,16 +562,19 @@ def test_a_comma_between_the_columns_of_one_key_is_bad_key_line(columns):
         "user --> account",
         "user <=> account",
         "user > account",
+        "user >? account",
+        "user <> account",
     ],
 )
-def test_a_link_arrow_other_than_the_two_is_bad_arrow(key):
-    # "An arrow other than -> or <-> is refused"; fix names -> or <->
+def test_an_unknown_link_arrow_is_bad_arrow(key):
     error = raised(key, "link_key")
     assert error.code == "bad_arrow"
-    assert "->" in error.fix and "<->" in error.fix
+    assert "->?" in error.fix and "<->" in error.fix
 
 
-@pytest.mark.parametrize("key", ["email_sends => account", "email_sends <- account"])
+@pytest.mark.parametrize(
+    "key", ["email_sends => account", "email_sends <- account", "email_sends ->? account"]
+)
 def test_a_route_key_arrow_other_than_the_arrow_is_bad_arrow(key):
     assert raised(key, "route_key").code == "bad_arrow"
 
@@ -650,6 +653,11 @@ def test_any_is_refused_as_a_per_target(formula):
 )
 def test_a_time_count_or_unit_outside_the_grammar_is_refused(formula):
     raised(formula, "call_formula")
+
+
+@pytest.mark.parametrize("keys", ["", "+ user", "user +", "user ++ shop", "user + shop + user"])
+def test_conversion_needs_distinct_nonempty_matching_names(keys):
+    raised(f"conversion(sessions, orders per {keys}, within 7 days)", "call_formula")
 
 
 @pytest.mark.parametrize(

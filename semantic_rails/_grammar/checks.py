@@ -156,20 +156,7 @@ class _Checker:
     def fold(self, name: str, node: Any, combine: Callable[[Any, list[Any]], Any]) -> Any:
         """A value of an opened node worked out from its own and its children's, each node once,
         bottom up, with no recursion."""
-        memo = self._memo.setdefault(name, {})
-        stack = [node]
-        while stack:
-            item = stack[-1]
-            if id(item) in memo:
-                stack.pop()
-                continue
-            waiting = [n for n in _children(item) if id(n) not in memo]
-            if waiting:
-                stack.extend(reversed(waiting))
-                continue
-            stack.pop()
-            memo[id(item)] = (item, combine(item, [memo[id(n)][1] for n in _children(item)]))
-        return memo[id(node)][1]
+        return _fold(node, combine, self._memo.setdefault(name, {}))
 
     def leaves(self, node: Any) -> list[MeasureFacts]:
         """The measures under a node, metrics opened; a composed distinct count is in the distinct class."""
@@ -352,6 +339,24 @@ class _Checker:
                 print_tree(node),
                 f"{print_tree(node)} would add up a value that is not a sum or a count.",
                 self.forms_of(node.input),
+            )
+        if isinstance(node, TimeFunction) and window_form(
+            node.input, self._metric_of, self._memo.setdefault("window_form", {})
+        ) not in ("total", "ratio"):
+            example = print_tree(_replace(node, input=NameRef("amount")))
+            self.refuse(
+                "forbidden_by_rule",
+                print_tree(node),
+                f"{node.function}() needs an additive total or a ratio of two additive totals.",
+                [
+                    Instead(
+                        send=None,
+                        means=(
+                            f"Apply {node.function}() to each sum or count first, then combine the "
+                            f"window totals. For a fixed offset, write {example} + 10."
+                        ),
+                    )
+                ],
             )
 
     def check_cells(
@@ -729,6 +734,29 @@ def _children(node: Any) -> tuple[Any, ...]:
     return ()
 
 
+def _fold(
+    node: Any,
+    combine: Callable[[Any, list[Any]], Any],
+    memo: dict[int, tuple[Any, Any]],
+    children: Callable[[Any], tuple[Any, ...]] = _children,
+) -> Any:
+    """Compute each node once, bottom up. Retain the node so its id stays unique."""
+    stack = [node]
+    while stack:
+        item = stack[-1]
+        if id(item) in memo:
+            stack.pop()
+            continue
+        inputs = children(item)
+        waiting = [n for n in inputs if id(n) not in memo]
+        if waiting:
+            stack.extend(reversed(waiting))
+            continue
+        stack.pop()
+        memo[id(item)] = (item, combine(item, [memo[id(n)][1] for n in inputs]))
+    return memo[id(node)][1]
+
+
 def _rebuilt(node: Any, children: list[Any]) -> Any:
     """The node with its children replaced (each a fresh node, as opening builds one)."""
     if isinstance(node, Statistic | TimeFunction | Share | At | Rank):
@@ -768,6 +796,46 @@ def _special(node: Any, below: list[tuple[Any, Any]]) -> tuple[Any, Any]:
     if isinstance(node, TimeFunction | Share | At | Rank | Conversion):
         return node, stat
     return first, stat
+
+
+def window_form(
+    node: Any, metric_of: Callable[[NameRef], Any | None], memo: dict[int, tuple[Any, str]]
+) -> str:
+    """Look through aliases for classification without losing the original filtered inputs."""
+
+    def children(item: Any) -> tuple[Any, ...]:
+        if isinstance(item, NameRef) and (target := metric_of(item)) is not None:
+            return (target,)
+        return _children(item)
+
+    return cast(str, _fold(node, _window_term, memo, children))
+
+
+def _window_term(node: Any, below: list[str]) -> str:
+    """Classify the arithmetic of a window input. check_cells checks each measure's permission.
+
+    Totals can be added to each other, and a ratio divides two totals. A constant
+    scales either form but adding it once per period changes a window's meaning.
+    """
+    if isinstance(node, NameRef):
+        return below[0] if below else "total"
+    if isinstance(node, Lit):
+        return "constant"
+    if isinstance(node, Negative):
+        return below[0]
+    if isinstance(node, Statistic) and node.stat == "sum" and below[0] == "total":
+        return "total"
+    if isinstance(node, Arithmetic):
+        left, right = below
+        if node.op in ("+", "-") and left == right and left in ("total", "constant"):
+            return left
+        if node.op in ("*", "/") and right == "constant":
+            return left
+        if node.op == "*" and left == "constant":
+            return right
+        if node.op == "/" and left == right == "total":
+            return "ratio"
+    return "unsafe"
 
 
 def _unsummable(node: Any, below: list[bool]) -> bool:

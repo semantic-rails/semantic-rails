@@ -395,6 +395,14 @@ CASES = [
         None,
     ),
     (
+        "a running total that adds an offset every period",
+        [metric("overstated: running(emails_sent + 10)")],
+        "forbidden_by_rule",
+        EM,
+        "overstated:",
+        "window totals",
+    ),
+    (
         "a share of a snapshot",
         [metric("part: share(credit_balance)")],
         "forbidden_by_rule",

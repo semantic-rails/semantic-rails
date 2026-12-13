@@ -119,6 +119,8 @@ def check_package(
     snapshot_id: str | None = None,
     suggest_links: bool | int = False,
     source_column: str | None = None,
+    cache_dir: str | Path | None = None,
+    recheck: bool = False,
 ) -> CheckReport:
     _require_loaded(package)
     _check_connection_argument(package, connection)
@@ -126,6 +128,7 @@ def check_package(
     from contextlib import ExitStack
 
     from semantic_rails._catalog import summarize_reachability
+    from semantic_rails._check_history import CheckHistory
     from semantic_rails._connection import ConnectionFailed, opened_connection
     from semantic_rails._connection_executor import timed_out
     from semantic_rails._live_checks import CHECKS, live_items, summary_of
@@ -170,6 +173,11 @@ def check_package(
         return texts
 
     _require_type(live, bool, "live is true or false")
+    _require_type(recheck, bool, "recheck is true or false")
+    if cache_dir is not None:
+        _require_type(cache_dir, str | Path, "cache_dir is a folder")
+        if not str(cache_dir).strip():
+            raise _invalid_argument("cache_dir must name a folder.", "supply a nonempty path")
     _require_type(suggest_links, bool | int, "suggest_links is true, false or a whole number")
     if suggest_links < 0:
         raise _invalid_argument("suggest_links cannot be negative.", "pass true or a pair limit")
@@ -313,6 +321,24 @@ def check_package(
 
         # an executor's row that lacks a column fails its own item where the row is read
         # (`_profiler._Session`), never the whole run
+        history = None
+        # A caller-supplied connection or executor can change tenancy between calls.
+        if (
+            cache_dir is not None
+            and snapshot_id is not None
+            and connection is None
+            and loaded.root
+            and loaded.connection
+        ):
+            selective = only is not None or models is not None
+            history = CheckHistory(
+                Path(cache_dir),
+                loaded,
+                snapshot_id=snapshot_id,
+                refresh=recheck or full or selective,
+                partial=selective,
+            )
+            stack.callback(history.save)  # persist invalidations even if a later check raises
         items = live_items(
             adapter,
             loaded,
@@ -324,6 +350,7 @@ def check_package(
             timeout_s=seconds,
             max_rows=max_rows,
             reopen=reopen,
+            history=history,
         )
         items = [  # an executor's TimeoutError is kind timeout
             item.model_copy(update={"warehouse_error": timed_out(item.warehouse_error, adapters)})
@@ -392,21 +419,19 @@ def catalog(
     # _require_package has refused a Package rebuilt from its dump. Under a view, a hidden name
     # is absent and nothing says it exists: a name asked for that the view hides is refused as
     # one the package never defined
-    entries = catalog_entries(loaded, caller_view)
-    if name is not None:
-        kept = [e for e in entries if e.name == name]
-        if not kept:
-            closest = difflib.get_close_matches(
-                name, sorted({e.name for e in entries}), n=3, cutoff=0.5
-            )
-            return refused(
-                "not_defined",
-                f"{name} is not a name this package defines.",
-                ("the closest names: " + ", ".join(closest))
-                if closest
-                else "call catalog() with no name to see every name the package defines",
-            )
-        entries = kept
+    entries = catalog_entries(loaded, caller_view, exact=name)
+    if name is not None and not entries:
+        visible = catalog_entries(loaded, caller_view, names_only=True)
+        closest = difflib.get_close_matches(
+            name, sorted({e.name for e in visible}), n=3, cutoff=0.5
+        )
+        return refused(
+            "not_defined",
+            f"{name} is not a name this package defines.",
+            ("the closest names: " + ", ".join(closest))
+            if closest
+            else "call catalog() with no name to see every name the package defines",
+        )
     if kind is not None:
         entries = [e for e in entries if e.kind == kind]
     if search is not None:

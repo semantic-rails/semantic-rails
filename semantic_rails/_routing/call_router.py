@@ -164,9 +164,12 @@ class _CallRouter:
             found = self.gather(NameRef(node.base), index, opened) + self.gather(
                 NameRef(node.converted), index, opened
             )
-            per = Reference((ChainStep(node.per),))
-            for name in found:
-                self.uses[name].asks.append((per, "per", node.per, ("metrics", index), None))
+            for per in node.match_refs:
+                for name in found:
+                    self.note_definition(name, per, opened)
+                    self.uses[name].asks.append(
+                        (per, "per", print_tree(per), ("metrics", index), None)
+                    )
             return found
         if isinstance(node, DistinctCount):
             self.distinct.append((node, index))
