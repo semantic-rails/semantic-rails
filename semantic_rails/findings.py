@@ -373,6 +373,8 @@ _KEYS: dict[str, tuple[str, ...]] = {
     "ModelFile": (
         "table",
         "as_of",
+        "unique",
+        "distinct",
         "derived",
         "keys",
         "clocks",
@@ -459,6 +461,7 @@ _SHAPES: dict[tuple[str, str], str] = {
     ("ModelFile", "shared"): "true or false",
     ("ModelFile", "table"): "the warehouse table's name, as text",
     ("ModelFile", "unique"): "a list of row key columns, such as unique: [store_id, order_id]",
+    ("ModelFile", "distinct"): "a list of physical columns, such as distinct: [id, fee]",
     ("MeasureLong", "allow"): "a list of operations, such as allow: [avg, max, previous]",
     ("MeasureLong", "tags"): "a list of tags, such as tags: [finance]",
     ("MeasureLong", "internal"): "true or false",

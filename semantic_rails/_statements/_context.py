@@ -48,6 +48,7 @@ from semantic_rails.sql_ast import (
     SqlCast,
     SqlExpr,
     SqlLiteral,
+    SqlTableRef,
     boolean_chain,
 )
 
@@ -217,10 +218,11 @@ class Ctx:
     def model(self, name: str) -> ModelDef:
         return self.package.models[name]
 
-    def table(self, model: str) -> str:
-        """The warehouse table a model reads."""
-        table = self.model(model).table
-        return table if "." in table else f"{self.package.schema}.{table}"
+    def table(self, model: str, alias: str) -> SqlTableRef:
+        """The model's rows under their alias, including any lookup projection."""
+        defn = self.model(model)
+        table = defn.table if "." in defn.table else f"{self.package.schema}.{defn.table}"
+        return SqlTableRef(table, alias, defn.distinct)
 
     def entity_key(self, model: str, entity: str) -> tuple[str, ...] | None:
         """The columns that hold ``entity``'s key as the row's own: its primary or unique key."""

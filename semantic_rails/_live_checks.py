@@ -65,6 +65,7 @@ from semantic_rails.sql_ast import (
     SqlExpr,
     SqlIdentifier,
     SqlLiteral,
+    SqlTableRef,
 )
 
 if TYPE_CHECKING:
@@ -346,6 +347,12 @@ class _Run:
         self._tables[model] = found
         return found
 
+    def source(self, model: str) -> SqlTableRef:
+        """Use the same projection as a call, with the catalog's spelling."""
+        table = self.table(model)
+        columns = tuple(table.spelling(c) or c for c in self.model(model).distinct)
+        return SqlTableRef(table.relation, distinct=columns)
+
     def unread(self, *models: str) -> Listing | None:
         """The catalog read of the first of the models' tables that stopped or failed: a check
         on that table ends as that read did, never on a guessed name."""
@@ -428,7 +435,7 @@ class _Run:
             return False
         return any(
             table.spelling(column) is None
-            for name in names
+            for name in (*names, *self.model(model).distinct)
             for column in self.real_columns(model, name)
         )
 
@@ -752,6 +759,8 @@ class _Run:
                 add(column, key.line)
         for column in defn.unique:
             add(column, defn.unique_line)
+        for index, column in enumerate(defn.distinct):
+            add(column, self.lines.line(file, "distinct", index))
         for derived in defn.derived.values():
             for column in sorted(_column_names(derived.value)):
                 add(column, derived.line)
@@ -960,11 +969,11 @@ class _Run:
                 return measure()
             types = {
                 col: (table.spelling(col), table.type_of(col))
-                for column in columns
+                for column in (*columns, *model.distinct)
                 for col in self.real_columns(name, column)
             }
             expressions = (self.loaded.week_start, repr(derived)) if derived else None
-            dependencies.append((name, table.relation, columns, types, expressions))
+            dependencies.append((name, table.relation, columns, types, expressions, model.distinct))
         return self.history.verify(
             (check, *claim),
             dependencies,
@@ -1037,7 +1046,7 @@ class _Run:
         found = _profiler.check_unique(
             self.adapter,
             self.loaded.warehouse,
-            table=self.table(name).relation,
+            table=self.source(name),
             key=exprs,
             counts_only=self.counts_only,
             full=self.full,
@@ -1274,7 +1283,7 @@ class _Run:
             return self._missing(check, subject, names, lacking)
         try:
             return _profiler.MemberLookup(
-                self.table(member).relation,
+                self.source(member),
                 [self.expr(model, c) for c, _ in pairs],
                 [self.expr(member, c) for _, c in pairs],
                 self.as_of(member, valid) if valid else None,
@@ -1339,7 +1348,7 @@ class _Run:
         found = _profiler.check_link(
             self.adapter,
             self.loaded.warehouse,
-            table=self.table(model).relation,
+            table=self.source(model),
             lookup=lookup,
             peer=peer if isinstance(peer, _profiler.MemberLookup) else None,
             counts_only=self.counts_only,
@@ -1507,7 +1516,7 @@ class _Run:
             found = _profiler.compare_routes(
                 self.adapter,
                 self.loaded.warehouse,
-                table=self.table(model).relation,
+                table=self.source(model),
                 first=routes[first],
                 second=routes[second],
                 counts_only=self.counts_only,
@@ -1644,7 +1653,7 @@ class _Run:
             valid = holder.valid if hop.dated else None
             hops.append(
                 RouteHop(
-                    table=self.table(hop.model).relation,
+                    table=self.source(hop.model),
                     key=[self.expr(hop.model, column) for column in met],
                     to=[self.expr(hop.model, column) for column in carried],
                     as_of=None if valid is None else self.as_of(hop.model, valid),
@@ -1734,7 +1743,7 @@ class _Run:
         found = statement(
             self.adapter,
             self.loaded.warehouse,
-            table=self.table(name).relation,
+            table=self.source(name),
             key=exprs,
             date=date,
             counts_only=self.counts_only,
@@ -1869,7 +1878,7 @@ class _Run:
                 found = _profiler.check_overlaps(
                     self.adapter,
                     self.loaded.warehouse,
-                    table=self.table(name).relation,
+                    table=self.source(name),
                     key=exprs,
                     valid_from=self.expr(name, valid_from),
                     valid_to=self.expr(name, valid_to),

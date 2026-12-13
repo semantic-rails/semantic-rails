@@ -129,6 +129,8 @@ def named_columns(package: LoadedPackage) -> dict[str, dict[str, set[str]]]:
         named: dict[str, set[str]] = {}
         add = partial(_name_column, named, model)
 
+        for column in model.distinct:
+            add(column, f"distinct:{model.name}")
         for column in model.unique:
             add(column, f"key:{model.name}.unique")
         for key in model.keys:

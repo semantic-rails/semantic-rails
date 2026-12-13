@@ -71,6 +71,8 @@ def _inventory(run: _Run, models: Sequence[str] | None, source_column: str | Non
         if models is not None and model not in models:
             continue
         columns = table.columns.keys() - bound[table.relation]
+        if projected := run.model(model).distinct:
+            columns.intersection_update(table.spelling(c) or c for c in projected)
         if source_column is not None:
             columns.intersection_update([source_column])
         for column in sorted(columns):
@@ -130,8 +132,14 @@ def suggest_links(
             as_of = run.as_of(target.model, valid) if valid else None
         except _NotLowered:
             return "unverified"
-        member = dict(table=tables[target.model].relation, key=[SqlIdentifier([target.column])])
-        proof = sql.check_unique(adapter, loaded.warehouse, **member, as_of=as_of, **options())
+        proof = sql.check_unique(
+            adapter,
+            loaded.warehouse,
+            table=run.source(target.model),
+            key=[SqlIdentifier([target.column])],
+            as_of=as_of,
+            **options(),
+        )
         if proof.status != "ok" or proof.read.whole is not True:
             return "unverified"
         for reason in ("blank_keys", "repeated_keys"):
@@ -144,9 +152,9 @@ def suggest_links(
     ) -> tuple[dict[str, Any] | None, bool]:
         """A positive proposal, and whether this comparison covered its whole population."""
         keys = [SqlIdentifier([column])], [SqlIdentifier([target.column])]
-        lookup = sql.MemberLookup(tables[target.model].relation, *keys, as_of)
+        lookup = sql.MemberLookup(run.source(target.model), *keys, as_of)
         found = sql.check_link(
-            adapter, loaded.warehouse, table=tables[model].relation, lookup=lookup, **options()
+            adapter, loaded.warehouse, table=run.source(model), lookup=lookup, **options()
         )
         if found.status != "ok":
             return None, False

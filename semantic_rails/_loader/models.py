@@ -95,6 +95,7 @@ class _ModelDefinitions(_LoadState):
                 table=spec.table,
                 as_of=spec.as_of,
                 unique=tuple(spec.unique),
+                distinct=tuple(spec.distinct),
                 unique_line=lines.line(("unique",)) if spec.unique else None,
                 keys=tuple(keys),
                 derived=MappingProxyType(derived),

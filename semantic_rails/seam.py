@@ -936,6 +936,7 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
     ctes = {cte.name for node in nodes if isinstance(node, SqlSelect) for cte in node.ctes}
     unshared = {m for m in bound.unconditioned if not package.models[m].shared}
     labels = _Labels(nodes, expected, models_of, set(bound.any_members))
+    expected.ctes = labels.ctes
     for select in (n for n in nodes if isinstance(n, SqlSelect)):
         reads: list[tuple[SqlTableRef, SqlJoin | None]] = []
         if isinstance(select.from_table, SqlTableRef):
@@ -944,8 +945,8 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
         for ref, join in reads:
             if "." not in ref.name and ref.name in ctes:
                 continue
-            models = models_of.get(ref.name)
-            if models is None:
+            models = labels.models_for(ref)
+            if not models:
                 return True
             wanted = [c for c in bound.conditions if c.model in models]
             if not wanted:
@@ -966,7 +967,7 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
                     for given in by_model.values()
                 ):
                     return True
-            elif not expected.in_lookup(join, alias, {c.model for c in wanted}):
+            elif ref.distinct or not expected.in_lookup(join, alias, {c.model for c in wanted}):
                 return True
     return False
 
@@ -1000,6 +1001,13 @@ class _Labels:
         self.selects = [n for n in nodes if isinstance(n, SqlSelect)]
         self.ctes = {cte.name: cte.query for s in self.selects for cte in s.ctes}
         self.membership = {id(n.query) for n in nodes if isinstance(n, SqlInQuery)}
+
+    def models_for(self, ref: SqlTableRef) -> set[str]:
+        """A projected lookup and its raw facts may have different keys and conditions."""
+        definitions = self.expected.package.models
+        return {
+            m for m in self.models_of.get(ref.name, ()) if definitions[m].distinct == ref.distinct
+        }
 
     def only_labels(
         self, select: SqlSelect, ref: SqlTableRef, join: SqlJoin | None, models: set[str]
@@ -1127,7 +1135,7 @@ class _Labels:
                 }
             return {
                 key.entity
-                for m in self.models_of.get(ref.name, set())
+                for m in self.models_for(ref)
                 for key in self.expected.package.models[m].keys
                 if column in key.columns
             }
@@ -1171,6 +1179,7 @@ class _Expected:
 
         self.package = package
         self.ctx = Ctx(package, cast(RoutedCall, None), dt.datetime(2000, 1, 1), bound)
+        self.ctes: Mapping[str, Any] = {}  # the statement's own, by name
 
     def in_where(self, select: SqlSelect, alias: str, condition: TableCondition) -> bool:
         """The table the select reads under `alias` carries the condition: one entry of its
@@ -1180,8 +1189,9 @@ class _Expected:
         source = Source(self.ctx.fresh(), condition.model)
         test = source.view_test(condition, _MOMENT)
         joins = source.joins()
+        made = {cte.name: cte.query for cte in source.ctes}
         for entry in select.where:
-            names = _Names({source.alias: alias})
+            names = _Names({source.alias: alias}, made, self.ctes)
             if names.same(test, entry) and _joined(joins, select.joins, names):
                 return True
         return False
@@ -1227,12 +1237,19 @@ class _Names:
     """Two trees read as the same up to the names of their aliases: each alias of the test made
     again stands for one alias of the statement, and no two for the same one."""
 
-    def __init__(self, seed: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        seed: Mapping[str, str],
+        made_ctes: Mapping[str, Any] | None = None,
+        actual_ctes: Mapping[str, Any] | None = None,
+    ) -> None:
         self.forward = dict(seed)
         self.backward = {actual: made for made, actual in seed.items()}
+        self.made_ctes = made_ctes or {}
+        self.actual_ctes = actual_ctes or {}
 
     def copy(self) -> _Names:
-        twin = _Names({})
+        twin = _Names({}, self.made_ctes, self.actual_ctes)
         twin.forward, twin.backward = dict(self.forward), dict(self.backward)
         return twin
 
@@ -1242,14 +1259,24 @@ class _Names:
         self.forward[made], self.backward[actual] = actual, made
         return True
 
+    def same_cte(self, made: str, actual: str) -> bool:
+        """A statement that builds one lookup twice numbers the second name. The two stand for
+        each other only when the whole queries match."""
+        one, two = self.made_ctes.get(made), self.actual_ctes.get(actual)
+        if one is None or two is None:
+            return False
+        return _Names({}, self.made_ctes, self.actual_ctes).same(one, two)
+
     def same(self, made: Any, actual: Any) -> bool:
         if made is _MOMENT:
             return True
         if type(made) is not type(actual):
             return False
         if isinstance(made, SqlTableRef):
-            return made.name == actual.name and self.bind(
-                made.alias or made.name, actual.alias or actual.name
+            return (
+                (made.name == actual.name or self.same_cte(made.name, actual.name))
+                and made.distinct == actual.distinct
+                and self.bind(made.alias or made.name, actual.alias or actual.name)
             )
         if isinstance(made, SqlIdentifier):
             if len(made.parts) == 2 and len(actual.parts) == 2:

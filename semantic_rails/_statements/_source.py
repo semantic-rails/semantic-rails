@@ -153,12 +153,8 @@ class Source:
                         self.no_moment or "a dated step is read at a moment; this read has none",
                     )
                 dates = self.covers(alias, model, moment)
-            lookup = _Lookup(
-                SqlTableRef(self.ctx.table(model), alias),
-                keys,
-                dates,
-                visible(self.ctx, alias, model, on),
-            )
+            table, tests = lookup_source(self.ctx, alias, model, on, self.ctes)
+            lookup = _Lookup(table, keys, dates, tests)
             self._steps.append(lookup)
             self._looked[key] = lookup
         if (
@@ -467,7 +463,7 @@ class Source:
         """A SELECT over this table and its lookups; the ``any()`` CTEs are its own."""
         return SqlSelect(
             select=fields,
-            from_table=SqlTableRef(self.ctx.table(self.model), self.alias),
+            from_table=self.ctx.table(self.model, self.alias),
             joins=self.joins(),
             where=[*self.where, *where],
             group_by=list(group_by),
@@ -488,6 +484,22 @@ def _own_table(ctx: Ctx, entity: str) -> str | None:
     if found is None:
         return None
     return found.primary_model or next(iter(found.unique_models), None)
+
+
+def lookup_source(
+    ctx: Ctx, alias: str, model: str, on: Sequence[str], ctes: list[SqlCte]
+) -> tuple[SqlTableRef, list[SqlExpr]]:
+    """Filter projected tuples themselves. A visible sibling with the same key must never
+    grant access to another row, even if the declared key turns out to be false."""
+    table = ctx.table(model, alias)
+    if table.distinct and conditions_on(ctx, model):
+        inner = Source(ctx, model)
+        inner.apply_view(None)
+        name = ctx.name(f"visible_{model}")
+        fields = [SqlField(inner.column(c), c) for c in table.distinct]
+        ctes.append(SqlCte(name, inner.select(fields)))
+        return SqlTableRef(name, alias), []
+    return table, visible(ctx, alias, model, on)
 
 
 def visible(ctx: Ctx, alias: str, model: str, on: Sequence[str]) -> list[SqlExpr]:

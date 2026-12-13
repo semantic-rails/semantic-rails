@@ -79,6 +79,7 @@ class ModelDef:  # one model file
     as_of: dt.date | None = None
     unique: tuple[str, ...] = ()  # only an explicit model-level row key
     unique_line: int | None = None
+    distinct: tuple[str, ...] = ()  # project these physical columns and remove repeated tuples
 
 
 @dataclass(frozen=True)
