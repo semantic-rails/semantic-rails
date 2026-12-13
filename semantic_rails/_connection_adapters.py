@@ -29,7 +29,10 @@ Implements how the connection module opens a warehouse, on the adapters in `db.p
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import shutil
+import tempfile
+import weakref
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -195,19 +198,37 @@ def _attached_duckdb(
 
     class AttachedDuckDB(DuckDBAdapter):
         def __init__(self, db_path: str) -> None:
-            config = {"memory_limit": memory_limit} if memory_limit else None
-            connection = connect_duckdb(":memory:", config=config)
+            # Under a limit DuckDB moves larger work to disk. An in-memory database would write
+            # it to `.tmp` in the working folder, so the call gets a folder of its own instead.
+            config = None
+            self._remove_spill: Callable[[], object] = lambda: None
+            if memory_limit:
+                spill = tempfile.mkdtemp(prefix="semantic-rails-duckdb-")
+                # Also when the adapter is dropped unclosed, or the interpreter exits.
+                self._remove_spill = weakref.finalize(self, shutil.rmtree, spill, True)
+                config = {"memory_limit": memory_limit, "temp_directory": spill}
             try:
-                catalog = _attach_file(connection, db_path, named)
-                # The settings again, now that the file is attached: a macro of the file named
-                # like a built-in function is refused, as `DuckDBAdapter` refuses it.
-                configure_duckdb_connection(connection)
-                connection.execute(f"USE {_quoted(catalog)}")
+                connection = connect_duckdb(":memory:", config=config)
+                try:
+                    catalog = _attach_file(connection, db_path, named)
+                    # The settings again, now that the file is attached: a macro of the file
+                    # named like a built-in function is refused, as `DuckDBAdapter` refuses it.
+                    configure_duckdb_connection(connection)
+                    connection.execute(f"USE {_quoted(catalog)}")
+                except BaseException:
+                    with suppress(Exception):
+                        connection.close()
+                    raise
             except BaseException:
-                with suppress(Exception):
-                    connection.close()
+                self._remove_spill()
                 raise
             self._db = Database(conn=_UsingCatalog(connection, catalog), engine="duckdb")
+
+        def close(self) -> None:
+            try:
+                super().close()
+            finally:
+                self._remove_spill()
 
     return AttachedDuckDB(path)
 

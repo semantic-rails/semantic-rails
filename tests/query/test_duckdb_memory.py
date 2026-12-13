@@ -70,3 +70,38 @@ def test_mcp_limits_the_managed_connection_and_honors_a_smaller_package_limit(
         query_mcp.main(["--path", str(folder), "--typed", *extra])
     assert query(load_package(folder), {"metrics": ["orders"]}).verdict == "defined"
     assert seen == ["1000000000B", "268435456B", "512000000B", "2GB"]
+
+
+def test_a_limited_connection_spills_to_a_folder_of_its_own(shop, tmp_path, monkeypatch):
+    import os
+    import tempfile
+
+    from semantic_rails._connection_adapters import _attached_duckdb
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    setting = "SELECT current_setting('temp_directory') AS folder"
+
+    adapter = _attached_duckdb(shop.connection["path"], None, "64MB")
+    (folder,) = [row["folder"] for row in adapter.query(setting)]
+    assert os.path.dirname(folder) == str(tmp_path / "temp")
+    assert os.path.isdir(folder) and os.stat(folder).st_mode & 0o777 == 0o700
+    adapter.close()
+    assert os.listdir(tmp_path / "temp") == []
+
+    unlimited = _attached_duckdb(shop.connection["path"], None)
+    unlimited.close()
+    dropped = _attached_duckdb(shop.connection["path"], None, "64MB")
+    assert len(os.listdir(tmp_path / "temp")) == 1
+    del dropped
+    with pytest.raises(Exception, match="missing"):
+        _attached_duckdb(str(tmp_path / "missing.duckdb"), None, "64MB")
+    result = query(
+        shop.package,
+        {"metrics": ["orders"], "by": ["customer.tier"]},
+        connection={**shop.connection, "memory_limit": "64MB"},
+    )
+    assert result.verdict == "defined", result.message
+    assert os.listdir(tmp_path / "temp") == [] and os.listdir(tmp_path / "work") == []

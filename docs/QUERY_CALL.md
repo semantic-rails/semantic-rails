@@ -592,6 +592,9 @@ The Query MCP sets a 1 GB ceiling on buffer memory for each managed DuckDB conne
 Use `--duckdb-memory-limit 2GiB` to change it. A smaller connection limit still applies.
 Total process memory can exceed the buffer limit. Allow headroom for other allocations and
 concurrent calls. Disabling the timeout keeps the memory ceiling in effect.
+Under a limit, DuckDB moves larger work to disk. Each limited connection writes it to a
+private folder of its own under the system temp directory (`TMPDIR`), removed when the call
+ends, and never to the working folder. The memory limit does not bound that disk use.
 
 A Python embedder can start stdio with
 `semantic_rails.query_mcp.main(["--path", folder], connection_factory=factory)`.

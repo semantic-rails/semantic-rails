@@ -61,7 +61,8 @@ the adapter and its SQL dialect ship, and no test runs on a live one.
 
 For embedded DuckDB, `connection: {path: shop.duckdb, memory_limit: 512MB}` limits buffer memory.
 Use a positive whole number with MB, GB, MiB or GiB. Omitting the limit keeps DuckDB's default
-unless the [Query MCP operator](QUERY_CALL.md) sets a ceiling.
+unless the [Query MCP operator](QUERY_CALL.md) sets a ceiling. Work that exceeds the limit
+goes to a private folder under the system temp directory, removed when the call ends.
 
 DuckDB reads one database file. `path` names it; `path_env` names an environment variable that
 holds its path, read when a call opens the connection and never when the package loads, so one
