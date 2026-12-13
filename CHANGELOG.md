@@ -8,6 +8,68 @@ All notable changes to this project are documented in this file. The format is b
 
 Pending changes live as fragments in [`changelog.d/`](changelog.d/) until the next release.
 
+## 0.4.2 — 2026-12-12 — Verified relationships, window totals, and distinct lookups
+
+### Added
+
+- The Architect can inventory keys and dates with `list_tables(keys_only=true)` and test
+  candidate entity groups with `solve_links`. A live check offers scoped link suggestions
+  for isolated and entityless models. The server tracks untested tables across batches
+  and tests exact duplicate rows as possible lookups. Pair cardinality uses complete tuples
+  and reports excluded rows separately. All suggestions require author review.
+  Check summaries show warnings for links and foreign keys with no matches among
+  populated keys before other warnings.
+- Search permitted physical and derived column names in `catalog`. Exact lookups can show
+  the measure definition.
+- Match conversion events on several keys with `per user + account`. Each base event counts
+  once, including those without a match.
+- Declare model coverage for freshness reporting and period filling. Per-period statistics
+  include zero-valued periods according to the measure's empty policy and the query's fill
+  policy. Use a replayable `now()` in row expressions and read opening and closing values
+  from a single daily level.
+- The Query MCP accepts a connection factory for Python embedders.
+- Lookup models can use `distinct` to keep each combination of physical columns once.
+  Live checks test the projected rows for conflicting keys. A separate model over the
+  same table can still count every payment.
+- Embedded DuckDB accepts `connection.memory_limit`. The Query MCP defaults to a 1 GB buffer
+  ceiling per managed connection, configurable with `--duckdb-memory-limit`. A DuckDB
+  allocation failure returns `failed` with the new `warehouse_error.kind`
+  `memory_limit_exceeded`. A limited connection moves larger work to a private folder under
+  the system temp directory, removed when the call ends.
+- Omit a link's model in `graph.yml` when exactly one holds the required keys, or select
+  it by filename. Use `->?` for an optional lookup that allows missing keys.
+- List the columns that identify a row with `unique: [store_id, order_id]`. Package
+  checks verify the combination.
+- Live checks read current rows by default. Supply both `--cache-dir` and an immutable
+  `--snapshot-id` to reuse successful whole-table key and relationship checks.
+
+### Changed
+
+- Exact-name catalog requests compute groupings only for the requested measure
+  or metric inputs. Name suggestions skip grouping calculations.
+- Large Query MCP text listings show names by kind, omission counts and a hint for requesting
+  full detail. Exact catalog lookups and typed replies stay complete.
+- When a connection sets both an option and its environment variable, a nonblank environment
+  value now takes precedence. A blank or unset variable uses the written default.
+- Managed Query MCP queries and value listings now have a 30-second default deadline for
+  connection setup and statements. Dataset exports use the opening deadline and the connector's
+  streaming timeout. Set `--timeout-s 0` to disable the default.
+- The catalog offers numeric statistics on a `min` or `max` measure when its input is known
+  to be numeric. For an untyped column, query and streaming export check its warehouse type.
+  Supported numeric columns keep their calculations. Date and timestamp inputs receive a
+  refusal, as does DuckDB `BIGNUM` arithmetic that could silently round wide integers.
+- `rolling`, `running`, `ytd`, `qtd` and `mtd` sum each input before combining totals.
+  A blank in one input no longer discards another input from the same period.
+  A rate divides the two window totals. Earlier versions summed individual period rates.
+  For products of measures or fixed offsets, apply the window to each additive total first.
+
+### Fixed
+
+- DuckDB checks repeated inputs to `any()` together when counting unmatched rows, keeping
+  the original row counts and distinct missing keys while reducing memory use.
+- Date extrema expose compatible operations. Package checks catch composite snapshot keys and
+  incompatible comparisons. Query replies identify incomplete totals and truncated result pages.
+
 ## 0.4.1 — 2026-12-09 — Column comparisons, governed exports, and package verification
 
 ### Added
