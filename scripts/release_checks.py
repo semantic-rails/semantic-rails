@@ -4,6 +4,10 @@ release_checks.py tag --tag v1.2.3
     The tag is a release tag, and `pyproject.toml`, `uv.lock` and `CHANGELOG.md` all say its
     version; a final release leaves no fragment in `changelog.d/`.
 
+release_checks.py notes --tag v1.2.3 --out release-assets/RELEASE_NOTES.md
+    Extract the tag's `CHANGELOG.md` section, rewrite relative repository links to the tag's
+    blob URL, add the install command and compare link, and write the GitHub Release body.
+
 release_checks.py fetch --version 1.2.3 --dist-dir dist
     A published file is never replaced, and a second build of the sdist is not byte for byte
     the first. So before a release is built, each of its files the index already holds is
@@ -48,6 +52,10 @@ PROJECT = "semantic-rails"
 PROGRAMS = ("semantic-rails", "semantic-rails-architect-mcp", "semantic-rails-query-mcp")
 CONTRACTS = ("metric_portability.v2.json", "semantic_contract.v1.json", "validation_report.v1.json")
 TAG = re.compile(r"v(\d+\.\d+\.\d+)((?:a|b|rc)\d+|\.post\d+)?")
+CHANGELOG_HEADING = re.compile(r"^## (\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|\.post\d+)?)(?:[ \t]+(.+))?$")
+RELATIVE_LINK = re.compile(r"\]\((?!https?://|mailto:|#)([^)]+)\)")
+MAX_RELEASE_NOTES_CHARS = 125_000
+DEFAULT_REPO = "semantic-rails/semantic-rails"
 QUESTION = {"metrics": ["emails_sent", "delivery_rate"], "by": ["account.plan"]}
 ANSWER = [["pro", 4, 0.75]]
 
@@ -117,6 +125,99 @@ def check_tag(tag: str) -> str:
         if left:
             raise Fault(f"changelog.d/ still holds fragments of a final release: {left}")
     return f"{tag}: pyproject.toml, uv.lock and CHANGELOG.md say {version}"
+
+
+def _clean_dashes(text: str) -> str:
+    return text.replace(" — ", " - ").replace("—", "-")
+
+
+def render_release_notes(
+    tag: str,
+    changelog_text: str,
+    repo: str = DEFAULT_REPO,
+) -> str:
+    """Build GitHub Release markdown for `tag` from its `CHANGELOG.md` entry."""
+    match = TAG.fullmatch(tag)
+    if match is None:
+        raise Fault(f"{tag} is not a release tag such as v1.2.3, v1.2.3rc1 or v1.2.3.post1")
+    version = tag[1:]
+    is_prerelease = bool(match.group(2) and not match.group(2).startswith(".post"))
+
+    lines = changelog_text.splitlines()
+    sections: list[tuple[int, str, str]] = []
+    for index, line in enumerate(lines):
+        if line.startswith("## "):
+            parsed = CHANGELOG_HEADING.fullmatch(line.strip())
+            if parsed:
+                sections.append((index, parsed.group(1), parsed.group(2) or ""))
+            else:
+                sections.append((index, "", ""))
+
+    target_idx = next((i for i, (_, ver, _) in enumerate(sections) if ver == version), None)
+    if target_idx is None:
+        raise Fault(f"CHANGELOG.md has no `## {version}` entry")
+
+    start_line, _, rest_heading = sections[target_idx]
+    end_line = sections[target_idx + 1][0] if target_idx + 1 < len(sections) else len(lines)
+    body = "\n".join(lines[start_line + 1 : end_line]).strip()
+    if not body:
+        raise Fault(f"CHANGELOG.md entry for {version} is empty")
+
+    heading_parts = [p.strip() for p in _clean_dashes(rest_heading).split(" - ") if p.strip()]
+    subtitle = ""
+    if len(heading_parts) >= 2:
+        subtitle = f"**{' - '.join(heading_parts[1:])}**\n\n"
+    elif len(heading_parts) == 1 and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", heading_parts[0]):
+        subtitle = f"**{heading_parts[0]}**\n\n"
+
+    base_url = f"https://github.com/{repo}"
+    rewritten_body = RELATIVE_LINK.sub(
+        lambda m: f"]({base_url}/blob/{tag}/{m.group(1)})",
+        _clean_dashes(body),
+    )
+
+    previous_version: str | None = None
+    for _, ver, _ in sections[target_idx + 1 :]:
+        if not ver:
+            continue
+        ver_match = TAG.fullmatch(f"v{ver}")
+        ver_is_prerelease = bool(
+            ver_match and ver_match.group(2) and not ver_match.group(2).startswith(".post")
+        )
+        if not is_prerelease and ver_is_prerelease:
+            continue
+        previous_version = ver
+        break
+
+    compare = (
+        f"**Full Changelog**: {base_url}/compare/v{previous_version}...{tag}"
+        if previous_version
+        else f"**Full Changelog**: {base_url}/commits/{tag}"
+    )
+    install = f"```bash\npip install {PROJECT}=={version}\n```\n\n"
+    notes = f"{subtitle}{install}{rewritten_body}\n\n---\n\n{compare}\n"
+    if len(notes) > MAX_RELEASE_NOTES_CHARS:
+        raise Fault(
+            f"release notes for {tag} are {len(notes)} characters, over GitHub's "
+            f"{MAX_RELEASE_NOTES_CHARS}-character limit"
+        )
+    return notes
+
+
+def write_release_notes(
+    tag: str,
+    out: Path | None,
+    repo: str = DEFAULT_REPO,
+    changelog_path: Path | None = None,
+) -> str:
+    source = changelog_path or (ROOT / "CHANGELOG.md")
+    notes = render_release_notes(tag, source.read_text("utf-8"), repo=repo)
+    if out is None:
+        sys.stdout.write(notes)
+        return ""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(notes, encoding="utf-8")
+    return f"{tag}: wrote {len(notes)} characters of release notes to {out}"
 
 
 # ---------------------------------------------------------------- the built files
@@ -307,6 +408,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("tag").add_argument("--tag", required=True)
+    notes = commands.add_parser("notes")
+    notes.add_argument("--tag", required=True)
+    notes.add_argument("--out", type=Path)
+    notes.add_argument("--repo", default=DEFAULT_REPO)
     fetch = commands.add_parser("fetch")
     fetch.add_argument("--version", required=True)
     fetch.add_argument("--dist-dir", type=Path, required=True)
@@ -321,6 +426,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "tag":
             print(check_tag(args.tag))
+        elif args.command == "notes":
+            summary = write_release_notes(args.tag, args.out, repo=args.repo)
+            if summary:
+                print(summary)
         elif args.command == "fetch":
             print(fetch_published(args.dist_dir, args.version))
         elif args.command == "dist":
