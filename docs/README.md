@@ -8,6 +8,7 @@
 - [The Architect MCP](ARCHITECT_MCP.md): the server that builds and checks a package, its eight
   tools, and the Query server an asking agent uses.
 - [Public contracts](CONTRACTS.md): the v1 contract JSON that dbt and SQLMesh read.
+- [Experimental Apache Ossie interchange](OSSIE_03_DRAFT.md) covers the 0.3 draft mapping.
 
 The worked package of every page is [`examples/pigeon`](../examples/pigeon). Install, the command
 line and the two servers are in the top-level [README](../README.md).
