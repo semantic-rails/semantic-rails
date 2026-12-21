@@ -536,7 +536,9 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
     if definition is not None and definition.tree.where is not None:
         source.where.append(reader.own_condition(definition.tree.where))
     source.apply_view(reader.local)
-    rank = SqlWindow(SqlCall("ROW_NUMBER", []))
+    # Snowflake requires an order. Only the identity of each input row matters here.
+    order = [SqlOrderTerm(SqlLiteral(None))] if ctx.package.warehouse == "snowflake" else []
+    rank = SqlWindow(SqlCall("ROW_NUMBER", []), order_by=order)
     snapshot = ctx.model(measure.model).snapshot
     # The clock is read only where a count needs it: a blank clock, a dated lookup read at the
     # row's time, or a snapshot's day. Otherwise it decides nothing and is not read.

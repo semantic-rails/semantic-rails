@@ -46,6 +46,10 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def timestamp_type_name(self) -> str:
         return "TIMESTAMP_NTZ"
 
+    def number_or_blank(self, value: Any) -> Any:
+        # Snowflake's TRY_CAST requires a string even when the measure is already numeric.
+        return super().number_or_blank(SqlCast(value, "VARCHAR"))
+
     def replay_peer(self, value: Any) -> Any:
         kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [value])])
         aware = SqlIn(kind, [SqlLiteral("TIMESTAMP_LTZ"), SqlLiteral("TIMESTAMP_TZ")])

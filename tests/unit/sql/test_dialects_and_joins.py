@@ -214,6 +214,34 @@ def test_every_statement_of_a_pigeon_call_renders_on_every_warehouse(sql_env, na
         assert isinstance(rendered.parameters, tuple)
 
 
+@pytest.mark.parametrize("warehouse", ["snowflake", "duckdb", "postgres"])
+def test_unmatched_row_number_order(sql_env, warehouse):
+    built = sql_env.build(CALLS["S2a by account.plan"], warehouse=warehouse)
+    unmatched = next(s.tree for s in built.statements if "unmatched" in s.purposes)
+    sql = render_statement(unmatched, warehouse).sql
+    if warehouse == "snowflake":
+        assert "ROW_NUMBER() OVER ()" not in sql
+        assert "ROW_NUMBER() OVER (ORDER BY NULL ASC) AS rid" in sql
+    else:
+        assert "ROW_NUMBER() OVER () AS rid" in sql
+
+
+@pytest.mark.parametrize("warehouse", ["snowflake", "duckdb", "postgres"])
+def test_column_summary_median_of_a_count(sql_env, warehouse):
+    built = sql_env.build(CALLS["S2a by account.plan"], warehouse=warehouse)
+    summaries = next(s.tree for s in built.statements if "column_summaries" in s.purposes)
+    sql = render_statement(summaries, warehouse).sql
+    if warehouse == "snowflake":
+        assert "TRY_CAST(answer.emails_sent AS DOUBLE)" not in sql
+        assert "MEDIAN(TRY_CAST(CAST(answer.emails_sent AS VARCHAR) AS DOUBLE))" in sql
+    elif warehouse == "duckdb":
+        assert "MEDIAN(TRY_CAST(answer.emails_sent AS DOUBLE))" in sql
+    else:
+        assert "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY CASE WHEN" in sql
+        assert "PG_TYPEOF(answer.emails_sent)" in sql
+        assert "TRY_CAST" not in sql
+
+
 @pytest.mark.parametrize("name", list(CALLS))
 def test_on_clickhouse_every_statement_with_a_join_holds_join_use_nulls(sql_env, name):
     built = sql_env.build(CALLS[name], warehouse="clickhouse")
