@@ -4,6 +4,11 @@ release_checks.py tag --tag v1.2.3
     The tag is a release tag, and `pyproject.toml`, `uv.lock` and `CHANGELOG.md` all say its
     version; a final release leaves no fragment in `changelog.d/`.
 
+release_checks.py live --ref refs/tags/v1.2.3
+    The commit that a tag, a branch or a SHA names has a run of the workflow `Warehouse live
+    tests` that passed with every test on every warehouse. Reads GitHub's public API, with the
+    token in GH_TOKEN if there is one. `--warn` prints a fault as a warning and exits 0.
+
 release_checks.py notes --tag v1.2.3 --out release-assets/RELEASE_NOTES.md
     Extract the tag's `CHANGELOG.md` section, rewrite relative repository links to the tag's
     blob URL, add the install command and compare link, and write the GitHub Release body.
@@ -46,6 +51,7 @@ import urllib.request
 import venv
 import zipfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "semantic-rails"
@@ -56,6 +62,8 @@ CHANGELOG_HEADING = re.compile(r"^## (\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|\.post\d+)?)
 RELATIVE_LINK = re.compile(r"\]\((?!https?://|mailto:|#)([^)]+)\)")
 MAX_RELEASE_NOTES_CHARS = 125_000
 DEFAULT_REPO = "semantic-rails/semantic-rails"
+LIVE_WORKFLOW = "warehouse-live.yml"
+WHOLE_RUN = "Every test ran on every warehouse"  # its job that only a whole run completes
 QUESTION = {"metrics": ["emails_sent", "delivery_rate"], "by": ["account.plan"]}
 ANSWER = [["pro", 4, 0.75]]
 
@@ -125,6 +133,40 @@ def check_tag(tag: str) -> str:
         if left:
             raise Fault(f"changelog.d/ still holds fragments of a final release: {left}")
     return f"{tag}: pyproject.toml, uv.lock and CHANGELOG.md say {version}"
+
+
+# ---------------------------------------------------------------- the live run
+def github(path: str) -> Any:
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{DEFAULT_REPO}/{path}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "release-checks"},
+    )
+    if token := os.environ.get("GH_TOKEN"):
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def check_live(ref: str) -> str:
+    commit = github(f"commits/{ref}")["sha"]
+    query = f"event=workflow_dispatch&head_sha={commit}&per_page=100"
+    seen = []
+    for run in github(f"actions/workflows/{LIVE_WORKFLOW}/runs?{query}")["workflow_runs"]:
+        outcome = run["conclusion"] or run["status"]
+        if outcome == "success":
+            jobs = github(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+            if any((j["name"], j["conclusion"]) == (WHOLE_RUN, "success") for j in jobs):
+                return f"{commit}: every live test passed on every warehouse, {run['html_url']}"
+            outcome = f"passed, without the job `{WHOLE_RUN}`"
+        seen.append(f"  {run['html_url']}: {outcome}")
+    raise Fault(
+        f"No run of every live test on every warehouse has passed on {commit}. While that is the "
+        f"newest commit on main, a founder starts one: `gh workflow run {LIVE_WORKFLOW} --ref main "
+        "-f warehouse=all`. When it has passed, run this check again.\n"
+        "Once main has moved on, GitHub cannot start one on this commit: release a newer commit, "
+        "under a new version if this one is tagged.\n"
+        + "\n".join(["Live runs on this commit:", *(seen or ["  none"])])
+    )
 
 
 def _clean_dashes(text: str) -> str:
@@ -408,6 +450,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("tag").add_argument("--tag", required=True)
+    live = commands.add_parser("live")
+    live.add_argument("--ref", required=True)
+    live.add_argument("--warn", action="store_true")
     notes = commands.add_parser("notes")
     notes.add_argument("--tag", required=True)
     notes.add_argument("--out", type=Path)
@@ -426,6 +471,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "tag":
             print(check_tag(args.tag))
+        elif args.command == "live":
+            print(check_live(args.ref))
         elif args.command == "notes":
             summary = write_release_notes(args.tag, args.out, repo=args.repo)
             if summary:
@@ -445,9 +492,11 @@ def main(argv: list[str] | None = None) -> int:
             fresh = ("--no-cache-dir", "--index-url", "https://pypi.org/simple")
             print(check_installed(f"{PROJECT}=={args.version}", args.version, fresh, tries=6))
     except (Fault, OSError) as fault:
-        print(f"::error title=Release check failed::{str(fault).splitlines()[0]}")
+        warn = args.command == "live" and args.warn
+        kind = "warning title=Not ready to release" if warn else "error title=Release check failed"
+        print(f"::{kind}::{str(fault).splitlines()[0]}")
         print(fault, file=sys.stderr)
-        return 1
+        return 0 if warn else 1
     return 0
 
 

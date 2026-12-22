@@ -5,7 +5,8 @@ name: Warehouse live tests
 # `gh workflow run warehouse-live.yml --ref main -f warehouse=snowflake -f select=month_and_lookup`.
 #
 # It runs `tests/query/test_every_statement.py` on DuckDB and on the chosen warehouse, in a new
-# schema that the tests drop (`tests/query/conftest.py`). No other workflow waits for it.
+# schema that the tests drop (`tests/query/conftest.py`). The publish workflow refuses a release
+# unless a run on its commit passed with `warehouse=all` and no `select`.
 #
 # One-time setup: for each warehouse an environment of its own in the repository settings, so that a
 # job can read no other warehouse's secrets. Limit each environment to the branch `main`: that keeps
@@ -412,3 +413,15 @@ jobs:
         env:
           SELECT: ${{ inputs.select }}
         run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml athena --select="$SELECT"
+
+  whole-run:
+    # GitHub does not tell which inputs a run had, so the release looks for this job by its name
+    # (`scripts/release_checks.py live`). It runs only when each job it needs ran and passed.
+    name: Every test ran on every warehouse
+    needs: [snowflake-live, databricks-live, motherduck-live, bigquery-live, athena-live]
+    if: inputs.warehouse == 'all' && inputs.select == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "Every test passed on every warehouse at ${GITHUB_SHA}."

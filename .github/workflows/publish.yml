@@ -12,6 +12,18 @@ name: Publish to PyPI
 # command line and passes a caller's type check; PyPI's bytes are the checked
 # bytes, and the release installed from PyPI passes the same checks.
 #
+# Nothing is uploaded unless `Warehouse live tests` passed on the tagged commit, with every test on
+# every warehouse. That workflow runs on the newest commit of main alone, so a release goes:
+#
+#   1. Merge the release commit, and merge nothing else until step 2 has started.
+#   2. A founder starts `gh workflow run warehouse-live.yml --ref main -f warehouse=all`. Main may
+#      move on from here.
+#   3. When it has passed, `uv run python scripts/release_checks.py live --ref <commit>` says so.
+#   4. Tag that commit and push the tag. A founder approves the `pypi` environment.
+#
+# If a warehouse is down and a fix cannot wait, a founder names the one tag that may go without:
+# `gh variable set RELEASE_WITHOUT_LIVE_TESTS --body vX.Y.Z`. The run then says so in a warning.
+#
 # A run that follows an upload is safe. PyPI never replaces a file, and a second
 # build of the sdist is not byte-for-byte the first. So the build job first
 # takes from PyPI each file of this version it already holds and builds only
@@ -105,6 +117,29 @@ jobs:
       - name: Tier 2, the smoke tests, the cases and the query tests on DuckDB
         run: uv run --no-sync pytest tests/smoke tests/cases tests/query -q -rfE
 
+  live:
+    name: Live tests on every warehouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the runs of `Warehouse live tests`
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: The tagged commit passed every live test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WITHOUT: ${{ vars.RELEASE_WITHOUT_LIVE_TESTS }}
+        run: |
+          if [[ "${WITHOUT}" == "${RELEASE_TAG}" ]]; then
+            echo "::warning title=Released without live tests::The repository variable RELEASE_WITHOUT_LIVE_TESTS names ${RELEASE_TAG}"
+            exit 0
+          fi
+          python3 scripts/release_checks.py live --ref "refs/tags/${RELEASE_TAG}"
+
   test:
     name: Build and test release
     needs: suite
@@ -156,7 +191,7 @@ jobs:
   publish:
     name: Publish verified artifacts
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, live]
     timeout-minutes: 10
     environment: pypi
     permissions:

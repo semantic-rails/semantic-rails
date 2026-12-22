@@ -74,7 +74,9 @@ Databricks, MotherDuck, BigQuery and Athena, which costs money, so no pull reque
 starts it.
 A maintainer starts the `Warehouse live tests` workflow by hand and chooses the warehouse, or all of
 them: on the release commit before tagging it, and with a `select` expression for a targeted check
-of a change to one warehouse's SQL. To run it from a checkout, set that warehouse's variables of
+of a change to one warehouse's SQL. The publish workflow refuses a release until every test has
+passed on every warehouse on the tagged commit; the head of `.github/workflows/publish.yml` gives
+the order of a release. To run it from a checkout, set that warehouse's variables of
 `.env.example`; without them its tests are not collected.
 
 Each run makes a schema of its own (a database on Athena) and drops it, and keeps its cost low where
