@@ -60,9 +60,9 @@ name: Warehouse live tests
 #
 # bigquery-live holds these two secrets:
 #
-#   SR_BIGQUERY_PROJECT      the project that runs the statements and holds each run's dataset, with
-#                            billing on: the free sandbox refuses INSERT
-#   SR_BIGQUERY_CREDENTIALS  the text of a service account's key file (JSON)
+#   SR_BIGQUERY_PROJECT           the project that runs the statements and holds each run's dataset,
+#                                 with billing on: the free sandbox refuses INSERT
+#   SR_BIGQUERY_CREDENTIALS_JSON  the text of a service account's key file (JSON)
 #
 # and one environment variable, since GitHub masks a secret in every word that holds its letters:
 #
@@ -275,19 +275,19 @@ jobs:
           SELECT: ${{ inputs.select }}
           SR_BIGQUERY_PROJECT: ${{ secrets.SR_BIGQUERY_PROJECT }}
           SR_BIGQUERY_LOCATION: ${{ vars.SR_BIGQUERY_LOCATION }}
-          SR_BIGQUERY_CREDENTIALS: ${{ secrets.SR_BIGQUERY_CREDENTIALS }}
+          SR_BIGQUERY_CREDENTIALS_JSON: ${{ secrets.SR_BIGQUERY_CREDENTIALS_JSON }}
         run: |
           # With no project the BigQuery tests are not collected, so stop here.
           if [ -z "$SR_BIGQUERY_PROJECT" ]; then
             echo "::error::The environment has no secret SR_BIGQUERY_PROJECT"; exit 1
           fi
-          if [ -z "$SR_BIGQUERY_CREDENTIALS" ]; then
-            echo "::error::The environment has no secret SR_BIGQUERY_CREDENTIALS"; exit 1
+          if [ -z "$SR_BIGQUERY_CREDENTIALS_JSON" ]; then
+            echo "::error::The environment has no secret SR_BIGQUERY_CREDENTIALS_JSON"; exit 1
           fi
           export SR_BIGQUERY_CREDENTIALS_FILE="$RUNNER_TEMP/bigquery_key.json"
           trap 'rm -f "$SR_BIGQUERY_CREDENTIALS_FILE"' EXIT
-          (umask 077 && printf '%s\n' "$SR_BIGQUERY_CREDENTIALS" > "$SR_BIGQUERY_CREDENTIALS_FILE")
-          unset SR_BIGQUERY_CREDENTIALS
+          (umask 077 && printf '%s\n' "$SR_BIGQUERY_CREDENTIALS_JSON" > "$SR_BIGQUERY_CREDENTIALS_FILE")
+          unset SR_BIGQUERY_CREDENTIALS_JSON
           # GitHub masks the key file as it is written, so have it mask each part of it too.
           uv run --no-sync python - <<'PY'
           import json
