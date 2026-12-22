@@ -761,12 +761,11 @@ def _query(
         except ValidationError as error:
             errors.extend(call_errors(error))
     errors.extend(_argument_errors(package, connection, timeout_s, query_tag))
+    hidden = hidden_names(loaded, caller_view)
     if read is not None:
-        errors.extend(package_faults(package, read))
-    hidden: frozenset[str] = frozenset()
+        errors.extend(package_faults(package, read, hidden))
     if caller_view is not None:  # step 1: the view's own faults, in the same list
         errors.extend(check_view(loaded, caller_view))
-        hidden = hidden_names(loaded, caller_view)
     if errors or read is None:
         written = _written(data)
         # a fault of the view speaks to the embedder who built it; a fault of the call never
@@ -851,13 +850,14 @@ def _query(
         if hidden:  # the package's route may pass a hidden name the call never wrote
             routing = hidden_routing(loaded, replied.routing, hidden)
             replied = answer_without_hidden(replied.model_copy(update={"routing": routing}), hidden)
-            if shows_hidden_column(loaded, replied, hidden):
+            composed = {m.name for m in decided.call.metrics if m.composed}
+            if shows_hidden_column(loaded, replied, hidden, composed):
                 # a statement reads a column the view hides, though the call named none: the
                 # SQL and what it read are withheld, as they are with `sees_sql` false
                 replied = withhold_from_caller(replied)
         return replied
     if replied.not_permitted is None:
-        replied = answerable_only(package, replied, read)
+        replied = answerable_only(package, replied, read, hidden)
     return refusal_reply(
         package,
         replied,

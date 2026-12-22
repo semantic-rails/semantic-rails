@@ -123,9 +123,11 @@ status = 'bounced') / emails_sent`. Its `base_definitions` are the definitions u
 
 A new name that repeats a name given before it in `metrics` is refused as a repeated column; it is
 never read as a new formula for that name. A new name that is a measure's or a metric's name is
-`invalid_request` too (`<name> is the name of a definition.`). A new name that `graph.yml` lists
-under an entity's `disallowed_names` is `not_available`, `forbidden_by_rule`, with an `instead` to
-choose another name. A new name may be an entity's or a dimension's name.
+`invalid_request` too (`<name> is the name of a definition.`); under a `caller_view` the measures
+and metrics are those `catalog` lists for that caller, and any other name is free. A new name that
+`graph.yml` lists under an entity's `disallowed_names` is `not_available`, `forbidden_by_rule`, with
+an `instead` to choose another name. A new name may be an entity's or a dimension's name. Whatever
+its name, the column is marked `composed`, with its formula in `composed_columns`.
 
 Each of these is `invalid_request` at `metrics[i]`, the entry at fault:
 

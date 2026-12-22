@@ -395,7 +395,7 @@ def written_hidden(
     for metric in call.read_metrics:
         look(metric.formula)
     for shown in call.show or ():
-        if shown in hidden:
+        if shown in hidden and shown not in columns:
             found.setdefault(shown)
     for reference in (*call.by, *call.order_attributes):
         look(reference)
@@ -531,13 +531,33 @@ def _reads_hidden(tables: Any, columns: dict[str, set[str]]) -> bool:
     )
 
 
+def _without_composed(text: str, composed: Collection[str], models: Collection[str]) -> str:
+    """A statement's text without the places that write a composed column's name as the call's
+    own: after AS, or read off a step of the statement. Read off a table (`orders_1.status`, or
+    `p0.status` in a lookup's projection) the name is the table's column, and stays."""
+    if not composed:
+        return text
+
+    def kept(found: re.Match[str]) -> str:
+        step = found["step"] or ""
+        off_a_table = step == "p0" or re.sub(r"_\d+$", "", step) in models
+        return found[0] if off_a_table else ""
+
+    names = "|".join(map(re.escape, composed))
+    return re.sub(rf"""\b(?:AS |(?P<step>\w+)\.)["`]?(?:{names})\b["`]?""", kept, text)
+
+
 def shows_hidden_column(
-    package: LoadedPackage, result: QueryResult, hidden: Collection[str]
+    package: LoadedPackage,
+    result: QueryResult,
+    hidden: Collection[str],
+    composed: Collection[str] = (),
 ) -> bool:
     """Whether what a reply says of the warehouse names a column a hidden name stands for. The
     call wrote no hidden name, but a statement may read one all the same: a snapshot reads its
     clock with no window, a route passes the key of a hidden entity. The lineage is asked first;
-    each statement's text is read too, so nothing rests on the lineage being whole."""
+    each statement's text is read too, so nothing rests on the lineage being whole. `composed`
+    are the call's composed names, which its statements write as their own."""
     columns = hidden_columns(package, hidden)
     if not columns:
         return False
@@ -549,6 +569,7 @@ def shows_hidden_column(
     if result.warehouse_error is not None:
         texts.append(result.warehouse_error.message or "")
     for text in texts:
+        text = _without_composed(text, composed, package.models)
         words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
         if any(table in words and not names.isdisjoint(words) for table, names in columns.items()):
             return True

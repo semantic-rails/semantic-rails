@@ -18,6 +18,8 @@ Three rules, on the shop package and on a small package of its own:
   snapshot table is read at a day of its clock even with no time, so with that clock hidden it
   is refused; where a statement reads a hidden column the call never named (the key of a hidden
   entity on the way), the answer is given and its SQL and lineage are withheld.
+- A new name in `metrics` is compared with the definitions the caller may use. Any other name is
+  free: the reply is the one an unused name gets, and its column is `composed`.
 - A row condition tested through a dated table (`valid:`) is tested at the row's own moment in
   the package's time zone, as the version's dates are read: the same rows are shown whatever
   zone the package names.
@@ -25,11 +27,20 @@ Three rules, on the shop package and on a small package of its own:
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 
-from semantic_rails import ArgumentInvalid, CallerView, RowCondition, catalog, query, values
+from semantic_rails import (
+    ArgumentInvalid,
+    CallerView,
+    RowCondition,
+    catalog,
+    query,
+    render_text,
+    values,
+)
 
 
 def _hides(*names: str) -> CallerView:
@@ -369,6 +380,89 @@ def test_a_for_entry_over_a_period_is_refused_when_its_measures_clock_is_hidden(
     result = query(shop.package, over_all_time, caller_view=view, connection=shop.connection)
     assert result.verdict == "defined", result.message
     assert result.rows == [[4]]
+
+
+# ---------------------------------------------------------------- a new name in metrics
+UNUSED = "zq_unused"
+NOW = "2026-03-01T00:00:00Z"  # both calls of a pair read the same moment
+A_NEW_NAME: dict[str, dict[str, Any]] = {
+    "beside_a_measure": {"metrics": ["orders", {"NEW": "orders * 2"}], "by": ["channel"]},
+    "named_by_a_later_one": {"metrics": [{"NEW": "orders * 2"}, {"later": "NEW / orders"}]},
+    "sorted_filtered_and_shown": {
+        "metrics": ["orders", {"NEW": "orders * 2"}],
+        "by": ["channel"],
+        "having": ["NEW > 1"],
+        "order": ["NEW desc"],
+        "show": ["NEW"],
+    },
+    "a_distinct_count": {"metrics": [{"NEW": "count_distinct(customer)"}], "by": ["channel"]},
+    "naming_itself": {"metrics": [{"NEW": "NEW + orders"}]},
+    "given_twice": {"metrics": ["NEW", {"NEW": "orders * 2"}]},
+    "in_a_refusal_with_offers": {"metrics": [{"NEW": "avg(orders)"}], "order": ["NEW"]},
+    "in_a_refusal_that_names_it": {
+        "metrics": [{"NEW": "count_distinct(customer)"}],
+        "by": ["customer.level", "customer.store.city"],
+    },
+}
+HIDDEN_HERE = ["revenue", "revenue_per_order", "customers", "status", "store", "ordered_at"]
+
+
+def _named(call: Any, name: str) -> Any:
+    return json.loads(json.dumps(call).replace("NEW", name))
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry_run"])
+@pytest.mark.parametrize("hidden", HIDDEN_HERE)
+@pytest.mark.parametrize("call", A_NEW_NAME.values(), ids=A_NEW_NAME)
+def test_a_new_name_the_caller_may_not_use_is_answered_as_an_unused_one(
+    shop, call, hidden, dry_run
+):
+    call = {**call, "time": {"now": NOW}}
+    replies = [
+        query(
+            shop.package,
+            _named(call, name),
+            caller_view=_hides(hidden),
+            connection=shop.connection,
+            dry_run=dry_run,
+        ).model_dump_json()
+        for name in (hidden, UNUSED)
+    ]
+    assert replies[0] == replies[1].replace(UNUSED, hidden)
+
+
+def test_a_column_under_such_a_name_is_composed_and_never_the_definition(shop):
+    call = {"metrics": ["orders", {"revenue": "orders * 2"}]}
+    result = query(shop.package, call, caller_view=_hides("revenue"), connection=shop.connection)
+    assert result.verdict == "composed", result.message
+    named = {c.name: c for c in result.columns}["revenue"]
+    assert (named.basis, named.definition, named.unit) == ("composed", None, None)
+    assert [(c.name, c.expr) for c in result.composed_columns] == [("revenue", "orders * 2")]
+    assert [d.name for d in result.definitions_used] == ["orders"]
+    assert "revenue" in render_text(result) and "composed in this query" in render_text(result)
+
+
+@pytest.mark.parametrize("view", [None, CallerView(), _hides("customers")], ids=str)
+def test_a_new_name_the_caller_may_use_is_still_the_name_of_a_definition(shop, view):
+    call = {"metrics": [{"revenue": "orders * 2"}]}
+    result = query(shop.package, call, caller_view=view, dry_run=True)
+    assert [(e.at, e.problem) for e in result.errors] == [
+        ("metrics[0]", "revenue is the name of a definition.")
+    ]
+
+
+def test_a_formula_that_reads_a_hidden_name_is_refused_whatever_its_column_is_named(shop):
+    call = {"metrics": [{"revenue": "orders"}, {"x": "orders where status = 'paid'"}]}
+    result = query(shop.package, call, caller_view=_hides("revenue", "status"), dry_run=True)
+    assert result.not_permitted is not None and result.not_permitted.names == ["status"]
+
+
+def test_sql_that_reads_a_hidden_column_is_withheld_when_a_new_name_is_that_column(shop):
+    """The name is the call's own after AS; read off the table it is still the hidden column."""
+    call = {"metrics": [{"customer_id": "orders"}], "by": ["region.name"]}
+    result = query(shop.package, call, caller_view=_hides("customer"), dry_run=True)
+    assert result.verdict == "composed", result.message
+    assert result.sql is None and result.null_reasons["sql"] == "withheld_from_caller"
 
 
 # ---------------------------------------------------------------- a derived column

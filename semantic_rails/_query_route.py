@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import fields, is_dataclass, replace
 from typing import Any
 
@@ -96,12 +96,15 @@ def order_inputs(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
     return call
 
 
-def package_faults(package: Package, call: Call) -> list[CallError]:
-    """Every `invalid_request` fault of a call that read, that needs the package."""
+def package_faults(
+    package: Package, call: Call, hidden: Collection[str] = frozenset()
+) -> list[CallError]:
+    """Every `invalid_request` fault of a call that read, that needs the package. `hidden` holds
+    the names the caller's view hides."""
     loaded: LoadedPackage = package._loaded
     parsed = parse_call(call)
     errors = list(call_faults(loaded, parsed))
-    errors += _composed_name_faults(loaded, parsed)
+    errors += _composed_name_faults(loaded, parsed, hidden)
     errors += _repeated_columns(parsed)
     sorts = order_inputs(loaded, parsed)
     columns = _result_columns(parsed)
@@ -146,10 +149,13 @@ def package_faults(package: Package, call: Call) -> list[CallError]:
     return errors
 
 
-def _composed_name_faults(loaded: LoadedPackage, call: ParsedCall) -> list[CallError]:
-    """A composition named like a measure or a metric, and a composition whose formula names
-    itself under a name no definition has; a name given twice is judged at its first place."""
-    defined = set(loaded.measures) | set(loaded.metrics)
+def _composed_name_faults(
+    loaded: LoadedPackage, call: ParsedCall, hidden: Collection[str]
+) -> list[CallError]:
+    """A composition named like a measure or a metric the caller may use, and a composition whose
+    formula names itself under any other name; a name given twice is judged at its first place.
+    Any other name is free, and its column is `composed` whatever it is named."""
+    defined = (set(loaded.measures) | set(loaded.metrics)).difference(hidden)
     first: dict[str, int] = {}
     for index, metric in enumerate(call.metrics):
         first.setdefault(metric.name, index)
@@ -203,33 +209,37 @@ def _repeated_columns(call: ParsedCall) -> list[CallError]:
     return errors
 
 
-def answerable_only(package: Package, refusal: Refusal, call: Call) -> Refusal:
+def answerable_only(
+    package: Package, refusal: Refusal, call: Call, hidden: Collection[str] = frozenset()
+) -> Refusal:
     """The refusal with only the options and `instead` entries whose `send`, put in place of
-    those keys of the call, is a call the engine would answer (a refusal
+    those keys of the call, is a call the engine would answer this caller (a refusal
     never offers something that would itself be refused). An entry with no `send` is kept."""
     asked = call.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    options = tuple(o for o in refusal.options if _answered(package, asked, o.send))
+    options = tuple(o for o in refusal.options if _answered(package, asked, o.send, hidden))
     instead = tuple(
-        i for i in refusal.instead if i.send is None or _answered(package, asked, i.send)
+        i for i in refusal.instead if i.send is None or _answered(package, asked, i.send, hidden)
     )
     if options == refusal.options and instead == refusal.instead:
         return refusal
     return _replace(refusal, options=options, instead=instead)
 
 
-def _answered(package: Package, asked: dict[str, Any], send: dict[str, Any]) -> bool:
+def _answered(
+    package: Package, asked: dict[str, Any], send: dict[str, Any], hidden: Collection[str]
+) -> bool:
     """Whether the call changed by `send` is answered, read any way a fragment is read: its
     keys in place of the call's; a `time` map merged into the call's (`{"time": {"clock":
     "paid_at"}}`); or, where every metric it holds has the name of one the call asks for, those
     metrics changed and the call's other metrics kept."""
     changed = {**asked, **send}
-    if _answers(package, changed):
+    if _answers(package, changed, hidden):
         return True
     time = send.get("time")
     merged = (
         isinstance(time, dict)
         and isinstance(asked.get("time"), dict)
-        and _answers(package, {**changed, "time": {**asked["time"], **time}})
+        and _answers(package, {**changed, "time": {**asked["time"], **time}}, hidden)
     )
     if merged:
         return True
@@ -238,7 +248,7 @@ def _answered(package: Package, asked: dict[str, Any], send: dict[str, Any]) -> 
     if not named or not set(named) <= {_metric_name(m) for m in asked_metrics}:
         return False
     kept = [named.get(_metric_name(m), m) for m in asked_metrics]
-    return _answers(package, {**changed, "metrics": kept})
+    return _answers(package, {**changed, "metrics": kept}, hidden)
 
 
 def _metric_name(entry: Any) -> str | None:
@@ -249,16 +259,18 @@ def _metric_name(entry: Any) -> str | None:
     return None
 
 
-def _answers(package: Package, data: dict[str, Any]) -> bool:
+def _answers(package: Package, data: dict[str, Any], hidden: Collection[str]) -> bool:
     """Whether the call with `send` in place of its keys is answered: it reads, it names no
-    fault, check_formula and route_call accept it and its statements can be built. Nothing is
-    run."""
+    fault and nothing hidden, check_formula and route_call accept it and its statements can be
+    built. Nothing is run."""
     try:
         changed = Call.model_validate(data)
-        if package_faults(package, changed):
+        if package_faults(package, changed, hidden):
             return False
         loaded: LoadedPackage = package._loaded
         parsed = order_inputs(loaded, parse_call(changed))
+        if _hidden.written_hidden(loaded, parsed, hidden):
+            return False
         routed = _route(loaded, parsed)
         if isinstance(routed, Refusal):
             return False
@@ -342,7 +354,7 @@ def decide(
     routed = _route(loaded, parsed, hidden)
     if isinstance(routed, RoutedCall):
         return routed
-    refusal = answerable_only(package, routed, call)
+    refusal = answerable_only(package, routed, call, hidden)
     return refusal_reply(
         package, refusal, parsed, dry_run=dry_run, view_echo=view_echo, hidden=hidden
     )
@@ -532,7 +544,8 @@ def refusal_reply(
         refusal = _raw_column_seen(loaded, refusal, call, hidden)
     refusal = _with_closest(loaded, drop_unreached(loaded, refusal), hidden)
     if hidden:
-        refusal = without_hidden(loaded, refusal, hidden)
+        composed = {m.name for m in call.metrics if m.composed}
+        refusal = without_hidden(loaded, refusal, hidden, composed)
     return _reply(package, refusal, call, dry_run, view_echo)
 
 
@@ -556,17 +569,21 @@ def _raw_column_seen(
     )
 
 
-def without_hidden(package: LoadedPackage, refusal: Refusal, hidden: frozenset[str]) -> Refusal:
+def without_hidden(
+    package: LoadedPackage, refusal: Refusal, hidden: frozenset[str], composed: Collection[str]
+) -> Refusal:
     """The refusal with every reading, option and offer that writes a hidden name left out. A
     refusal past `permit` answers a call that wrote no hidden name, so a sentence that names one
     (a reading it lists, a definition it offers) is said again without the names, and a subject
-    that names one is left blank."""
+    that names one is left blank. `composed` are the call's composed names: a sentence past
+    `permit` that names one of them, and no attribute, entity or clock, speaks of that column."""
+    said = hidden - {n for n in composed if n in package.measures or n in package.metrics}
     options = tuple(o for o in refusal.options if not _sends_hidden(package, o.send, hidden))
     instead = tuple(
         i
         for i in refusal.instead
         if (i.send is None or not _sends_hidden(package, i.send, hidden))
-        and not _hidden.text_hidden(i.means, hidden)
+        and not _hidden.text_hidden(i.means, said)
     )
     # an entry for a hidden entity itself is left out, as in an answer
     routing = tuple(
@@ -576,14 +593,10 @@ def without_hidden(package: LoadedPackage, refusal: Refusal, hidden: frozenset[s
     )
     message = refusal.message
     subject = refusal.subject
-    if refusal.not_permitted is None and _hidden.text_hidden(message, hidden):
+    if refusal.not_permitted is None and _hidden.text_hidden(message, said):
         message = "the call cannot be answered as written; catalog() lists the names you may use"
     # a subject read from a definition the call did not write can name a hidden name
-    if (
-        refusal.not_permitted is None
-        and subject is not None
-        and _hidden.text_hidden(subject, hidden)
-    ):
+    if refusal.not_permitted is None and subject is not None and _hidden.text_hidden(subject, said):
         subject = None
     return _replace(
         refusal, options=options, instead=instead, routing=routing, message=message, subject=subject
@@ -618,14 +631,12 @@ def hidden_routing(
 
 
 def _sends_hidden(package: LoadedPackage, send: Any, hidden: frozenset[str]) -> bool:
-    """Whether a call fragment writes a hidden name anywhere."""
+    """Whether a call fragment writes a hidden name anywhere. A key is one of the call's own or
+    the name of a composed column, and names no definition."""
     if isinstance(send, str):
         return _text_hidden(package, send, hidden)
     if isinstance(send, dict):
-        return any(
-            _sends_hidden(package, key, hidden) or _sends_hidden(package, value, hidden)
-            for key, value in send.items()
-        )
+        return any(_sends_hidden(package, value, hidden) for value in send.values())
     if isinstance(send, list | tuple):
         return any(_sends_hidden(package, item, hidden) for item in send)
     return False
