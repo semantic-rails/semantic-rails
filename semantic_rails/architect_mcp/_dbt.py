@@ -6,8 +6,10 @@ turns into package files with `write_files`; nothing here writes a model file.
 
 This is a small reader of dbt's own JSON, written for the Architect's package; it imports
 nothing of dbt. Seeds and snapshots are listed beside models, since dbt builds
-them as tables too. Relations are listed in the manifest's order; `catalog.json` beside the
-manifest, when present, gives every column in table order. A test with
+them as tables too. A dbt project often builds into several schemas: the tables of the package's
+own `schema` come first, under their bare names, and any other follows with its schema, each part
+in the manifest's order. `catalog.json` beside the manifest, when present, gives every column in
+table order. A test with
 a `where` filter holds for part of the rows only, so it is left out and counted. A
 `relationships` test of an older manifest, with no `attached_node`, is placed by its `model`.
 """
@@ -17,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -40,11 +42,49 @@ class DbtUnreadable(ValueError):
     """The manifest cannot be found or read; the message says what to do."""
 
 
+# The connection option that names the database `schema:` is in. DuckDB's is its file, and
+# ClickHouse and Athena call the schema itself a database.
+_DATABASE_OPTIONS = {
+    "postgres": "database",
+    "snowflake": "database",
+    "motherduck": "database",
+    "bigquery": "project",
+    "databricks": "catalog",
+}
+
+
+@dataclass(frozen=True)
+class Home:
+    """Where the package reads a `table:` with no dots."""
+
+    schema: str
+    database: str = ""  # empty when the package does not say
+    ignore_case: bool = True
+
+    def same(self, one: object, other: str) -> bool:
+        if self.ignore_case:
+            return str(one or "").lower() == other.lower()
+        return str(one or "") == other
+
+
+def package_home(warehouse: str, schema: str, connection: dict[str, Any]) -> Home:
+    """The schema and database of a package: `schema:` may be `catalog.schema`, and otherwise a
+    connection option may name the database."""
+    catalog, _, name = schema.rpartition(".")
+    option = connection.get(_DATABASE_OPTIONS.get(warehouse, ""))
+    return Home(
+        schema=name,
+        database=catalog or str(option or ""),
+        ignore_case=warehouse != "clickhouse",
+    )
+
+
 @dataclass
 class DbtModel:
     kind: str
     name: str
     table: str
+    in_schema: bool = True  # the table is in the package's own schema
     columns: list[str] = field(default_factory=list)
     unique: list[str] = field(default_factory=list)
     not_null: list[str] = field(default_factory=list)
@@ -55,7 +95,7 @@ class DbtModel:
 class DbtProject:
     name: str
     warehouse: str | None
-    schema: str | None
+    schema: str | None  # what the manifest names, when none of its tables is in the package's
     models: list[DbtModel]
     filtered: int = 0  # tests left out because a where filter narrows them
 
@@ -74,8 +114,9 @@ def manifest_file(path: Path) -> Path:
     return path
 
 
-def read_dbt(path: Path) -> DbtProject:
-    """The built relations of a dbt manifest, with their columns and tests."""
+def read_dbt(path: Path, home: Home) -> DbtProject:
+    """The built relations of a dbt manifest, with their columns and tests, those of the package's
+    own schema (`home`) first."""
     manifest = _json(manifest_file(path))
     nodes = manifest.get("nodes")
     if not isinstance(nodes, dict):
@@ -90,14 +131,17 @@ def read_dbt(path: Path) -> DbtProject:
     models_only = [n for n in built.values() if n.get("resource_type") == "model"] or list(
         built.values()
     )
-    schema = _most_common(str(n.get("schema") or "") for n in models_only)
-    database = _most_common(str(n.get("database") or "") for n in models_only)
+    if not home.database:  # the package names none: the one dbt builds the schema's tables in
+        in_schema = [n for n in built.values() if home.same(n.get("schema"), home.schema)]
+        home = replace(home, database=_most_common(in_schema or models_only, "database"))
     models: dict[str, DbtModel] = {}
-    for key, node in built.items():  # the manifest's order
+    for key, node in built.items():
+        table, own = _table(node, home)
         models[key] = DbtModel(
             kind=str(node.get("resource_type")),
             name=_line(node.get("name")),
-            table=_table(node, schema, database),
+            table=table,
+            in_schema=own,
             columns=_columns(node, catalog.get(key) if isinstance(catalog, dict) else None),
         )
     filtered = 0
@@ -112,8 +156,10 @@ def read_dbt(path: Path) -> DbtProject:
     return DbtProject(
         name=_line(metadata.get("project_name")),
         warehouse=_WAREHOUSES.get(adapter),
-        schema=schema or None,
-        models=list(models.values()),
+        schema=None
+        if any(model.in_schema for model in models.values())
+        else _named_schema(models_only, home),
+        models=sorted(models.values(), key=lambda model: not model.in_schema),
         filtered=filtered,
     )
 
@@ -142,22 +188,30 @@ def _index(spec: dict[str, Any]) -> int:
     return index if isinstance(index, int) and not isinstance(index, bool) else 0
 
 
-def _most_common(values: Any) -> str:
-    counts = Counter(value for value in values if value)
+def _most_common(nodes: list[dict[str, Any]], key: str) -> str:
+    counts = Counter(str(node[key]) for node in nodes if node.get(key))
     return counts.most_common(1)[0][0] if counts else ""
 
 
-def _table(node: dict[str, Any], schema: str, database: str) -> str:
-    """The table as a model file's `table:` writes it: bare in the package's schema, with its
-    schema otherwise, and with its database when that differs too."""
+def _named_schema(nodes: list[dict[str, Any]], home: Home) -> str | None:
+    """The schema most of dbt's models are built in, with its database when only that tells it
+    from the package's own."""
+    schema = _most_common(nodes, "schema")
+    if home.same(schema, home.schema):
+        schema = f"{_most_common(nodes, 'database')}.{schema}"
+    return _line(schema) or None
+
+
+def _table(node: dict[str, Any], home: Home) -> tuple[str, bool]:
+    """The table as a model file's `table:` writes it, and whether it is in the package's own
+    schema: bare there, with its schema otherwise, and with its database when that differs too."""
     alias = str(node.get("alias") or node.get("name") or "")
-    own_schema = str(node.get("schema") or "")
-    own_database = str(node.get("database") or "")
-    if own_database and own_database != database:
-        return ".".join(part for part in (own_database, own_schema, alias) if part)
-    if own_schema and own_schema != schema:
-        return f"{own_schema}.{alias}"
-    return alias
+    schema, database = str(node.get("schema") or ""), str(node.get("database") or "")
+    if database and home.database and not home.same(database, home.database):
+        return ".".join(part for part in (database, schema, alias) if part), False
+    if schema and not home.same(schema, home.schema):
+        return f"{schema}.{alias}", False
+    return alias, True
 
 
 def _columns(node: dict[str, Any], catalog_node: Any) -> list[str]:
