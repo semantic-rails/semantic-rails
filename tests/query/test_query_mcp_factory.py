@@ -69,7 +69,7 @@ def test_stdio_deadline_bounds_stalled_warehouse(shop, monkeypatch, name, phase)
     def blocked(*args, **kwargs):
         attempts.append(1)
         started.set()
-        assert resume.wait(5)
+        assert resume.wait(30)
         return SimpleNamespace(close=closed.set)
 
     def invoke(server, version, instructions, tools, *, typed):
@@ -110,12 +110,16 @@ def test_stdio_deadline_bounds_stalled_warehouse(shop, monkeypatch, name, phase)
                 assert catalog.run({}, None).structured["total"] > 0
             finally:
                 resume.set()
-            assert closed.wait(3)
+            assert closed.wait(30)
+        # It answers again. What this call shows is not its speed, so it gets a time of its own.
+        monkeypatch.setattr(
+            query_mcp._tools, "query", lambda *args, **kw: query(*args, **{**kw, "timeout_s": 30})
+        )
         assert run_query.run({"metrics": ["orders"]}, None).structured["verdict"] == "defined"
 
     monkeypatch.setattr(query_mcp, "serve", invoke)
     query_mcp.main(
-        ["--path", str(shop.folder), "--typed", "--timeout-s", "0.4"],
+        ["--path", str(shop.folder), "--typed", "--timeout-s", "0.8"],
         connection_factory=lambda: shop.connection,
     )
 

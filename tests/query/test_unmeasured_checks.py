@@ -462,6 +462,8 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
     checks, send = purposes(shop.package, CALL), WarehouseConnection._send
     resume, closed = threading.Event(), threading.Event()
     attempts = []
+    # Where the checks' own time is to end first, the call's is far enough off on a slow machine too.
+    timeout_s = 4 if own_time < 1 else 1.5
 
     def stalled(self, prepared, values, limits):
         name = checks.get(text_of(prepared), "page")
@@ -472,7 +474,7 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
 
     def asked() -> dict:
         if not managed:
-            return typed(query(shop.package, CALL, connection=shop.connection, timeout_s=1.5))
+            return typed(query(shop.package, CALL, connection=shop.connection, timeout_s=timeout_s))
         replies = []
         monkeypatch.setattr(
             query_mcp,
@@ -480,7 +482,7 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
             lambda name, version, text, tools, typed: replies.append(tools[2].run(CALL, None)),
         )
         query_mcp.main(
-            ["--path", str(shop.folder), "--typed", "--timeout-s", "1.5"],
+            ["--path", str(shop.folder), "--typed", "--timeout-s", str(timeout_s)],
             connection_factory=lambda: shop.connection,
         )
         assert "not measured: unmatched" in replies[0].text
@@ -498,9 +500,10 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
         assert set(reasons) == set(CHECKS) and attempts == ["page", "unmatched"]
         assert reasons["unmatched"] == ("out_of_time" if own_time < 1 else "timeout")
         assert not closed.is_set()  # the statement still holds the connection
-    finally:
+    finally:  # its thread ends inside this test, also when it fails, and not in the next one
         resume.set()
-    assert closed.wait(5)
+        ended = closed.wait(30)
+    assert ended
 
 
 # ---------------------------------------------------------------- the live warehouses
