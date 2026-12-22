@@ -118,7 +118,6 @@ _ALSO: tuple[
 # get as long as the page took when that was longer, and never more than the call has left.
 _CHECKS_S = 10.0
 _ATHENA_CHECKS = 2  # times as long there: Athena takes a second or two to start each statement
-_TO_DATE_FUNCTIONS = {"ytd", "qtd", "mtd", "running", "rolling"}
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
 _CANNOT = "This call cannot be built on this warehouse."
 _UNBOUND = (

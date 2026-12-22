@@ -1,9 +1,8 @@
 """semantic_rails.findings: the finding, the YAML reader and its line map, the translator.
 
-An `ArgumentInvalid` finding has `file` and `line` null, so `Finding.file` may be null; a fault
-of a call inside a tests/ file is one `invalid_request`. This module imports only `shapes.py`,
-so the accepted keys of each place are a table here, kept in step with the
-file models of `package_files.py`.
+An `ArgumentInvalid` finding has `file` and `line` null, so `Finding.file` may be null. This
+module imports only `shapes.py`, so the accepted keys of each place are a table here, kept in step
+with the file models of `package_files.py`.
 """
 
 from __future__ import annotations
@@ -412,8 +411,6 @@ _KEYS: dict[str, tuple[str, ...]] = {
         "technical_owner",
         "label",
     ),
-    "TestCase": ("call", "expect"),
-    "TestExpect": ("verdict", "reason", "rows"),
 }
 
 _REQUIRED: dict[str, str] = {
@@ -429,10 +426,6 @@ _REQUIRED: dict[str, str] = {
     "measures": "measures: {<measure>: <the rollup's column>}, at least one",
     "of": "of: <the entity this table holds a plain key of>",
     "every": "every: <the table's clock>",
-    "call": "call: {metrics: [<measure or metric>], ...}",
-    "expect": "expect: {verdict: <verdict>}",
-    "verdict": "verdict: <defined, composed, more_than_one_meaning, not_available, invalid_request "
-    "or failed>",
 }
 
 # The accepted shape of a value, by the place's kind and the field.
@@ -489,7 +482,6 @@ _SHAPES: dict[tuple[str, str], str] = {
     ("Rollup", "keys"): "a list of the model's key columns",
     ("Rollup", "dimensions"): "a list of the model's dimensions",
     ("Rollup", "measures"): "a map from measure to the rollup's column, at least one",
-    ("TestExpect", "rows"): "a list of rows, each a map from column to a value",
 }
 
 # The union fields, by place: every accepted shape.
@@ -499,7 +491,6 @@ _UNION_SHAPES = {
     "link": "the model that holds the link, such as user -> account: users, or a long form with model:",
     "entities": _SHAPES[("GraphFile", "entities")],
     "connection": "text, a whole number, or true or false",
-    "cell": "text, a number, true or false, or null",
 }
 
 # The labels Pydantic adds to loc for a member of a union.
@@ -629,12 +620,6 @@ def _kind_at(title: str, parent: Loc) -> str | None:
         return None
     if title == "MetricsFile":
         return "MetricLong" if len(p) == 1 else None
-    if title == "TestsFile":
-        if len(p) == 1:
-            return "TestCase"
-        if len(p) == 2 and p[1] == "expect":
-            return "TestExpect"
-        return None
     if title in _KEYS:  # a nested model validated on its own
         return title if p == () else None
     return None
@@ -649,8 +634,6 @@ def _union_kind(title: str, site: Loc) -> str:
         return "entities"
     if title == "GraphFile" and len(site) == 2 and site[0] == "links":
         return "link"
-    if "rows" in site:
-        return "cell"
     return "connection"
 
 
@@ -663,35 +646,7 @@ def translate_validation_error(
     errors = _grouped(
         _cleaned([dict(e) for e in error.errors(include_url=False, include_input=False)])
     )
-    findings: list[Finding] = []
-    tests_done: set[Loc] = set()
-    for e in errors:
-        if (
-            title == "TestsFile"
-            and len(e.loc) >= 2
-            and e.loc[1] == "call"
-            and (len(e.loc) > 2 or e.type != "missing")
-        ):
-            test = e.loc[:1]
-            if test not in tests_done:  # one finding per test
-                tests_done.add(test)
-                findings.append(
-                    error_finding(
-                        "invalid_request",
-                        file,
-                        lines.line(test),
-                        f"The call of the test {test[0]} cannot be read as a call.",
-                        "write the call as query takes it: {metrics: [<measure or metric>], by: [...], "
-                        'time: {from: "<period>", to: "<period>"}}, with each period in quotes',
-                    )
-                )
-            continue
-        findings.append(_translate(title, e, file, lines))
-    return findings
-
-
-def error_finding(code: str, file: str, line: int, problem: str, fix: str) -> Finding:
-    return error(code, file, line, problem, fix)
+    return [_translate(title, e, file, lines) for e in errors]
 
 
 def _translate(title: str, e: _Error, file: str, lines: LineMap) -> Finding:
@@ -788,7 +743,6 @@ def _shape(title: str, loc: Loc) -> str:
     if not loc:
         return {
             "MetricsFile": "a map from metric name to its formula, such as rate: a / b",
-            "TestsFile": "a map from test name to its call and expect",
             "Connection": _SHAPES[("PackageFile", "connection")],
             "PackageFile": "a map of keys, such as warehouse: duckdb and schema: <schema>",
             "GraphFile": "a map of keys, such as entities: [<entity>]",

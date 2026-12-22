@@ -117,7 +117,6 @@ SQL_FUNCTION_NAMES = frozenset(
         "EQUAL_NULL",
         "EXP",
         "FLOOR",
-        "GENERATE_SERIES",
         "JSON_EXTRACT",
         "JSON_EXTRACT_STRING",
         # BigQuery: a JSON number as a float, blank for a JSON value that is none
@@ -608,13 +607,6 @@ class SqlParameterizedCall:
 
 
 @dataclass(frozen=True)
-class SqlJsonExtract:
-    expr: SqlExpr
-    path: list[str] = field(default_factory=list)
-    as_text: bool = True
-
-
-@dataclass(frozen=True)
 class SqlNamedArg:
     name: str
     value: SqlExpr
@@ -643,7 +635,6 @@ SqlExpr = (
     | SqlAggregateFilter
     | SqlIndexAccess
     | SqlParameterizedCall
-    | SqlJsonExtract
     | SqlNamedArg
 )
 
@@ -656,22 +647,6 @@ class SqlTableRef:
 
 
 @dataclass(frozen=True)
-class SqlTableFunction:
-    name: str
-    args: list[SqlExpr] = field(default_factory=list)
-    named_args: list[SqlNamedArg] = field(default_factory=list)
-    alias: str = ""
-    columns: list[str] = field(default_factory=list)
-    lateral: bool = False
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "name", normalize_sql_function_name(self.name))
-
-
-SqlFrom = SqlTableRef | SqlTableFunction
-
-
-@dataclass(frozen=True)
 class SqlField:
     expression: SqlExpr
     alias: str
@@ -680,7 +655,7 @@ class SqlField:
 @dataclass(frozen=True)
 class SqlJoin:
     join_type: str
-    table: SqlFrom
+    table: SqlTableRef
     on: SqlExpr | None = None
 
     def __post_init__(self) -> None:
@@ -710,19 +685,17 @@ class SqlOrder:
 @dataclass(frozen=True)
 class SqlSelect:
     select: list[SqlField]
-    from_table: SqlFrom | None = None
+    from_table: SqlTableRef | None = None
     joins: list[SqlJoin] = field(default_factory=list)
     where: list[SqlExpr] = field(default_factory=list)
     group_by: list[SqlExpr] = field(default_factory=list)
     having: list[SqlExpr] = field(default_factory=list)
-    qualify: list[SqlExpr] = field(default_factory=list)
     order_by: list[SqlOrder] = field(default_factory=list)
     limit: int | None = None
     # Rows the statement skips before its first (engine-only: a page of `values`).
     offset: int | None = None
     ctes: list[SqlCte] = field(default_factory=list)
     distinct: bool = False
-    observation_scan: bool = False  # Engine-only coverage/observation scan, filter every read.
 
 
 @dataclass(frozen=True)

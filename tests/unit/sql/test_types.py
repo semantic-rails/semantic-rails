@@ -35,13 +35,11 @@ def select(**fields):
         where=[],
         group_by=[],
         having=[],
-        qualify=[],
         order_by=[],
         limit=None,
         offset=None,
         ctes=[],
         distinct=False,
-        observation_scan=False,
     )
     values.update(fields)
     return SqlSelect(**values)

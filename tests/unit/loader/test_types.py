@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import dataclasses
-import datetime as dt
 
 import pytest
 import yaml
@@ -25,9 +24,6 @@ from semantic_rails.package_files import (
     PackageFile,
     Rollup,
     Snapshot,
-    TestCase,
-    TestExpect,
-    TestsFile,
 )
 from semantic_rails.package_model import (
     ClockDef,
@@ -47,7 +43,7 @@ from semantic_rails.package_model import (
     SnapshotDef,
 )
 
-FILE_MODELS = [PackageFile, GraphFile, ModelFile, MetricsFile, TestsFile]
+FILE_MODELS = [PackageFile, GraphFile, ModelFile, MetricsFile]
 NESTED_MODELS = [
     Fill,
     EntityOptions,
@@ -56,8 +52,6 @@ NESTED_MODELS = [
     MetricLong,
     Snapshot,
     Rollup,
-    TestCase,
-    TestExpect,
 ]
 
 
@@ -176,11 +170,6 @@ def test_metric_long_form_refuses_for_spelt_with_the_underscore():
 def test_snapshot_reads_of_and_every():
     snapshot = Snapshot.model_validate({"of": "account", "every": "balance_date"})
     assert (snapshot.of, snapshot.every, snapshot.gaps) == ("account", "balance_date", None)
-
-
-@pytest.mark.parametrize("model", [TestsFile, TestCase, TestExpect], ids=lambda m: m.__name__)
-def test_the_models_named_test_are_not_collected_as_tests(model):
-    assert model.__test__ is False
 
 
 # ---------------------------------------------------------------- defaults
@@ -303,36 +292,6 @@ def test_the_reference_rollup_validates():
         }
     )
     assert model.rollups["orders_monthly"].grain == "month"
-
-
-def test_the_reference_tests_file_validates():
-    TestsFile.model_validate(
-        {
-            "emails_by_plan_q1": {
-                "call": {
-                    "metrics": ["emails_sent"],
-                    "by": ["account.plan"],
-                    "time": {"from": "2026-01", "to": "2026-03"},
-                },
-                "expect": {
-                    "verdict": "defined",
-                    "rows": [
-                        {"account.plan": "agency", "emails_sent": 3921},
-                        {"account.plan": "free", "emails_sent": 149},
-                        {"account.plan": "pro", "emails_sent": 19729},
-                        {"account.plan": "starter", "emails_sent": 6386},
-                    ],
-                },
-            },
-            "sum_of_balances_refused": {
-                "call": {
-                    "metrics": [{"naive": "sum(credit_balance per day)"}],
-                    "time": {"from": "2026-01", "to": "2026-01"},
-                },
-                "expect": {"verdict": "not_available", "reason": "forbidden_by_rule"},
-            },
-        }
-    )
 
 
 # ---------------------------------------------------------------- what the S step hands the translator
@@ -550,20 +509,6 @@ def test_an_unknown_operation_in_allow_is_a_literal_error_at_its_entry():
 def test_allow_and_gaps_are_unknown_keys_on_a_metric(model, value):
     # "Allow and gaps belong to measures; on a metric they are unknown keys"
     assert [t for t, _ in errors_of(model, value)] == ["extra_forbidden"]
-
-
-def test_a_test_call_with_a_string_limit_is_refused_inside_the_call():
-    found = errors_of(TestsFile, {"t": {"call": {"limit": "50"}, "expect": {"verdict": "defined"}}})
-    assert found == [("int_type", ("t", "call", "limit"))]
-
-
-def test_a_test_call_period_written_as_a_date_is_refused():
-    # YAML reads 2026-06-30 unquoted as a date
-    found = errors_of(
-        TestsFile,
-        {"t": {"call": {"time": {"from": dt.date(2026, 6, 30)}}, "expect": {"verdict": "defined"}}},
-    )
-    assert found == [("string_type", ("t", "call", "time", "from"))]
 
 
 # ---------------------------------------------------------------- Finding, LineMap, YamlText

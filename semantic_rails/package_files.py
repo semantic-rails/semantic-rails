@@ -34,7 +34,6 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
-from semantic_rails.call import Call
 from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.grammar import (
     RESERVED,
@@ -59,7 +58,6 @@ from semantic_rails.grammar import (
     print_tree,
 )
 from semantic_rails.shapes import (
-    Cell,
     ColumnName,
     Empty,
     Gaps,
@@ -67,9 +65,7 @@ from semantic_rails.shapes import (
     Name,
     OneLine,
     Operation,
-    Reason,
     StrictShape,
-    Verdict,
     Warehouse,
 )
 
@@ -1052,25 +1048,3 @@ class MetricsFile(RootModel[dict[Name, str | MetricLong]]):
                         issues.append(_grammar_issue(fault, (name, "for", index)))
         _raise("MetricsFile", issues)
         return self
-
-
-# ---------------------------------------------------------------- a tests file
-# The shapes only: 0.4.0 reads no tests file and runs no package test.
-class TestExpect(StrictShape):
-    __test__ = False
-    verdict: Verdict
-    reason: Reason | None = None  # with not_available only
-    rows: list[dict[str, Cell]] | None = None  # with defined or composed only
-
-
-class TestCase(StrictShape):
-    __test__ = False
-    call: Call
-    expect: TestExpect
-
-
-class TestsFile(RootModel[dict[Name, TestCase]]):
-    """tests/*.yml: a map from test name to a test. 0.4.0 reads no such file."""
-
-    __test__ = False
-    model_config = ConfigDict(frozen=True, strict=True)
