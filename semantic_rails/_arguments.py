@@ -40,7 +40,7 @@ def package_keys(warehouse: str) -> tuple[str, ...]:
 
 def adapter_keys(warehouse: str) -> tuple[str, ...]:
     """The adapter's option list for a warehouse (`dialects.py`; for Snowflake the union of its
-    three)."""
+    two)."""
     from semantic_rails.dialects import warehouse_connector
 
     connector = warehouse_connector(warehouse)

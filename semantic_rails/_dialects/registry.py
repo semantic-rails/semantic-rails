@@ -41,9 +41,6 @@ class WarehouseConnectorSpec:
     dialect: SqlDialect
     connection_kinds: tuple[str, ...] = ()
     connection_options: tuple[str, ...] = ()
-    requires_default_db: bool = False
-    requires_seed: bool = False
-    requires_connection_name: bool = False
     # "module:callable" entry point resolved lazily by
     # semantic_rails.db.create_warehouse_adapter. The callable receives
     # (package: PackageMeta, *, db_path: str) and returns a
@@ -52,7 +49,6 @@ class WarehouseConnectorSpec:
     adapter: str = ""
 
 
-SNOWFLAKE_CLI_CONNECTION_OPTIONS: tuple[str, ...] = ("database", "schema", "warehouse", "role")
 SNOWFLAKE_NATIVE_CONNECTION_OPTIONS: tuple[str, ...] = (
     "account_env",
     "user_env",
@@ -198,24 +194,22 @@ _WAREHOUSE_CONNECTORS: dict[str, WarehouseConnectorSpec] = {
     "duckdb": WarehouseConnectorSpec(
         name="duckdb",
         dialect=DuckDbDialect(),
-        requires_default_db=True,
-        requires_seed=True,
         adapter="semantic_rails.db:create_duckdb_adapter",
     ),
     "snowflake": WarehouseConnectorSpec(
         name="snowflake",
         dialect=SnowflakeDialect(),
-        connection_kinds=("snowflake_cli", "snowflake_native", "snowflake_adbc"),
+        connection_kinds=("snowflake_native", "snowflake_adbc"),
         connection_options=tuple(
             dict.fromkeys(
                 [
-                    *SNOWFLAKE_CLI_CONNECTION_OPTIONS,
+                    # These four first: a refusal lists the options in this order.
+                    *("database", "schema", "warehouse", "role"),
                     *SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
                     *SNOWFLAKE_ADBC_CONNECTION_OPTIONS,
                 ]
             )
         ),
-        requires_connection_name=True,
         adapter="semantic_rails.db_parts.snowflake:create_adapter",
     ),
     "postgres": WarehouseConnectorSpec(
@@ -286,11 +280,9 @@ def connection_option_errors(warehouse: str, kind: str, options: dict[str, Any])
     connector = warehouse_connector(warehouse)
     if connector is None:
         return ()
-    if warehouse_connector(warehouse) and kind == "snowflake_cli":
-        option_keys = SNOWFLAKE_CLI_CONNECTION_OPTIONS
-    elif warehouse_connector(warehouse) and kind == "snowflake_native":
+    if kind == "snowflake_native":
         option_keys = SNOWFLAKE_NATIVE_CONNECTION_OPTIONS
-    elif warehouse_connector(warehouse) and kind == "snowflake_adbc":
+    elif kind == "snowflake_adbc":
         option_keys = SNOWFLAKE_ADBC_CONNECTION_OPTIONS
     else:
         option_keys = tuple(
