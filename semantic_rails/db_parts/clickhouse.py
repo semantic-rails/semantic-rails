@@ -194,9 +194,6 @@ class ClickHouseAdapter(WarehouseAdapter):
                 raise
         return self._client
 
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self._query(sql, limits, {})
-
     def query_prepared(
         self,
         prepared: PreparedQuery,
@@ -205,7 +202,7 @@ class ClickHouseAdapter(WarehouseAdapter):
         parameters: Sequence[Any] = (),
     ) -> list[dict[str, Any]]:
         if not (prepared.parameters or parameters or "?" in prepared.sql or "{" in prepared.sql):
-            return super().query_prepared(prepared, limits=limits)
+            return restore_column_names(self._query(prepared.sql, limits, {}), prepared)
         sql, bound = _server_parameters(prepared, parameters)
         return restore_column_names(self._query(sql, limits, bound), prepared)
 

@@ -213,22 +213,9 @@ class SqlDialect:
         return SqlCall("DATE_TRUNC", [SqlLiteral(grain), self.timestamp_cast(ts_expr)])
 
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
-        """Reinterpret a naive timestamp from ``source_tz`` into ``target_tz``.
-
-        There is no portable spelling for this, so there is no portable
-        default. The base used to emit Snowflake's
-        ``CONVERT_TIMEZONE(source, target, expr)`` for every warehouse,
-        which compiled fine and then failed at execute time on the seven
-        that do not have that function — including DuckDB, the reference
-        warehouse. Failing to compile is the honest outcome: a dialect
-        that supports the rewrite overrides this.
-        """
-        raise SemanticLayerError(
-            "REWRITE_NOT_SUPPORTED",
-            f"Warehouse '{self.name}' has no timezone-conversion rewrite, so "
-            f"`column_timezone` cannot be honored. Store the column in the "
-            f"target timezone, or drop `column_timezone` from the time binding.",
-        )
+        """Reinterpret a naive timestamp from ``source_tz`` into ``target_tz``. No spelling is
+        portable, so each dialect writes its own."""
+        raise NotImplementedError
 
     def wall_time(self, clock: Any, zone: str) -> Any:
         """A clock as its wall time in ``zone``, a time with no zone of its own. Here it is read as

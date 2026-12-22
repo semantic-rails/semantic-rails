@@ -82,8 +82,6 @@ class DuckDBAdapter(WarehouseAdapter):
     ) -> list[dict[str, Any]]:
         """Send slot values through DuckDB's parameter binding, never the SQL text."""
         values = checked_bound_values(prepared, parameters)
-        if not values:
-            return super().query_prepared(prepared, limits=limits)
         rows = self.query(prepared.sql, limits=limits, parameters=values)
         return restore_column_names(rows, prepared)
 

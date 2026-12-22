@@ -15,6 +15,7 @@ import pytest
 
 from semantic_rails.db_parts.bigquery import BigQueryNativeAdapter
 from semantic_rails.db_parts.databricks import DatabricksNativeAdapter
+from semantic_rails.sql_preparation import PreparedQuery
 
 
 class _Sent(BaseException):
@@ -40,7 +41,9 @@ def test_databricks_opens_its_session_in_utc(monkeypatch):
         "token_env": "SR_TEST_TOKEN",
     }
     with pytest.raises(_Sent):
-        DatabricksNativeAdapter(options).query("SELECT 1", limits={"time_zone": "America/Denver"})
+        DatabricksNativeAdapter(options).query_prepared(
+            PreparedQuery("SELECT 1"), limits={"time_zone": "America/Denver"}
+        )
     (request,) = requests
     assert request.configuration["timezone"] == "UTC"
 
@@ -52,7 +55,9 @@ def test_bigquery_runs_each_job_in_utc_and_makes_no_session(monkeypatch):
     client.query.return_value.result.return_value = [SimpleNamespace(items=lambda: [("n", 1)])]
     monkeypatch.setattr(BigQueryNativeAdapter, "client", lambda self: client)
     adapter = BigQueryNativeAdapter({"project": "example"})
-    assert adapter.query("SELECT 1 AS n", limits={"time_zone": "America/Denver"}) == [{"n": 1}]
+    assert adapter.query_prepared(
+        PreparedQuery("SELECT 1 AS n"), limits={"time_zone": "America/Denver"}
+    ) == [{"n": 1}]
     job = client.query.call_args.kwargs["job_config"]
     assert isinstance(job, bigquery.QueryJobConfig)
     sent = job.to_api_repr()["query"]

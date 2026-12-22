@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from semantic_rails.db_parts import athena
+from semantic_rails.sql_preparation import PreparedQuery
 
 SQL = "SELECT 1"
 
@@ -69,7 +70,8 @@ def _run(monkeypatch, statement: Statement, connection, timeout_ms: int = 0) -> 
     monkeypatch.setattr(athena, "time", statement)
     adapter = athena.AthenaAdapter({"region": "eu-west-1", "s3_staging_dir": "s3://a_bucket/"})
     adapter._conn = connection
-    adapter.query(SQL, limits={"statement_timeout_ms": timeout_ms} if timeout_ms else None)
+    limits = {"statement_timeout_ms": timeout_ms} if timeout_ms else None
+    adapter.query_prepared(PreparedQuery(SQL), limits=limits)
 
 
 def _stand_in(statement: Statement):

@@ -8,9 +8,7 @@ actions.
 
 from __future__ import annotations
 
-import inspect
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
 from typing import Any
 
 from ..sql_preparation import PreparedQuery, parameters_denied
@@ -43,8 +41,10 @@ class WarehouseAdapter(ABC):
     supports_parameters: bool = False
 
     @abstractmethod
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """Execute SQL and return rows.
+    def query_prepared(
+        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Execute a compiled statement and return its rows.
 
         `limits` is an optional dict with these recognized keys:
 
@@ -58,18 +58,6 @@ class WarehouseAdapter(ABC):
         """
         raise NotImplementedError
 
-    def query_prepared(
-        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
-        """Execute a compiled statement through `query`, which every adapter defines.
-
-        Built-in adapters with SQL compatibility rules override this method to
-        send the prepared SQL directly to their driver without rewriting it.
-        """
-        reject_parameters(prepared, self)
-        rows = _clip_rows(query_with_limits(self, prepared.sql, limits=limits), limits)
-        return restore_column_names(rows, prepared)
-
     @abstractmethod
     def close(self) -> None:
         raise NotImplementedError
@@ -81,22 +69,6 @@ def reject_parameters(prepared: PreparedQuery, adapter: Any) -> None:
         raise parameters_denied(
             "parameters_unsupported", engine=str(getattr(adapter, "engine", "") or "")
         )
-
-
-def query_with_limits(
-    adapter: Any, sql: str, *, limits: dict[str, Any] | None
-) -> list[dict[str, Any]]:
-    """Preserve query(sql) integrations while forwarding limits where supported."""
-    parameters: Mapping[str, inspect.Parameter]
-    try:
-        parameters = inspect.signature(adapter.query).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    accepts_limits = "limits" in parameters or any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-    )
-    rows = adapter.query(sql, limits=limits) if accepts_limits else adapter.query(sql)
-    return rows if isinstance(rows, list) else list(rows)
 
 
 def _clip_rows(rows: list[dict[str, Any]], limits: dict[str, Any] | None) -> list[dict[str, Any]]:

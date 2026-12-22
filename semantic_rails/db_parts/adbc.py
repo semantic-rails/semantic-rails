@@ -25,7 +25,6 @@ from ..dialects import (
     SNOWFLAKE_ADBC_CONNECTION_OPTIONS,
     SNOWFLAKE_WEEK_START,
     backslash_escaped_string_literal,
-    dialect_for_warehouse,
     snowflake_adbc_connect_errors,
 )
 from ..errors import SemanticLayerError, query_execution_error
@@ -582,11 +581,6 @@ class AdbcAdapter(WarehouseAdapter):
         """Whether the session is as it was before the statement that raised ``fault``, so the
         next one may use it. Here never: the statement's settings are still in it."""
         return False
-
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
 
     def query_prepared(
         self,

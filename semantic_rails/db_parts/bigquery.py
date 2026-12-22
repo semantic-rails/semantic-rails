@@ -33,7 +33,7 @@ from contextlib import suppress
 from itertools import islice
 from typing import Any
 
-from ..dialects import BIGQUERY_CONNECTION_OPTIONS, dialect_for_warehouse
+from ..dialects import BIGQUERY_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError, query_execution_error
 from ..sql_preparation import PreparedQuery
 from .base import (
@@ -161,11 +161,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         return f"{project}.{dataset}" if project else dataset
 
     # -- WarehouseAdapter contract ---------------------------------------
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
-
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:

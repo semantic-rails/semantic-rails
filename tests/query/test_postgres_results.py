@@ -17,6 +17,7 @@ import pytest
 
 from semantic_rails import CallerView, _connection, export, profile, query, values
 from semantic_rails.db_parts import adbc
+from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.errors import SemanticLayerError
 
 JSON_TEXT = '{"size": 1.10, "tags": ["a", null]}'
@@ -491,7 +492,10 @@ def test_postgres_gives_back_a_name_longer_than_it_can_hold(live_warehouse, tmp_
     call, names = {"by": ["thing", f"thing.{LONG}"]}, ["thing", f"thing.{LONG}"]
 
     embedder = adbc.AdbcAdapter({key: str(value) for key, value in wh.connection.items()})
-    executor = SimpleNamespace(execute=lambda sql, params=(): embedder.query(sql))
+    prepared = dialect_for_warehouse("postgres").prepare_query
+    executor = SimpleNamespace(
+        execute=lambda sql, params=(): embedder.query_prepared(prepared(sql))
+    )
     try:
         for connection in (wh.connection, executor):
             result = query(package, call, connection=connection)

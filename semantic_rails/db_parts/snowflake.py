@@ -9,7 +9,6 @@ from ..dialects import (
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
     SNOWFLAKE_WEEK_START,
     backslash_escaped_string_literal,
-    dialect_for_warehouse,
     normalize_connection_option_name,
     snowflake_native_direct_connect_errors,
 )
@@ -190,11 +189,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
     @staticmethod
     def _set_zone(cursor: Any, zone: str) -> None:
         cursor.execute("alter session set timezone = " + backslash_escaped_string_literal(zone))
-
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
 
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None

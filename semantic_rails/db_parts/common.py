@@ -28,7 +28,6 @@ from typing import Any
 
 from ..dialects import (
     connection_option_errors,
-    dialect_for_warehouse,
     normalize_connection_option_name,
 )
 from ..errors import SemanticLayerError, query_execution_error
@@ -391,11 +390,6 @@ class DbApiAdapter(WarehouseAdapter):
         engine can scope to one query override it.
         """
         return nullcontext()
-
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
 
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
