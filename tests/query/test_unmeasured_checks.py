@@ -547,3 +547,7 @@ def test_a_live_warehouse_stops_a_check_at_the_checks_time(live_shop, monkeypatc
     assert (result.verdict, result.rows) == ("defined", whole.rows)
     assert set(unmeasured(result)) == set(CHECKS)
     assert set(unmeasured(result).values()) == {"out_of_time"}
+
+
+def test_the_checks_on_athena_get_twice_the_time():
+    assert [_answer._checks_s(name) for name in ("duckdb", "snowflake", "athena")] == [10, 10, 20]

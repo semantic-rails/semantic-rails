@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -74,7 +75,8 @@ class Driver:
         self.made: list[dict] = []
         self.files: list[str] = []
         self.kept: list[str] = []  # the files that S3 does not let the run delete
-        self._file = str(folder / "a_database.duckdb")
+        # MotherDuck's account: its default database, and beside it the one the settings name
+        self._file, self._named = (str(folder / f"{db}.duckdb") for db in ("my_db", "a_database"))
         self._connect = duckdb.connect
 
     def _login(self, options):
@@ -100,12 +102,16 @@ class Driver:
 
     def motherduck(self, path, **options):
         self._login({"path": path, **options})
-        return Duck(self, self._connect(self._file), self.close)
+        connection = self._connect(self._file)
+        connection.execute(f"ATTACH IF NOT EXISTS '{self._named}' AS a_database")
+        return Duck(self, connection, self.close)
 
     def bigquery(self, **options):
         self._login(options)
 
         def send(statement, job_config, **_):
+            if re.search(r"CAST\([^()]* AS \w+\(", statement):
+                raise RuntimeError("Parameterized types are not allowed in CAST expressions.")
             self._send(statement, {**vars(options["default_query_job_config"]), **vars(job_config)})
             return SimpleNamespace(result=lambda **_: [])
 
@@ -162,7 +168,7 @@ class Driver:
 
 
 class Duck:
-    """A connection to MotherDuck: to a DuckDB file that is named like the database."""
+    """A connection to MotherDuck: to DuckDB files, one of them the account's default database."""
 
     def __init__(self, driver, connection, closed) -> None:
         self._driver, self._connection, self._closed = driver, connection, closed
@@ -338,7 +344,7 @@ def test_bigquery_bills_no_statement_past_the_limit(driver_of, open_hosted):
     assert waits[create] == 60_000
     assert max(wait for sql, wait in waits.items() if "COUNT(1)" in sql) == 120_000  # the engine's
     assert "default_table_expiration_days = 1" in create
-    stored = f"INSERT INTO {opened.schema}.items VALUES (1, CAST('1.50' AS NUMERIC(10, 2))), "
+    stored = f"INSERT INTO {opened.schema}.items VALUES (1, CAST('1.50' AS NUMERIC)), "
     assert stored + "(2, NULL)" in driver.sent
     # A client made after the run has no limit of the fixture's.
     assert sys.modules["google.cloud.bigquery"].Client == driver.bigquery

@@ -711,7 +711,7 @@ def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
 def _motherduck(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
     """MotherDuck through its adapter, the argument's literal `token` handed to DuckDB's `md:`
     connection as its config, in place of the variable or file the adapter reads it from."""
-    from semantic_rails.db_parts.motherduck import MotherDuckAdapter
+    from semantic_rails.db_parts.motherduck import MotherDuckAdapter, open_motherduck
 
     token = secrets.get("token", "")
 
@@ -727,33 +727,9 @@ def _motherduck(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
                 raise SemanticLayerError(
                     "INVALID_CONFIG", "MotherDuck connection token is empty: give connection.token."
                 )
-            return _motherduck_connection(self.options, token)
+            return open_motherduck(self.options, token)
 
     return LiteralTokenMotherDuck(options)
-
-
-def _motherduck_connection(options: Mapping[str, str], token: str) -> Any:
-    """What `MotherDuckAdapter._create_connection` does after the token is found: the `md:`
-    workspace, then the map's database (and schema) made and used."""
-    from semantic_rails.db_parts.duckdb_setup import connect_duckdb
-    from semantic_rails.db_parts.motherduck import _require_identifier
-
-    database = _require_identifier("database", options.get("database", ""))
-    schema = options.get("schema", "")
-    if schema:
-        _require_identifier("schema", schema)
-    conn = connect_duckdb("md:", config={"motherduck_token": token})
-    try:
-        conn.execute(f'CREATE DATABASE IF NOT EXISTS "{database}"')
-        conn.execute(f'USE "{database}"')
-        if schema:
-            conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-            conn.execute(f'USE "{database}"."{schema}"')
-    except Exception:
-        with suppress(Exception):
-            conn.close()
-        raise
-    return conn
 
 
 # ---------------------------------------------------------------- the rest

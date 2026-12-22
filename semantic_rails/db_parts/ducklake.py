@@ -33,7 +33,7 @@ from .common import (
     require_missing_env,
 )
 from .duckdb_confinement import confine_duckdb, confinement_directory, require_inside
-from .duckdb_setup import configure_duckdb_connection, connect_duckdb
+from .duckdb_setup import NamespacedConnection, configure_duckdb_connection, connect_duckdb
 
 
 def _package_parent() -> str:
@@ -49,33 +49,6 @@ _CATALOG_ALIAS = "jaffle"
 
 def _escape_sql_string(value: str) -> str:
     return str(value).replace("'", "''")
-
-
-class _NamespacedConnection:
-    """DB-API facade over a duckdb connection that pins the namespace.
-
-    duckdb's ``cursor()`` duplicates the connection, and a duplicate
-    RESETS the current catalog/schema back to ``memory.main`` — a bare
-    ``USE`` at connect time would silently strand every query (and the
-    fixture loader!) in the in-memory catalog. Re-apply ``USE`` on each
-    cursor so unqualified table names always resolve in the lake.
-    """
-
-    def __init__(self, conn: Any, use_sql: str) -> None:
-        self._conn = conn
-        self._use_sql = use_sql
-
-    def cursor(self) -> Any:
-        cursor = self._conn.cursor()
-        try:
-            cursor.execute(self._use_sql)
-        except BaseException:
-            cursor.close()
-            raise
-        return cursor
-
-    def close(self) -> None:
-        self._conn.close()
 
 
 class DuckLakeAdapter(DuckDbApiAdapter):
@@ -177,8 +150,8 @@ class DuckLakeAdapter(DuckDbApiAdapter):
                 conn.close()
             raise
         # … but pin it per-cursor: duckdb cursors are duplicates that
-        # reset back to memory.main (see _NamespacedConnection).
-        return _NamespacedConnection(conn, use_sql)
+        # reset back to memory.main (see NamespacedConnection).
+        return NamespacedConnection(conn, use_sql)
 
 
 def create_adapter(
