@@ -134,7 +134,8 @@ def test_the_window_compares_the_wall_time(warehouse):
 @pytest.mark.parametrize("warehouse", WALL_TIME)
 def test_in_utc_a_clock_is_read_with_no_test_of_its_type(warehouse, call):
     for sql in _statements(warehouse, "UTC", call):
-        assert "TYPEOF" not in sql and "TIMEZONE" not in sql.upper()
+        # a summary's median may test a value column, never a clock
+        assert not re.search(r"TYPEOF\((?!answer\.)", sql) and "TIMEZONE" not in sql.upper()
         assert warehouse == "snowflake" or "TIMESTAMP_LTZ" not in sql
 
 
