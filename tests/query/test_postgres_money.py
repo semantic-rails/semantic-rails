@@ -20,6 +20,7 @@ only_postgres = pytest.mark.parametrize("live_warehouse", ["postgres"], indirect
 AS_DECIMAL = "cast(<column>, 'decimal(19,2)')"
 TICKETS = """table: tickets
 keys: {id: primary ticket}
+clocks: [sold_at]
 derived:
   fare_amount: "cast(fare, 'decimal(19,2)')"
   fare_or_tip: "coalesce(fare, tip)"
@@ -32,6 +33,7 @@ measures:
   dearest: max(fare)
   last_photo: max(photo)
   amount: sum(fare_amount)
+  ridden: sum(ride_time)
 """
 DOUBLED = "table: doubled\nkeys: {id: primary doubled}\ndimensions: [fare]\n"
 STOPS = "table: stops\nkeys: {id: primary stop}\ndimensions: [riders]\n"
@@ -46,14 +48,18 @@ def tickets(live_warehouse):
     wh.run(f"CREATE DOMAIN {schema}.small_fee AS {schema}.fee")
     wh.run(
         f"CREATE TABLE {schema}.tickets (id bigint, zone integer, seats bigint, fare money, "
-        f'tip {schema}.small_fee, photo oid, reader regproc, mark "char")'
+        f'tip {schema}.small_fee, photo oid, reader regproc, mark "char", '
+        "sold_at timestamp, ride_time interval)"
     )
     wh.run(
         f"INSERT INTO {schema}.tickets SELECT id, zone, seats, fare::numeric::money, "
-        'tip::numeric::money, photo::text::oid, reader::regproc, mark::"char" FROM (VALUES '
-        "(1, 1, 2, 5, 1.25, 4294967295, 'now', 'a'), (2, 1, 1, 2.5, NULL, 7, 'now', ''), "
-        "(3, 2, 4, -1234.125, 0, 2147483648, 'now', 'b'), (4, 2, 1, NULL, 3, NULL, NULL, NULL)"
-        ") AS t(id, zone, seats, fare, tip, photo, reader, mark)"
+        'tip::numeric::money, photo::text::oid, reader::regproc, mark::"char", '
+        "sold_at::timestamp, ride_time::interval FROM (VALUES "
+        "(1, 1, 2, 5, 1.25, 4294967295, 'now', 'a', '2026-01-05', '1:00'), "
+        "(2, 1, 1, 2.5, NULL, 7, 'now', '', '2026-03-05', '0:45'), "
+        "(3, 2, 4, -1234.125, 0, 2147483648, 'now', 'b', '2026-03-06', '2:00'), "
+        "(4, 2, 1, NULL, 3, NULL, NULL, NULL, '2026-03-07', NULL)"
+        ") AS t(id, zone, seats, fare, tip, photo, reader, mark, sold_at, ride_time)"
     )
     wh.run(f"CREATE VIEW {schema}.doubled AS SELECT id, fare * 2 AS fare FROM {schema}.tickets")
     return wh.build(
@@ -153,21 +159,68 @@ def test_postgres_money_and_oid_export(cast, tickets, live_warehouse, tmp_path, 
 @pytest.mark.parametrize(
     "call",
     [
-        {"metrics": ["fares"]},
         {"metrics": ["mean_fare"]},
+        {"metrics": ["mean_fare", "tickets"], "by": ["ticket.zone"]},
+        {"metrics": [{"part": "share(fares)"}], "by": ["ticket.zone"]},
+        {"metrics": [{"each": "fares / tickets"}]},
         {"metrics": ["tickets"], "where": ["ticket.fare > 3"]},
         {"metrics": ["tickets"], "where": ["ticket.fare = 5.00"]},
         {"metrics": ["tickets"], "where": ["ticket.fare in (5, 2)"]},
     ],
-    ids=["sum", "avg", "above", "equal", "listed"],
+    ids=["avg", "avg by zone", "share", "ratio", "above", "equal", "listed"],
 )
-def test_postgres_money_that_does_not_add_up_or_compare_says_what_to_write(
+def test_postgres_money_that_does_not_divide_or_compare_says_what_to_write(
     tickets, live_warehouse, call
 ):
     result = query(tickets, call, connection=live_warehouse.connection)
     assert (result.verdict, result.rows) == ("failed", None)
     assert AS_DECIMAL in result.warehouse_error.message
     assert "SELECT" not in result.warehouse_error.message
+
+
+MONTHS = {"from": "2026-01", "to": "2026-04", "grain": "month"}
+
+
+@only_postgres
+@pytest.mark.parametrize(
+    "call",
+    [
+        {},
+        {"by": ["ticket.zone"]},
+        {"by": ["ticket.zone"], "limit": 1},
+        {"time": MONTHS},
+        {"time": MONTHS, "by": ["ticket.zone"]},
+        {"where": ["ticket.zone = 9"]},
+        {"time": {"from": "2020-01", "to": "2020-02"}},
+    ],
+    ids=["whole", "by zone", "one row", "by month", "by both", "no row", "another year"],
+)
+def test_postgres_money_adds_up_as_its_decimal_does(ask, call):
+    """With and without groups, over months with no row and over no row at all, and no other
+    measure of the call loses its total."""
+
+    def read(name):
+        reply = ask(metrics=[name, "tickets"], **call)
+        assert reply.not_measured == []
+        *groups, _, _ = range(len(reply.columns))
+        rows = [[*(row[i] for i in groups), Decimal(row[-2] or 0), row[-1]] for row in reply.rows]
+        return (
+            rows,
+            [row[-2] is None for row in reply.rows],
+            [Decimal(c.total) for c in reply.columns[-2:]],
+        )
+
+    assert read("fares") == read("amount")
+
+
+@only_postgres
+def test_postgres_intervals_add_up_with_and_without_groups(ask):
+    whole = ask(metrics=["ridden"])
+    by_zone = ask(metrics=["ridden", "tickets"], by=["ticket.zone"])
+    assert by_zone.not_measured == [] and by_zone.columns[1].total == whole.rows[0][0]
+    assert by_zone.columns[2].total == 4
+    none = ask(metrics=["ridden"], where=["ticket.zone = 9"])
+    assert none.rows[0][0] is not None and none.rows != whole.rows
 
 
 @only_postgres

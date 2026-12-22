@@ -435,10 +435,10 @@ values carry a prefix the member table lacks is cleaned, then keyed by its deriv
   `json`, which PostgreSQL cannot group or sort. `ports_text: cast(ports, 'varchar')` lists an
   array as `{80,443}`.
 - On PostgreSQL a `money` column is listed as a decimal with the places of the database's currency.
-  PostgreSQL does not average it or compare it with a number, and reads a text beside it in the
-  currency's own way of writing (`'2,50'` where a comma is the decimal point). To add it up,
-  average or compare it, use a decimal: `price_amount: cast(price, 'decimal(19,2)')`, with as many
-  places as the currency has.
+  `sum`, `min` and `max` read it as it is. PostgreSQL does not average or divide it, or compare or
+  combine it with a number, and reads a text beside it in the currency's own way of writing
+  (`'2,50'` where a comma is the decimal point). For any of these, use a decimal:
+  `price_amount: cast(price, 'decimal(19,2)')`, with as many places as the currency has.
 
 ## The one-line grammar
 

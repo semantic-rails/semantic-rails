@@ -78,6 +78,8 @@ class SqlDialect:
     # Whether ROUND of a float breaks a tie to even (PostgreSQL), where DuckDB rounds a half away
     # from zero: a call's round(x) is then written to give DuckDB's value.
     round_ties_to_even = False
+    # What a sum reads where its measure counted no row.
+    zero_sum: ClassVar[int | str] = 0
     # The type a call's date_trunc(...) is cast to: a date.
     date_type_name = "DATE"
 

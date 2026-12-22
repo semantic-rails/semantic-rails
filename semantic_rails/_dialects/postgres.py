@@ -64,6 +64,9 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     max_select_columns = 1_664
     session_zone = True
     round_ties_to_even = True
+    # In quotes a 0 takes the type of the sum beside it in the CASE; a bare one is an integer,
+    # which PostgreSQL puts beside no money and no interval.
+    zero_sum = "0"
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT"}
     # LOWER folds by its operand's collation, and a column's own collation can differ from a
     # literal's: both read as text (an enum or char column too) and fold under the ICU root

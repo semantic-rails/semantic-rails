@@ -504,7 +504,8 @@ def test_offset_without_limit_in_each_dialect(package_on, warehouse):
 @pytest.mark.parametrize("warehouse", supported_warehouses())
 def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on, warehouse):
     """A balance with empty: zero reads 0 where its SELECT counted no row, on every dialect; the
-    same balance without it is written with no guard."""
+    same balance without it is written with no guard. PostgreSQL's 0 is in quotes, so it takes the
+    type of the balance beside it."""
     call = {"metrics": ["credit_balance"], "where": ["account.plan = 'pro'"]}
     plain = query(package_on(warehouse), call, dry_run=True)
     line = "  credit_balance: last(balance_usd) as usd\n"
@@ -516,7 +517,8 @@ def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on
     zero = query(package_on(warehouse), call, dry_run=True)
     assert plain.verdict == zero.verdict == "defined", (plain.message, zero.message)
     assert plain.sql is not None and zero.sql is not None
-    assert "= 0 THEN 0" in zero.sql and "= 0 THEN 0" not in plain.sql
+    guard = "= 0 THEN '0'" if warehouse == "postgres" else "= 0 THEN 0"
+    assert guard in zero.sql and "= 0 THEN" not in plain.sql
 
 
 @pytest.mark.parametrize("warehouse", supported_warehouses())
