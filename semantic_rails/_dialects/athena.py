@@ -19,6 +19,17 @@ from ..sql_preparation import PreparedQuery, float_nullif_divisions
 from .base import SqlDialect
 from .expressions import _ISO_TEMPORAL, PORTABLE_CALL_NAMES, _value_and_key_known
 
+# docs.aws.amazon.com/athena/latest/ug/reserved-words.html, in SELECT statements
+_RESERVED = """
+ALTER AND AS BETWEEN BY CASE CAST CONSTRAINT CREATE CROSS CUBE CURRENT_CATALOG CURRENT_DATE
+CURRENT_PATH CURRENT_SCHEMA CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEALLOCATE DELETE DESCRIBE
+DISTINCT DROP ELSE END ESCAPE EXCEPT EXECUTE EXISTS EXTRACT FALSE FIRST FOR FROM FULL GROUP GROUPING
+HAVING IN INNER INSERT INTERSECT INTO IS JOIN JSON_ARRAY JSON_EXISTS JSON_OBJECT JSON_QUERY
+JSON_TABLE JSON_VALUE LAST LEFT LIKE LISTAGG LOCALTIME LOCALTIMESTAMP NATURAL NORMALIZE NOT NULL OF
+ON OR ORDER OUTER PREPARE RECURSIVE RIGHT ROLLUP SELECT SKIP TABLE THEN TRIM TRUE UESCAPE UNION
+UNNEST USING VALUES WHEN WHERE WITH
+"""
+
 
 @dataclass(frozen=True)
 class AthenaDialect(SqlDialect):
@@ -40,6 +51,7 @@ class AthenaDialect(SqlDialect):
 
     name: str = "athena"
     quoted_identifiers_case_sensitive = False
+    reserved_words = frozenset(_RESERVED.split())
     reads_coverage = True
     offset_before_limit = True
     boolean_bounds = ("BOOL_AND", "BOOL_OR")
@@ -156,6 +168,13 @@ class AthenaDialect(SqlDialect):
 
     def median(self, expr: Any) -> Any:
         return self.percentile_cont(expr, 0.5)
+
+    def number_or_blank(self, value: Any) -> Any:
+        # TRY_CAST guards a value, not a type: Trino has no cast from a DATE, a TIME or a TIMESTAMP
+        # to DOUBLE, and refuses one as the statement compiles. Each of them is cast to VARCHAR,
+        # as every number is (a DOUBLE with up to 20 decimals), and only a number's text is read.
+        # A REAL gives the value its text shows, as Athena returns it.
+        return SqlCast(SqlCast(value, "VARCHAR"), "DOUBLE", try_cast=True)
 
     # Trino's min_by/max_by don't ignore NULLs as other aggregates do (trino.io/docs/current/
     # functions/aggregate.html); FILTER, which every Trino aggregate takes, keeps the rows whose

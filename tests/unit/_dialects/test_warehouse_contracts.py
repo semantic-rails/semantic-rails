@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, export, query
+from semantic_rails import CallerView, RowCondition, export, profile, query
 from semantic_rails._compatibility_data import _counts
 from semantic_rails._view_slots import values_for
 from semantic_rails.api import check_package
@@ -22,7 +22,14 @@ from semantic_rails.loader import load_package_texts
 from semantic_rails.renderer import render_statement
 from semantic_rails.routing import route_call
 from semantic_rails.seam import bind_view, verify_statement
-from semantic_rails.sql_ast import SqlIdentifier, SqlLiteral, SqlTableRef, StatementSet
+from semantic_rails.sql_ast import (
+    SqlField,
+    SqlIdentifier,
+    SqlLiteral,
+    SqlSelect,
+    SqlTableRef,
+    StatementSet,
+)
 
 WAREHOUSES = ("snowflake", "bigquery", "databricks")
 COUNT = {"metrics": ["accounts"]}
@@ -579,12 +586,28 @@ def test_only_recognized_numeric_types_pass_an_extremum_probe(warehouse_type, nu
     assert (probe_problem(((warehouse_type,),), ("numeric0",)) is None) is numeric
 
 
-def test_snowflake_summaries_try_cast_only_text():
-    """Snowflake takes TRY_CAST from a string alone, and a value column may hold a number, a
-    ratio, a date or a text. Each median reads its column in one form that is legal for all."""
+# Each warehouse's form of a value column as a number or blank, legal for a column of any type.
+NUMBER_OR_BLANK = {
+    "snowflake": "COALESCE(AS_DOUBLE(TO_VARIANT({x})), TRY_CAST(CAST({x} AS VARCHAR) AS DOUBLE))",
+    "bigquery": "LAX_FLOAT64(TO_JSON({x}, stringify_wide_numbers => TRUE))",
+    "databricks": (
+        "CASE WHEN SUBSTRING_INDEX(LOWER(TYPEOF({x})), '(', 1) = 'float' "
+        "THEN CAST(TRY_CAST(CAST({x} AS STRING) AS FLOAT) AS DOUBLE) "
+        "ELSE TRY_CAST(CAST({x} AS STRING) AS DOUBLE) END"
+    ),
+    "athena": "TRY_CAST(CAST({x} AS VARCHAR) AS DOUBLE)",
+}
+
+
+@pytest.mark.parametrize("warehouse", NUMBER_OR_BLANK)
+def test_summaries_try_cast_only_text(warehouse):
+    """Snowflake takes TRY_CAST from a string alone, Databricks and Athena refuse one from a date
+    to a number as the statement compiles, and BigQuery has no TRY_CAST and no DOUBLE. A value
+    column may hold a number, a ratio, a date or a text, so each median reads its column in one
+    form that is legal for all."""
     loaded = load_package_texts(
         {
-            "package.yml": "package: shop\nwarehouse: snowflake\nschema: shop",
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
             "graph.yml": "entities: []",
             "models/orders.yml": (
                 "table: orders\nclocks: [ordered_at]\nmeasures:\n  orders: count()\n"
@@ -599,13 +622,11 @@ def test_snowflake_summaries_try_cast_only_text():
     assert out.verdict == "composed" and out.sql_also is not None, out.message
     summaries = next(s.sql for s in out.sql_also if s.for_ == "column_summaries")
     for column in ("orders", "revenue", "mean", "last_day", "last_note"):
-        value = f"answer.{column}"
-        assert (
-            f"MEDIAN(COALESCE(AS_DOUBLE(TO_VARIANT({value})), "
-            f"TRY_CAST(CAST({value} AS VARCHAR) AS DOUBLE)))"
-        ) in summaries
-    statements = [out.sql, *(s.sql for s in out.sql_also)]
-    assert not any(re.search(r"TRY_CAST\((?!CAST\(\S+ AS VARCHAR\))", sql) for sql in statements)
+        assert NUMBER_OR_BLANK[warehouse].format(x=f"answer.{column}") in summaries
+    refused = r"TRY_CAST\((?!CAST\(\S+ AS (VARCHAR|STRING)\))"
+    if warehouse == "bigquery":
+        refused = r"TRY_CAST|\bDOUBLE\b"
+    assert not any(re.search(refused, sql) for sql in [out.sql, *(s.sql for s in out.sql_also)])
 
 
 def test_compared_routes_number_their_rows_in_an_order():
@@ -626,3 +647,105 @@ def test_compared_routes_number_their_rows_in_an_order():
     assert set(_counts(SimpleNamespace(one=one), sides, SqlTableRef("events"), 3).values()) == {0}
     assert "ROW_NUMBER() OVER (ORDER BY old0 ASC) AS source_id" in seen[0]
     assert "OVER ()" not in seen[0]
+
+
+class _BigQueryCatalog:
+    """An executor over a project whose dataset holds one table, `letters`, with one column."""
+
+    def __init__(self):
+        self.read = []
+
+    def execute(self, sql, params=()):
+        self.read.append(re.search(r"FROM (\S+)", sql)[1])
+        place = {"catalog": "mail-prod", "schema": "pigeon"}
+        if self.read[-1].endswith(".TABLES"):
+            return [{**place, "name": "letters", "kind": "BASE TABLE"}]
+        if self.read[-1].endswith(".COLUMNS"):
+            column = {"table_name": "letters", "column_name": "letter_id", "data_type": "INT64"}
+            return [{**place, **column}]
+        return []
+
+
+@pytest.mark.parametrize(
+    ("schema", "dataset"), [("pigeon", "pigeon"), ("mail-prod.pigeon", "`mail-prod`.pigeon")]
+)
+def test_bigquery_reads_the_catalog_of_the_package_dataset(pigeon_texts, schema, dataset):
+    """BigQuery refuses a read of INFORMATION_SCHEMA that names neither a dataset nor a region. The
+    table is then read in the project that the catalog names."""
+    pigeon_texts["package.yml"] = f"package: pigeon\nwarehouse: bigquery\nschema: {schema}\n"
+    package = load_package_texts(pigeon_texts).package
+    catalog = [f"{dataset}.INFORMATION_SCHEMA.{view}" for view in ("TABLES", "COLUMNS")]
+    executor = _BigQueryCatalog()
+    assert [t.name for t in profile(package, connection=executor).tables] == ["letters"]
+    assert executor.read == catalog
+    executor = _BigQueryCatalog()
+    profile(package, "letters", connection=executor)
+    assert executor.read == [*catalog, "`mail-prod`.pigeon.letters"]
+
+
+def test_a_bigquery_call_reads_a_project_by_its_own_name(pigeon_texts):
+    """A project's id may hold a dash. No field's may, so a field's name is made legal, and mapped
+    back in the reply; a table's is written as it is."""
+    pigeon_texts["package.yml"] = "package: pigeon\nwarehouse: bigquery\nschema: mail-prod.pigeon\n"
+    package = load_package_texts(pigeon_texts).package
+    out = query(package, {"metrics": ["emails_sent"], "by": ["account.plan"]}, dry_run=True)
+    assert "FROM `mail-prod`.pigeon.email_sends AS" in out.sql
+    assert "JOIN `mail-prod`.pigeon.accounts AS" in out.sql
+    assert "mail_prod" not in out.sql
+
+
+# Words each warehouse reserves and the others do not, as its own documentation lists them.
+RESERVED = {
+    "bigquery": ("`", ("groups", "hash", "window")),
+    "databricks": ("`", ("anti", "minus", "semi")),
+    "athena": ('"', ("first", "skip", "table")),
+}
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_a_word_the_warehouse_reserves_is_quoted_as_a_name(warehouse):
+    quote, reserved = RESERVED.get(warehouse, ("", ()))
+    for word in (word for _, words in RESERVED.values() for word in words):
+        read = SqlSelect(
+            [SqlField(SqlIdentifier([word, "id"]), "id"), SqlField(SqlIdentifier([word]), "n")],
+            SqlTableRef(f"mail.{word}", word),
+        )
+        name = f"{quote}{word}{quote}" if word in reserved else word
+        written = re.findall(rf"[`\"]?\b{word}\b[`\"]?", render_statement(read, warehouse).sql)
+        assert written == [name] * 4
+
+
+@pytest.mark.parametrize("warehouse", RESERVED)
+def test_a_table_and_a_column_with_a_reserved_name_are_read(warehouse):
+    """Quoted, and in the letters the package gives. Databricks and Athena ignore the case of a name,
+    and BigQuery that of a column. A table's counts on BigQuery, so its letters may not change."""
+    quote, (table, column, group) = RESERVED[warehouse]
+    table, column = table.title(), column.title()
+    loaded = load_package_texts(
+        {
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": (
+                f"table: {table}\ndimensions: [{group}]\nmeasures:\n  total: sum({column})\n"
+            ),
+        }
+    )
+    assert loaded.package, loaded.findings
+    out = query(loaded.package, {"metrics": ["total"], "by": [group]}, dry_run=True)
+    assert out.verdict == "defined" and out.sql_also, out.message
+    assert f"FROM shop.{quote}{table}{quote} AS" in out.sql
+    for sql in (out.sql, *(also.sql for also in out.sql_also)):
+        code = re.sub(r"'[^']*'", "", sql)
+        for name in (table, column, group):
+            assert not re.search(rf"(?<![`\"\w]){name}(?![`\"\w])", code, re.IGNORECASE), sql
+    for name in (column, group):
+        assert f"{quote}{name}{quote}" in out.sql
+
+
+def test_bigquery_quotes_the_groups_a_call_fills(package_on):
+    """The periods with no rows are filled in for each group, listed in a CTE named `groups`."""
+    months = {"grain": "month", "fill": "zero", "now": "2026-04-01T12:00:00Z"}
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"], "time": months}
+    out = query(package_on("bigquery"), call, dry_run=True)
+    assert "\n`groups` AS (" in out.sql and "CROSS JOIN `groups`" in out.sql
+    assert not re.search(r"(?<!`)\bgroups\b(?!`)", out.sql)

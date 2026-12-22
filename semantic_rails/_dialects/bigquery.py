@@ -14,6 +14,7 @@ from ..sql_ast import (
     SqlDatePart,
     SqlInterval,
     SqlLiteral,
+    SqlNamedArg,
     SqlOrderTerm,
 )
 from ..sql_preparation import PreparedQuery, bigquery_compat_sql
@@ -25,6 +26,17 @@ from .expressions import (
     backslash_quoted_string_literal,
     hash_joinable_null_safe_eq,
 )
+
+# docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical#reserved_keywords
+_RESERVED = """
+ALL AND ANY ARRAY AS ASC ASSERT_ROWS_MODIFIED AT BETWEEN BY CASE CAST COLLATE CONTAINS CREATE CROSS
+CUBE CURRENT DEFAULT DEFINE DESC DISTINCT ELSE END ENUM ESCAPE EXCEPT EXCLUDE EXISTS EXTRACT FALSE
+FETCH FOLLOWING FOR FROM FULL GRAPH_TABLE GROUP GROUPING GROUPS HASH HAVING IF IGNORE IN INNER
+INTERSECT INTERVAL INTO IS JOIN LATERAL LEFT LIKE LIMIT LOOKUP MERGE NATURAL NEW NO NOT NULL NULLS OF
+ON OR ORDER OUTER OVER PARTITION PRECEDING PROTO QUALIFY RANGE RECURSIVE RESPECT RIGHT ROLLUP ROWS
+SELECT SET SOME STRUCT TABLESAMPLE THEN TO TREAT TRUE UNBOUNDED UNION UNNEST USING WHEN WHERE WINDOW
+WITH WITHIN
+"""
 
 
 @dataclass(frozen=True)
@@ -46,6 +58,7 @@ class BigQueryDialect(SqlDialect):
     reads_coverage = True
     boolean_bounds = ("LOGICAL_AND", "LOGICAL_OR")
     quoted_identifiers_case_sensitive = False
+    reserved_words = frozenset(_RESERVED.split())
     call_names = PORTABLE_CALL_NAMES | {"LEFT", "RIGHT", "JSON_EXTRACT", "SPLIT"}
     # A column's own collation is set aside: COLLATE(x, '') is x with none, both sides alike.
     case_fold = "LOWER(COLLATE({}, ''))"
@@ -76,12 +89,17 @@ class BigQueryDialect(SqlDialect):
         # standard-sql/conversion_rules, .../utility-functions for TYPEOF).
         is_date = SqlBinary(SqlCall("TYPEOF", [clock]), "=", SqlLiteral("DATE"))
         own_day = SqlCaseWhen(is_date, SqlCast(clock, self.timestamp_type_name()))
-        return SqlCase([own_day], super().wall_time(clock, zone))
+        return SqlCase([own_day], self.convert_timezone("UTC", zone, clock))
 
     def shown_in(self, value: Any, zone: str) -> Any:
         instant = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
         shown = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral(zone)])
         return SqlCase([SqlCaseWhen(instant, shown)], SqlCast(value, "DATETIME"))
+
+    def quote_table_part(self, part: str) -> str:
+        # In backticks here, since `prepare_query` takes a double-quoted name for a field's and
+        # writes a character that no field may have as another: a project's id may hold a dash.
+        return "`" + part.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql, alias_map = bigquery_compat_sql(sql)
@@ -156,6 +174,17 @@ class BigQueryDialect(SqlDialect):
     def median(self, expr: Any) -> Any:
         return self.percentile_cont(expr, 0.5)
 
+    def number_or_blank(self, value: Any) -> Any:
+        # SAFE_CAST guards a value, not a type: a DATE cast to FLOAT64 is refused as the statement
+        # compiles (docs.cloud.google.com/bigquery/docs/reference/standard-sql/
+        # conversion_functions). TO_JSON takes every type, and LAX_FLOAT64 gives the float of a
+        # JSON number, or of a JSON string that holds one, and NULL for any other value
+        # (.../json_functions). A decimal or a whole number that a float does not hold exactly is
+        # an error in TO_JSON unless it is written as a string. The text CAST gives a FLOAT64 is
+        # documented as approximate, so the number is not read from it.
+        exact = SqlNamedArg("stringify_wide_numbers", SqlLiteral(True))
+        return SqlCall("LAX_FLOAT64", [SqlCall("TO_JSON", [value, exact])])
+
     def _array_agg_edge(self, expr: Any, order_expr: Any, direction: str) -> Any:
         # No MIN_BY/MAX_BY: ARRAY_AGG(expr IGNORE NULLS ORDER BY o … LIMIT 1)
         # [SAFE_OFFSET(0)], the first non-NULL value (an array holding NULL is an
@@ -187,10 +216,10 @@ class BigQueryDialect(SqlDialect):
         return "DATETIME"
 
     def timestamp_cast(self, expr: Any) -> Any:
-        # No cast: BigQuery's implicit coercions suffice here. DATE ->
-        # DATETIME and string literal -> DATETIME both coerce wherever
-        # the DATETIME_* functions and comparisons expect a DATETIME.
-        return expr
+        # DATETIME_TRUNC keeps a TIMESTAMP a TIMESTAMP and DATETIME_ADD takes none, so every
+        # moment is read as the one type (.../datetime_functions).
+        already = isinstance(expr, SqlCast) and expr.type_name == self.timestamp_type_name()
+        return expr if already else super().timestamp_cast(expr)
 
     def date_trunc(self, grain: str, ts_expr: Any) -> Any:
         # BigQuery reverses the portable order: DATETIME_TRUNC(ts, unit)
@@ -215,7 +244,8 @@ class BigQueryDialect(SqlDialect):
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         # DATETIME_ADD(dt, INTERVAL (n) UNIT); BigQuery accepts the
         # parenthesized interval value the SqlInterval node renders.
-        return SqlCall("DATETIME_ADD", [date_expr, SqlInterval(value_expr, unit)])
+        moment = self.timestamp_cast(date_expr)
+        return SqlCall("DATETIME_ADD", [moment, SqlInterval(value_expr, unit)])
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on BigQuery.

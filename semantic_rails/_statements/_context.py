@@ -100,22 +100,38 @@ class ReplayTimestamp(SqlCast):
 
 
 class SessionTime(SqlCast):
-    """A Snowflake clock as its wall time in the session's zone, which in a UTC package is UTC.
+    """A clock as its wall time in the session's zone, which in a UTC package is UTC, on a
+    warehouse whose clocks of different types do not meet in one statement as they are.
+
     Snowflake shows a TIMESTAMP_LTZ in the session's zone and reads a plain timestamp or a date in
     it, so a TIMESTAMP_TZ gives the session's day and not that of its own offset, and a plain
     timestamp or a date is itself (docs.snowflake.com/en/sql-reference/data-types-datetime,
-    docs.snowflake.com/en/user-guide/date-time-examples)."""
+    docs.snowflake.com/en/user-guide/date-time-examples).
+
+    BigQuery has no type that both a DATETIME and a TIMESTAMP become, so it refuses the two in one
+    comparison or one column of a UNION ALL, and DATETIME_ADD takes no TIMESTAMP
+    (docs.cloud.google.com/bigquery/docs/reference/standard-sql/conversion_rules,
+    .../datetime_functions). Cast to DATETIME, a TIMESTAMP is shown in the session's zone, a
+    DATETIME is itself and a DATE is its midnight."""
 
     @classmethod
-    def of(cls, clock: SqlExpr) -> SessionTime:
-        return cls(SqlCast(clock, "TIMESTAMP_LTZ"), "TIMESTAMP_NTZ")
+    def of(cls, dialect: SqlDialect, clock: SqlExpr) -> SqlExpr:
+        """The clock so read on Snowflake and BigQuery, and as it is on any other warehouse."""
+        if isinstance(dialect, SnowflakeDialect):
+            return cls(SqlCast(clock, "TIMESTAMP_LTZ"), "TIMESTAMP_NTZ")
+        if isinstance(dialect, BigQueryDialect):
+            return cls(clock, "DATETIME")
+        return clock
 
     @staticmethod
     def stored(expr: SqlExpr) -> SqlExpr:
         """The clock (or the first one of a table) as the table holds it, to compare with a day or
-        a moment in quotes. Snowflake reads that text in the session's zone and compares a zoned
-        value by its instant, so the answer is the same, and the bare column still limits the
-        partitions read."""
+        a moment in quotes. The warehouse reads that text in the session's zone and as the type of
+        the column, so the answer is the same, and the bare column still limits the partitions
+        read. BigQuery reads no text with a time of day as a DATE, so a dated table read at now
+        keeps the cast (``Source.covers``)."""
+        if isinstance(expr, SessionTime) and expr.type_name == "DATETIME":
+            return expr.expr
         if isinstance(expr, SessionTime) and isinstance(expr.expr, SqlCast):
             return expr.expr.expr
         if isinstance(expr, SqlCall) and expr.name == "MIN" and len(expr.args) == 1:
@@ -300,16 +316,14 @@ class Ctx:
         kind takes its own way (``SqlDialect.wall_time``). The
         ``valid_from`` and ``valid_to`` of a dated table, and every moment it is read at, are
         read by the same rule. On ClickHouse it is done in every zone, UTC too, so a ``Date``
-        column compares with a moment that has a time of day. On Snowflake a UTC package reads
-        its clocks in the session's zone (``SessionTime``), with no test of the type; elsewhere
-        a UTC package reads a clock as it is."""
+        column compares with a moment that has a time of day. On Snowflake and BigQuery a UTC
+        package reads its clocks in the session's zone (``SessionTime``), with no test of the
+        type; elsewhere a UTC package reads a clock as it is."""
         dialect = self.dialect
         if isinstance(dialect, ClickHouseDialect):
             return dialect.wall_time(clock, self.zone)
         if self.zone == "UTC":
-            if isinstance(dialect, SnowflakeDialect) and not isinstance(clock, ReplayTimestamp):
-                return SessionTime.of(clock)
-            return clock
+            return clock if isinstance(clock, ReplayTimestamp) else SessionTime.of(dialect, clock)
         is_now = isinstance(clock, ReplayTimestamp)  # a plain timestamp in UTC, whatever it reads
         stamped = clock if is_now else dialect.timestamp_cast(clock)
         naive = dialect.convert_timezone("UTC", self.zone, stamped)

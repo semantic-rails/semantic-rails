@@ -35,6 +35,12 @@ from .common import (
 )
 
 _LABEL = "Athena"
+# The seconds to wait before asking again whether a statement has ended: each wait is a quarter longer
+# than the one before, up to the longest. An account may ask 100 times a second in most regions, all
+# its callers together (docs.aws.amazon.com/general/latest/gr/athena.html, GetQueryExecution); a
+# statement asks 4 times in its first second here, and soon once a second.
+_FIRST_WAIT_S = 0.2
+_LONGEST_WAIT_S = 1.0
 
 
 class AthenaAdapter(DbApiAdapter):
@@ -65,15 +71,21 @@ class AthenaAdapter(DbApiAdapter):
         )
         deadline = time.monotonic() + client_wait_timeout(read_timeout, timeout_seconds)
 
+        wait = _FIRST_WAIT_S
+
         def on_poll(execution: Any) -> None:
-            if (
-                execution.state not in {"SUCCEEDED", "FAILED", "CANCELLED"}
-                and time.monotonic() >= deadline
-            ):
+            nonlocal wait
+            if execution.state in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
                 cursor.cancel()
                 raise TimeoutError("Athena query polling timed out")
+            time.sleep(min(wait, left))
+            wait = min(wait * 1.25, _LONGEST_WAIT_S)
 
-        cursor = connection.cursor(on_poll=on_poll)
+        # the driver's own wait never changes, so it has none, and `on_poll` waits
+        cursor = connection.cursor(on_poll=on_poll, poll_interval=0)
         return cursor
 
     def _create_connection(self) -> Any:

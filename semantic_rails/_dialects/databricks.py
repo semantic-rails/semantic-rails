@@ -25,6 +25,13 @@ from .base import SqlDialect
 from .expressions import PORTABLE_CALL_NAMES, _value_and_key_known, backslash_quoted_string_literal
 from .mixins import _ConvertTimezone, _OrderedSetPercentile
 
+# As a table's alias, and as a column in an expression (docs.databricks.com/aws/en/sql/
+# language-manual/sql-ref-reserved-words).
+_RESERVED = """
+ANTI CROSS DEFAULT EXCEPT FALSE FULL INNER INTERSECT JOIN LATERAL LEFT MASK MINUS NATURAL NULL ON
+RIGHT SEMI TRUE UNION USING
+"""
+
 
 @dataclass(frozen=True)
 class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
@@ -46,6 +53,7 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     name: str = "databricks"
     offset_only_limit = "ALL"  # its LIMIT is a 32-bit count
     quoted_identifiers_case_sensitive = False
+    reserved_words = frozenset(_RESERVED.split())
     reads_coverage = True
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
     # A column's own collation (UNICODE, UTF8_LCASE) is set aside: LIKE reads binary text.
@@ -98,6 +106,17 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         shown = self.convert_timezone("UTC", zone, self._utc_instant(value))
         wall = SqlCase([SqlCaseWhen(self._aware(value), shown)], SqlCast(value, "TIMESTAMP_NTZ"))
         return SqlCast(wall, "TIMESTAMP_NTZ")  # the type call_date_diff counts with no session
+
+    def number_or_blank(self, value: Any) -> Any:
+        # TRY_CAST guards a value, not a type: a DATE or a TIMESTAMP_NTZ cast to DOUBLE is refused
+        # as the statement compiles, and a TIMESTAMP gives its seconds since 1970
+        # (docs.databricks.com/aws/en/sql/language-manual/functions/try_cast, .../cast). Every
+        # type is cast to STRING, and the text of a date, a time or a boolean is no number. A
+        # FLOAT's text is read back as a FLOAT first, so it widens to the DOUBLE the column holds.
+        text = SqlCast(value, "STRING")
+        single = SqlBinary(self._type_name(value), "=", SqlLiteral("float"))
+        widened = SqlCast(SqlCast(text, "FLOAT", try_cast=True), "DOUBLE")
+        return SqlCase([SqlCaseWhen(single, widened)], SqlCast(text, "DOUBLE", try_cast=True))
 
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)

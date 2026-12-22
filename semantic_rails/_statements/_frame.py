@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from semantic_rails.dialects import BigQueryDialect
 from semantic_rails.grammar import And, ForEntry, NameRef, Period, Reference
 from semantic_rails.package_files import references_in
 from semantic_rails.routing import Reading, RoutedMeasure, resolve_reference
@@ -664,7 +665,8 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     reader.source.ctes.append(events)
     alias = ctx.name("converted")
     at = SqlIdentifier([alias, "t"])
-    ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), reader.clock)
+    starts = _event_time(ctx, reader.clock)
+    ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), starts)
     # Joined on every key, the time test inside the count: ClickHouse takes no inequality
     # between two tables in a join's ON under join_use_nulls.
     on = boolean_chain(
@@ -677,7 +679,7 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     reader.source.joins_after.append(SqlJoin("LEFT", SqlTableRef(events.name, alias), on))
     own = _primary(ctx, base)
     event = reader.source.column(own)
-    inside = boolean_chain("AND", [SqlBinary(at, ">=", reader.clock), SqlBinary(at, "<", ends)])
+    inside = boolean_chain("AND", [SqlBinary(at, ">=", starts), SqlBinary(at, "<", ends)])
     converted = SqlCall("COUNT", [SqlCase([SqlCaseWhen(inside, event)])], distinct=True)
     value = divide(ctx.dialect, converted, SqlCall("COUNT", [event], distinct=True))
     return Grouped(reader.source.select([]), reader.keys, {atom: value}, {atom: False})
@@ -688,6 +690,12 @@ _DAYS_IN = {
     "minute": 1 / 1440, "hour": 1 / 24, "day": 1, "week": 7, "month": 31, "quarter": 92, "year": 366,
 }  # fmt: skip
 _LONGEST_DAYS = 366_000
+
+
+def _event_time(ctx: Ctx, clock: SqlExpr) -> SqlExpr:
+    """The moment of an event, compared with one of another table. BigQuery compares no DATETIME
+    with a TIMESTAMP, so there each is a DATETIME."""
+    return ctx.dialect.timestamp_cast(clock) if isinstance(ctx.dialect, BigQueryDialect) else clock
 
 
 def _primary(ctx: Ctx, measure: RoutedMeasure) -> str:
@@ -715,7 +723,8 @@ def _conversion_events(ctx: Ctx, shape: Shape, name: str, keys: list[tuple[str, 
         reader.source.where.append(SqlBinary(value, "IS NOT", SqlLiteral(None)))
         fields.append(SqlField(value, column))
     reader.source.where.append(SqlBinary(reader.clock, "IS NOT", SqlLiteral(None)))
-    query = reader.source.select([*fields, SqlField(reader.clock, "t")], distinct=True)
+    at = SqlField(_event_time(ctx, reader.clock), "t")
+    query = reader.source.select([*fields, at], distinct=True)
     return SqlCte(ctx.name("conversion_events"), query)
 
 

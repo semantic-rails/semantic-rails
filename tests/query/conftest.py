@@ -42,20 +42,25 @@ Any test module reaches the helpers through fixtures, with no import:
   writes tables and a package into that schema. The server is named by the SR_POSTGRES_* and
   SR_CLICKHOUSE_* variables (`.env.example`); with no host set, the warehouse's tests are skipped.
   No secret is printed or written into a test's name or message.
-- `snowflake_or_duckdb`: once per module, a `LiveWarehouse` on DuckDB and one on Snowflake. It is
-  not one of `live_warehouse`'s, so only a module that asks for it runs on Snowflake, which costs
-  money. The SR_SNOWFLAKE_* variables name the account; with no SR_SNOWFLAKE_ACCOUNT set, its
-  Snowflake tests are not collected, since CI allows a skip of no other warehouse than
-  `live_warehouse`'s.
+- `hosted_or_duckdb`: once per module, a `LiveWarehouse` on DuckDB and one on each hosted warehouse
+  whose switch is set (`HOSTED`: Snowflake, Databricks, MotherDuck, BigQuery and Athena). They are
+  not among `live_warehouse`'s, so only a module that asks for them runs there, which costs money.
+  With its switch unset, a hosted warehouse's tests are not collected, since CI allows a skip of no
+  other warehouse than `live_warehouse`'s.
+- `print_at_the_end(line)`: a line that the run prints after its last test, also when all passed.
 - `plain(rows)`: numbers as floats rounded to six places, so each warehouse's number types compare.
 """
 
 from __future__ import annotations
 
 import contextlib
+import http.client
+import json
 import os
 import pathlib
+import re
 import uuid
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -292,7 +297,48 @@ TYPES = {
         "local_instant": "TIMESTAMP_LTZ",
         "money": "DECIMAL(10, 2)",
     },
+    # TIMESTAMP_NTZ is the plain timestamp. TIMESTAMP is the only type for an instant: it keeps the
+    # moment and no offset, and shows it in the session's zone, so it stands for both kinds.
+    "databricks": {
+        "int": "INT",
+        "text": "STRING",
+        "bool": "BOOLEAN",
+        "date": "DATE",
+        "timestamp": "TIMESTAMP_NTZ",
+        "instant": "TIMESTAMP",
+        "local_instant": "TIMESTAMP",
+        "money": "DECIMAL(10, 2)",
+    },
+    # The names mislead: DATETIME is the plain timestamp. TIMESTAMP is the only type for an instant,
+    # and it keeps the moment and no offset, so it stands for both kinds.
+    "bigquery": {
+        "int": "INT64",
+        "text": "STRING",
+        "bool": "BOOL",
+        "date": "DATE",
+        "timestamp": "DATETIME",
+        "instant": "TIMESTAMP",
+        "local_instant": "TIMESTAMP",
+        "money": "NUMERIC(10, 2)",
+    },
+    # As a statement names them: an Iceberg table keeps a time to the microsecond, and Athena's
+    # plain TIMESTAMP is one of milliseconds. An Iceberg table has one type for an instant, which
+    # keeps the moment and no offset, so it stands for both kinds.
+    "athena": {
+        "int": "INTEGER",
+        "text": "VARCHAR",
+        "bool": "BOOLEAN",
+        "date": "DATE",
+        "timestamp": "TIMESTAMP(6)",
+        "instant": "TIMESTAMP(6) WITH TIME ZONE",
+        "local_instant": "TIMESTAMP(6) WITH TIME ZONE",
+        "money": "DECIMAL(10, 2)",
+    },
 }
+TYPES["motherduck"] = TYPES["duckdb"]
+# Where a text is not stored in a column of another type unless it is cast: BigQuery refuses it for
+# a number, Databricks for some types, and Athena for every type.
+CASTS = {"databricks", "bigquery", "athena"}
 
 
 def _literal(value: Any) -> str:
@@ -301,6 +347,14 @@ def _literal(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def _stored(warehouse: str, kind: str, value: Any) -> str:
+    """A value as an INSERT writes it into a column of `kind`."""
+    kind = kind.removesuffix("?")
+    if warehouse in CASTS and isinstance(value, str) and kind != "text":
+        return f"CAST({_literal(value)} AS {TYPES[warehouse][kind]})"
+    return _literal(value)
 
 
 def _column_type(warehouse: str, table: str, column: str, kind: str, rows: Sequence[Any]) -> str:
@@ -317,7 +371,8 @@ def _column_type(warehouse: str, table: str, column: str, kind: str, rows: Seque
 
 def table_statements(warehouse: str, schema: str, tables: Mapping[str, Table]) -> list[str]:
     """The statements that create and fill `tables` in `schema` (a database on ClickHouse); the
-    schema itself is created by the caller. A table with no rows is created and left empty."""
+    schema itself is created by the caller. A table with no rows is created and left empty. On
+    Athena they only fill them (`LiveWarehouse.make_table`)."""
     statements = []
     for table, (columns, rows) in tables.items():
         typed = ", ".join(
@@ -325,9 +380,15 @@ def table_statements(warehouse: str, schema: str, tables: Mapping[str, Table]) -
             for i, (name, kind) in enumerate(columns)
         )
         engine = " ENGINE = MergeTree ORDER BY tuple()" if warehouse == "clickhouse" else ""
-        statements.append(f"CREATE TABLE {schema}.{table} ({typed}){engine}")
+        if warehouse != "athena":
+            statements.append(f"CREATE TABLE {schema}.{table} ({typed}){engine}")
         if rows:
-            values = ", ".join("(" + ", ".join(_literal(v) for v in row) + ")" for row in rows)
+            kinds = [kind for _, kind in columns]
+            stored = [
+                ", ".join(_stored(warehouse, kind, v) for kind, v in zip(kinds, row, strict=True))
+                for row in rows
+            ]
+            values = ", ".join(f"({row})" for row in stored)
             statements.append(f"INSERT INTO {schema}.{table} VALUES {values}")
     return statements
 
@@ -576,6 +637,8 @@ class LiveWarehouse:
     schema: str
     connection: dict[str, Any]
     folders: pytest.TempPathFactory = field(repr=False)
+    # Makes an empty table of a name and columns, where no statement can make every type.
+    make_table: Callable[[str, Sequence[Column]], None] | None = field(default=None, repr=False)
 
     def build(
         self,
@@ -589,6 +652,9 @@ class LiveWarehouse:
     ) -> Package:
         """Creates and fills `tables` in the module's schema, and writes and loads the package
         (named `name`, in the zone `timezone`) that reads them."""
+        if self.make_table:
+            for table, (columns, _) in tables.items():
+                self.make_table(table, columns)
         for statement in table_statements(self.name, self.schema, tables):
             self.run(statement)
         folder = self.folders.mktemp(self.name) / name
@@ -670,12 +736,71 @@ def _live_warehouse(
         close()
 
 
-# Snowflake: a hosted account, so only a module that asks for it runs there
+# the hosted warehouses: an account each, so only a module that asks for them runs there
 
-# What one statement may run for, and the first words of the schema's comment and the query tag.
-SNOWFLAKE_TIMEOUT_S = 60
-SNOWFLAKE_TAG = "semantic-rails live test"
-# The ways to log in, of which exactly one is set: a programmatic access token or a private key.
+# What one statement may run for where the warehouse can stop it, and what the comment, label or
+# query tag of a run says.
+HOSTED_TIMEOUT_S = 60
+HOSTED_TAG = "semantic-rails live test"
+SAFE_TO_DROP = f"{HOSTED_TAG}, safe to drop"
+
+
+def _need(warehouse: str, *names: str) -> None:
+    """A missing variable is a failure that names it and never a skip, so a run meant for a
+    warehouse cannot pass without it."""
+    if missing := [name for name in names if not os.environ.get(name)]:
+        pytest.fail(f"the {warehouse} tests need {', '.join(missing)}", pytrace=False)
+
+
+def _connected(warehouse: str, connect: Callable[[], Any]) -> Any:
+    """What `connect` returns. A refusal is told by the type of its error alone, since the driver's
+    message may carry the settings it was given. A secret is read from its variable only in
+    `connect`: pytest prints the arguments of a function that fails."""
+    try:
+        return connect()
+    except Exception as fault:
+        told = getattr(fault, "response", None)  # AWS's reply, whose code names no setting
+        code = told["Error"]["Code"] if isinstance(told, dict) else getattr(fault, "errno", None)
+        failed = f"{type(fault).__name__} {code or ''}".strip()
+    # Outside the `except`, or pytest would print the driver's error as what led to this one. No
+    # context manager can do this: its own failure always keeps the error it was given.
+    settings = f"the SR_{warehouse.upper()}_ settings"
+    pytest.fail(f"could not connect to {warehouse} with {settings} ({failed})", pytrace=False)
+
+
+@contextlib.contextmanager
+def _new_schema(run: Run, create: str, drop: str) -> Iterator[None]:
+    """The run's own schema (a dataset on BigQuery), dropped at the end also when a test or its
+    own making fails."""
+    try:
+        run(create)
+        yield
+    finally:
+        run(drop)
+
+
+def _new_name(prefix: str = "sr_query_") -> str:
+    """A name no other run has, for a schema that every statement names, so no other is touched."""
+    return prefix + uuid.uuid4().hex[:12]
+
+
+def _told(host: str, path: str, token: str) -> tuple[int | str, dict[str, Any]]:
+    """The status and the JSON of a GET with the token that the variable `token` holds, or the type
+    of the error. `http.client` follows no redirect, so the token goes to this host alone."""
+    connection = http.client.HTTPSConnection(host, timeout=30)
+    try:
+        header = {"Authorization": f"Bearer {os.environ[token]}"}
+        connection.request("GET", path, headers=header)
+        reply = connection.getresponse()
+        return reply.status, json.loads(reply.read()) if reply.status == 200 else {}
+    except Exception as fault:  # its message may carry the header
+        return type(fault).__name__, {}
+    finally:
+        connection.close()
+
+
+# The ways to log in to Snowflake, of which exactly one is set: a programmatic access token or a
+# private key.
 SNOWFLAKE_TOKEN = "SR_SNOWFLAKE_TOKEN"
 SNOWFLAKE_KEY_FILE = "SR_SNOWFLAKE_PRIVATE_KEY_FILE"
 SNOWFLAKE_LOGINS = (SNOWFLAKE_TOKEN, SNOWFLAKE_KEY_FILE)
@@ -684,15 +809,10 @@ SNOWFLAKE_PASSPHRASE = "SR_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"
 
 def _snowflake_settings() -> dict[str, str]:
     """The SR_SNOWFLAKE_ variables, by their names in lower case, and as `login` the name of the
-    one that holds the login. A missing variable is a failure and never a skip, so a run meant for
-    Snowflake cannot pass without it. The token and the passphrase are never kept here, since
-    pytest prints the arguments of a function that fails."""
+    one that holds the login. The token and the passphrase are never kept here."""
     prefix = "SR_SNOWFLAKE_"
     keys = ("ACCOUNT", "USER", "ROLE", "WAREHOUSE", "DATABASE")
-    settings = {key.lower(): os.environ.get(prefix + key, "") for key in keys}
-    missing = [prefix + key.upper() for key, value in settings.items() if not value]
-    if missing:
-        pytest.fail(f"the Snowflake tests need {', '.join(missing)}", pytrace=False)
+    _need("Snowflake", *(prefix + key for key in keys))
     given = [name for name in SNOWFLAKE_LOGINS if os.environ.get(name)]
     if len(given) != 1:
         pytest.fail(
@@ -700,7 +820,7 @@ def _snowflake_settings() -> dict[str, str]:
             f"{'both are' if given else 'neither is'} set",
             pytrace=False,
         )
-    return {**settings, "login": given[0]}
+    return {**{key.lower(): os.environ[prefix + key] for key in keys}, "login": given[0]}
 
 
 def _snowflake_login(settings: dict[str, str]) -> dict[str, str]:
@@ -723,45 +843,34 @@ def _secrets_read(login: dict[str, str]) -> dict[str, str]:
     }
 
 
-def _snowflake(settings: dict[str, str], tag: str) -> tuple[Run, Callable[[], None]]:
+@contextlib.contextmanager
+def _snowflake_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new transient schema, through a warehouse of the smallest size, X-Small."""
+    settings = _snowflake_settings()
     import snowflake.connector
 
-    failed = ""
-    try:
-        connection = snowflake.connector.connect(
-            **{key: settings[key] for key in ("account", "user", "role", "warehouse", "database")},
-            **_secrets_read(_snowflake_login(settings)),
-            login_timeout=30,
-            session_parameters={
-                "QUERY_TAG": tag,
-                "STATEMENT_TIMEOUT_IN_SECONDS": SNOWFLAKE_TIMEOUT_S,
-                "STATEMENT_QUEUED_TIMEOUT_IN_SECONDS": SNOWFLAKE_TIMEOUT_S,
-            },
-        )
-    except Exception as fault:  # the driver's message may carry the settings it was given
-        failed = f"{type(fault).__name__} {getattr(fault, 'errno', None) or ''}".strip()
-    if failed:
-        pytest.fail(
-            f"could not connect to Snowflake with the SR_SNOWFLAKE_ settings ({failed})",
-            pytrace=False,
-        )
+    name = _new_name()
+    tag = f"{HOSTED_TAG} {name}"
+    options: dict[str, Any] = {
+        key: settings[key] for key in ("account", "user", "role", "warehouse", "database")
+    }
+    options["session_parameters"] = {
+        "QUERY_TAG": tag,
+        "STATEMENT_TIMEOUT_IN_SECONDS": HOSTED_TIMEOUT_S,
+        "STATEMENT_QUEUED_TIMEOUT_IN_SECONDS": HOSTED_TIMEOUT_S,
+    }
+    connection = _connected(
+        "Snowflake",
+        lambda: snowflake.connector.connect(
+            **options, **_secrets_read(_snowflake_login(settings)), login_timeout=30
+        ),
+    )
 
     def run(sql: str) -> Any:
         with connection.cursor() as cursor:
             return cursor.execute(sql).fetchall()
 
-    return run, connection.close
-
-
-@contextlib.contextmanager
-def _snowflake_warehouse(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
-    """A new transient schema on Snowflake, dropped at the end also when a test fails. Every
-    statement names it, so no other schema is read or written."""
-    settings = _snowflake_settings()
-    name = f"sr_query_{uuid.uuid4().hex[:12]}"
-    tag = f"{SNOWFLAKE_TAG} {name}"
-    run, close = _snowflake(settings, tag)
-    try:
+    with contextlib.closing(connection):
         # SHOW needs no running warehouse. Its first columns are name, state, type and size.
         warehouse = settings["warehouse"]
         listed = run(f"SHOW WAREHOUSES LIKE {_literal(warehouse)}")
@@ -772,43 +881,336 @@ def _snowflake_warehouse(tmp_path_factory: pytest.TempPathFactory) -> Iterator[L
                 f"and its size is {sizes or 'not listed'}",
                 pytrace=False,
             )
-        try:
-            run(
-                f"CREATE TRANSIENT SCHEMA {name} DATA_RETENTION_TIME_IN_DAYS = 0 "
-                f"COMMENT = {_literal(SNOWFLAKE_TAG + ', safe to drop')}"
-            )
-            connection: dict[str, Any] = {
-                "account_env": "SR_SNOWFLAKE_ACCOUNT",
-                "user_env": "SR_SNOWFLAKE_USER",
-                "query_tag": tag,
-                **{key: settings[key] for key in ("role", "warehouse", "database")},
-                **_snowflake_login(settings),
-            }
-            yield LiveWarehouse("snowflake", run, name, connection, tmp_path_factory)
-        finally:
-            run(f"DROP SCHEMA IF EXISTS {name} CASCADE")
+        create = (
+            f"CREATE TRANSIENT SCHEMA {name} DATA_RETENTION_TIME_IN_DAYS = 0 "
+            f"COMMENT = {_literal(SAFE_TO_DROP)}"
+        )
+        engines = {
+            "account_env": "SR_SNOWFLAKE_ACCOUNT",
+            "user_env": "SR_SNOWFLAKE_USER",
+            "query_tag": tag,
+            **{key: settings[key] for key in ("role", "warehouse", "database")},
+            **_snowflake_login(settings),
+        }
+        with _new_schema(run, create, f"DROP SCHEMA IF EXISTS {name} CASCADE"):
+            yield LiveWarehouse("snowflake", run, name, engines, folders)
+
+
+DATABRICKS_TOKEN = "SR_DATABRICKS_TOKEN"
+
+
+def _check_databricks_size() -> None:
+    """Fails unless the HTTP path is that of a SQL warehouse of the smallest size, 2X-Small. The
+    REST API is asked before anything connects, since a connection starts a stopped warehouse."""
+    path = os.environ["SR_DATABRICKS_HTTP_PATH"].strip("/")
+    warehouse = re.fullmatch(r"sql/1\.0/warehouses/([0-9a-f]+)", path)
+    if warehouse is None:
+        pytest.fail(
+            "SR_DATABRICKS_HTTP_PATH must be that of a SQL warehouse: /sql/1.0/warehouses/<id>",
+            pytrace=False,
+        )
+    host = re.sub(r"^https?://", "", os.environ["SR_DATABRICKS_HOST"]).strip("/")
+    status, told = _told(host, f"/api/2.0/sql/warehouses/{warehouse[1]}", DATABRICKS_TOKEN)
+    if (size := told.get("cluster_size")) != "2X-Small":
+        pytest.fail(
+            f"SR_DATABRICKS_HTTP_PATH must be that of a 2X-Small SQL warehouse, and its size is "
+            f"{size or f'not told ({status})'}",
+            pytrace=False,
+        )
+
+
+@contextlib.contextmanager
+def _databricks_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new schema in the catalog SR_DATABRICKS_CATALOG, through a 2X-Small SQL warehouse."""
+    host, path, catalog = (f"SR_DATABRICKS_{key}" for key in ("HOST", "HTTP_PATH", "CATALOG"))
+    _need("Databricks", host, path, DATABRICKS_TOKEN, catalog)
+    _check_databricks_size()
+    from databricks import sql
+
+    connection = _connected(
+        "Databricks",
+        lambda: sql.connect(
+            server_hostname=os.environ[host],
+            http_path=os.environ[path],
+            access_token=os.environ[DATABRICKS_TOKEN],
+            catalog=os.environ[catalog],
+            use_cloud_fetch=False,
+        ),
+    )
+
+    def run(statement: str) -> Any:
+        with connection.cursor() as cursor:
+            cursor.execute(statement)
+            return cursor.fetchall() if cursor.description else None
+
+    name = _new_name()
+    options = {
+        "host_env": host,
+        "http_path_env": path,
+        "token_env": DATABRICKS_TOKEN,
+        "catalog": os.environ[catalog],
+    }
+    with contextlib.closing(connection):
+        run(f"SET STATEMENT_TIMEOUT = {HOSTED_TIMEOUT_S}")
+        create = f"CREATE SCHEMA {name} COMMENT {_literal(SAFE_TO_DROP)}"
+        with _new_schema(run, create, f"DROP SCHEMA IF EXISTS {name} CASCADE"):
+            yield LiveWarehouse("databricks", run, name, options, folders)
+
+
+MOTHERDUCK_TOKEN = "SR_MOTHERDUCK_TOKEN"
+
+
+def _check_motherduck_size(run: Run) -> None:
+    """Fails where MotherDuck tells that the user's read/write Duckling is not of the smallest size,
+    Pulse. Whether a token may read its own user's size depends on the user's role, so a refusal
+    is a warning."""
+    ((user,),) = run("SELECT md_user()")
+    path = f"/v1/users/{quote(str(user), safe='')}/instances"
+    status, told = _told("api.motherduck.com", path, MOTHERDUCK_TOKEN)
+    size = (told.get("read_write") or {}).get("instance_size")
+    if size is None:
+        warnings.warn(f"MotherDuck did not tell the Duckling's size ({status})", stacklevel=2)
+    elif size != "pulse":
+        pytest.fail(
+            f"the user of SR_MOTHERDUCK_TOKEN must have a read/write Duckling of size Pulse, and "
+            f"it is {size}",
+            pytrace=False,
+        )
+
+
+@contextlib.contextmanager
+def _motherduck_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new schema in the database SR_MOTHERDUCK_DATABASE. A schema takes no comment there, so its
+    name says that it is safe to drop. MotherDuck has no time limit for a statement."""
+    _need("MotherDuck", MOTHERDUCK_TOKEN, "SR_MOTHERDUCK_DATABASE")
+    import duckdb
+
+    database = os.environ["SR_MOTHERDUCK_DATABASE"]
+    # as the engine opens it: DuckDB refuses a second connection with other options
+    connection = _connected(
+        "MotherDuck",
+        lambda: duckdb.connect("md:", config={"motherduck_token": os.environ[MOTHERDUCK_TOKEN]}),
+    )
+
+    def run(statement: str) -> Any:
+        return connection.execute(statement).fetchall()
+
+    name = _new_name("sr_query_safe_to_drop_")
+    options = {"token_env": MOTHERDUCK_TOKEN, "database": database}
+    with contextlib.closing(connection):
+        # the engine would make a missing database, so look first
+        _connected("MotherDuck", lambda: run(f'USE "{database}"'))
+        _check_motherduck_size(run)
+        with _new_schema(run, f"CREATE SCHEMA {name}", f"DROP SCHEMA IF EXISTS {name} CASCADE"):
+            yield LiveWarehouse("motherduck", run, name, options, folders)
+
+
+# What BigQuery may bill for one statement. It bills at least 10 MiB for each table that a statement
+# reads, and a statement here reads one or two, some of them more than once.
+BIGQUERY_BYTES = 100 * 1024**2
+
+
+@contextlib.contextmanager
+def _bigquery_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new dataset, whose tables expire after a day should it not be dropped. While it is open,
+    every client, the engine's too, has a limit on the bytes that a statement may be billed for."""
+    project, location, login = (
+        f"SR_BIGQUERY_{key}" for key in ("PROJECT", "LOCATION", "CREDENTIALS_FILE")
+    )
+    _need("BigQuery", project, location, login)
+    from google.cloud import bigquery
+    from google.oauth2 import service_account
+
+    client_of = bigquery.Client
+
+    def limited(**options: Any) -> Any:
+        limit = bigquery.QueryJobConfig(maximum_bytes_billed=BIGQUERY_BYTES)
+        return client_of(**{"default_query_job_config": limit, **options})
+
+    key = service_account.Credentials.from_service_account_file
+    client = _connected(
+        "BigQuery",
+        lambda: limited(
+            project=os.environ[project],
+            location=os.environ[location],
+            credentials=key(os.environ[login]),
+        ),
+    )
+
+    def run(statement: str) -> Any:
+        timeout = bigquery.QueryJobConfig(job_timeout_ms=HOSTED_TIMEOUT_S * 1000)
+        job = client.query(statement, job_config=timeout)
+        return [tuple(row.values()) for row in job.result()]
+
+    name = _new_name()
+    options = {
+        "project_env": project,
+        "location": os.environ[location],
+        "credentials_file_env": login,
+    }
+    create = (
+        f"CREATE SCHEMA {name} OPTIONS (default_table_expiration_days = 1, "
+        f"description = {_literal(SAFE_TO_DROP)}, labels = [('semantic-rails', 'safe-to-drop')])"
+    )
+    with contextlib.closing(client), pytest.MonkeyPatch.context() as patch:
+        _connected("BigQuery", lambda: run("SELECT 1"))  # a client logs in with its first statement
+        patch.setattr(bigquery, "Client", limited)
+        with _new_schema(run, create, f"DROP SCHEMA IF EXISTS {name} CASCADE"):
+            yield LiveWarehouse("bigquery", run, name, options, folders)
+
+
+ATHENA_WORKGROUP = "SR_ATHENA_WORKGROUP"
+# The types of an Iceberg table's own schema (iceberg.apache.org/spec/#schemas-and-data-types).
+ICEBERG = {
+    "int": "int",
+    "text": "string",
+    "bool": "boolean",
+    "date": "date",
+    "timestamp": "timestamp",
+    "instant": "timestamptz",
+    "local_instant": "timestamptz",
+    "money": "decimal(10,2)",
+}
+
+
+def _check_athena_workgroup(client: Callable[[str], Any], folder: str) -> None:
+    """Fails unless the workgroup, whatever a client asks for, limits the data that a query may
+    scan and writes to the staging folder. Such a workgroup ignores a client's own folder, so where
+    the two differ, the results would go where no one looks for them."""
+    name = os.environ[ATHENA_WORKGROUP]
+    told = _connected("Athena", lambda: client("athena").get_work_group(WorkGroup=name))
+    settings = told["WorkGroup"]["Configuration"]
+    results = settings.get("ResultConfiguration", {}).get("OutputLocation", "")
+    engine = settings.get("EngineVersion", {}).get("EffectiveEngineVersion", "")
+    needs = {
+        "override the settings of a client": settings.get("EnforceWorkGroupConfiguration"),
+        "limit the data that one query scans": settings.get("BytesScannedCutoffPerQuery"),
+        "write its results to SR_ATHENA_S3_STAGING_DIR": results.rstrip("/") + "/" == folder,
+        "run Athena engine version 3": engine.endswith("version 3"),
+    }
+    if missing := [need for need, met in needs.items() if not met]:
+        pytest.fail(f"the workgroup must {' and '.join(missing)}", pytrace=False)
+
+
+@contextlib.contextmanager
+def _new_folder(client: Any, address: str) -> Iterator[None]:
+    """An S3 folder of the run's own, emptied at the end also when a test or a DROP fails."""
+    bucket, _, prefix = address.removeprefix("s3://").partition("/")
+    try:
+        yield
     finally:
-        close()
+        pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+        for page in pages:  # of at most 1,000 files, as many as one request deletes
+            if files := [{"Key": file["Key"]} for file in page.get("Contents", ())]:
+                done = client.delete_objects(
+                    Bucket=bucket, Delete={"Objects": files, "Quiet": True}
+                )
+                if left := done.get("Errors"):
+                    codes = sorted({fault["Code"] for fault in left})
+                    pytest.fail(f"{len(left)} files are left in S3 ({', '.join(codes)})")
 
 
-# The account alone turns the Snowflake tests on, when they are collected.
-SNOWFLAKE = ["snowflake"] if os.environ.get("SR_SNOWFLAKE_ACCOUNT") else []
+@contextlib.contextmanager
+def _athena_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new Glue database of Iceberg tables, whose files are in a new folder of the staging folder.
+    A DROP takes an Iceberg table's files with it, and a Hive table's it leaves. Athena's own
+    CREATE TABLE has no type for an instant, so Glue's API makes the tables, and Athena fills them
+    (docs.aws.amazon.com/athena/latest/ug/querying-iceberg-supported-data-types.html)."""
+    staging, region = "SR_ATHENA_S3_STAGING_DIR", "SR_ATHENA_REGION"
+    _need("Athena", ATHENA_WORKGROUP, staging, region)
+    import boto3
+    import pyathena
+
+    def client(service: str) -> Any:
+        return boto3.client(service, region_name=os.environ[region])
+
+    folder = os.environ[staging].rstrip("/") + "/"
+    _check_athena_workgroup(client, folder)
+    glue, s3 = client("glue"), client("s3")
+    connection = pyathena.connect(
+        work_group=os.environ[ATHENA_WORKGROUP],
+        s3_staging_dir=folder,
+        region_name=os.environ[region],
+    )
+
+    def run(statement: str) -> Any:
+        with connection.cursor() as cursor:
+            cursor.execute(statement)
+            return cursor.fetchall() if cursor.description else None
+
+    name = _new_name()
+
+    def make_table(table: str, columns: Sequence[Column]) -> None:
+        fields = [
+            {"Id": i, "Name": column, "Type": ICEBERG[kind.removesuffix("?")], "Required": False}
+            for i, (column, kind) in enumerate(columns, 1)
+        ]
+        made = {
+            "Location": f"{folder}{name}/{table}",
+            "Schema": {"Type": "struct", "Fields": fields},
+        }
+        iceberg = {"MetadataOperation": "CREATE", "Version": "2", "CreateIcebergTableInput": made}
+        glue.create_table(
+            DatabaseName=name, Name=table, OpenTableFormatInput={"IcebergInput": iceberg}
+        )
+
+    options = {
+        "region_env": region,
+        "s3_staging_dir_env": staging,
+        "workgroup": os.environ[ATHENA_WORKGROUP],
+        "database": name,
+    }
+    create = f"CREATE SCHEMA {name} COMMENT {_literal(SAFE_TO_DROP)}"
+    drop = f"DROP SCHEMA IF EXISTS {name} CASCADE"
+    with (
+        contextlib.closing(connection),
+        _new_folder(s3, f"{folder}{name}/"),
+        _new_schema(run, create, drop),
+    ):
+        yield LiveWarehouse("athena", run, name, options, folders, make_table)
 
 
-@pytest.fixture(scope="module", params=["duckdb", *SNOWFLAKE])
-def snowflake_or_duckdb(
+Opened = contextlib.AbstractContextManager[LiveWarehouse]
+# Each hosted warehouse: the variable that alone turns its tests on, when they are collected, and
+# what opens it.
+HOSTED: dict[str, tuple[str, Callable[[pytest.TempPathFactory], Opened]]] = {
+    "snowflake": ("SR_SNOWFLAKE_ACCOUNT", _snowflake_warehouse),
+    "databricks": ("SR_DATABRICKS_HOST", _databricks_warehouse),
+    "motherduck": (MOTHERDUCK_TOKEN, _motherduck_warehouse),
+    "bigquery": ("SR_BIGQUERY_PROJECT", _bigquery_warehouse),
+    "athena": (ATHENA_WORKGROUP, _athena_warehouse),
+}
+TURNED_ON = [name for name, (switch, _) in HOSTED.items() if os.environ.get(switch)]
+
+
+@pytest.fixture(scope="module", params=["duckdb", *TURNED_ON])
+def hosted_or_duckdb(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[LiveWarehouse]:
-    """DuckDB, which holds the module's expected answers to its data on every run, and Snowflake,
-    only when SR_SNOWFLAKE_ACCOUNT is set."""
+    """DuckDB, which holds the module's expected answers to its data on every run, and each hosted
+    warehouse whose switch is set."""
     if request.param == "duckdb":
         yield _duckdb_warehouse(tmp_path_factory)
         return
-    with _snowflake_warehouse(tmp_path_factory) as warehouse:
+    with HOSTED[request.param][1](tmp_path_factory) as warehouse:
         yield warehouse
 
 
+_AT_THE_END = pytest.StashKey[list[str]]()
+
+
 @pytest.fixture(scope="session")
-def open_snowflake() -> Callable[..., contextlib.AbstractContextManager[LiveWarehouse]]:
-    """What `snowflake_or_duckdb` opens, for the tests that open it on a stand-in connector."""
-    return _snowflake_warehouse
+def print_at_the_end(request) -> Callable[[str], None]:
+    return request.config.stash.setdefault(_AT_THE_END, []).append
+
+
+def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
+    for line in config.stash.get(_AT_THE_END, []):
+        terminalreporter.write_line(line)
+
+
+@pytest.fixture(scope="session")
+def open_hosted(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], Opened]:
+    """What `hosted_or_duckdb` opens, by the warehouse's name, for the tests that open it on a
+    stand-in driver."""
+    return lambda name: HOSTED[name][1](tmp_path_factory)

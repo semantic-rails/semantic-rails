@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from semantic_rails.dialects import ClickHouseDialect
+from semantic_rails.dialects import BigQueryDialect, ClickHouseDialect
 from semantic_rails.grammar import Reference
 from semantic_rails.routing import EntityWay, Hop, Reading
 from semantic_rails.sql_ast import (
@@ -176,7 +176,8 @@ class Source:
         assert valid is not None
         start = self.ctx.local(SqlIdentifier([alias, valid[0]]))
         end = self.ctx.local(SqlIdentifier([alias, valid[1]]))
-        if isinstance(moment, SqlLiteral):  # now
+        if isinstance(moment, SqlLiteral) and not isinstance(self.ctx.dialect, BigQueryDialect):
+            # now, with its time of day, which BigQuery does not compare with a date
             start, end = SessionTime.stored(start), SessionTime.stored(end)
         return [
             SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", moment)),

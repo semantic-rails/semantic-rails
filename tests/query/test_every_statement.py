@@ -1,9 +1,10 @@
-"""Every kind of statement the engine writes, run at least once on DuckDB and on Snowflake.
+"""Every kind of statement the engine writes, run at least once on DuckDB and on each hosted
+warehouse: Snowflake, Databricks, MotherDuck, BigQuery and Athena.
 
-On Snowflake it runs only when SR_SNOWFLAKE_ACCOUNT is set (`.env.example`), in a schema of its own
-that is dropped after the module. CI sets no such variable, so there it runs on DuckDB alone. It is
-kept small, because every statement on a hosted warehouse costs money. The other modules of this
-folder hold the engine's answers in depth.
+On a hosted warehouse it runs only when that warehouse's switch is set (`.env.example`), in a schema
+of its own that is dropped after the module. CI sets no switch, so there it runs on DuckDB alone. It
+is kept small, because every statement on a hosted warehouse costs money. The answers are the same
+on every warehouse. The other modules of this folder hold the engine's answers in depth.
 
 The data has one row of each kind that is hard to count. Of six visits, one names no site (5), one
 names a site that no table holds (6), and two (2 and 3) meet two versions of their site's plan.
@@ -13,22 +14,28 @@ a signal's clock has an offset, which puts it in another month than its written 
 would. The answers below are worked out from these rows by hand.
 
 A second package is in UTC, over one table that holds each moment four times: as a date, as a plain
-timestamp, and as an instant of each kind. All four count it in the same month.
+timestamp, and as an instant of each kind. All four count it in the same month, in a session that
+begins in another zone, except on Athena, whose sessions are all in UTC.
 
-One call asks for weeks, in a session that begins with Sunday as the first day of a week, as an
-account or a user may set it.
+One call asks for weeks, on Snowflake in a session that begins with Sunday as the first day of a
+week, as an account or a user may set it. The other warehouses have no such setting.
+
+A run on a hosted warehouse ends by printing how long the checks of each call took, and which of them
+ended past the time that a call gives them.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from collections.abc import Callable
 from typing import Any, get_args
 
 import pytest
 
-from semantic_rails import Package, query
+from semantic_rails import _answer, query
+from semantic_rails._connection import WarehouseConnection
 from semantic_rails.result import OtherStatement, QueryResult
 
 GRAPH = "entities: [site, tag]\nlinks:\n  site <-> tag: site_tags\n"
@@ -291,8 +298,10 @@ measures:
   offset_units: sum(units) by offset_at
 """,
 }
-# Each row is in another month in Los Angeles, Snowflake's default zone, or by its own offset. The
-# last is on 1 March, past the window.
+# Snowflake's default zone, and the one that a session begins in elsewhere.
+LOS_ANGELES = "America/Los_Angeles"
+# Each row is in another month in Los Angeles, or by its own offset. The last is on 1 March, past the
+# window.
 UTC_TABLES = {
     "moments": (
         [
@@ -315,9 +324,60 @@ UTC_TABLES = {
 }
 
 
+def _times(call: str, rows_s: float, checks: list[tuple[str, float]], shared_s: float) -> str:
+    """What the checks of one call took, each with the seconds since the rows came at which it ended.
+    They run one after another, and share `shared_s` seconds, or as long as the rows took when that
+    is longer."""
+    limit = max(shared_s, rows_s)
+    ended, spent = [], 0.0
+    for name, took in checks:
+        spent += took
+        ended.append((name, spent))
+    late = [name for name, at in ended if at > limit]
+    told = ", ".join(f"{name} {at:.1f}" for name, at in ended) or "none"
+    verdict = f"PAST {limit:.0f} s: {', '.join(late)}" if late else f"all within {limit:.0f} s"
+    return f"{call}: rows in {rows_s:.1f} s; checks ended at {told}; {verdict}"
+
+
 @pytest.fixture(scope="module")
-def package(snowflake_or_duckdb):
-    return snowflake_or_duckdb.build(
+def timed_checks(hosted_or_duckdb, print_at_the_end):
+    """Times the checks of each call on a hosted warehouse, and gives them longer on Athena.
+
+    The checks of a call share 10 seconds (`_CHECKS_S`), and one that is not done by then is not
+    measured. The calls here have up to seven, and Athena may take a second or more for each. This
+    module tests what a warehouse makes of each statement, so on Athena every one gets its time. What
+    a caller would have missed is in the times that the run prints (`_times`)."""
+    if hosted_or_duckdb.name == "duckdb":
+        yield
+        return
+    calls: dict[WarehouseConnection, tuple[str, list[tuple[str, float]], list[float]]] = {}
+    run, shared_s = WarehouseConnection.run, _answer._CHECKS_S
+
+    def timed(self, *args, purpose, limit_s=None, **options):
+        test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
+        _, checks, others = calls.setdefault(self, (test, [], []))
+        before = self.seconds
+        try:
+            return run(self, *args, purpose=purpose, limit_s=limit_s, **options)
+        finally:
+            took = self.seconds - before
+            if limit_s is None:  # the rows, or the types that a call asks for before them
+                others.append(took)
+            else:
+                checks.append((purpose, took))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(WarehouseConnection, "run", timed)
+        if hosted_or_duckdb.name == "athena":
+            patch.setattr(_answer, "_CHECKS_S", 100.0)
+        yield
+    for test, checks, others in calls.values():
+        print_at_the_end(_times(test, others[-1], checks, shared_s))
+
+
+@pytest.fixture(scope="module")
+def package(hosted_or_duckdb, timed_checks):
+    return hosted_or_duckdb.build(
         graph=GRAPH, models=MODELS, tables=TABLES, timezone="America/Denver"
     )
 
@@ -327,21 +387,21 @@ UTC_CALL = {"metrics": UTC_UNITS, "time": {**MONTHLY, "from": "2026-01", "to": "
 
 
 @pytest.fixture(scope="module")
-def utc_package(snowflake_or_duckdb):
-    return snowflake_or_duckdb.build(
+def utc_package(hosted_or_duckdb, timed_checks):
+    return hosted_or_duckdb.build(
         graph="entities: []\n", models=UTC_MODELS, tables=UTC_TABLES, name="utc_shop"
     )
 
 
 @pytest.fixture(scope="module")
-def ask(snowflake_or_duckdb) -> Callable[[Package, dict[str, Any]], QueryResult]:
+def ask(hosted_or_duckdb, package) -> Callable[[dict[str, Any]], QueryResult]:
     """The reply to a call, asked of the warehouse once in the module."""
-    replies: dict[tuple[str, str], QueryResult] = {}
+    replies: dict[str, QueryResult] = {}
 
-    def asked(package: Package, call: dict[str, Any]) -> QueryResult:
-        key = (package.name, json.dumps(call))
+    def asked(call: dict[str, Any]) -> QueryResult:
+        key = json.dumps(call)
         if key not in replies:
-            connection = snowflake_or_duckdb.connection
+            connection = hosted_or_duckdb.connection
             replies[key] = query(package, call, connection=connection, timeout_s=120)
         return replies[key]
 
@@ -381,33 +441,75 @@ def _seen(result: QueryResult) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(("call", "expected"), CASES.values(), ids=CASES)
-def test_every_statement_runs_and_answers(ask, package, call, expected):
-    result = ask(package, call)
+def test_every_statement_runs_and_answers(ask, call, expected):
+    result = ask(call)
     assert result.warehouse_error is None, result.warehouse_error
     assert result.rows is not None, result.message
     assert _seen(result) == expected
 
 
-def test_no_reply_goes_without_a_check(ask, package, utc_package):
+def test_no_reply_goes_without_a_check(ask):
     """A check the warehouse refuses costs its own field and no more, so an answer alone does not
-    show that every statement ran. The weekly call, whose session differs, says so itself."""
-    replies = {name: ask(package, call) for name, (call, _) in CASES.items()}
-    replies["utc"] = ask(utc_package, UTC_CALL)
+    show that every statement ran. The two calls below, whose sessions differ, say so themselves."""
+    replies = {name: ask(call) for name, (call, _) in CASES.items()}
     assert all(reply.rows for reply in replies.values())
     missed = {name: reply.not_measured for name, reply in replies.items() if reply.not_measured}
     assert missed == {}
 
 
+def _begin_in_los_angeles(warehouse: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each new session is in the zone of Los Angeles until it is told another, as the settings of a
+    warehouse, a project or a machine may have it. Only this test's connections are changed."""
+    if warehouse == "databricks":
+        from databricks import sql
+
+        connect = sql.connect
+
+        def begin(*, session_configuration=None, **options):
+            began = {"timezone": LOS_ANGELES, **(session_configuration or {})}
+            return connect(**options, session_configuration=began)
+
+        monkeypatch.setattr(sql, "connect", begin)
+    elif warehouse == "bigquery":  # a job takes from its client what it does not say itself
+        from google.cloud import bigquery
+
+        client_of = bigquery.Client
+
+        def begin_job(**options):
+            client = client_of(**options)
+            jobs = client.default_query_job_config
+            jobs.connection_properties = [bigquery.ConnectionProperty("time_zone", LOS_ANGELES)]
+            client.default_query_job_config = jobs
+            return client
+
+        monkeypatch.setattr(bigquery, "Client", begin_job)
+    else:
+        import duckdb
+
+        open_file = duckdb.connect
+
+        def begin_cursors(*path, **options):
+            connection = open_file(*path, **options)
+            connection.execute(f"SET GLOBAL TimeZone = '{LOS_ANGELES}'")  # a new cursor's zone
+            return connection
+
+        monkeypatch.setattr(duckdb, "connect", begin_cursors)
+
+
 def test_in_utc_every_type_of_clock_counts_a_moment_in_the_same_month(
-    snowflake_or_duckdb, ask, utc_package
+    hosted_or_duckdb, utc_package, monkeypatch
 ):
-    """The engine opens its session in the package's zone, whatever the account's or the user's
-    is. Where that is UTC already, this could not fail, so it says so."""
-    if snowflake_or_duckdb.name == "snowflake":
-        ((_, zone, *_),) = snowflake_or_duckdb.run("SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION")
+    """The engine puts its session in the zone it needs, whatever zone the session begins in. Where
+    that is UTC already, this could not fail. On Snowflake it is the user's own zone, which the test
+    asks for. Every session of Athena is in UTC, so there this holds the types of the clocks alone."""
+    if hosted_or_duckdb.name == "snowflake":
+        ((_, zone, *_),) = hosted_or_duckdb.run("SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION")
         assert zone not in ("UTC", "Etc/UTC"), "run this as a user whose TIMEZONE is not UTC"
-    result = ask(utc_package, UTC_CALL)
+    elif hosted_or_duckdb.name != "athena":
+        _begin_in_los_angeles(hosted_or_duckdb.name, monkeypatch)
+    result = query(utc_package, UTC_CALL, connection=hosted_or_duckdb.connection, timeout_s=120)
     assert result.warehouse_error is None, result.warehouse_error
+    assert result.not_measured == []
     assert _seen(result) == {
         "rows": [["2026-01-01", 1, 1, 1, 1], ["2026-02-01", 10, 10, 10, 10]],
         "rows_total": 2,
@@ -420,13 +522,13 @@ def test_in_utc_every_type_of_clock_counts_a_moment_in_the_same_month(
 
 
 def test_a_week_starts_on_monday_where_a_session_begins_with_sunday(
-    snowflake_or_duckdb, package, monkeypatch
+    hosted_or_duckdb, package, monkeypatch
 ):
-    """The bills are on a Thursday and two Sundays, so each is in another week by either day. No
-    account or user is changed: the session is given WEEK_START 7 as it opens, and what the engine
-    asks for at its login is set after that."""
+    """The bills are on a Thursday and two Sundays, so each is in another week by either day. Only
+    Snowflake has such a setting. No account or user is changed: the session is given WEEK_START 7
+    as it opens, and what the engine asks for at its login is set after that."""
     first_days = []
-    if snowflake_or_duckdb.name == "snowflake":
+    if hosted_or_duckdb.name == "snowflake":
         import snowflake.connector
 
         connect = snowflake.connector.connect
@@ -445,7 +547,7 @@ def test_a_week_starts_on_monday_where_a_session_begins_with_sunday(
 
         monkeypatch.setattr(snowflake.connector, "connect", begin)
     call = {"metrics": ["billed"], "time": {**MONTHLY, "grain": "week"}}
-    result = query(package, call, connection=snowflake_or_duckdb.connection, timeout_s=120)
+    result = query(package, call, connection=hosted_or_duckdb.connection, timeout_s=120)
     assert result.warehouse_error is None, result.warehouse_error
     assert result.not_measured == []
     assert set(first_days) <= {7}  # on Snowflake, the session did begin that way
@@ -460,3 +562,12 @@ def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):
     assert kinds == set(get_args(OtherStatement.model_fields["for_"].annotation))
     # The counts of a `for` entry are a statement of their own among the unmatched counts.
     assert any('AS "for_entry"' in statement.sql for statement in written)
+
+
+def test_the_printed_times_name_a_check_that_a_caller_would_miss():
+    checks = [("unmatched", 4.0), ("total", 5.5), ("column_summaries", 1.0)]
+    ended = "checks ended at unmatched 4.0, total 9.5, column_summaries 10.5"
+    assert _times("a_call", 2.0, checks, 10) == (
+        f"a_call: rows in 2.0 s; {ended}; PAST 10 s: column_summaries"
+    )
+    assert _times("a_call", 12.0, checks, 10) == f"a_call: rows in 12.0 s; {ended}; all within 12 s"

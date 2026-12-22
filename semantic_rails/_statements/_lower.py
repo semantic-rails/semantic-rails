@@ -14,7 +14,7 @@ import datetime as dt
 from collections.abc import Callable
 from typing import Any
 
-from semantic_rails.dialects import SnowflakeDialect
+from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -229,8 +229,11 @@ def _condition(
         op = _FLIP[node.op] if negated else node.op
         expr, temporal = resolve(node.name)
         if isinstance(node.value, Reference):
-            right, _ = resolve(node.value)
+            right, beside = resolve(node.value)
             expr, right = ReplayTimestamp.together(ctx.dialect, [expr, right])
+            if (temporal or beside) and isinstance(ctx.dialect, BigQueryDialect):
+                # it compares no DATETIME with a TIMESTAMP; both in UTC, as each is stored
+                expr, right = map(ctx.dialect.timestamp_cast, (expr, right))
             test: SqlExpr = SqlBinary(expr, "<>" if op == "!=" else op, right)
             if op in _ORDER:  # two texts compare by code point, as a text and a literal do
                 test = ctx.dialect.text_order(test, expr, op, right)

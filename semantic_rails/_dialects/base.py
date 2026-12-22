@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 
 from ..errors import SemanticLayerError
 from ..sql_ast import SqlBinary, SqlCall, SqlCast, SqlInterval, SqlLiteral
+from ..sql_identifiers import quote_identifier
 from ..sql_preparation import PreparedQuery
 from .expressions import (
     CONVERSION_WINDOW_UNITS,
@@ -36,6 +37,9 @@ class SqlDialect:
     # Whether quoted names are case-sensitive (Postgres, Snowflake, ClickHouse); DuckDB, BigQuery,
     # Databricks and Athena read a quoted name in any ASCII case as one column.
     quoted_identifiers_case_sensitive = True
+    # The words, in upper case, that this warehouse takes as a name only in quotes, beyond the few
+    # that are quoted on every warehouse.
+    reserved_words: ClassVar[frozenset[str]] = frozenset()
     # How a text word folds both its column and its text ("{}" is the operand), so the two always
     # fold alike: one Unicode-aware lowercase function on every warehouse.
     case_fold = "LOWER({})"
@@ -134,6 +138,10 @@ class SqlDialect:
         """Finalize the executable statement and result-column mapping, once, before
         execution: the warehouse's last syntax and precision rules."""
         return PreparedQuery(sql)
+
+    def quote_table_part(self, part: str) -> str:
+        """One part of a warehouse table's dotted name, in quotes."""
+        return quote_identifier(part)
 
     def quote_string_literal(self, value: str) -> str:
         """Render ``value`` as a single-quoted SQL string literal.

@@ -77,6 +77,9 @@ SQL_CAST_TYPE_NAMES = frozenset(
 SQL_FUNCTION_NAMES = frozenset(
     {
         "ABS",
+        # BigQuery: a blank of a column's own type, over no rows (_statements._answer._with_types).
+        # Engine-only: the dialects' call_names keep it out of `call` expressions.
+        "ANY_VALUE",
         # Trino/Athena percentile aggregate.
         "APPROX_PERCENTILE",
         # BigQuery percentile path (PERCENTILE_CONT is window-only there).
@@ -134,6 +137,9 @@ SQL_FUNCTION_NAMES = frozenset(
         "JSON_EXTRACT",
         "JSON_EXTRACT_STRING",
         "LAG",
+        # BigQuery: a JSON number as a float, blank for a JSON value that is none
+        # (dialects.BigQueryDialect.number_or_blank).
+        "LAX_FLOAT64",
         "LEAD",
         "LEFT",
         "LENGTH",
@@ -158,6 +164,7 @@ SQL_FUNCTION_NAMES = frozenset(
         "PG_TYPEOF",
         "SYSTEM$TYPEOF",
         "TYPEOF",
+        "TO_JSON",
         "TO_VARIANT",
         "SUBSTRING_INDEX",
         "UNIX_MICROS",
@@ -663,6 +670,7 @@ SqlExpr = (
     | SqlIndexAccess
     | SqlParameterizedCall
     | SqlJsonExtract
+    | SqlNamedArg
 )
 
 

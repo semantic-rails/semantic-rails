@@ -70,6 +70,11 @@ def _set_variables(monkeypatch):
 
 
 @pytest.fixture
+def open_snowflake(open_hosted):
+    return lambda: open_hosted("snowflake")
+
+
+@pytest.fixture
 def with_token(monkeypatch):
     """Called by a test to log in with a token in place of the key."""
 
@@ -97,27 +102,23 @@ TOKEN_MAP = {
 }
 
 
-def test_a_missing_setting_fails_and_connects_to_nothing(
-    connector, monkeypatch, open_snowflake, tmp_path_factory
-):
+def test_a_missing_setting_fails_and_connects_to_nothing(connector, monkeypatch, open_snowflake):
     monkeypatch.delenv("SR_SNOWFLAKE_ACCOUNT")
     monkeypatch.setenv("SR_SNOWFLAKE_DATABASE", "")
     missing = "need SR_SNOWFLAKE_ACCOUNT, SR_SNOWFLAKE_DATABASE$"
-    with pytest.raises(pytest.fail.Exception, match=missing), open_snowflake(tmp_path_factory):
+    with pytest.raises(pytest.fail.Exception, match=missing), open_snowflake():
         pass
     assert connector.options == []
 
 
 @pytest.mark.parametrize("given", ["neither", "both"])
-def test_one_login_is_set_and_no_more(
-    connector, monkeypatch, open_snowflake, tmp_path_factory, given
-):
+def test_one_login_is_set_and_no_more(connector, monkeypatch, open_snowflake, given):
     if given == "both":
         monkeypatch.setenv("SR_SNOWFLAKE_TOKEN", "a_secret_token")
     else:
         monkeypatch.setenv("SR_SNOWFLAKE_TOKEN", "")  # as an environment without the secret gives
         monkeypatch.delenv("SR_SNOWFLAKE_PRIVATE_KEY_FILE")
-    with pytest.raises(pytest.fail.Exception) as failed, open_snowflake(tmp_path_factory):
+    with pytest.raises(pytest.fail.Exception) as failed, open_snowflake():
         pass
     said = str(failed.value)
     assert "exactly one of SR_SNOWFLAKE_TOKEN and SR_SNOWFLAKE_PRIVATE_KEY_FILE" in said
@@ -125,11 +126,9 @@ def test_one_login_is_set_and_no_more(
     assert connector.options == []
 
 
-def test_a_token_logs_in_the_fixture_and_the_engine(
-    connector, open_snowflake, tmp_path_factory, with_token
-):
+def test_a_token_logs_in_the_fixture_and_the_engine(connector, open_snowflake, with_token):
     with_token()
-    with open_snowflake(tmp_path_factory) as warehouse:
+    with open_snowflake() as warehouse:
         package = warehouse.build(**ITEMS)
         query(package, {"metrics": ["items"]}, connection=warehouse.connection)
     assert len(connector.options) == 2
@@ -143,7 +142,7 @@ def test_a_token_logs_in_the_fixture_and_the_engine(
 
 
 def test_the_installed_connector_sends_the_token_at_login(
-    monkeypatch, open_snowflake, tmp_path_factory, package_writer, tmp_path, with_token, caplog
+    monkeypatch, open_snowflake, package_writer, tmp_path, with_token, caplog
 ):
     """From the options of both connections. The login itself is replaced by one that fails with
     all it was given, so nothing leaves the machine, and no message or log may repeat the token."""
@@ -161,13 +160,14 @@ def test_the_installed_connector_sends_the_token_at_login(
         raise RuntimeError(f"refused {body}")
 
     monkeypatch.setattr(connection.Auth, "authenticate", authenticate)
-    with pytest.raises(pytest.fail.Exception) as failed, open_snowflake(tmp_path_factory):
+    with pytest.raises(pytest.fail.Exception) as failed, open_snowflake():
         pass
     package = package_writer(tmp_path / "items", "snowflake", "a_schema", **MODEL)
     result = query(package, {"metrics": ["items"]}, connection=TOKEN_MAP)
     assert sent == [("a_user", "a_role", "PROGRAMMATIC_ACCESS_TOKEN", "a_secret_token")] * 2
     assert result.warehouse_error is not None
-    assert "a_secret_token" not in f"{failed.value} {result!r} {caplog.text}"
+    printed = failed.getrepr(style="long")
+    assert "a_secret_token" not in f"{printed} {result!r} {caplog.text}"
 
 
 if find_spec("snowflake") is None:  # CI allows no such skip, and its Python 3.12 job has the driver
@@ -175,10 +175,10 @@ if find_spec("snowflake") is None:  # CI allows no such skip, and its Python 3.1
 
 
 def test_a_run_stays_in_one_new_schema_under_a_tag_and_a_timeout(
-    connector, monkeypatch, open_snowflake, tmp_path_factory
+    connector, monkeypatch, open_snowflake
 ):
     monkeypatch.setenv("SR_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE", "a_passphrase")
-    with open_snowflake(tmp_path_factory) as warehouse:
+    with open_snowflake() as warehouse:
         package = warehouse.build(**ITEMS)
         query(package, {"metrics": ["items"]}, connection=warehouse.connection, timeout_s=120)
     schema = warehouse.schema
@@ -202,42 +202,44 @@ def test_a_run_stays_in_one_new_schema_under_a_tag_and_a_timeout(
     assert connector.closed == 2
 
 
+def test_two_runs_at_once_share_no_schema(connector, open_snowflake):
+    with open_snowflake() as one, open_snowflake() as other:
+        assert one.schema != other.schema
+    drops = [sql for sql in connector.sent if sql.startswith("DROP ")]
+    assert drops == [f"DROP SCHEMA IF EXISTS {run.schema} CASCADE" for run in (other, one)]
+
+
 @pytest.mark.parametrize("refuse", ["", "CREATE TRANSIENT SCHEMA"])
-def test_a_failure_still_drops_the_schema_and_closes(
-    connector, open_snowflake, tmp_path_factory, refuse
-):
+def test_a_failure_still_drops_the_schema_and_closes(connector, open_snowflake, refuse):
     connector.refuse = refuse
     with (
         pytest.raises(RuntimeError, match=refuse or "a test failed"),
-        open_snowflake(tmp_path_factory),
+        open_snowflake(),
     ):
         raise RuntimeError("a test failed")
     assert connector.sent[-1].startswith("DROP SCHEMA IF EXISTS sr_query_")
     assert connector.closed == 1
 
 
-def test_a_larger_warehouse_is_refused_before_anything_is_made(
-    connector, open_snowflake, tmp_path_factory
-):
+def test_a_larger_warehouse_is_refused_before_anything_is_made(connector, open_snowflake):
     connector.size = "Large"
     with (
         pytest.raises(pytest.fail.Exception, match="one X-Small warehouse"),
-        open_snowflake(tmp_path_factory),
+        open_snowflake(),
     ):
         pass
     assert len(connector.sent) == connector.closed == 1
 
 
-def test_a_refused_connection_does_not_repeat_the_settings(
-    connector, monkeypatch, open_snowflake, tmp_path_factory
-):
+def test_a_refused_connection_does_not_repeat_the_settings(connector, monkeypatch, open_snowflake):
     def refused(**options):
         raise RuntimeError(f"no such account {options['account']}")
 
     monkeypatch.setattr(sys.modules["snowflake.connector"], "connect", refused)
     with (
         pytest.raises(pytest.fail.Exception, match="could not connect") as failed,
-        open_snowflake(tmp_path_factory),
+        open_snowflake(),
     ):
         pass
-    assert "an_account" not in str(failed.value)
+    # nor does the error it came from, which pytest would print too
+    assert "an_account" not in str(failed.getrepr(style="long"))
