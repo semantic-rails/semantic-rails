@@ -1,2 +1,0 @@
-# Connector-only exceptions. Core-reachable packages can never be excepted.
-exceptions = []
