@@ -21,6 +21,8 @@ budgets:
 - The operator's `--timeout-s` bounds `list_tables`, `solve_links`, `profile_table` (per call) and `check` (per
   item) as well as `query`, 30 seconds when it is not given; `query` has no
   bound then.
+- Every tool's DuckDB connections have the operator's `--duckdb-memory-limit`, 1 GB when it is not
+  given, and a private folder to spill to, as the Query server's have (`Managed`).
 - No reply points at `--json`: `list_tables` and `profile_table` reply
   within 1,000 characters by default. A key inventory pages by table. `list_tables(table=...)`
   names every column with its type within 4,000, `profile_table` takes `columns` and otherwise
@@ -34,7 +36,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,8 @@ from semantic_rails import (
     profile,
     query,
 )
+from semantic_rails._connection_adapters import SharedFiles
+from semantic_rails._connection_deadline import Managed, deadline_scope
 from semantic_rails.query_mcp._serve import Refused, Repeats, Reply, Tool, shown, text_of
 from semantic_rails.query_mcp._tools import CALL_PROPERTIES, INCLUDE, repeat_refused
 
@@ -125,6 +129,8 @@ class Operator:
     counts_only: bool
     timeout_s: float | None
     query_tag: str | None
+    duckdb_limit: int = 10**9
+    files: SharedFiles = field(default_factory=SharedFiles, repr=False, compare=False)
 
     @property
     def bound_s(self) -> float:
@@ -403,7 +409,7 @@ def tools(operator: Operator) -> list[Tool]:
             include.add("sql")
         return Reply(text_of(result, sorted(include)))
 
-    return scrubbing(
+    return finished(
         [
             Tool(
                 "guide",
@@ -617,7 +623,8 @@ def tools(operator: Operator) -> list[Tool]:
                     "required": ["project"],
                 },
             ),
-        ]
+        ],
+        Managed(operator.duckdb_limit, operator.files),
     )
 
 
@@ -662,16 +669,18 @@ def _manifest_note(dbt: Any, warehouse: str) -> str:
     return f"The dbt manifest names {' and '.join(differs)}; package.yml has what was sent."
 
 
-def scrubbing(tools: list[Tool]) -> list[Tool]:
-    """Every tool, its reply passed through `scrubbed`: no Architect reply points at `--json`."""
+def finished(tools: list[Tool], managed: Managed) -> list[Tool]:
+    """Every tool, run with its DuckDB connections held to the operator's memory ceiling, and its
+    reply passed through `scrubbed`: no Architect reply points at `--json`."""
 
     def wrapped(
         run: Callable[[dict[str, Any], Repeats | None], Reply],
     ) -> Callable[[dict[str, Any], Repeats | None], Reply]:
-        def run_scrubbed(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
-            reply = run(arguments, repeats)
+        def run_managed(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
+            with deadline_scope(None, managed):  # the tools set their own time limits
+                reply = run(arguments, repeats)
             return replace(reply, text=scrubbed(reply.text))
 
-        return run_scrubbed
+        return run_managed
 
     return [replace(tool, run=wrapped(tool.run)) for tool in tools]

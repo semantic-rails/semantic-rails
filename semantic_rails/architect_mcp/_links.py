@@ -16,10 +16,12 @@ from semantic_rails import load_package
 from semantic_rails._comparison_types import scalar_type
 from semantic_rails._connection import ConnectionFailed, opened_connection
 from semantic_rails._link_suggestions import _bucket, suggest_links
+from semantic_rails._report_text import warehouse_said
 from semantic_rails.db_parts.base import WarehouseAdapter
 from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.query_mcp._serve import Reply
 from semantic_rails.reports import CheckReport, PackageInvalid, TableListing
+from semantic_rails.result import WarehouseError
 from semantic_rails.sql_ast import SqlTableRef
 
 from ._replies import bounded, visible
@@ -67,6 +69,8 @@ def inventory(
                 if activity is None or activity.facts != facts:
                     activity = Coverage(facts)
                 text = batch.solve(folder, args, activity)
+                if batch.ran_out is not None:
+                    text += "\n" + visible(warehouse_said(batch.ran_out))
                 if history is not None:
                     history[folder] = activity
                 return Reply(text)
@@ -127,6 +131,7 @@ class _Batch:
     warehouse: str
     listing: sql.Listing
     deadline: float
+    ran_out: WarehouseError | None = None  # DuckDB had no memory for one of the reads
 
     def left(self) -> float:
         return max(0, self.deadline - time.monotonic())
@@ -165,6 +170,13 @@ class _Batch:
             lines.append(line)
         return "\n".join(lines)
 
+    def _short(self, error: WarehouseError | None) -> bool:
+        """Whether a read ended because DuckDB ran out of memory, kept for the reply's last line."""
+        if error is None or error.kind != "memory_limit_exceeded":
+            return False
+        self.ran_out = error
+        return True
+
     def solve(self, folder: Path, args: dict[str, Any], activity: Coverage) -> str:
         groups, pairs = _group(args)
         tables = {t.name: t for t in self.listing.tables or ()}
@@ -191,6 +203,11 @@ class _Batch:
                 max_rows=args.get("max_rows", 1_000_000),
             )
 
+        short: set[_Key] = set()  # the keys DuckDB had no memory to count
+
+        def unread(key: _Key) -> str:
+            return "INCOMPLETE (out of memory)" if key in short else "INCOMPLETE"
+
         @cache
         def profile(
             key: _Key, projection: SqlTableRef | None = None, *, populated: _Key | None = None
@@ -203,6 +220,8 @@ class _Batch:
                 require_non_null=populated.expressions() if populated else (),
                 **limits(),
             )
+            if self._short(result.warehouse_error):
+                short.add(populated or key)
             if result.status != "ok" or result.sampled or not result.read.whole:
                 return None
             return result.counts
@@ -210,9 +229,8 @@ class _Batch:
         lines = ["Candidate keys (whole tables only). Review before writing YAML."]
 
         def incomplete() -> str:
-            return "\n".join(
-                map(visible, [*lines, "INCOMPLETE. Narrow the batch or review the read limit."])
-            )
+            advice = "" if self.ran_out else " Narrow the batch or review the read limit."
+            return "\n".join(map(visible, [*lines, f"INCOMPLETE.{advice}"]))
 
         unique: set[_Key] = set()
         counts = {}
@@ -221,7 +239,7 @@ class _Batch:
                 return incomplete()
             result = profile(key)
             if result is None:
-                lines.append(f"{key} INCOMPLETE")
+                lines.append(f"{key} {unread(key)}")
                 continue
             counts[key] = result
             activity.profiled.add(key.table)
@@ -297,7 +315,8 @@ class _Batch:
             seen.add((a, b, projection))
             label = f"{a} -> {b}" + (" [distinct lookup only]" if projection else "")
             if a not in counts or b not in counts or None in types[a] or types[a] != types[b]:
-                lines.append(f"{label} INCOMPLETE (check types and row limit)")
+                why = "out of memory" if short & {a, b} else "check types and row limit"
+                lines.append(f"{label} INCOMPLETE ({why})")
                 continue
             link = sql.check_link(
                 self.adapter,
@@ -309,7 +328,8 @@ class _Batch:
                 **limits(),
             )
             if link.status != "ok" or not link.read.whole:
-                lines.append(f"{label} INCOMPLETE")
+                why = " (out of memory)" if self._short(link.warehouse_error) else ""
+                lines.append(f"{label} INCOMPLETE{why}")
                 continue
             null, one, many, zero, reached = (
                 link.counts[k] or 0
@@ -358,7 +378,7 @@ class _Batch:
                 pair = profile(joint)
                 label = f"{table} {left} / {right} ({a}, {b})"
                 if not pair:
-                    lines.append(f"{label} INCOMPLETE")
+                    lines.append(f"{label} {unread(joint)}")
                     continue
                 n, nulls = pair["distinct_keys"], pair["blank_keys"]
                 rows = pair["rows"] - nulls
@@ -367,7 +387,7 @@ class _Batch:
                     continue
                 lhs, rhs = (profile(k, populated=joint) if nulls else counts[k] for k in (a, b))
                 if not lhs or not rhs or lhs["rows"] != rows or rhs["rows"] != rows:
-                    lines.append(f"{label} INCOMPLETE")
+                    lines.append(f"{label} {unread(joint)}")
                     continue
                 x, y = lhs["distinct_keys"], rhs["distinct_keys"]
                 kind = "1:1" if n == x == y else "N:1" if n == x else "1:N" if n == y else "M:N"

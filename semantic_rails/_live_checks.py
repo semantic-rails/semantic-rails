@@ -42,6 +42,7 @@ from semantic_rails._profiler import (
     StatementRun,
     TableCounts,
 )
+from semantic_rails._report_text import out_of_memory
 from semantic_rails._statements._context import Ctx, Unsupported, in_order_of, key_pairs, matched
 from semantic_rails._statements._lower import row_value
 from semantic_rails.call import ParsedCall
@@ -492,8 +493,9 @@ class _Run:
 
     def withheld(self, error: WarehouseError | None) -> WarehouseError | None:
         """The warehouse's own error; under `counts_only` its message is withheld, since a
-        warehouse quotes the value it could not read and the report holds no values then."""
-        if error is None or not self.counts_only:
+        warehouse quotes the value it could not read and the report holds no values then. DuckDB
+        out of memory quotes sizes only, and the reply needs them."""
+        if error is None or not self.counts_only or error.kind == "memory_limit_exceeded":
             return error
         return error.model_copy(
             update={
@@ -564,6 +566,15 @@ class _Run:
                 "reached are shown, the rest are null.",
                 fix=f"pass a larger timeout_s, or run this check alone with only: [{check}]",
             )
+        message = (
+            "The warehouse refused a statement of this check; nothing is claimed. Its "
+            "own error is in warehouse_error."
+        )
+        fix = "read warehouse_error, correct what it names, and run check again"
+        if run.warehouse_error and run.warehouse_error.kind == "memory_limit_exceeded":
+            what, helps = out_of_memory(run.warehouse_error)
+            message = f"DuckDB ran out of {what} in this check; nothing is claimed."
+            fix = f"{helps}, then run check again"
         return self.item(
             check,
             subject,
@@ -573,9 +584,8 @@ class _Run:
             scope=scope,
             tables_read=tables_read,
             error=run.warehouse_error,
-            message="The warehouse refused a statement of this check; nothing is claimed. Its "
-            "own error is in warehouse_error.",
-            fix="read warehouse_error, correct what it names, and run check again",
+            message=message,
+            fix=fix,
         )
 
     # ------------------------------------------------------------ columns_exist

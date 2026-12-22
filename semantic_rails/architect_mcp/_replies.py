@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from semantic_rails import CheckItem, CheckReport, Finding, Profile
-from semantic_rails._report_text import check_header, zero_match_warning
+from semantic_rails._report_text import check_header, warehouse_said, zero_match_warning
 from semantic_rails.query_mcp._serve import text_of
 
 from ._dbt import DbtProject, model_line
@@ -160,13 +160,6 @@ def _raw(value: Any) -> str:
     return "(blank)" if value is None else json.dumps(value, ensure_ascii=False).strip('"')
 
 
-def _warehouse_said(error: Any) -> str:
-    code = f" (code {error.code})" if error.code is not None else ""
-    if error.message is None:
-        return f"The warehouse's own message is withheld from this caller{code}."
-    return f"The warehouse said: {error.message}{code}"
-
-
 def item_lines(item: CheckItem) -> list[str]:
     if item.status in ("fail", "warn"):
         lines = [
@@ -182,13 +175,14 @@ def item_lines(item: CheckItem) -> list[str]:
             )
             lines.append(f"  Examples: {shown}")
         if item.warehouse_error is not None:
-            lines.append(f"  {_warehouse_said(item.warehouse_error)}")
+            lines.append(f"  {warehouse_said(item.warehouse_error)}")
         return lines
     words = {"not_measured": "not measured", "stopped": "stopped", "failed": "failed"}
     reason = f" ({item.reason.replace('_', ' ')})" if item.reason is not None else ""
     line = f"  {words.get(item.status, item.status)}  {item.check}: {_subject(item)}{reason}"
-    if item.warehouse_error is not None:
-        line += f". {_warehouse_said(item.warehouse_error)}"
+    if item.warehouse_error is None:
+        return [line]
+    line += f". {warehouse_said(item.warehouse_error)}"
     return [line]
 
 

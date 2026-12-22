@@ -25,8 +25,8 @@ from pathlib import Path
 
 from semantic_rails import __version__
 
-from ._serve import check_start_flags, serve
-from ._tools import INSTRUCTIONS, ConnectionFactory, Loaded, Operator, memory_bytes, tools
+from ._serve import add_memory_flag, check_start_flags, serve
+from ._tools import INSTRUCTIONS, ConnectionFactory, Loaded, Operator, tools
 
 __all__ = ["ConnectionFactory", "main"]
 
@@ -49,13 +49,7 @@ def main(
         default=None,
         help="warehouse call timeout in seconds (default 30, 0 disables)",
     )
-    parser.add_argument(
-        "--duckdb-memory-limit",
-        type=memory_bytes,
-        default="1GB",
-        metavar="SIZE",
-        help="embedded DuckDB buffer limit, e.g. 512MB or 2GiB (default 1GB)",
-    )
+    add_memory_flag(parser)
     parser.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
     parser.add_argument("--export-dir", type=Path, help="enable dataset export in this directory")
     args = parser.parse_args(argv)

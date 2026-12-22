@@ -1,5 +1,5 @@
 """The 0.4.0 Architect MCP server: `semantic-rails-architect-mcp [--workspace-root P]
-[--counts-only] [--timeout-s S] [--query-tag T]`, over stdio.
+[--counts-only] [--timeout-s S] [--duckdb-memory-limit SIZE] [--query-tag T]`, over stdio.
 
 The server, its nine tools, the profiling tools' bounds and how it starts, on the public
 boundary only: it imports names of
@@ -15,6 +15,8 @@ boundary only: it imports names of
 - `--timeout-s` and `--query-tag` are passed to every `query()` the server makes; a tag that
   breaks the query-tag rule, or a timeout not a finite number above zero, stops the
   server at start. With no `--timeout-s` there is no timeout. No tool takes either.
+- `--duckdb-memory-limit` is the ceiling the Query server puts on a DuckDB connection, by the same
+  means, on every connection a tool opens: checks and profiles as well as queries.
 - stdio only; the Streamable HTTP transport is not offered in 0.4.0.
 """
 
@@ -25,7 +27,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from semantic_rails import __version__
-from semantic_rails.query_mcp._serve import check_start_flags, serve
+from semantic_rails.query_mcp._serve import add_memory_flag, check_start_flags, serve
 
 from ._tools import INSTRUCTIONS, Operator, show_report, tools
 
@@ -45,6 +47,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--counts-only", action="store_true", help="never show values in profiles and checks"
     )
     parser.add_argument("--timeout-s", type=float, default=None, help="bound each query's time")
+    add_memory_flag(parser)
     parser.add_argument("--query-tag", default=None, help="tag each query's warehouse statements")
     args = parser.parse_args(argv)
     problem = check_start_flags(args.timeout_s, args.query_tag)
@@ -58,6 +61,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         counts_only=args.counts_only,
         timeout_s=args.timeout_s,
         query_tag=args.query_tag,
+        duckdb_limit=args.duckdb_memory_limit,
     )
     serve(
         "semantic-rails-architect",

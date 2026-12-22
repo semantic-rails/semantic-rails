@@ -9,7 +9,7 @@ on every warehouse. The other modules of this folder hold the engine's answers i
 The data has one row of each kind that is hard to count. Of six visits, one names no site (5), one
 names a site that no table holds (6), and two (2 and 3) meet two versions of their site's plan.
 Visit 3 is on 1 February in UTC and on 31 January in Denver, the package's zone. Site 3 has no
-visit, no tag, and no stock on the last day. A bill's clock is a date, on the first of a month, and
+visit, no tag, and no stock on the last day or on 29 January, between two days it was counted on. A bill's clock is a date, on the first of a month, and
 a signal's clock has an offset, which puts it in another month than its written time read as UTC
 would. The answers below are worked out from these rows by hand.
 
@@ -20,7 +20,8 @@ begins in another zone, except on Athena, whose sessions are all in UTC.
 One call asks for weeks, on Snowflake in a session that begins with Sunday as the first day of a
 week, as an account or a user may set it. The other warehouses have no such setting.
 
-`check` and `profile` are run once each, on that table.
+`check` and `profile` are run once each, on that table. The check for the gaps of a snapshot is run on
+the stock.
 
 A run on a hosted warehouse ends by printing how long the checks of each call took, and which of them
 ended past the time that a call gives them.
@@ -135,8 +136,10 @@ TABLES = {
         [
             (1, "2026-01-30 12:00:00", 5),
             (1, "2026-01-31 12:00:00", 7),
+            (2, "2026-01-29 12:00:00", 2),
             (2, "2026-01-30 12:00:00", 1),
             (2, "2026-01-31 12:00:00", 4),
+            (3, "2026-01-28 12:00:00", 8),
             (3, "2026-01-30 12:00:00", 9),
         ],
     ),
@@ -571,6 +574,25 @@ def test_check_and_profile_read_the_table_the_package_names(hosted_or_duckdb, ut
         "offset_at",
         "units",
     ]
+
+
+def test_check_finds_the_day_a_snapshot_misses(hosted_or_duckdb, package):
+    """The counts, the closing day and the example are a statement each."""
+    connection = hosted_or_duckdb.connection
+    report = check_package(package, only=["snapshot_gaps"], connection=connection, timeout_s=120)
+    (item,) = report.live.items
+    assert item.status == "warn", (item.message, item.warehouse_error)
+    assert item.counts == {
+        "expected_pairs": 8,  # site 1 on two days, sites 2 and 3 on three each
+        "missing_pairs": 1,
+        "gap_rate": 1 / 8,
+        "entities_with_gaps": 1,
+        "dates_held": 4,
+        "days_between_first_and_last": 3,
+        "closing_days": [{"date": "2026-01-31", "missing": 1}],
+        "gap_setting": "none",
+    }
+    assert [(example.key, str(example.date)) for example in item.examples] == [(3, "2026-01-29")]
 
 
 def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):

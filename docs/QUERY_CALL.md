@@ -622,7 +622,7 @@ need the data's last day when periods are filled or the call has no window.
 | `reason` | Means |
 |---|---|
 | `warehouse_error` | the warehouse refused the statement, or returned a value that cannot be read; `sql_also` holds the statement, to run by hand |
-| `memory_limit_exceeded` | DuckDB could not allocate memory |
+| `memory_limit_exceeded` | DuckDB could not allocate memory, or its temporary files filled the disk |
 | `timeout` | the call reached its `timeout_s`, or an executor raised `TimeoutError` |
 | `out_of_time` | the checks' own time ran out |
 | `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL's closes after a check that was stopped or lost its server, not after one the server refused; Snowflake's ADBC driver closes it after any error. A call never opens a second |

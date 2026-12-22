@@ -33,6 +33,7 @@ Every engine name used here comes from `semantic_rails` itself.
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
@@ -55,6 +56,7 @@ from mcp.server.lowlevel import Server
 from mcp.shared.message import SessionMessage
 
 from semantic_rails import ArgumentInvalid, CheckReport, PackageInvalid, render_text
+from semantic_rails._connection_deadline import memory_bytes
 
 # At most 200 ASCII letters, digits, spaces and _ - . : = , /. The rule a `query_tag` is held to;
 # a start flag that breaks it stops the server.
@@ -581,6 +583,17 @@ def text_of(result: Any, include: Sequence[str] = ()) -> str:
     words go to it as given: one it does not know is its own refusal."""
     words: Any = include
     return render_text(result, include=words)
+
+
+def add_memory_flag(parser: argparse.ArgumentParser) -> None:
+    """The operator's `--duckdb-memory-limit`, the same on both servers."""
+    parser.add_argument(
+        "--duckdb-memory-limit",
+        type=memory_bytes,
+        default="1GB",
+        metavar="SIZE",
+        help="embedded DuckDB buffer limit, e.g. 512MB or 2GiB (default 1GB)",
+    )
 
 
 def check_start_flags(timeout_s: float | None, query_tag: str | None) -> str | None:
