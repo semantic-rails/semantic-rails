@@ -6,7 +6,7 @@ Exposes :class:`WarehouseAdapter` (the warehouse contract an adapter meets),
 touches a real warehouse driver; the rest of the engine talks to the abstract
 interface.
 
-The Snowflake adapters and their connection-option helpers live in
+The native Snowflake adapter and its connection-option helpers live in
 :mod:`semantic_rails.db_parts.snowflake`.
 """
 
@@ -32,11 +32,7 @@ from .db_parts.base import (
 from .db_parts.common import materialized_duckdb_result, session_time_zone, set_duckdb_time_zone
 from .db_parts.duckdb_confinement import confine_duckdb, confinement_directory, require_inside
 from .db_parts.duckdb_setup import connect_duckdb
-from .db_parts.snowflake import (
-    SnowflakeCliAdapter,
-    SnowflakeNativeAdapter,
-    build_snowflake_cli_command,
-)
+from .db_parts.snowflake import SnowflakeNativeAdapter
 from .dialects import (
     supported_warehouses,
     warehouse_connector,
@@ -56,10 +52,8 @@ __all__ = [
     "PreparedQuery",
     "DuckDBAdapter",
     "ConnectionCredentialProvider",
-    "SnowflakeCliAdapter",
     "SnowflakeNativeAdapter",
     "WarehouseAdapter",
-    "build_snowflake_cli_command",
     "create_duckdb_adapter",
     "create_warehouse_adapter",
 ]

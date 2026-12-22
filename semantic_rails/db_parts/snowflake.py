@@ -1,22 +1,14 @@
-"""Snowflake warehouse adapters and connection-option helpers.
-
-Extracted from :mod:`semantic_rails.db` to keep that module under the
-500-LOC ceiling. The public API is unchanged — :mod:`semantic_rails.db`
-re-exports every name defined here, so external callers should keep
-importing from ``semantic_rails.db``.
+"""Snowflake's native-connector adapter, its connection options and the registry factory, which
+also opens the ADBC path.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
-import subprocess
 from collections.abc import Mapping
-from decimal import Decimal
 from typing import Any, cast
 
 from ..dialects import (
-    SNOWFLAKE_CLI_CONNECTION_OPTIONS,
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
     dialect_for_warehouse,
     normalize_connection_option_name,
@@ -46,91 +38,6 @@ from .common import (
 from .common import (
     env_value as _env_value,
 )
-
-
-def _extract_snowflake_json_rows(stdout: str) -> list[dict[str, Any]]:
-    text = str(stdout or "").strip()
-    if not text:
-        return []
-    # CLI stdout may contain query result rows — never attach it to error
-    # details, which flow into public HTTP/MCP/CLI error envelopes. Only
-    # bounded metadata (length, JSON error position) is safe to surface.
-    try:
-        payload = json.loads(text, parse_float=Decimal)
-    except json.JSONDecodeError as exc:
-        raise SemanticLayerError(
-            "QUERY_EXECUTION_ERROR",
-            f"Snowflake CLI returned invalid JSON_EXT output: {exc}",
-            details={"engine": "snowflake", "stdout_bytes": len(text), "stdout_redacted": True},
-        ) from exc
-    if isinstance(payload, list):
-        return [dict(row or {}) for row in payload if isinstance(row, dict)]
-    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-        return [dict(row or {}) for row in payload["data"] if isinstance(row, dict)]
-    raise SemanticLayerError(
-        "QUERY_EXECUTION_ERROR",
-        "Snowflake CLI returned an unexpected JSON_EXT payload",
-        details={"engine": "snowflake", "stdout_bytes": len(text), "stdout_redacted": True},
-    )
-
-
-class SnowflakeCliAdapter(WarehouseAdapter):
-    engine = "snowflake"
-    # Honors statement_timeout_ms via ALTER SESSION wrapper around the SQL.
-    supports_statement_timeout = True
-
-    def __init__(self, connection_name: str, options: dict[str, Any] | None = None):
-        self.connection_name = str(connection_name).strip()
-        if not self.connection_name:
-            raise SemanticLayerError(
-                "INVALID_CONFIG", "Snowflake adapter requires a connection name"
-            )
-        self.options = _normalize_snowflake_cli_options(options or {})
-
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
-
-    def query_prepared(
-        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
-        reject_parameters(prepared, self)
-        timeout_s = _limit_timeout_seconds(limits)
-        effective_sql = prepared.sql
-        if timeout_s > 0:
-            # Snowflake supports session-level statement timeout via ALTER SESSION.
-            # Compose a multi-statement script so the timeout is set then released.
-            effective_sql = (
-                f"alter session set statement_timeout_in_seconds = {timeout_s};\n"
-                f"{effective_sql};\n"
-                "alter session unset statement_timeout_in_seconds;"
-            )
-        cmd = build_snowflake_cli_command(self.connection_name, effective_sql, self.options)
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise query_execution_error(
-                {
-                    "engine": self.engine,
-                    "connection_kind": "snowflake_cli",
-                    "connection": self.connection_name,
-                    "option_keys": sorted(self.options),
-                    "sql_redacted": True,
-                    "exit_code": result.returncode,
-                },
-            )
-        try:
-            rows = _extract_snowflake_json_rows(result.stdout)
-        except SemanticLayerError as exc:
-            details = dict(exc.details)
-            details.setdefault("connection_kind", "snowflake_cli")
-            details.setdefault("connection", self.connection_name)
-            details.setdefault("sql_redacted", True)
-            raise SemanticLayerError(exc.code, str(exc), details=details) from exc
-        return restore_column_names(_clip_rows(rows, limits), prepared)
-
-    def close(self) -> None:
-        return None
 
 
 class SnowflakeNativeAdapter(WarehouseAdapter):
@@ -476,23 +383,16 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     clear()
 
 
-def _normalize_snowflake_options(
-    kind: str, options: dict[str, Any], allowed: tuple[str, ...]
-) -> dict[str, str]:
+def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, str]:
     # Shared logic (unknown-option rejection, literal-secret rejection,
     # key normalization) lives in db_parts.common so every adapter
     # enforces the same secrets contract.
-    label = "Snowflake CLI" if kind == "snowflake_cli" else "Snowflake native"
-    return normalize_connection_options("snowflake", kind, options, allowed, label=label)
-
-
-def _normalize_snowflake_cli_options(options: dict[str, Any]) -> dict[str, str]:
-    return _normalize_snowflake_options("snowflake_cli", options, SNOWFLAKE_CLI_CONNECTION_OPTIONS)
-
-
-def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, str]:
-    normalized = _normalize_snowflake_options(
-        "snowflake_native", options, SNOWFLAKE_NATIVE_CONNECTION_OPTIONS
+    normalized = normalize_connection_options(
+        "snowflake",
+        "snowflake_native",
+        options,
+        SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
+        label="Snowflake native",
     )
     secret_literal_keys = {"password", "token", "private_key"}
     for key in secret_literal_keys:
@@ -554,32 +454,9 @@ def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
         from .adbc import SNOWFLAKE_PROFILE, AdbcAdapter
 
         return AdbcAdapter(package.connection.options, profile=SNOWFLAKE_PROFILE)
-    if kind not in ("snowflake_cli", "snowflake_native"):
+    if kind != "snowflake_native":
         raise SemanticLayerError(
             "INVALID_CONFIG",
             f"Unsupported Snowflake connection kind '{kind}'",
         )
-    if kind == "snowflake_native":
-        return SnowflakeNativeAdapter(package.connection.name, options=package.connection.options)
-    return SnowflakeCliAdapter(package.connection.name, options=package.connection.options)
-
-
-def build_snowflake_cli_command(
-    connection_name: str, sql: str, options: dict[str, Any] | None = None
-) -> list[str]:
-    connection = str(connection_name).strip()
-    if not connection:
-        raise SemanticLayerError("INVALID_CONFIG", "Snowflake adapter requires a connection name")
-    normalized = _normalize_snowflake_cli_options(options or {})
-    cmd = ["snow", "sql", "-c", connection]
-    option_flags = {
-        "database": "--database",
-        "schema": "--schema",
-        "warehouse": "--warehouse",
-        "role": "--role",
-    }
-    for option_name in SNOWFLAKE_CLI_CONNECTION_OPTIONS:
-        if option_name in normalized:
-            cmd.extend([option_flags[option_name], normalized[option_name]])
-    cmd.extend(["--format", "JSON_EXT", "-q", sql])
-    return cmd
+    return SnowflakeNativeAdapter(package.connection.name, options=package.connection.options)

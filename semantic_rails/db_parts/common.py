@@ -148,7 +148,7 @@ def normalize_connection_options(
     Rejects unknown options, non-string values, and literal secret keys,
     then returns the allowed subset with normalized key names and
     stripped string values. ``label`` is the human-facing connection
-    name used in error messages (e.g. ``"Snowflake CLI"``).
+    name used in error messages (e.g. ``"Snowflake native"``).
     """
     display = label or f"{warehouse} {kind}".strip()
     errors = connection_option_errors(warehouse, kind, options)
