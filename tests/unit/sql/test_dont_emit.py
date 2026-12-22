@@ -70,6 +70,7 @@ S5A = {
     "metrics": ["credit_balance"],
     "time": {"from": "2026-01-05", "to": "2026-03-01", "grain": "week"},
 }
+GROUPED = {**S2A, "time": {**S2A["time"], "grain": "month"}}
 COUNTRIES = {"metrics": ["users", {"countries": "count_distinct(country)"}]}
 # (The call, the one table it reads, the key column counted)
 KEYS_COUNTED = {
@@ -195,7 +196,9 @@ def test_a_key_read_through_user_never_reads_the_account_list_on_every_warehouse
 
 
 # ---------------------------------------------------------------- no filled period
-@pytest.mark.parametrize("call", [S1, S7, S10A, S5A, S2A], ids=["S1", "S7", "S10a", "S5a", "S2a"])
+@pytest.mark.parametrize(
+    "call", [S1, S7, S10A, S5A, GROUPED], ids=["S1", "S7", "S10a", "S5a", "grouped"]
+)
 def test_no_period_is_filled_when_fill_is_not_asked(sql_env, call):
     assert "filled AS" not in render_statement(sql_env.build(call).answer, "duckdb").sql
 
