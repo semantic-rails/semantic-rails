@@ -1,7 +1,8 @@
-"""What the installed Snowflake connector sends at login for the session's zone, with no login.
+"""What the installed Snowflake connector sends at login for the session, with no login.
 
-The engine gives the connector its `timezone` option, once, when a call opens its connection. A
-named profile holds session parameters of its own, and these must reach the session too.
+The engine gives the connector its `timezone` option, once, when a call opens its connection, and
+the day a week starts on. A named profile holds session parameters of its own, and these must reach
+the session too, so there the week's day is set after the login.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ def test_the_zone_joins_the_session_parameters_of_the_options(at_login):
     }
     sent = at_login(SnowflakeNativeAdapter(options=options), "UTC")
     assert (sent["TIMEZONE"], sent["QUERY_TAG"]) == ("UTC", "of the call")
+    assert sent["WEEK_START"] == 1  # Monday, whatever the account's or the user's default
 
 
 @pytest.mark.parametrize(("zone", "opened_in"), [("UTC", "UTC"), ("", "Asia/Tokyo")])

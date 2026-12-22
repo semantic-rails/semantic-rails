@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from ..dialects import (
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
+    SNOWFLAKE_WEEK_START,
     backslash_escaped_string_literal,
     dialect_for_warehouse,
     normalize_connection_option_name,
@@ -233,7 +234,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         for key in ("authenticator", "database", "schema", "warehouse", "role"):
             if self.options.get(key):
                 kwargs[key] = self.options[key]
-        session_parameters: dict[str, Any] = {}
+        session_parameters: dict[str, Any] = dict(SNOWFLAKE_WEEK_START)
         if self.options.get("query_tag"):
             session_parameters["QUERY_TAG"] = self.options["query_tag"]
         statement_timeout = int_option(
@@ -246,10 +247,11 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         )
         if "statement_timeout_seconds" in self.options:
             session_parameters["STATEMENT_TIMEOUT_IN_SECONDS"] = statement_timeout
-        # Named profiles own their session map. Apply authored numeric timeouts separately
-        # after connecting so connector's shallow merge cannot drop inherited keys.
+        # Named profiles own their session map. Apply the week's start and authored numeric
+        # timeouts separately after connecting so connector's shallow merge cannot drop
+        # inherited keys.
         named_profile = "connection_name" in kwargs
-        if session_parameters and not named_profile:
+        if not named_profile:
             kwargs["session_parameters"] = session_parameters
         if not named_profile or "connect_timeout_seconds" in self.options:
             kwargs["login_timeout"] = timeout_option(
@@ -293,14 +295,16 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 ) from exc
             kwargs = self._connect_kwargs()
             connection = snowflake.connector.connect(**kwargs)
-            if "connection_name" in kwargs and "statement_timeout_seconds" in self.options:
+            if "connection_name" in kwargs:
+                parameters: dict[str, Any] = dict(SNOWFLAKE_WEEK_START)
+                if "statement_timeout_seconds" in self.options:
+                    timeout = int(self.options["statement_timeout_seconds"])
+                    parameters["STATEMENT_TIMEOUT_IN_SECONDS"] = timeout
+                settings = " ".join(f"{key.lower()} = {n}" for key, n in parameters.items())
                 try:
                     cursor = connection.cursor()
                     try:
-                        timeout = int(self.options["statement_timeout_seconds"])
-                        cursor.execute(
-                            f"alter session set statement_timeout_in_seconds = {timeout}"
-                        )
+                        cursor.execute(f"alter session set {settings}")
                     finally:
                         cursor.close()
                 except Exception:

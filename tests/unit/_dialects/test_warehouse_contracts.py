@@ -6,7 +6,7 @@ import datetime as dt
 import re
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -193,6 +193,46 @@ def _native_adapter(**options):
     return SnowflakeNativeAdapter(options={**SNOWFLAKE_CONNECTION, **options})
 
 
+@pytest.mark.parametrize(
+    ("options", "settings"),
+    [
+        ({}, "week_start = 1"),
+        ({"statement_timeout_seconds": "9"}, "week_start = 1 statement_timeout_in_seconds = 9"),
+    ],
+)
+def test_snowflake_native_starts_the_week_of_a_named_profile_on_monday(
+    snowflake_native, options, settings
+):
+    from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
+
+    connect, cursor = snowflake_native
+    SnowflakeNativeAdapter("reporting", options=options).query("SELECT 1")
+    # the connector would put a map given here in place of the profile's own
+    assert "session_parameters" not in connect.call_args.kwargs
+    assert _sent(cursor) == [f"alter session set {settings}", "SELECT 1"]
+
+
+@pytest.mark.parametrize(
+    ("options", "settings"),
+    [
+        ({}, "WEEK_START = 1"),
+        ({"query_tag": "it's weekly"}, "WEEK_START = 1 QUERY_TAG = 'it''s weekly'"),
+    ],
+)
+def test_snowflake_adbc_starts_the_week_on_monday(monkeypatch, options, settings):
+    from semantic_rails.db_parts import adbc
+
+    driver = MagicMock()
+    cursor = driver.connect.return_value.cursor.return_value.__enter__.return_value
+    monkeypatch.setattr(adbc, "import_driver", lambda *args, **kw: driver)
+    monkeypatch.setenv("SR_TEST_PASSWORD", "example")
+    account = {"account": "example", "user": "reader", "password_env": "SR_TEST_PASSWORD"}
+    adapter = adbc.AdbcAdapter({**account, **options}, profile=adbc.SNOWFLAKE_PROFILE)
+    adapter._connection()
+    adapter._connection()
+    assert _sent(cursor) == [f"ALTER SESSION SET {settings}"]
+
+
 def test_snowflake_native_gives_a_session_its_zone_back(snowflake_native):
     connect, cursor = snowflake_native
     cursor.fetchone.return_value = ("TIMEZONE", "Asia/Tokyo")
@@ -246,7 +286,8 @@ def test_snowflake_native_applies_session_tag_and_scopes_timeout(
     assert out.verdict == "defined", out.warehouse_error
     assert connect.call_args.kwargs["account"] == "example"
     assert connect.call_args.kwargs["user"] == "reader"
-    assert connect.call_args.kwargs["session_parameters"]["QUERY_TAG"] == TAG
+    session = connect.call_args.kwargs["session_parameters"]
+    assert (session["QUERY_TAG"], session["WEEK_START"]) == (TAG, 1)
     statements = _sent(cursor)
     assert statements[:2] == [
         "show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session",

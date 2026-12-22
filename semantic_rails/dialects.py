@@ -66,6 +66,7 @@ from semantic_rails._dialects.registry import (
     warehouse_connector,
 )
 from semantic_rails._dialects.snowflake import (
+    SNOWFLAKE_WEEK_START,
     SnowflakeDialect,
 )
 
@@ -94,6 +95,7 @@ __all__ = [
     "SNOWFLAKE_CLI_CONNECTION_OPTIONS",
     "SNOWFLAKE_NATIVE_CONNECTION_OPTIONS",
     "SNOWFLAKE_NATIVE_DIRECT_AUTH_OPTIONS",
+    "SNOWFLAKE_WEEK_START",
     "SnowflakeDialect",
     "SqlDialect",
     "WarehouseConnectorSpec",

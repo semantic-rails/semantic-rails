@@ -505,11 +505,13 @@ still answers, with no error, and a timestamp with a zone may be counted on the 
 |---|---|
 | DuckDB, MotherDuck, DuckLake | `SET TimeZone = '<zone>'`, the package's `timezone`. The default is the machine's zone |
 | PostgreSQL | `SET TIME ZONE '<zone>'`, the package's `timezone` |
-| Snowflake | `ALTER SESSION SET TIMEZONE = '<zone>'`, the package's `timezone`. The default is `America/Los_Angeles` |
+| Snowflake | `ALTER SESSION SET TIMEZONE = '<zone>'`, the package's `timezone`. The default is `America/Los_Angeles`. Also `WEEK_START = 1`, for either `week_start` of the package: the SQL makes a Sunday week from a Monday one |
 | Databricks | `SET TIME ZONE 'UTC'`, for a package in any zone |
 | BigQuery | the connection property `time_zone` = `UTC` on each query job, for a package in any zone |
 | ClickHouse | `session_timezone = 'UTC'`, for a package in any zone, unless the server is in UTC; the engine's own connection takes the server's zone. ClickHouse 24 also needs `allow_experimental_join_condition = 1` |
 | Athena | nothing |
+
+No other warehouse has a session setting that moves the start of a week.
 
 A statement names each table by the package's `schema:`, so the session also needs the database,
 catalog or project that holds that schema as its default.

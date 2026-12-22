@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..dialects import (
     POSTGRES_CONNECTION_OPTIONS,
     SNOWFLAKE_ADBC_CONNECTION_OPTIONS,
+    SNOWFLAKE_WEEK_START,
     backslash_escaped_string_literal,
     dialect_for_warehouse,
     snowflake_adbc_connect_errors,
@@ -355,11 +356,11 @@ class AdbcAdapter(WarehouseAdapter):
         try:
             with conn.cursor() as cursor:
                 if snowflake:
+                    settings = [f"{key} = {n}" for key, n in SNOWFLAKE_WEEK_START.items()]
                     if self.options.get("query_tag"):
-                        cursor.execute(
-                            "ALTER SESSION SET QUERY_TAG = "
-                            + backslash_escaped_string_literal(self.options["query_tag"])
-                        )
+                        tag = backslash_escaped_string_literal(self.options["query_tag"])
+                        settings.append(f"QUERY_TAG = {tag}")
+                    cursor.execute("ALTER SESSION SET " + " ".join(settings))
                 elif self.options.get("schema"):
                     schema = '"' + self.options["schema"].replace('"', '""') + '"'
                     cursor.execute("SELECT set_config('search_path', $1, false)", (schema,))

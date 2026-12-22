@@ -9,5 +9,8 @@
   PostgreSQL. Databricks and BigQuery counted days in UTC, ClickHouse in the server's zone, and
   Snowflake and Athena by the value's own offset. A plain timestamp and a date still count as
   stored, and `date_diff` with `now()` still counts in UTC.
+- On Snowflake, the engine's connections now set `WEEK_START` to 1. An account or a user with
+  another first day of the week moved every period of `grain: week` and of
+  `date_trunc('week', ...)`. The ADBC connection sets it with one statement as it opens.
 - An executor passed as `connection=` keeps its own session. `docs/QUERY_CALL.md` now lists what it
   sets on each warehouse.

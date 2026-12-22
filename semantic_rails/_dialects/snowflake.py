@@ -25,6 +25,11 @@ from .expressions import (
 )
 from .mixins import _ConvertTimezone, _OrderedSetPercentile
 
+# The session parameter that gives DATE_TRUNC('week') a Monday, the week the SQL is written from: a
+# Sunday week is made from it. An account or a user may start the week on another day
+# (docs.snowflake.com/en/sql-reference/parameters).
+SNOWFLAKE_WEEK_START = {"WEEK_START": 1}
+
 
 @dataclass(frozen=True)
 class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
