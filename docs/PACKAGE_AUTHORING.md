@@ -61,10 +61,10 @@ the adapter and its SQL dialect ship, and CI runs no test on a live one.
 
 For embedded DuckDB, `connection: {path: shop.duckdb, memory_limit: 512MB}` limits buffer memory.
 Use a positive whole number with MB, GB, MiB or GiB. Both MCP servers also hold a connection to
-their own ceiling, 1 GB unless the operator passes `--duckdb-memory-limit`. The command line and
-the Python functions set none: with no `memory_limit` a call has DuckDB's default, most of the
-machine's memory. Work that exceeds a limit goes to a private folder under the system temp
-directory, removed when the call ends.
+their own ceiling, 1 GB unless the operator passes `--duckdb-memory-limit`, so a `memory_limit`
+above it has no effect there. The command line and the Python functions set none: with no
+`memory_limit` a call has DuckDB's default, most of the machine's memory. Work that exceeds a
+limit goes to a private folder under the system temp directory, removed when the call ends.
 
 DuckDB reads one database file. `path` names it; `path_env` names an environment variable that
 holds its path, read when a call opens the connection and never when the package loads, so one

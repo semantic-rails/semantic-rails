@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
     from semantic_rails.shapes import Cell
 
+FEW_COLUMNS = 5  # columns read at once where DuckDB has no memory for all of them
 SHORT_LIST = 8  # every value of a column with at most this many is listed
 EXAMPLES = 3  # orphan keys, member keys and disagreeing pairs shown, never more
 GRAIN_CHECKS = 3  # column sets tested for one row each
@@ -688,6 +689,26 @@ def _source(
 
 
 def _column_counts(
+    session: _Session, source: SqlTableRef, ctes: list[SqlCte], columns: list[_Column]
+) -> int:
+    """Statement A over all the columns; where DuckDB runs out of memory, one for every few
+    columns, then one for each. It holds some memory for every column on every thread that it
+    cannot move to disk. No other warehouse has that error, so none is sent more statements."""
+    rows = 0
+    parts = [columns]
+    while parts:
+        part = parts.pop(0)
+        try:
+            rows = _counted_together(session, source, ctes, part)
+        except _Failed as failed:
+            if failed.error.kind != "memory_limit_exceeded" or len(part) <= 1:
+                raise
+            size = FEW_COLUMNS if len(part) > FEW_COLUMNS else 1
+            parts[:0] = [part[i : i + size] for i in range(0, len(part), size)]
+    return rows
+
+
+def _counted_together(
     session: _Session, source: SqlTableRef, ctes: list[SqlCte], columns: list[_Column]
 ) -> int:
     """Statement A: one pass, every count: rows, and per column its blanks and distinct values,

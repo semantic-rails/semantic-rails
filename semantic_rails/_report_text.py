@@ -217,7 +217,23 @@ def warehouse_said(error: WarehouseError) -> str:
     code = f" (code {error.code})" if error.code is not None else ""
     if error.message is None:
         return f"The warehouse's own message is withheld from this caller{code}."
+    if error.kind == "memory_limit_exceeded":
+        said = re.split(r"\n|\\n", error.message, maxsplit=1)[0].rstrip(".")  # escaped or not
+        return f"The warehouse said: {said}{code}. Fix: {out_of_memory(error)[1]}."
     return f"The warehouse said: {error.message}{code}"
+
+
+def out_of_memory(error: WarehouseError) -> tuple[str, str]:
+    """What DuckDB ran out of, and what helps. Its own advice is SET statements, which no caller
+    can send. It raises the same error when its temporary files fill the disk, and then names the
+    setting that holds them."""
+    more = (
+        "raise memory_limit in connection:, and an MCP server's own ceiling with its "
+        "--duckdb-memory-limit"
+    )
+    if "max_temp_directory_size" in (error.message or ""):
+        return "disk space for its temporary files", f"free disk space, or {more}"
+    return "memory", more
 
 
 def seconds(value: float) -> str:
@@ -563,8 +579,6 @@ def _item_lines(item: CheckItem) -> list[str]:
     line = f"  {words}  {item.check}: {_subject(item)}{reason}"
     if item.warehouse_error is None:
         return [line]
-    if item.warehouse_error.kind == "memory_limit_exceeded":  # DuckDB's advice is SET statements
-        return [f"{line}. DuckDB ran out of memory. Fix: {item.fix}"]
     line += f". {warehouse_said(item.warehouse_error)}"
     return [line]
 

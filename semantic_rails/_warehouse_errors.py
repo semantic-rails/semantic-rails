@@ -52,12 +52,13 @@ def driver_kind(
     fault: BaseException, warehouse: str, default: WarehouseErrorKind
 ) -> WarehouseErrorKind:
     """Classify the native exception, never words from a driver message. A driver is not loaded
-    for it: an exception of its own exists only where it was, and an executor may do without it."""
-    duckdb = sys.modules.get("duckdb")
+    for it: an exception of its own exists only where it was, and an executor may do without it.
+    While another thread still imports it, the module is there and its exceptions are not."""
+    out_of_memory = getattr(sys.modules.get("duckdb"), "OutOfMemoryException", None)
     if (
         warehouse == "duckdb"
-        and duckdb is not None
-        and isinstance(driver_fault(fault), duckdb.OutOfMemoryException)
+        and out_of_memory is not None
+        and isinstance(driver_fault(fault), out_of_memory)
     ):
         return "memory_limit_exceeded"
     return default

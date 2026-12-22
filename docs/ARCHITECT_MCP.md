@@ -21,8 +21,10 @@ semantic-rails-architect-mcp --workspace-root ./workspace --counts-only --timeou
   profiles and checks; no bound for a query without it).
 - `--duckdb-memory-limit`: the most buffer memory of a DuckDB connection, for every tool (default
   1 GB). It works as [the Query server's](QUERY_CALL.md#catalog-and-values) does: a smaller `memory_limit`
-  in `package.yml` still applies, and larger work goes to a private folder on disk. A check that
-  runs out of memory is `failed` and says so; the others keep their results.
+  in `package.yml` still applies, a larger one is held to the server's, and larger work goes to a
+  private folder on disk. A check that runs out of memory is `failed` and says so; the others keep
+  their results. Neither server limits a DuckLake connection: it has DuckDB's default, most of the
+  machine's memory.
 - `--query-tag`: tags every warehouse statement of a query.
 
 It serves over stdio; an MCP client starts it from its own configuration file, in the common

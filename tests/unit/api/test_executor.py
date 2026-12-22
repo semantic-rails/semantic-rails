@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
+import types
 from collections.abc import Sequence
 
 import pytest
@@ -47,6 +49,7 @@ from semantic_rails import (
     query,
     values,
 )
+from semantic_rails._warehouse_errors import driver_kind
 from semantic_rails.contracts.model import Contract
 
 NOW = "2026-07-01T00:00:00Z"
@@ -503,8 +506,6 @@ def test_query_refuses_what_is_neither_a_map_nor_an_executor_at_connection(pkg, 
 
 def test_a_read_only_mapping_is_still_a_map_of_options(pkg):
     # "`connection` is either a `Mapping` of connection options, as before, or ..."
-    import types
-
     out = query(
         pkg,
         CALL_67,
@@ -582,6 +583,15 @@ def test_profile_runs_through_the_executor_and_a_failure_is_its_status_failed(pk
     assert isinstance(report, Profile)
     assert fake.calls and fake.closed == 0
     assert report.status == "failed" and report.warehouse_error is not None
+
+
+@pytest.mark.parametrize(
+    "module", [types.ModuleType("duckdb"), None], ids=["half imported", "blocked"]
+)
+def test_a_failure_is_classified_while_another_thread_still_imports_duckdb(monkeypatch, module):
+    monkeypatch.setitem(sys.modules, "duckdb", module)
+    kind = driver_kind(RuntimeError("no such file"), "duckdb", "connection_failed")
+    assert kind == "connection_failed"
 
 
 def test_a_live_check_runs_through_the_executor_and_raises_nothing_when_it_fails(pkg):
@@ -667,8 +677,6 @@ def _swap_in_the_bare_statement(monkeypatch, purpose: str) -> list:
     and `about`). It is put in place of the engine's function under every name a module of the engine holds it
     by, so `query` meets it however it imports it; no private name is written here. Returns the list of
     statements swapped, filled as `query` runs."""
-    import sys
-
     from semantic_rails import compiler
     from semantic_rails.sql_ast import StatementSet
 
