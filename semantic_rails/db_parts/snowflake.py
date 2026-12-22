@@ -43,7 +43,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
     # Honors statement_timeout_ms via ALTER SESSION on the session-level
     # STATEMENT_TIMEOUT_IN_SECONDS parameter.
     supports_statement_timeout = True
-    _kept_timeout_s = 0  # the timeout a statement of `one_call` left; 0: the session's
+    _kept_timeout_s = 0  # the timeout the statement before left; 0: the session's
 
     def __init__(
         self,
@@ -216,7 +216,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 key: getattr(connection, key, None)
                 for key in ("_network_timeout", "_socket_timeout")
             }
-            original_timeout: int | None = None
             zone = session_time_zone(limits)
             original_zone: str | None = None
             try:
@@ -235,12 +234,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                             key,
                             client_wait_timeout(max(read_timeout, value or 0), timeout_s),
                         )
-                if self.one_call:
-                    self._keep_timeout(cursor, timeout_s)
-                elif timeout_s > 0:
-                    cursor.execute("show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session")
-                    original_timeout = int(cursor.fetchone()[1])
-                    cursor.execute(f"alter session set statement_timeout_in_seconds = {timeout_s}")
+                self._keep_timeout(cursor, timeout_s)
                 if zone and zone != self.time_zone:
                     cursor.execute("show parameters like 'TIMEZONE' in session")
                     original_zone = str(cursor.fetchone()[1])
@@ -252,13 +246,9 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 try:
                     if original_zone is not None:
                         self._set_zone(cursor, original_zone)
-                    if original_timeout is not None:
-                        cursor.execute(
-                            f"alter session set statement_timeout_in_seconds = {original_timeout}"
-                        )
                 except Exception:
-                    # A session whose inherited zone or deadline could not be restored
-                    # must never be reused by the next query.
+                    # A session whose own zone could not be put back must never be used by
+                    # the next query.
                     self._conn = None
                     connection.close()
                     raise
@@ -278,8 +268,8 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             ) from exc
 
     def _keep_timeout(self, cursor: Any, timeout_s: int) -> None:
-        """Give the session of `one_call` this statement's timeout, if the statement before left
-        another. With none, it is again the one the session was opened with."""
+        """Give the session this statement's timeout, if the statement before left another. With
+        none, it is again the one the session was opened with."""
         if timeout_s == self._kept_timeout_s:
             return
         cursor.execute(

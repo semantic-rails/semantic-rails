@@ -112,7 +112,6 @@ def open_adapter(
         if secrets:  # the argument check lets through no literal secret another adapter has
             raise _no_literal_secret(warehouse, secrets)
         adapter = _on_options(kind, options)
-    adapter.one_call = True
     try:
         _connect_now(adapter)
     except BaseException:
@@ -396,8 +395,7 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     schema = options.pop("schema", "")
 
     class ReadOnlyPostgres(AdbcAdapter):
-        one_call = True  # and never dialed again
-        _dialed = False
+        _dialed = False  # and never dialed again
 
         def _connect_uri(self) -> str:
             # libpq keyword values, escaped as `AdbcAdapter` escapes every value; libpq keeps a

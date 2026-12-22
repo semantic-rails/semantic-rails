@@ -358,7 +358,7 @@ class AdbcAdapter(WarehouseAdapter):
         )
         self._conn: Any = None
         self._lock = threading.RLock()
-        self._always: dict[str, str] = {}  # settings of every statement of `one_call`
+        self._always: dict[str, str] = {}  # settings of every statement
         self._sent: dict[str, str] = {}  # what `_settle` has set in the session
         self._own_zone = ""  # the zone the session opened in, once a statement needed it
         self._integer_tables: re.Pattern[str] | None = None  # PostgreSQL's, once it was asked
@@ -527,21 +527,9 @@ class AdbcAdapter(WarehouseAdapter):
         zone, timeout = cursor.fetchone()
         return zone, timeout
 
-    def _set_timeout(self, cursor: Any, timeout: str) -> None:
-        if self.profile == SNOWFLAKE_PROFILE:
-            cursor.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {int(timeout)}")
-        else:
-            cursor.execute("SELECT set_config('statement_timeout', $1, false)", (timeout,))
-
-    def _set_zone(self, cursor: Any, zone: str) -> None:
-        if self.profile == SNOWFLAKE_PROFILE:
-            cursor.execute("ALTER SESSION SET TIMEZONE = " + backslash_escaped_string_literal(zone))
-        else:
-            cursor.execute("SELECT set_config('TimeZone', $1, false)", (zone,))
-
     def _settle(self, cursor: Any, zone: str, timeout: int) -> str:
-        """Give the session of `one_call` this statement's zone and timeout ("" and 0 are the
-        session's own), sending only what differs from the statement before; return the zone.
+        """Give the session this statement's zone and timeout ("" and 0 are the session's own),
+        sending only what differs from the statement before; return the zone.
 
         The time a call has left shrinks with every statement. PostgreSQL counts it in
         milliseconds, so a timeout already sent stays while it is at most `_TIMEOUT_SLACK_MS`
@@ -585,14 +573,9 @@ class AdbcAdapter(WarehouseAdapter):
 
         Only a statement that names a table with such a column is asked about, once more: the
         server says what types the statement's columns have and how many of the smallest unit one
-        of the currency is (`lc_monetary` decides), without running it.
-
-        `_settle` has the names for `one_call`, whose transaction holds one snapshot. In a session
-        that goes on, a table can be made between two statements, so each asks for them again."""
-        if not self.one_call or self._integer_tables is None:
-            cursor.execute(f"SELECT {_INTEGER_TABLES}")
-            self._integer_tables = _named_in(cursor.fetchone()[0])
-        if not self._integer_tables.search(sql):
+        of the currency is (`lc_monetary` decides), without running it. `_settle` asked for the
+        names of those tables, once: a call's transaction holds one snapshot."""
+        if self._integer_tables is None or not self._integer_tables.search(sql):
             return {}
         pa = import_driver(
             "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
@@ -648,18 +631,7 @@ class AdbcAdapter(WarehouseAdapter):
                 conn = self._connection()
                 timeout = _limit_timeout_milliseconds(limits)
                 with conn.cursor() as cursor:
-                    zone = session_time_zone(limits)
-                    if self.one_call:
-                        zone = self._settle(cursor, zone, timeout)
-                    else:
-                        original_zone, original_timeout = self._session_settings(cursor)
-                        zone = zone or original_zone
-                        if timeout:
-                            self._set_timeout(
-                                cursor, str((timeout + 999) // 1000 if snowflake else timeout)
-                            )
-                        if zone != original_zone:
-                            self._set_zone(cursor, zone)
+                    zone = self._settle(cursor, session_time_zone(limits), timeout)
                     finished = threading.Event()
                     cancel_errors: list[Exception] = []
 
@@ -700,15 +672,10 @@ class AdbcAdapter(WarehouseAdapter):
                             watchdog.join()
                     if cancel_errors:
                         raise cancel_errors[0]
-                    if not self.one_call:
-                        if timeout:
-                            self._set_timeout(cursor, original_timeout)
-                        if zone != original_zone:
-                            self._set_zone(cursor, original_zone)
                 return restore_column_names(rows, prepared)
             except Exception as exc:
-                # A cancelled COPY or failed reset must never leave a session reusable, and a
-                # cancel can still reach the server after the statement it was meant for.
+                # A cancelled COPY must never leave a session reusable, and a cancel can still
+                # reach the server after the statement it was meant for.
                 if stopped.is_set() or not self._recovered(exc):
                     with suppress(Exception):
                         self.close()

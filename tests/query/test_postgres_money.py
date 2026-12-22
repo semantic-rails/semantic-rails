@@ -304,17 +304,3 @@ def test_postgres_is_asked_of_types_only_where_a_table_has_one(ask, monkeypatch)
     money = ask(by=["ticket", "ticket.fare"])
     assert len(described) == 1 + len(money.sql_also)
     assert sum(adbc._INTEGER_TABLES in sql for sql in sent) == 1
-
-
-@only_postgres
-def test_postgres_money_of_a_table_made_after_the_adapter_connected(live_warehouse):
-    """An adapter somebody else made goes on to later tables in the same session."""
-    schema = live_warehouse.schema
-    adapter = adbc.AdbcAdapter({k: str(v) for k, v in live_warehouse.connection.items()})
-    try:
-        assert adapter.query("SELECT 1::bigint AS a") == [{"a": 1}]
-        live_warehouse.run(f"CREATE TABLE {schema}.refunds AS SELECT 2.5::numeric::money AS paid")
-        found = adapter.query(f"SELECT paid FROM {schema}.refunds")
-        assert found == [{"paid": Decimal("2.50")}]
-    finally:
-        adapter.close()

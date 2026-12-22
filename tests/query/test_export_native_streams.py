@@ -63,11 +63,12 @@ def test_adbc_export_batches(profile, slot, options, shop_for, tmp_path, monkeyp
     adapter = adbc.AdbcAdapter(profile=profile)
     connection = SimpleNamespace(cursor=lambda: nullcontext(cursor))
     monkeypatch.setattr(adapter, "_connection", lambda: connection)
-    monkeypatch.setattr(adapter, "_session_settings", lambda c: ("UTC", "0"))
     write_customers(adapter, options, shop_for, tmp_path, monkeypatch)
-    # PostgreSQL is first asked which tables hold a type its driver returns as an integer.
-    *asked, (sql, bound) = [call.args for call in cursor.execute.call_args_list]
-    assert len(asked) == (1 if profile is adbc.POSTGRES_PROFILE else 0)
+    # The session first gets the call's zone. PostgreSQL is asked in the same statement which
+    # tables hold a type its driver returns as an integer.
+    (settings, *_), (sql, bound) = [call.args for call in cursor.execute.call_args_list]
+    assert "TIMEZONE" in settings
+    assert (adbc._INTEGER_TABLES in settings) == (profile is adbc.POSTGRES_PROFILE)
     assert slot in sql and "4218" not in sql and bound == (4218,)
     cursor.fetch_record_batch.assert_called_once_with()
 

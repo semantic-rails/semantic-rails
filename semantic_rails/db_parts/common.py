@@ -23,7 +23,7 @@ import os
 import re
 from abc import abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any
 
 from ..dialects import (
@@ -397,7 +397,7 @@ class DbApiAdapter(WarehouseAdapter):
 
     def __init__(self) -> None:
         self._conn: Any = None
-        self._kept_timeout_s = 0  # the timeout a statement of `one_call` left; 0: the session's
+        self._kept_timeout_s = 0  # the timeout the statement before left; 0: the session's
         self.options: dict[str, str] = {}
 
     @abstractmethod
@@ -455,7 +455,7 @@ class DbApiAdapter(WarehouseAdapter):
                         self._apply_statement_timeout(cursor, timeout_s)
                     elif kept and not use_timeout:
                         self._reset_statement_timeout(cursor)
-                    if self.one_call and own:
+                    if own:
                         self._kept_timeout_s = timeout_s if use_timeout else 0
                     zone = session_time_zone(limits)
                     with self._time_zone_scope(cursor, zone) if zone else nullcontext():
@@ -474,9 +474,6 @@ class DbApiAdapter(WarehouseAdapter):
                             rows = rows_from_cursor(cursor, limits=limits)
                     return restore_column_names(_clip_rows(rows, limits), prepared)
                 finally:
-                    if use_timeout and not self.one_call:
-                        with suppress(Exception):
-                            self._reset_statement_timeout(cursor)
                     cursor.close()
         except SemanticLayerError:
             raise

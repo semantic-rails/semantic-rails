@@ -159,7 +159,6 @@ def answers(pa, shop_for, tmp_path, monkeypatch):
         adapter = adbc.AdbcAdapter()
         connection = SimpleNamespace(cursor=lambda: nullcontext(cursor), close=lambda: None)
         monkeypatch.setattr(adapter, "_connection", lambda: connection)
-        monkeypatch.setattr(adapter, "_session_settings", lambda c: ("UTC", "0"))
         monkeypatch.setattr(_connection, "open_adapter", lambda *a, **kw: adapter)
         return shop_for(tmp_path / "package", "postgres", "shop")
 

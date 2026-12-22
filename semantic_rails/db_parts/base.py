@@ -25,6 +25,10 @@ class QueryRows(list[dict[str, Any]]):
 
 
 class WarehouseAdapter(ABC):
+    """One warehouse connection. It is one call's own and closes with the call, so a statement's
+    time zone and timeout may stay set: the next statement sends only what differs, and nothing is
+    put back."""
+
     engine: str
     # Whether this adapter actually honors `limits.statement_timeout_ms`
     # at the database boundary. Adapters that can't enforce timeouts at
@@ -37,11 +41,6 @@ class WarehouseAdapter(ABC):
     # to the driver separately from the SQL. Every other adapter denies a
     # statement with parameter slots before reaching its driver.
     supports_parameters: bool = False
-    # The connection is one call's own and closes with the call, so a statement's time zone and
-    # timeout may stay set: the next statement sends only what differs, and nothing is put back.
-    # False for an adapter its maker may go on using: each statement leaves the session's
-    # settings as it found them.
-    one_call: bool = False
 
     @abstractmethod
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:

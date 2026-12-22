@@ -1,16 +1,14 @@
 """The time zone and the statement timeout of PostgreSQL's session, asked of a live server.
 
-- A call's statements run in its zone and are stopped at their own time, though the settings are
-  sent only when they differ; a cancel that never arrives is made good by the server's timeout.
-- An adapter somebody else made and goes on using keeps its own settings.
-Each test's name holds "postgres", since CI allows a skip only by that name."""
+A call's statements run in its zone and are stopped at their own time, though the settings are sent
+only when they differ; a cancel that never arrives is made good by the server's timeout. Each
+test's name holds "postgres", since CI allows a skip only by that name."""
 
 import time
 
 import pytest
 
 from semantic_rails._connection import StatementFailed, StatementLimited, opened
-from semantic_rails.db_parts.adbc import AdbcAdapter
 from semantic_rails.sql_ast import RenderedStatement
 from semantic_rails.sql_preparation import PreparedQuery
 
@@ -20,7 +18,6 @@ SETTINGS = (
     "SELECT current_setting('TimeZone') AS zone, current_setting('statement_timeout') AS own_time"
 )
 SLOW = "SELECT 1 AS a FROM (SELECT pg_sleep(20)) AS s"
-LIMITS = {"time_zone": "America/Denver", "statement_timeout_ms": 5000}
 
 
 @pytest.fixture
@@ -74,24 +71,3 @@ def test_postgres_stops_a_statement_at_its_own_time(call, monkeypatch, cancel):
         with pytest.raises(StatementFailed) as stopped:
             rows(conn, SLOW)
         assert 1 < time.monotonic() - started < 2.6 and stopped.value.error.kind == "timeout"
-
-
-@only_postgres
-def test_an_adapter_of_somebody_else_keeps_its_postgres_settings(live_warehouse):
-    options = {k: str(v) for k, v in live_warehouse.connection.items()}
-    adapter = AdbcAdapter(options)
-    try:
-        for name, value in (("TimeZone", "Asia/Tokyo"), ("statement_timeout", "7777")):
-            adapter.query(f"SELECT set_config('{name}', '{value}', false) AS a")
-        own = [{"zone": "Asia/Tokyo", "own_time": "7777ms"}]
-        assert adapter.query(SETTINGS) == own
-        assert adapter.query(SETTINGS, limits=LIMITS) == [
-            {"zone": "America/Denver", "own_time": "5s"}
-        ]
-        assert adapter.query(SETTINGS) == own
-        with pytest.raises(Exception, match="failed"):
-            adapter.query("SELECT 1 / 0 AS a", limits=LIMITS)
-        # its session was closed; the next one opens with the server's own settings
-        assert adapter.query(SETTINGS)[0]["own_time"] == "0"
-    finally:
-        adapter.close()
