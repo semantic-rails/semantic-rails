@@ -79,9 +79,11 @@ def values_page(
     offset: int,
     view: CallerView | None,
     connection: object,
+    named_in: LoadedPackage | None = None,
 ) -> Values:
     """The page of values for `name`, or the page that carries its refusal or the
-    warehouse's error. Raises nothing for anything about the name, the package or the data."""
+    warehouse's error. Raises nothing for anything about the name, the package or the data.
+    `named_in` is the edition the name is read in, for a view that hides names as undefined."""
     loaded: LoadedPackage = package._loaded
 
     def page(
@@ -105,7 +107,7 @@ def values_page(
             warehouse_error=error,
         )
 
-    found = _listing(loaded, name, view)
+    found = _listing(named_in or loaded, name, view)
     if isinstance(found, ListRefusal):
         return page(refusal=found)
     routed = RoutedCall(
@@ -232,7 +234,7 @@ def _not_an_attribute(loaded: LoadedPackage, name: str, view: CallerView | None)
     names = sorted(
         {
             e.name
-            for e in catalog_entries(loaded, view, names_only=True)
+            for e in catalog_entries(loaded.whole or loaded, view, names_only=True)
             if e.kind in ("attribute", "dimension", "role")
         }
     )
@@ -432,7 +434,13 @@ def _run(
                 except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
                     return _UNBOUND
                 try:
-                    return conn.run(statement, values, column_count=len(names), columns=names)
+                    return conn.run(
+                        statement,
+                        values,
+                        purpose="values",
+                        column_count=len(names),
+                        columns=names,
+                    )
                 except StatementFailed as fault:  # a row's value may be quoted
                     error = fault.error
                     if withheld or reads_conditioned(loaded, tree, bound):

@@ -53,7 +53,7 @@ from semantic_rails.query_mcp._serve import Refused, Repeats, Reply, Tool, shown
 from semantic_rails.query_mcp._tools import CALL_PROPERTIES, INCLUDE, repeat_refused
 
 from ._cards import START, TOPICS
-from ._dbt import DbtUnreadable, read_dbt
+from ._dbt import DbtUnreadable, package_home, read_dbt
 from ._files import (
     PathRefused,
     descriptions,
@@ -171,10 +171,15 @@ def tools(operator: Operator) -> list[Tool]:
         if refused is not None:
             return refused
         project = arguments["project"]
+        warehouse, schema = arguments["warehouse"], arguments["schema"]
+        connection = arguments.get("connection") or {}
         try:
             folder = project_folder(workspace, project, must_exist=False, new=True)
             dbt = (
-                read_dbt(inside(workspace, arguments["from_dbt"], "from_dbt"))
+                read_dbt(
+                    inside(workspace, arguments["from_dbt"], "from_dbt"),
+                    package_home(warehouse, schema, connection),
+                )
                 if arguments.get("from_dbt")
                 else None
             )
@@ -186,8 +191,6 @@ def tools(operator: Operator) -> list[Tool]:
                 "and change them with write_files.",
                 is_error=True,
             )
-        warehouse, schema = arguments["warehouse"], arguments["schema"]
-        connection = arguments.get("connection") or {}
         secrets = sorted(
             key
             for key in connection
@@ -215,7 +218,8 @@ def tools(operator: Operator) -> list[Tool]:
             return Reply(str(problem), is_error=True)
         report = check_package(folder, live=False)
         head = f"Wrote package.yml and graph.yml in {shown(project)}."
-        return Reply(create_reply(head, report, dbt, _manifest_note(dbt, warehouse, schema)))
+        note = _manifest_note(dbt, warehouse)
+        return Reply(create_reply(head, report, dbt, note, schema))
 
     def run_project_status(arguments: dict[str, Any], repeats: Repeats | None) -> Reply:
         refused = repeat_refused(repeats, typed=False)
@@ -643,18 +647,16 @@ def table_columns_line(head: str, held: list[str]) -> str:
     return bounded(head, "Its columns: ", held, "Send columns from these.", PROFILE_BUDGET)
 
 
-def _manifest_note(dbt: Any, warehouse: str, schema: str) -> str:
-    """What the dbt manifest names, when package.yml was given another warehouse or schema."""
+def _manifest_note(dbt: Any, warehouse: str) -> str:
+    """What the dbt manifest names, when package.yml was given another warehouse, or a schema that
+    none of dbt's tables is in."""
     if dbt is None:
         return ""
-    differs = [
-        f"{word} {named}"
-        for word, named, given in (
-            ("warehouse", dbt.warehouse, warehouse),
-            ("schema", dbt.schema, schema),
-        )
-        if named is not None and named != given
-    ]
+    differs = []
+    if dbt.warehouse not in (None, warehouse):
+        differs.append(f"warehouse {dbt.warehouse}")
+    if dbt.schema is not None:
+        differs.append(f"schema {dbt.schema}")
     if not differs:
         return ""
     return f"The dbt manifest names {' and '.join(differs)}; package.yml has what was sent."

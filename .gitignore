@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+test-results/
 .coverage
 .coverage.*
 *.py[cod]
@@ -15,9 +16,6 @@ build/
 dist/
 **/dist/
 *.egg-info/
-
-# Node artifacts
-**/node_modules/
 
 # OS/editor clutter
 .DS_Store
@@ -33,17 +31,11 @@ dist/
 !**/.env.example
 
 # Local databases
-data/*.duckdb
 examples/**/*.duckdb
 tests/smoke/_data/
 tests/cases/datasets/**/*.duckdb
-data/*.sqlite
 *.log
 
 # Local agent config / worktrees (managed by EnterWorktree)
 .claude/
 .screenshots/
-
-# Local caches and a local DuckLake catalog under data/
-data/.fixture_cache/
-data/.ducklake/

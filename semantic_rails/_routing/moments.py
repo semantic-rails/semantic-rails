@@ -3,9 +3,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
-from semantic_rails.call import ParsedTime
+from semantic_rails.call import ParsedCall
 from semantic_rails.package_model import LoadedPackage, ModelDef
 
+from .clocks import clocks_for
 from .types import MomentRead, Reading
 from .ways import _members
 
@@ -27,7 +28,7 @@ def _moment_words(
     model: str,
     reading: Reading,
     clocks: Sequence[str | None],
-    time: ParsedTime | None,
+    call: ParsedCall,
     *,
     listed: bool = False,
 ) -> str:
@@ -37,7 +38,7 @@ def _moment_words(
     the moment as a listing does, at each listed row's clock."""
     found: list[MomentRead] = []
     for clock in clocks:
-        moments = _moments(package, model, [reading], clock, time)
+        moments = _moments(package, model, [reading], clock, call)
         if listed:
             moments = _row_moments(moments, clock)
         found += [m for m in moments if m not in found]
@@ -106,9 +107,10 @@ def _moments(
     model: str,
     readings: list[Reading],
     clock: str | None,
-    time: ParsedTime | None,
+    call: ParsedCall,
 ) -> tuple[MomentRead, ...]:
     """The moment each dated table a measure reads is read at."""
+    time = call.time
     defn = package.models[model]
     out: list[MomentRead] = []
     for reading in readings:
@@ -124,7 +126,7 @@ def _moments(
         after_any = [h for h in hops if h.kind == "any"]
         if after_any:
             member = package.models[after_any[-1].model]
-            own = [c.name for c in member.clocks if c.borrowed is None]
+            own = clocks_for(member, call.hidden, own=True)
             # the members' own clock; with none, as of now.
             # Several clocks are refused before this (Router.member_clocks).
             moment = (

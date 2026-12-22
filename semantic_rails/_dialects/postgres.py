@@ -64,6 +64,9 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     max_select_columns = 1_664
     session_zone = True
     round_ties_to_even = True
+    # In quotes a 0 takes the type of the sum beside it in the CASE; a bare one is an integer,
+    # which PostgreSQL puts beside no money and no interval.
+    zero_sum = "0"
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT"}
     # LOWER folds by its operand's collation, and a column's own collation can differ from a
     # literal's: both read as text (an enum or char column too) and fold under the ICU root
@@ -123,14 +126,17 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     def number_or_blank(self, value: Any) -> Any:
         # A number's text read as FLOAT8 is the value FLOAT8 gives it (a float's text is its
         # shortest exact form, a NUMERIC is cast through its text); any other type is blank.
-        # A REAL is read back as a REAL first, so it widens to the FLOAT8 DuckDB gives it.
+        # A REAL is read back as a REAL first, so it widens to the FLOAT8 DuckDB gives it, and a
+        # MONEY as a MONEY, whose text is its currency's; an answer holds an OID as an integer.
         kind = _pg_type_name(value)
         text = SqlCast(value, "VARCHAR")
         single = SqlBinary(kind, "=", SqlLiteral("real"))
-        numeric = SqlIn(kind, [SqlLiteral(n) for n in _PG_NUMBER_TYPES])
+        money = SqlBinary(kind, "=", SqlLiteral("money"))
+        numeric = SqlIn(kind, [SqlLiteral(n) for n in (*_PG_NUMBER_TYPES, "oid")])
         return SqlCase(
             [
                 SqlCaseWhen(single, SqlCast(SqlCast(text, "FLOAT4"), "FLOAT8")),
+                SqlCaseWhen(money, SqlCast(SqlCast(SqlCast(text, "MONEY"), "NUMERIC"), "FLOAT8")),
                 SqlCaseWhen(numeric, SqlCast(text, "FLOAT8")),
             ]
         )

@@ -196,7 +196,8 @@ class _Checker:
         return None
 
     def check_names(self, formula: Any) -> None:
-        """A column name is raw_column, an unknown name not_defined."""
+        """A column name is raw_column, an unknown name not_defined. A table's column written
+        with its table (`orders.amount`) is judged by its last step, as the bare name is."""
         written = _direct_names(formula) if self.at_call else []
         for node, _ in self.nodes(formula):
             names: list[tuple[str, bool]] = []
@@ -205,25 +206,29 @@ class _Checker:
             elif isinstance(node, Conversion):
                 names += [(node.base, False), (node.converted, False)]
             for name, direct in names:
-                if name in self.measures:
+                table, _, column = name.rpartition(".")
+                if not table and name in self.measures:
                     if direct and self.at_call and self.measures[name].internal:
                         self.refuse("not_defined", name, f"{name} is not defined for a call.")
-                elif name in self.metrics:
+                elif not table and name in self.metrics:
                     continue
-                elif name in self.columns:
+                elif column in self.columns:
                     self.refuse(
                         "raw_column",
-                        name,
-                        f"{name} is a column; a formula reads measures and metrics, never a raw column.",
+                        column,
+                        f"{column} is a column; a formula reads measures and metrics, never a raw column.",
                         [
                             Instead(
                                 send=None,
-                                means=f"name a measure defined on {name}, or define one in its model",
+                                means=f"name a measure defined on {column}, or define one in its model",
                             )
                         ],
                     )
                 else:
-                    self.refuse("not_defined", name, f"{name} is not a measure or a metric.")
+                    never = "; a formula reads those, never a table's column" if table else ""
+                    self.refuse(
+                        "not_defined", column, f"{name} is not a measure or a metric{never}."
+                    )
 
     def check_nesting(self, formula: Any) -> None:
         """One stage only; previous may wrap one other time function."""

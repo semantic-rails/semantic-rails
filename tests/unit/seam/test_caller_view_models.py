@@ -1,8 +1,9 @@
 """The seam's public models: CallerView and RowCondition, and the seam's three frozen dataclasses.
 
 - Both models are Pydantic models, `extra="forbid"`, `frozen=True`, built by keyword
-  (`RowCondition(where="region = :region", params={"region": "EU"})`); the defaults of the four
-  fields of CallerView; `shared` takes "accept" or "none" only; a parameter value is one of the
+  (`RowCondition(where="region = :region", params={"region": "EU"})`); the defaults of the
+  fields of CallerView; `shared` takes "accept" or "none" only, and `hidden_as` "not_permitted" or
+  "not_defined", which a dump writes only when it is not the default; a parameter value is one of the
   types of `Value`, a list of them matched with "in"; Pydantic checks the view's structure when it
   is built.
 - A model's JSON is its own dump, with keys in the order its fields are written.
@@ -33,12 +34,13 @@ def test_row_condition_is_built_by_keyword_and_keeps_its_where_and_params():
     assert REGION.params == {"region": "EU"}
 
 
-def test_an_empty_caller_view_has_the_four_defaults():
+def test_an_empty_caller_view_has_the_defaults():
     view = CallerView()
     assert view.hidden_names == frozenset()
     assert view.row_conditions == {}
     assert view.shared == "accept"
     assert view.sees_sql is True
+    assert view.hidden_as == "not_permitted"
 
 
 def test_caller_view_dumps_its_four_keys_in_the_drawn_order():
@@ -70,6 +72,7 @@ def test_row_condition_dumps_where_then_params():
     [
         CallerView(),
         CallerView(hidden_names=frozenset({"sms_cost", "account.region"})),
+        CallerView(hidden_names=frozenset({"sms_cost"}), hidden_as="not_defined"),
         CallerView(
             row_conditions={
                 "account": REGION,
@@ -83,7 +86,14 @@ def test_row_condition_dumps_where_then_params():
         ),
         CallerView(shared="none", sees_sql=False),
     ],
-    ids=["empty", "hidden", "two_conditions", "list_value", "shared_none_no_sql"],
+    ids=[
+        "empty",
+        "hidden",
+        "hidden_as_not_defined",
+        "two_conditions",
+        "list_value",
+        "shared_none_no_sql",
+    ],
 )
 def test_a_caller_view_reads_back_from_its_json_dump(view):
     assert CallerView.model_validate(view.model_dump(mode="json")) == view

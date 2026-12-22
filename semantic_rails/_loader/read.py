@@ -374,7 +374,6 @@ class _ReadFiles(_LoadState):
             return
         self.package_text = read_package_yaml(self.files["package.yml"], file="package.yml")
         self.package = self.validate(PackageFile, self.package_text)
-        self.package_ok = self.package is not None
         self.folder_name_rule()
 
     def read_graph(self) -> None:

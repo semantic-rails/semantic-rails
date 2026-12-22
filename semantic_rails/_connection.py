@@ -10,12 +10,18 @@ The connection rules:
   in `package.yml` above all, is refused the same way it is at load (`unknown_key`, whose fix names
   `<key>_env`). No message holds a value.
 - **One call, one connection**, opened read-only where the adapter can, every statement of the
-  call run on it, closed when the call ends, whatever happened (`opened`).
+  call run on it, closed when the call ends, whatever happened (`opened`). A server's calls that
+  overlap on one DuckDB file open it once and share it (`_connection_adapters.SharedFiles`).
 - **`timeout_s`** bounds the call's warehouse time, every statement together: each statement is
   given the time left through the adapter's own statement timeout, and when the bound is reached
-  the statement fails with kind `timeout`.
+  the statement fails with kind `timeout`. A statement may be given a lower limit of its own
+  (`limit_s` of `run`) through the same timeout; stopped there it is `StatementLimited`, and the
+  call goes on. Nothing stops a statement inside an executor, whose embedder holds its limit.
 - **`query_tag`** is the warehouse's own tag on ClickHouse and Snowflake and a leading comment
   `/* semantic-rails: <tag> */` on every statement elsewhere, never part of the reply's `sql`.
+- **The mark.** Every statement ends with a comment that says what it is for
+  (`/* semantic-rails: unmatched */`), never part of the reply's `sql` either. An executor is sent
+  the text unmarked, exactly as the reply holds it.
 - **Binding.** A statement's values are sent apart from its text, one per placeholder, on a
   warehouse whose adapter binds (DuckDB, ClickHouse, and the ADBC paths of PostgreSQL and Snowflake). A
   statement with placeholders is never sent to one that does not. No value is ever written into
@@ -41,7 +47,7 @@ import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -55,20 +61,25 @@ from semantic_rails._arguments import (
     query_tag_fault,
     timeout_fault,
 )
-from semantic_rails._connection_adapters import binds_parameters, connection_kind, open_adapter
+from semantic_rails._connection_adapters import (
+    binds_parameters,
+    connection_kind,
+    holds_connection,
+    open_adapter,
+)
 from semantic_rails._connection_deadline import (
-    ConnectionDeadline,
     ConnectionWorker,
     DeadlineExpired,
     active_deadline,
     deadline_scope,
-    duckdb_ceiling,
+    managed_connections,
     memory_bytes,
 )
 from semantic_rails._connection_executor import ExecutorAdapter, ExecutorFailed, is_executor
 from semantic_rails._warehouse_errors import (
     ConnectionFailed,
     StatementFailed,
+    StatementLimited,
     driver_kind,
     warehouse_code,
     warehouse_error,
@@ -79,14 +90,21 @@ from semantic_rails.package_model import Package
 from semantic_rails.result import WarehouseError
 
 if TYPE_CHECKING:
+    from semantic_rails._connection_adapters import SharedFiles
     from semantic_rails.db_parts.base import WarehouseAdapter
-    from semantic_rails.sql_preparation import ParameterSlot, ParameterValue, PreparedQuery
+    from semantic_rails.sql_preparation import (
+        ParameterSlot,
+        ParameterValue,
+        PreparedQuery,
+        Purpose,
+    )
 
 __all__ = [
     "NO_CONNECTION",
     "ConnectionFailed",
     "ConnectionPlan",
     "StatementFailed",
+    "StatementLimited",
     "StatementRows",
     "WarehouseConnection",
     "binds_parameters",
@@ -134,6 +152,8 @@ class RenderedStatement(Protocol):
     def sql(self) -> str: ...
     @property
     def parameters(self) -> tuple[ParameterSlot, ...]: ...
+    @property
+    def column_mapping(self) -> tuple[tuple[str, str], ...]: ...
 
 
 def native_refuses_row_conditions(package: PackageConnection, connection: object) -> bool:
@@ -164,6 +184,8 @@ class ConnectionPlan:
     # The catalog a dotted `schema:` (catalog.schema) names, which a DuckDB file is attached
     # under so the statements' names read it; None otherwise.
     catalog: str | None = None
+    # A server's DuckDB files, each opened once for the calls that overlap; None: opened alone.
+    files: SharedFiles | None = field(default=None, repr=False)
 
     @property
     def binds_parameters(self) -> bool:
@@ -198,7 +220,9 @@ def resolve(
         return None
     literal = set(argument_keys(warehouse)) - set(package_keys(warehouse))
     options = {key: _text(value) for key, value in given.items() if key not in literal}
-    if warehouse == "duckdb" and (ceiling := duckdb_ceiling.get()) is not None:
+    managed = managed_connections.get()
+    if warehouse == "duckdb" and managed is not None:
+        ceiling = managed.duckdb_limit
         if "memory_limit" in options:
             ceiling = min(ceiling, memory_bytes(options["memory_limit"]))
         options["memory_limit"] = f"{ceiling}B"
@@ -215,6 +239,7 @@ def resolve(
         secrets=secrets,
         base=base,
         catalog=dotted[0] if len(dotted) == 2 and dotted[0] else None,
+        files=None if managed is None else managed.files,
     )
 
 
@@ -301,35 +326,61 @@ class WarehouseConnection:
         self._lock = threading.Lock()
         self._running: threading.Event | None = None
         self._managed: ConnectionWorker | None = None
+        self._left_running = False  # the call stopped waiting for a statement that did not stop
+        self.sent = False  # whether a statement of the call was handed to the warehouse
 
     @property
     def binds_parameters(self) -> bool:
         return getattr(self.adapter, "supports_parameters", False) is True
 
     @property
+    def is_executor(self) -> bool:
+        """Whether the connection is an embedder's executor, whose rows are its own reading of
+        what the warehouse returned."""
+        return isinstance(self.adapter, ExecutorAdapter)
+
+    @property
     def seconds(self) -> float:
         """The warehouse time the call's statements have taken so far."""
         return round(self._spent, 3)
+
+    @property
+    def usable(self) -> bool:
+        """Whether another statement can be sent: not once a statement was left running, and not
+        once the adapter dropped its connection after an error."""
+        return not (self._closed or self._left_running) and holds_connection(self.adapter)
+
+    @property
+    def time_left(self) -> float:
+        """The warehouse time the call has left, in seconds; infinite with no bound."""
+        if self._timeout_s is None:
+            return math.inf
+        left = self._timeout_s - self._spent
+        return left if self._managed is None else min(left, self._managed.deadline.remaining)
 
     def run(
         self,
         statement: RenderedStatement,
         values: Sequence[ParameterValue] = (),
         *,
+        purpose: Purpose,
         max_rows: int | None = None,
         column_count: int | None = None,
         columns: Sequence[str] | None = None,
         export_sink: object | None = None,
+        limit_s: float | None = None,
     ) -> StatementRows:
         """Send one rendered statement, its values apart from its text, one per placeholder in
         order, with the time the call has left; return its rows, or raise `StatementFailed`.
 
+        `purpose` is the word its mark says to the warehouse's query history.
         `max_rows` (0 or more) stops the read after that many rows. `column_count`, when given,
         is the number of output columns the statement names: rows that come back with another
         number fail, since the adapters key a row by column name and two columns of one
         name (on PostgreSQL, of one first 63 bytes) would come back as one. `columns`, when
         given, are those names in order: an executor's rows are read by them, and a row that
-        lacks one fails."""
+        lacks one fails. `limit_s`, when given, is the most time this statement may take, below
+        what the call has left; rows that come back after it all the same are returned."""
         if max_rows is not None and max_rows < 0:
             raise ValueError("max_rows is a number of rows, 0 or more")
         hidden = (*self._hidden, *_value_texts(values))
@@ -337,51 +388,64 @@ class WarehouseConnection:
             raise StatementFailed(
                 warehouse_error("warehouse_error", "The call's connection is closed.")
             )
-        prepared, bound = self._prepared(statement, values, hidden)
+        prepared, bound = self._prepared(statement, values, hidden, purpose)
         hidden = (*hidden, *_value_texts(bound))  # a UUID is bound as its canonical text
         limits: dict[str, Any] = {} if export_sink is None else {"export_sink": export_sink}
         if max_rows is not None:
             limits["max_rows"] = max(max_rows, 1)  # an adapter reads a cap of 0 as no cap
         if self._time_zone:
             limits["time_zone"] = self._time_zone  # the adapter's session time-zone step
-        if self._timeout_s is not None:
-            left = self._timeout_s - self._spent
-            if self._managed is not None:
-                left = min(left, self._managed.deadline.remaining)
-            if left <= 0:
-                raise StatementFailed(
-                    warehouse_error(
-                        "timeout",
-                        f"The call's warehouse time reached timeout_s ({self._timeout_s:g} s) "
-                        "before this statement was sent.",
-                    )
+        left = self.time_left
+        if left <= 0:
+            raise StatementFailed(
+                warehouse_error(
+                    "timeout",
+                    f"The call's warehouse time reached timeout_s ({self._timeout_s:g} s) "
+                    "before this statement was sent.",
                 )
+            )
+        if limit_s is not None and (limit_s >= left or isinstance(self.adapter, ExecutorAdapter)):
+            limit_s = None  # the call's own bound comes first, or nothing can stop the statement
+        if limit_s is not None or self._timeout_s is not None:
+            left = min(left, limit_s or left)
             # Rounded up, so the adapter never stops a statement before the time left ends;
             # at most what every adapter takes, so a bound beyond it (or infinite) runs.
             limits["statement_timeout_ms"] = max(1, math.ceil(min(left, _LONGEST_S) * 1000))
         started = time.monotonic()
+        self.sent = True
         try:
             # A streaming writer owns its cursor and file until it returns. Use the
             # adapter's native timeout and join before publishing or removing the file.
             if self._managed is not None:
                 found = self._managed.call(
-                    lambda: self._send(prepared, bound, limits), streaming=export_sink is not None
+                    lambda: self._send(prepared, bound, limits),
+                    streaming=export_sink is not None,
+                    seconds=None if limit_s is None else limit_s + _GRACE_S,
                 )
             else:
                 send = self._send_within if export_sink is None else self._send
                 found = send(prepared, bound, limits)
         except DeadlineExpired:
             self._spent += time.monotonic() - started
+            self._left_running = True
+            if limit_s is not None and self.time_left > 0:
+                raise StatementLimited(_limited(limit_s)) from None
             raise StatementFailed(
                 warehouse_error("timeout", "The warehouse call deadline expired.")
             ) from None
         except _Overran:
             self._spent += time.monotonic() - started
+            self._left_running = True
+            if limit_s is not None:
+                raise StatementLimited(_limited(limit_s)) from None
             raise StatementFailed(self._overran(hidden)) from None
         except Exception as fault:
             took = time.monotonic() - started
             self._spent += took
-            raise StatementFailed(self._failure(fault, hidden)) from None
+            error = self._failure(fault, hidden)
+            if limit_s is not None and took >= limit_s and error.kind == "warehouse_error":
+                raise StatementLimited(_limited(limit_s)) from None
+            raise StatementFailed(error) from None
         took = time.monotonic() - started
         self._spent += took
         if self._timeout_s is not None and self._spent > self._timeout_s:
@@ -421,17 +485,26 @@ class WarehouseConnection:
     # ------------------------------------------------------------ inside run
 
     def _prepared(
-        self, statement: RenderedStatement, values: Sequence[Any], hidden: tuple[str, ...]
+        self,
+        statement: RenderedStatement,
+        values: Sequence[Any],
+        hidden: tuple[str, ...],
+        purpose: Purpose,
     ) -> tuple[PreparedQuery, tuple[ParameterValue, ...]]:
-        """The statement as sent (the tag's comment first) and its values as bound."""
+        """The statement as sent (the tag's comment first, the mark last) and its values as
+        bound."""
         from semantic_rails.sql_preparation import (
             PreparedQuery,
             checked_bound_values,
             finalize_parameters,
+            marked,
             postgres_parameter_tokens,
         )
 
-        prepared = PreparedQuery(self._comment + statement.sql, parameters=statement.parameters)
+        text = self._comment + statement.sql
+        if not isinstance(self.adapter, ExecutorAdapter):
+            text = marked(text, purpose)
+        prepared = PreparedQuery(text, statement.column_mapping, statement.parameters)
         if prepared.parameters and not self.binds_parameters:
             raise StatementFailed(
                 warehouse_error(
@@ -597,7 +670,7 @@ def opened(
             yield conn
         return
     if timeout_s is not None and timeout_s < deadline.remaining:
-        deadline = ConnectionDeadline(time.monotonic() + timeout_s, deadline.slot)
+        deadline = replace(deadline, end=time.monotonic() + timeout_s)
     with deadline.opened(dial, WarehouseConnection.close) as (conn, worker):
         conn._managed = worker
         conn._timeout_s = deadline.remaining
@@ -606,12 +679,13 @@ def opened(
 
 @contextmanager
 def opened_connection(
-    package: PackageConnection | Package, connection: object
+    package: PackageConnection | Package, connection: object, *, time_zone: str | None = None
 ) -> Iterator[WarehouseAdapter | None]:
     """The bare adapter of `opened`, for statements that call it themselves (the profiler's).
     Same rules: one per call, read-only where the adapter can, always closed; an executor is
-    handed to them as an adapter that sends each statement to `execute`."""
-    with opened(package, connection) as one:
+    handed to them as an adapter that sends each statement to `execute`. Each statement still
+    names its own zone in its limits; `time_zone` is the one most of them name."""
+    with opened(package, connection, time_zone=time_zone) as one:
         yield None if one is None else one.adapter
 
 
@@ -685,6 +759,8 @@ def _open(
             base=plan.base,
             query_tag=query_tag,
             catalog=plan.catalog,
+            time_zone=time_zone,
+            files=plan.files,
         )
     except Exception as fault:
         raise ConnectionFailed(
@@ -725,10 +801,14 @@ _SECRET_NAMES = frozenset(
 
 
 class _Overran(Exception):
-    """A statement ran past the call's bound and its grace, and was not stopped."""
+    """A statement ran past its bound and its grace, and was not stopped."""
 
 
-# How long past the call's bound the engine waits for a statement the adapter was asked to stop.
+def _limited(limit_s: float) -> WarehouseError:
+    return warehouse_error("timeout", f"The statement reached its own limit ({limit_s:g} s).")
+
+
+# How long past a statement's bound the engine waits for a statement the adapter was asked to stop.
 _GRACE_S = 1.0
 
 

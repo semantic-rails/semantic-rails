@@ -17,8 +17,14 @@ For the Query MCP and the Architect MCP alike:
   own. Such a reply names no table and holds no stack
   trace; the operator's log (stderr) gets the frames, never the exception's text, which may hold a
   value.
-- The engine is called for one tool call at a time: clients send calls in parallel, and two
-  calls give the same result in any order.
+- Clients send calls in parallel. The Query MCP runs up to `CALLS_AT_ONCE` of them together and
+  the Architect MCP, which writes files, one at a time; a call waits for its turn before its
+  timeout starts. Two calls give the same result in any order, and each reply is written whole, by
+  one task, under its own request id.
+- A client may cancel a call at any moment. One that waits for its turn is never run, and one that
+  runs ends without its reply: both are answered as cancelled. A cancellation changes nothing for
+  a call that the server has read and not begun, which the SDK does not know yet, nor for one that
+  has its reply (`_Outbox`): both are answered as usual.
 - A line that cannot be read as a JSON-RPC message, but whose request id can, is answered with a
   JSON-RPC error for that id, so the call does not wait for ever.
 
@@ -31,18 +37,19 @@ import json
 import math
 import re
 import sys
-import threading
 import traceback
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from io import TextIOWrapper
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, cast
 
 import anyio
+import anyio.lowlevel
 import anyio.to_thread
 import jsonschema
 import mcp.types as types
+from anyio.abc import ObjectSendStream
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from mcp.server.lowlevel import Server
 from mcp.shared.message import SessionMessage
@@ -55,9 +62,11 @@ QUERY_TAG = re.compile(r"[A-Za-z0-9 _\-.:=,/]{0,200}")
 QUERY_TAG_RULE = "a query tag is at most 200 ASCII letters, digits, spaces and _ - . : = , /"
 _ECHO = 60  # the most characters of an agent's own word a reply repeats
 
-# One engine call at a time, whoever calls `answer` (the engine's grammar fills shared state on
-# first use, and `write_files` is one transaction per call).
-_ENGINE = threading.Lock()
+# The calls one Query MCP server runs together. A call holds one warehouse connection and sends its
+# statements one after another, so this is also the most statements one server has running in a
+# warehouse: enough for the few questions an agent sends together, and half of the 8 that a
+# Snowflake warehouse runs before it queues, so one agent leaves room for the other users.
+CALLS_AT_ONCE = 4
 
 
 class Refused(Exception):
@@ -277,13 +286,33 @@ def unreadable_reply(line: str) -> types.JSONRPCMessage | None:
     return types.JSONRPCMessage(types.JSONRPCError(jsonrpc="2.0", id=request_id, error=error))
 
 
+@dataclass(eq=False)
+class _Outbox(ObjectSendStream[SessionMessage]):
+    """The messages on their way to the client, as the SDK's session sends them, without waiting.
+
+    The SDK ends its server, and every other call, when a cancellation reaches a call that waits in
+    `send`; anyio's own stream waits there for a moment even when it has room. Here a call is
+    finished, and out of a cancellation's reach, in the step in which it hands over its reply.
+
+    Nothing limits how many wait here for a client that does not read: one for each message it
+    sent that has an answer. A call that waited in `send` would hold its reply just the same."""
+
+    queue: MemoryObjectSendStream[SessionMessage]  # without a limit, so it always has room
+
+    async def send(self, item: SessionMessage) -> None:
+        self.queue.send_nowait(item)
+
+    async def aclose(self) -> None:
+        self.queue.close()
+
+
 @asynccontextmanager
 async def _stdio(
     stash: _Stash,
 ) -> AsyncIterator[
     tuple[
         MemoryObjectReceiveStream[SessionMessage | Exception],
-        MemoryObjectSendStream[SessionMessage],
+        _Outbox,
     ]
 ]:
     """The SDK's stdio transport (`mcp.server.stdio`), with the repeat check before each message is
@@ -295,10 +324,10 @@ async def _stdio(
     write_stream: MemoryObjectSendStream[SessionMessage]
     write_reader: MemoryObjectReceiveStream[SessionMessage]
     read_writer, read_stream = anyio.create_memory_object_stream(0)
-    write_stream, write_reader = anyio.create_memory_object_stream(0)
+    write_stream, write_reader = anyio.create_memory_object_stream(math.inf)
 
     async def read_lines() -> None:
-        async with read_writer, write_stream.clone() as answer_writer:
+        async with read_writer, _Outbox(write_stream.clone()) as answer_writer:
             async for line in stdin:
                 note_repeats(line, stash)
                 note_non_finite(line, stash)
@@ -325,7 +354,7 @@ async def _stdio(
     async with anyio.create_task_group() as group:
         group.start_soon(read_lines)
         group.start_soon(write_lines)
-        yield read_stream, write_stream
+        yield read_stream, _Outbox(write_stream)
 
 
 def _written(message: types.JSONRPCMessage) -> str | None:
@@ -361,13 +390,14 @@ def serve(
     *,
     typed: bool = False,
     author: ShowReport | None = None,
+    at_once: int = CALLS_AT_ONCE,
 ) -> None:
     """Serve the tools over stdio until the client closes the stream. `typed` is the Query
     server's `--typed`: every failure then carries its structured half too. `author` is given on
     the Architect, whose reader writes the package: a package that does not load is answered with
     its check report, as `author` writes it; the Query server's agent gets the count of errors
-    only."""
-    anyio.run(_serve, name, version, instructions, tools, typed, author)
+    only. `at_once` is how many calls may run together."""
+    anyio.run(_serve, name, version, instructions, tools, typed, author, at_once)
 
 
 async def _serve(
@@ -377,6 +407,7 @@ async def _serve(
     tools: list[Tool],
     typed: bool,
     author: ShowReport | None,
+    at_once: int,
 ) -> None:
     server: Server[Any, Any] = Server(name, version=version, instructions=instructions)
     by_name = {tool.name: tool for tool in tools}
@@ -385,6 +416,7 @@ async def _serve(
         for tool in tools
     ]
     stash = _Stash()
+    turns = anyio.CapacityLimiter(at_once)  # given in the order the calls came
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
@@ -404,15 +436,21 @@ async def _serve(
             reply = _failed(text, {"failure": "unknown_tool"}, typed)
         else:
             reply = await anyio.to_thread.run_sync(
-                lambda: answer(tool, arguments, repeats, typed=typed, author=author)
+                lambda: answer(tool, arguments, repeats, typed=typed, author=author),
+                limiter=turns,
             )
+            # A call cancelled while it ran has had its reply (the SDK's "Request cancelled"): end
+            # here, since a second reply to it stops the SDK's server, and every other call's.
+            await anyio.lowlevel.checkpoint_if_cancelled()
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=safe_text(reply.text))],
             structuredContent=safe(reply.structured),
             isError=reply.is_error,
         )
 
-    async with _stdio(stash) as (read_stream, write_stream):
+    async with _stdio(stash) as (read_stream, outbox):
+        # The SDK names anyio's own stream, and uses what every send stream has.
+        write_stream = cast(MemoryObjectSendStream[SessionMessage], outbox)
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
@@ -425,15 +463,13 @@ def answer(
     author: ShowReport | None = None,
 ) -> Reply:
     """Check the arguments against the part of the tool's schema the server holds them to, then
-    run it; never raises. A parameter sent as null is left out first. One engine call runs at a
-    time."""
+    run it; never raises. A parameter sent as null is left out first."""
     try:
         given = left_out_nulls(arguments)
         problem = schema_problem(tool.checked, given)
         if problem is not None:
             return _failed(f"{tool.name}: {problem}", {"failure": "input_schema"}, typed)
-        with _ENGINE:
-            return tool.run(whole_numbers(tool.checked, given), repeats)
+        return tool.run(whole_numbers(tool.checked, given), repeats)
     except Exception as error:
         return failure(tool.name, error, typed=typed, author=author)
 

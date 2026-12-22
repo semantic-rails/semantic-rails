@@ -65,4 +65,5 @@ def main(argv: Sequence[str] | None = None) -> None:
         INSTRUCTIONS,
         tools(operator),
         author=show_report,
+        at_once=1,  # a call that writes files is one transaction, and the next reads what it wrote
     )

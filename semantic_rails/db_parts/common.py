@@ -148,7 +148,7 @@ def normalize_connection_options(
     Rejects unknown options, non-string values, and literal secret keys,
     then returns the allowed subset with normalized key names and
     stripped string values. ``label`` is the human-facing connection
-    name used in error messages (e.g. ``"Snowflake CLI"``).
+    name used in error messages (e.g. ``"Snowflake native"``).
     """
     display = label or f"{warehouse} {kind}".strip()
     errors = connection_option_errors(warehouse, kind, options)
@@ -397,6 +397,7 @@ class DbApiAdapter(WarehouseAdapter):
 
     def __init__(self) -> None:
         self._conn: Any = None
+        self._kept_timeout_s = 0  # the timeout a statement of `one_call` left; 0: the session's
         self.options: dict[str, str] = {}
 
     @abstractmethod
@@ -447,9 +448,15 @@ class DbApiAdapter(WarehouseAdapter):
         try:
             with self._query_connection(timeout_s) as connection:
                 cursor = self._query_cursor(connection, timeout_s)
+                own = connection is self._conn  # else one opened for this statement alone
+                kept = self._kept_timeout_s if own else 0
                 try:
-                    if use_timeout:
+                    if use_timeout and timeout_s != kept:
                         self._apply_statement_timeout(cursor, timeout_s)
+                    elif kept and not use_timeout:
+                        self._reset_statement_timeout(cursor)
+                    if self.one_call and own:
+                        self._kept_timeout_s = timeout_s if use_timeout else 0
                     zone = session_time_zone(limits)
                     with self._time_zone_scope(cursor, zone) if zone else nullcontext():
                         if self.engine in {"ducklake", "motherduck"} and not (limits or {}).get(
@@ -467,7 +474,7 @@ class DbApiAdapter(WarehouseAdapter):
                             rows = rows_from_cursor(cursor, limits=limits)
                     return restore_column_names(_clip_rows(rows, limits), prepared)
                 finally:
-                    if use_timeout:
+                    if use_timeout and not self.one_call:
                         with suppress(Exception):
                             self._reset_statement_timeout(cursor)
                     cursor.close()
@@ -482,6 +489,7 @@ class DbApiAdapter(WarehouseAdapter):
                 self._conn.close()
             finally:
                 self._conn = None
+                self._kept_timeout_s = 0
 
 
 class DuckDbApiAdapter(DbApiAdapter):

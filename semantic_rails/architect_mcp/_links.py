@@ -507,7 +507,8 @@ def scoped_links(
         package = load_package(folder)
         if report.revision != package.revision:
             return report
-        with opened_connection(package, None) as adapter:
+        zone = package._loaded.timezone
+        with opened_connection(package, None, time_zone=zone) as adapter:
             if adapter is None:
                 return report
             found = suggest_links(

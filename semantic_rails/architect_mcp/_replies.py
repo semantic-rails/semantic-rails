@@ -11,8 +11,9 @@ verdict; a write reply is at most 1,000 characters. And:
   then say how many findings are not shown and that fixing the shown ones and asking again shows
   the rest;
 - `create_project`'s replies are at most 4,000 characters; the dbt models are listed
-  whole, in the manifest's order, while they fit, then how many are not shown and where the rest
-  are read;
+  whole, those of the package's schema first and each part in the manifest's order, while they
+  fit, then how many are not shown and where the rest are read (`list_tables` and `profile_table`
+  read the package's schema only);
 - a control character in a name or a value (from the warehouse, a dbt manifest or a
   package file) never shapes the text; it is printed as a visible escape.
 
@@ -430,9 +431,12 @@ def not_in_schema(table: str, listing: Profile, shown: str) -> str:
 # ---------------------------------------------------------------- create_project
 
 
-def create_reply(head: str, report: CheckReport, dbt: DbtProject | None, note: str = "") -> str:
+def create_reply(
+    head: str, report: CheckReport, dbt: DbtProject | None, note: str = "", schema: str = ""
+) -> str:
     """`create_project`'s reply within 4,000 characters: what was written, the check, and with a
-    dbt project its models whole, in the manifest's order, while they fit."""
+    dbt project its models whole, in the project's order (the package's `schema` first), while they
+    fit."""
     first = [head, check_reply(report, again="call project_status again")]
     if note:
         first.append(note)
@@ -453,21 +457,33 @@ def create_reply(head: str, report: CheckReport, dbt: DbtProject | None, note: s
         else []
     )
 
-    def rest(count: int) -> list[str]:
-        if not count:
+    def rest(first: int) -> list[str]:
+        left = dbt.models[first:]
+        if not left:
             return []
+        said, listed = f"{plural(len(left), 'model')} not shown", sum(m.in_schema for m in left)
+        if listed == len(left):
+            return [
+                f"{said}: read them with list_tables and profile_table, or from the dbt project "
+                "itself."
+            ]
+        if not listed:
+            return [
+                f"{said}: read them from the dbt project, since none is in schema {schema}, the "
+                "only one list_tables and profile_table read."
+            ]
         return [
-            f"{plural(count, 'model')} not shown: read them with list_tables and profile_table, "
-            "or from the dbt project itself."
+            f"{said}: read the {listed} in schema {schema} with list_tables and profile_table, "
+            f"and the other {len(left) - listed} from the dbt project."
         ]
 
     shown = 0
     for model in dbt.models:
-        candidate = [*lines, model_line(model), *rest(len(dbt.models) - shown - 1), *closing]
+        candidate = [*lines, model_line(model), *rest(shown + 1), *closing]
         if len(text) + 2 + len(lines_text(candidate)) > CREATE_BUDGET:
             break
         lines.append(model_line(model))
         shown += 1
-    lines.extend(rest(len(dbt.models) - shown))
+    lines.extend(rest(shown))
     lines.extend(closing)
     return f"{text}\n\n{lines_text(lines)}"

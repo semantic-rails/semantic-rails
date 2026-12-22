@@ -49,6 +49,14 @@ orchestration outside this repository.
 ## Tests
 
 `uv run pytest` runs everything under `tests/`; each folder is a tier and can be run alone.
+CI runs `tests/unit/` first and then the other three at once, in the parts of
+`scripts/test_tiers.py`; `uv run python scripts/test_tiers.py run` does the same here. That file
+also holds how many tests CI expects, so a pull request that removes one lowers the number there.
+
+A test that fails when a call takes a second longer is marked `alone`, and runs after the others.
+A test takes PostgreSQL or ClickHouse from the fixture `live_warehouse` or `verifier_warehouse`, by
+which CI's job with the two servers finds it. A new fixture of that kind is added to
+`SERVER_FIXTURES` in `tests/conftest.py`.
 
 | Folder | What it holds | Needs |
 |---|---|---|
@@ -60,6 +68,31 @@ orchestration outside this repository.
 A change to what a call answers or refuses comes with a test: a unit test where one part decides
 it, a test in `tests/query/` where it takes a warehouse to show. A new case goes in `tests/cases/bank/`
 with its answer written from the data in plain SQL, never copied from what the engine returns.
+
+One module, `tests/query/test_every_statement.py`, also runs on hosted accounts of Snowflake,
+Databricks, MotherDuck, BigQuery and Athena, which costs money, so no pull request, merge or tag
+starts it.
+A maintainer starts the `Warehouse live tests` workflow by hand and chooses the warehouse, or all of
+them: on the release commit before tagging it, and with a `select` expression for a targeted check
+of a change to one warehouse's SQL. To run it from a checkout, set that warehouse's variables of
+`.env.example`; without them its tests are not collected.
+
+Each run makes a schema of its own (a database on Athena) and drops it, and keeps its cost low where
+the warehouse allows:
+
+| Warehouse | Smallest size | Limit on a statement |
+|---|---|---|
+| Snowflake | any size but X-Small is refused | 60 seconds; 120 for all of one call's |
+| Databricks | any size but 2X-Small is refused | 60 seconds; 120 for all of one call's |
+| MotherDuck | any size but Pulse is refused when MotherDuck tells the size, which it may keep from the token's user; then the run only warns | none: MotherDuck has no such limit |
+| BigQuery | has no sizes | 100 MiB billed, and 60 seconds; 120 for all of one call's |
+| Athena | has no sizes | the workgroup's own on the data that a query scans: a workgroup that has none, or lets a client set it aside, is refused |
+
+The run ends by printing how long the checks of each call took, and which ended past the time that a
+call gives them. On Athena alone the tests let them run on, so that each statement is tried.
+
+A test added to the module raises `EVERY_TEST` in `scripts/verify_live_tests.py`, which checks after
+a live run that every test ran on the warehouse.
 
 ## Validation
 

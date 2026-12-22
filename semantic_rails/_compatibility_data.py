@@ -133,7 +133,10 @@ def _counts(
     # onto the two comparison sides; the inactive side's lookup key is always NULL.
     limited = SqlSelect(starts, table, limit=limit)
     numbered = [SqlField(sql._col("", f.alias), f.alias) for f in starts]
-    numbered.append(SqlField(ast.SqlWindow(ast.SqlCall("ROW_NUMBER", [])), "source_id"))
+    # Any order gives distinct ids; Snowflake refuses ROW_NUMBER with none.
+    order = [ast.SqlOrderTerm(sql._col("", starts[0].alias))]
+    rank = ast.SqlWindow(ast.SqlCall("ROW_NUMBER", []), order_by=order)
+    numbered.append(SqlField(rank, "source_id"))
     lanes = [SqlSelect([SqlField(ast.SqlLiteral(side), "side")]) for side, _, _ in sides]
     ctes = [
         ast.SqlCte("input_rows", limited),

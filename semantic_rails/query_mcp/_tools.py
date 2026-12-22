@@ -31,8 +31,8 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from pathlib import Path
@@ -51,7 +51,8 @@ from semantic_rails import (
     query,
     values,
 )
-from semantic_rails._connection_deadline import connection_deadline, deadline_scope
+from semantic_rails._connection_adapters import SharedFiles
+from semantic_rails._connection_deadline import Managed, connection_deadline, deadline_scope
 from semantic_rails._connection_deadline import memory_bytes as memory_bytes
 
 from ._serve import Refused, Repeats, Reply, Tool, text_of
@@ -119,7 +120,7 @@ CALL_PROPERTIES: dict[str, Any] = {
 INCLUDE: dict[str, Any] = {  # read by the text reply only
     "type": "array",
     "items": {"enum": ["definitions", "lineage", "sql"]},
-    "description": "Sections the text adds: the definitions used, the tables read, the SQL",
+    "description": "Sections the text adds: definitions used, tables read, SQL (each check's too)",
 }
 
 QUERY_DESCRIPTION = (
@@ -141,6 +142,10 @@ VALUES_DESCRIPTION = (
 Connection = Mapping[str, Any] | SqlExecutor
 ConnectionFactory = Callable[[], Connection]
 
+# Warehouses whose calls take turns, since every connection to them in one process shares state:
+# DuckLake opens its catalog file for writing, and MotherDuck's connections are one database.
+_IN_TURN = frozenset({"ducklake", "motherduck"})
+
 
 @dataclass(frozen=True)
 class Operator:
@@ -152,17 +157,35 @@ class Operator:
     connection_factory: ConnectionFactory | None = None
     duckdb_limit: int = 10**9
 
-    opening: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    turns: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    unfinished: set[threading.Event] = field(default_factory=set, repr=False, compare=False)
+    files: SharedFiles = field(default_factory=SharedFiles, repr=False, compare=False)
 
-    def connection(self) -> Connection | None:
-        with deadline_scope(None):
-            return self.connection_factory() if self.connection_factory is not None else None
+    @contextmanager
+    def connected(self, package: Package, *, dry_run: bool = False) -> Iterator[Connection | None]:
+        """The connection of one call, within its deadline. Calls overlap, except that an
+        embedder's factory and executor are used by one call at a time, as are the warehouses of
+        `_IN_TURN`; a call waits for its turn before its deadline starts."""
+        in_turn = package.warehouse in _IN_TURN
+        factory = None if dry_run else self.connection_factory
+        with ExitStack() as turn, ExitStack() as within:
+            if not dry_run and (in_turn or factory is not None):
+                turn.enter_context(self.turns)
+            within.enter_context(self.deadline())
+            if factory is None:
+                yield None
+                return
+            with deadline_scope(None):
+                connection = factory()
+            if isinstance(connection, Mapping) and not in_turn:
+                turn.close()  # the engine opens a connection of the call's own from the map
+            yield connection
 
     def deadline(self) -> AbstractContextManager[None]:
         return connection_deadline(
             self.timeout_s if self.timeout_s is not None else 30,
-            self.opening,
-            duckdb_limit=self.duckdb_limit,
+            self.unfinished,
+            Managed(self.duckdb_limit, self.files),
         )
 
     def timeout(self, connection: Connection | None) -> float | None:
@@ -318,14 +341,14 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
         if refused is not None:
             return refused
         package = loaded.package()
-        with operator.deadline():
+        with operator.connected(package) as connection:
             page = values(
                 package,
                 arguments["name"],
                 search=arguments.get("search"),
                 limit=arguments.get("limit", 50),
                 offset=arguments.get("offset", 0),
-                connection=operator.connection(),
+                connection=connection,
             )
         if page.refusal is not None:
             line = f"values: {page.refusal.code}"
@@ -347,8 +370,7 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             else repeats.text(leave_out=("include",))
         )
         package = loaded.package()
-        with operator.deadline():
-            connection = None if arguments.get("dry_run") is True else operator.connection()
+        with operator.connected(package, dry_run=arguments.get("dry_run") is True) as connection:
             result = query(
                 package,
                 call,
@@ -404,11 +426,14 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
 
 def verdict_line(result: QueryResult) -> str:
     """The one line under `--typed`: the verdict and the
-    row count, or the reason when there are no rows, or that a dry run ran nothing."""
+    row count, or the reason when there are no rows, or that a dry run ran nothing; then the
+    checks the answer came back without."""
     verdict = result.verdict
-    if result.rows_total is not None:
-        count = result.rows_total
-        return f"{verdict}: {count} {'row' if count == 1 else 'rows'}"
+    if result.rows is not None:
+        count = "unknown" if result.rows_total is None else result.rows_total
+        line = f"{verdict}: {count} {'row' if count == 1 else 'rows'}"
+        checks = ", ".join(entry.check for entry in result.not_measured)
+        return f"{line}; not measured: {checks}" if checks else line
     if result.reason is not None:
         return f"{verdict}: {result.reason}"
     if result.errors:

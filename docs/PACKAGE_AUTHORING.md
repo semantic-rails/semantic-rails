@@ -32,10 +32,10 @@ Pigeon's files, in [`examples/pigeon`](../examples/pigeon), are one.
 |---|---|---|
 | `package` | no; default the folder's name | lower-case letters, digits and `_` |
 | `warehouse` | yes | `duckdb`, `snowflake`, `postgres`, `bigquery`, `databricks`, `motherduck`, `ducklake`, `athena` or `clickhouse` |
-| `schema` | yes | where a `table:` with no dots is read; it may be `catalog.schema` |
+| `schema` | yes | where a `table:` with no dots is read; it may be `catalog.schema`, on BigQuery `project.dataset` |
 | `connection` | no | the options that are not secret (below) |
 | `business_owner`, `technical_owner` | no | logical owner IDs used as independent package defaults |
-| `timezone` | no; `UTC` | an IANA zone such as `America/Denver`: days, weeks and "now" are taken in it; every reply states it |
+| `timezone` | no; `UTC` | an IANA zone such as `America/Denver`, in the list's own upper and lower case: days, weeks and "now" are taken in it; every reply states it. A date clock is its own day in every zone, a plain timestamp is taken as stored in UTC, and a timestamp with a zone is shown in this one |
 | `week_start` | no; `monday` | `monday` or `sunday` |
 | `fill.empty_periods` | no; `none` | `none` or `zero`, for periods with no rows; a call may ask for the other ([what `zero` fills](QUERY_CALL.md#time)) |
 | `fill.snapshot_gaps` | no; `none` | `none` or `carry_forward`, for a snapshot member with no row on a closing day |
@@ -57,7 +57,7 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 | `ducklake` | `catalog_path`, `catalog_path_env`, `data_path`, `data_path_env` |
 
 DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
-the adapter and its SQL dialect ship, and no test runs on a live one.
+the adapter and its SQL dialect ship, and CI runs no test on a live one.
 
 For embedded DuckDB, `connection: {path: shop.duckdb, memory_limit: 512MB}` limits buffer memory.
 Use a positive whole number with MB, GB, MiB or GiB. Omitting the limit keeps DuckDB's default
@@ -344,11 +344,13 @@ One row per member per date, `snapshot: {of: account, every: count_date, gaps: c
 are `last(col)`, `first(col)` or `count_distinct(...)`. For a table holding a single level per day,
 write `snapshot: {every: count_date}` and omit the member key. The opening and closing values come
 from the first and last recorded days of the period. Rows with a blank snapshot clock are
-excluded, including when carrying a balance forward. The live `snapshot_grain` check detects repeated days.
+excluded, including when carrying a balance forward. A member with two rows on one day breaks the
+claim: whatever the `gaps`, every row of the day read is counted, so its balance adds up twice. The
+live `snapshot_grain` check detects repeated days.
 
 - `last(col)` is each member's value on the period's closing day, the last day in the period with
   any row; `first(col)` on its opening day. Both add up across members, never across days.
-- A member with no row on the closing day is left out (`gaps: none`) or read from its last row in
+- A member with no row on the closing day is left out (`gaps: none`) or read on its own last day in
   the period (`gaps: carry_forward`); the reply counts such members either way. `gaps` on the table
   overrides `fill.snapshot_gaps`, and on a measure (long form) overrides the table.
 - Here `sum(col)` is `snapshot_sum`, another statistic `snapshot_bare_statistic` (an average is a
@@ -366,10 +368,12 @@ How the day read is chosen, for each period of the call's grain (with no grain, 
    member it drops that day adds nothing, and a period none of whose closing-day rows pass has no
    row: blank, or `0` under `empty: zero`.
 3. `gaps: none` reads exactly the closing day's rows; a member with no row that day is left out.
-   `gaps: carry_forward` reads each member's last row in the period instead (first, for `first`).
-   Under it a call's `where` is applied before that row is picked, so the row read is the member's
-   last one that passes; a measure's own `where` is tested on the row picked, whatever it is. Two
-   measures of one table with different `gaps:` each keep their own.
+   `gaps: carry_forward` reads each member's own last day in the period instead (first, for
+   `first`). Under it a call's `where` is applied before that day is picked, so the row read is the
+   member's last one that passes; a measure's own `where` is tested on the row picked, whatever it
+   is. Two measures of one table with different `gaps:` each keep their own.
+4. Under either, a row stands in every group it reaches: by `account.any(user).country`, a balance
+   is in full in each country one of the account's users holds.
 
 Grouping a balance by its member entity lists members with a row on the selected day (or a
 carried row). A measure-level `where` tests the balance after that row is chosen, so an excluded
@@ -425,6 +429,16 @@ values carry a prefix the member table lacks is cleaned, then keyed by its deriv
   included. A column whose name is a word of the grammar (`month`, `day`, `by`) or holds other
   characters is written in double quotes inside the YAML string and renamed (`ticket_month` above);
   listing it directly is `reserved_word`.
+- On PostgreSQL a `jsonb` column is listed as its JSON text, and an `inet`, `cidr` or `macaddr`
+  column as the text PostgreSQL casts it to, such as `10.0.0.1/32`, which a filter takes too.
+  Cast a column of another such type to text and list the derived name: an array, a range, or
+  `json`, which PostgreSQL cannot group or sort. `ports_text: cast(ports, 'varchar')` lists an
+  array as `{80,443}`.
+- On PostgreSQL a `money` column is listed as a decimal with the places of the database's currency.
+  `sum`, `min` and `max` read it as it is. PostgreSQL does not average or divide it, or compare or
+  combine it with a number, and reads a text beside it in the currency's own way of writing
+  (`'2,50'` where a comma is the decimal point). For any of these, use a decimal:
+  `price_amount: cast(price, 'decimal(19,2)')`, with as many places as the currency has.
 
 ## The one-line grammar
 
@@ -553,9 +567,10 @@ metric    := formula [ as unit_label ]
   the same account. Each name appears once. A single dimension such as `per region` matches
   any two events in the same region, even when their users differ.
 - Names in a formula are measures or metrics, `internal` ones included, never columns
-  (`raw_column`); an unknown name is `unknown_name`, with the closest names. One measure's name
-  alone is the warning `pass_through_metric`; a loop of metrics is `metric_cycle`;
-  `count_distinct(...)` is `unknown_function` here: write it in the model.
+  (`raw_column`, with or without the table's name); an unknown name is `unknown_name`, with the
+  closest names. One measure's name alone is the warning `pass_through_metric`; a loop of
+  metrics is `metric_cycle`; `count_distinct(...)` is `unknown_function` here: write it in the
+  model.
 - Long form keys include `is`, `description`, `internal`, `for`, `tags`, `label`,
   `business_owner` and `technical_owner`. `for:` keeps the members whose measure
   passes a test, and the metric is computed over their rows; entries are written as in a call's

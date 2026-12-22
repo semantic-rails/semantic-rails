@@ -123,7 +123,7 @@ def _ask(subject: str, message: str, readings: tuple[tuple[str, str, bool], ...]
 
 
 def _is_model_name(package: LoadedPackage, name: str) -> bool:
-    return name in package.models or name in _tables(package)
+    return name not in package.unknown and (name in package.models or name in _tables(package))
 
 
 def _tables(package: LoadedPackage) -> frozenset[str]:
@@ -157,7 +157,8 @@ def _model_name_fault(
     names = [step.name for step in steps]
     tables = _tables(package)
     if not any(step.any for step in steps) and any(
-        ".".join(names[:end]) in tables for end in range(2, len(names) + 1)
+        ".".join(names[:end]) in tables and package.unknown.isdisjoint(names[:end])
+        for end in range(2, len(names) + 1)
     ):
         return True
     heads = steps if len(steps) == 1 else steps[:-1]
@@ -209,6 +210,8 @@ def _single(
 ) -> Reading | _Fail:
     defn = package.models[model]
     clock_names = [clock.name for clock in defn.clocks]
+    if name in package.unknown and place != "clock":
+        return _refuse("not_defined", text, f"{text} is not defined for these rows.")
     if place == "clock":
         if name in clock_names:
             return Reading(
@@ -268,8 +271,10 @@ def column_readers(
 ) -> list[str]:
     """The measures (of ``models``, or of every table) whose argument or own ``where`` reads the
     column ``name``. The package holds no list of a table's columns, so what its measures read
-    is what is known of them."""
-    found = []
+    is what is known of them; nothing is, of a name left out of an edition."""
+    found: list[str] = []
+    if name in package.unknown:
+        return found
     for model in package.models if models is None else models:
         for measure in package.models[model].measures:
             tree = package.measures[measure].tree
@@ -376,6 +381,8 @@ def _entity_reading(
     return _finish(package, model, way, chosen, text, text, place, attribute, False)
 
 
+# What a refusal says when its own sentence would name something the caller's view hides
+UNANSWERED = "the call cannot be answered as written; catalog() lists the names you may use"
 _NOTHING_REACHES = "Nothing declared reaches {} from these rows."
 _BY_NAME = "Nothing declared reaches {} from these rows; it can be read by name."
 
@@ -464,6 +471,8 @@ def _finish(
             overlapping,
         )
     supplier = package.graph.entities[entity].attributes.get(attribute)
+    if f"{way.hops[-1].name}.{attribute}" in package.unknown:
+        supplier = None  # left out as this role's alone
     if supplier is not None:
         return Reading(
             text,

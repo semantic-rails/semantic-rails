@@ -6,20 +6,30 @@ import datetime as dt
 import re
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, export, query
+from semantic_rails import CallerView, RowCondition, export, profile, query
+from semantic_rails._compatibility_data import _counts
 from semantic_rails._view_slots import values_for
+from semantic_rails.api import check_package
 from semantic_rails.call import Call, parse_call
 from semantic_rails.compiler import build_statements
 from semantic_rails.dialects import supported_warehouses
+from semantic_rails.errors import SemanticLayerError
 from semantic_rails.loader import load_package_texts
 from semantic_rails.renderer import render_statement
 from semantic_rails.routing import route_call
 from semantic_rails.seam import bind_view, verify_statement
-from semantic_rails.sql_ast import StatementSet
+from semantic_rails.sql_ast import (
+    SqlField,
+    SqlIdentifier,
+    SqlLiteral,
+    SqlSelect,
+    SqlTableRef,
+    StatementSet,
+)
 
 WAREHOUSES = ("snowflake", "bigquery", "databricks")
 COUNT = {"metrics": ["accounts"]}
@@ -44,17 +54,17 @@ def package_on(pigeon_texts):
     [
         (
             "snowflake",
-            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP_NTZ))",
+            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP_NTZ)) END",
             "DATE_TRUNC('day'",
         ),
         (
             "bigquery",
-            "DATETIME(CAST(email_sends_1.sent_at AS TIMESTAMP), 'America/Denver')",
+            "DATETIME(CAST(email_sends_1.sent_at AS TIMESTAMP), 'America/Denver') END",
             "DATETIME_TRUNC(",
         ),
         (
             "databricks",
-            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP))",
+            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP)) END",
             "DATE_TRUNC('day'",
         ),
     ],
@@ -132,12 +142,67 @@ def test_timeout_and_tag_belong_to_the_executor(package_on, warehouse):
     executor.execute.assert_not_called()
 
 
-@pytest.mark.parametrize("with_defaults", [False, True])
-def test_snowflake_native_applies_session_tag_and_scopes_timeout(
-    package_on, monkeypatch, with_defaults
+def unlimited(sql: str) -> str:
+    """The page as the reply's `sql` holds it: without the row limit."""
+    return sql.replace("\nLIMIT 50", "")
+
+
+@pytest.mark.parametrize("tag", [None, TAG], ids=["untagged", "tagged"])
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_every_statement_ends_with_what_it_is_for_on_a_connection_the_engine_opens(
+    package_on, monkeypatch, warehouse, tag
 ):
+    adapter = Mock(supports_parameters=True)
+    adapter.query_prepared.return_value = []
+    monkeypatch.setattr("semantic_rails._connection.open_adapter", Mock(return_value=adapter))
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"]}
+    options = {"path": "x.duckdb"} if warehouse == "duckdb" else {}
+    package = package_on(warehouse)
+    query(package, call, connection=options, query_tag=tag)
+    out = query(package, call, dry_run=True)
+    beside = [(s.for_, s.sql) for s in out.sql_also if s.for_ != "rows_total"]
+    assert {word for word, _ in beside} == {"total", "unmatched", "column_summaries"}
+    sent = [unlimited(call.args[0].sql) for call in adapter.query_prepared.call_args_list]
+    own_tag = warehouse in ("clickhouse", "snowflake")
+    lead = f"/* semantic-rails: {tag} */\n" if tag and not own_tag else ""
+    assert sorted(sent) == sorted(
+        f"{lead}{sql}\n/* semantic-rails: {purpose} */"
+        for purpose, sql in [("answer", out.sql), *beside]
+    )
+    assert "semantic-rails:" not in out.sql + "".join(s.sql for s in out.sql_also)
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_an_executor_is_sent_the_text_the_reply_holds(package_on, warehouse):
+    executor = Mock(supports_parameters=True)
+    executor.execute.return_value = []
+    out = query(package_on(warehouse), COUNT, connection=executor)
+    sent = [unlimited(call.args[0]) for call in executor.execute.call_args_list]
+    assert sorted(sent) == sorted([out.sql, *(s.sql for s in out.sql_also)])
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_an_executors_rows_are_read_by_the_names_in_the_statement(package_on, warehouse):
+    """A name the warehouse cannot hold is written another way in the text, and the rows come
+    back under that one."""
+
+    class Executor:
+        supports_parameters = True
+
+        def execute(self, sql, params=()):
+            select = sql.rpartition("\nFROM")[0].rpartition("SELECT\n")[2]
+            return [dict.fromkeys(re.findall(r'AS ["`]([^"`]+)["`]', select), 1)]
+
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"], "limit": 1}
+    out = query(package_on(warehouse), call, connection=Executor())
+    assert out.verdict == "defined" and out.not_measured == [], out.warehouse_error
+    assert ([c.name for c in out.columns], out.rows) == (["account.plan", "emails_sent"], [[1, 1]])
+
+
+@pytest.fixture
+def snowflake_native(monkeypatch):
+    """The connector's `connect`, and the cursor of the one connection it gives."""
     cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
-    cursor.fetchone.return_value = ("STATEMENT_TIMEOUT_IN_SECONDS", "29")
     connection = Mock(_network_timeout=60, _socket_timeout=60)
     connection.cursor.return_value = cursor
     connector = SimpleNamespace(connect=Mock(return_value=connection))
@@ -145,37 +210,163 @@ def test_snowflake_native_applies_session_tag_and_scopes_timeout(
     monkeypatch.setitem(sys.modules, "snowflake.connector", connector)
     monkeypatch.setenv("SR_TEST_ACCOUNT", "example")
     monkeypatch.setenv("SR_TEST_USER", "reader")
+    return connector.connect, cursor
+
+
+SNOWFLAKE_CONNECTION = {
+    "account_env": "SR_TEST_ACCOUNT",
+    "user_env": "SR_TEST_USER",
+    "authenticator": "externalbrowser",
+}
+
+
+def _sent(cursor):
+    return [call.args[0] for call in cursor.execute.call_args_list]
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/Denver"])
+def test_snowflake_native_opens_its_session_in_the_package_zone(
+    pigeon_texts, snowflake_native, zone
+):
+    """The account's or the user's zone would cut a TIMESTAMP_LTZ into days. The zone is sent at
+    login, so no statement sets it; the ones beside the call's own set the checks' time limit."""
+    connect, cursor = snowflake_native
+    pigeon_texts["package.yml"] = (
+        f"package: pigeon\nwarehouse: snowflake\nschema: pigeon\ntimezone: {zone}\n"
+    )
+    package = load_package_texts(pigeon_texts).package
+    out = query(package, COUNT, connection=SNOWFLAKE_CONNECTION)
+    assert out.verdict == "defined", out.warehouse_error
+    assert connect.call_count == 1 and connect.call_args.kwargs["timezone"] == zone
+    assert any("SELECT" in sql for sql in _sent(cursor))
+    beside = [sql for sql in _sent(cursor) if "SELECT" not in sql]
+    assert all("statement_timeout_in_seconds" in sql.lower() for sql in beside), beside
+
+
+def test_snowflake_native_opens_a_check_in_the_package_zone(package_on, snowflake_native):
+    connect, cursor = snowflake_native
+    cursor.fetchall.return_value = cursor.fetchmany.return_value = []
+    check_package(package_on("snowflake"), live=True, connection=SNOWFLAKE_CONNECTION)
+    assert any("SELECT" in sql for sql in _sent(cursor))
+    assert all(c.kwargs["timezone"] == "America/Denver" for c in connect.call_args_list)
+    assert not any("timezone" in sql.lower().split("select")[0] for sql in _sent(cursor))
+
+
+def _native_adapter(**options):
+    from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
+
+    return SnowflakeNativeAdapter(options={**SNOWFLAKE_CONNECTION, **options})
+
+
+@pytest.mark.parametrize(
+    ("options", "settings"),
+    [
+        ({}, "week_start = 1"),
+        ({"statement_timeout_seconds": "9"}, "week_start = 1 statement_timeout_in_seconds = 9"),
+    ],
+)
+def test_snowflake_native_starts_the_week_of_a_named_profile_on_monday(
+    snowflake_native, options, settings
+):
+    from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
+
+    connect, cursor = snowflake_native
+    SnowflakeNativeAdapter("reporting", options=options).query("SELECT 1")
+    # the connector would put a map given here in place of the profile's own
+    assert "session_parameters" not in connect.call_args.kwargs
+    assert _sent(cursor) == [f"alter session set {settings}", "SELECT 1"]
+
+
+@pytest.mark.parametrize(
+    ("options", "settings"),
+    [
+        ({}, "WEEK_START = 1"),
+        ({"query_tag": "it's weekly"}, "WEEK_START = 1 QUERY_TAG = 'it''s weekly'"),
+    ],
+)
+def test_snowflake_adbc_starts_the_week_on_monday(monkeypatch, options, settings):
+    from semantic_rails.db_parts import adbc
+
+    driver = MagicMock()
+    cursor = driver.connect.return_value.cursor.return_value.__enter__.return_value
+    monkeypatch.setattr(adbc, "import_driver", lambda *args, **kw: driver)
+    monkeypatch.setenv("SR_TEST_PASSWORD", "example")
+    account = {"account": "example", "user": "reader", "password_env": "SR_TEST_PASSWORD"}
+    adapter = adbc.AdbcAdapter({**account, **options}, profile=adbc.SNOWFLAKE_PROFILE)
+    adapter._connection()
+    adapter._connection()
+    assert _sent(cursor) == [f"ALTER SESSION SET {settings}"]
+
+
+def test_snowflake_native_gives_a_session_its_zone_back(snowflake_native):
+    connect, cursor = snowflake_native
+    cursor.fetchone.return_value = ("TIMEZONE", "Asia/Tokyo")
+    adapter = _native_adapter()
+    adapter.query("SELECT 1", limits={"time_zone": "America/Denver"})
+    adapter.query("SELECT 2")
+    assert "timezone" not in connect.call_args.kwargs and connect.call_count == 1
+    assert _sent(cursor) == [
+        "show parameters like 'TIMEZONE' in session",
+        "alter session set timezone = 'America/Denver'",
+        "SELECT 1",
+        "alter session set timezone = 'Asia/Tokyo'",
+        "SELECT 2",
+    ]
+
+
+def test_snowflake_native_drops_a_session_whose_zone_cannot_be_restored(snowflake_native):
+    connect, cursor = snowflake_native
+    cursor.fetchone.return_value = ("TIMEZONE", "Asia/Tokyo")
+
+    def execute(sql):
+        if "Tokyo" in sql:
+            raise RuntimeError("lost")
+
+    cursor.execute.side_effect = execute
+    adapter = _native_adapter()
+    with pytest.raises(SemanticLayerError):
+        adapter.query("SELECT 1", limits={"time_zone": "America/Denver"})
+    connect.return_value.close.assert_called_once()
+    adapter.query("SELECT 2")
+    assert connect.call_count == 2
+
+
+@pytest.mark.parametrize("with_defaults", [False, True])
+def test_snowflake_native_applies_session_tag_and_timeout(
+    package_on, snowflake_native, with_defaults
+):
+    connect, cursor = snowflake_native
     out = query(
         package_on("snowflake"),
         COUNT,
         timeout_s=3,
         query_tag=TAG,
         connection={
-            "account_env": "SR_TEST_ACCOUNT",
-            "user_env": "SR_TEST_USER",
-            "authenticator": "externalbrowser",
+            **SNOWFLAKE_CONNECTION,
             **(
                 {"account": "local", "user": "default", "token": "example"} if with_defaults else {}
             ),
         },
     )
     assert out.verdict == "defined", out.warehouse_error
-    assert connector.connect.call_args.kwargs["account"] == "example"
-    assert connector.connect.call_args.kwargs["user"] == "reader"
-    assert connector.connect.call_args.kwargs["session_parameters"]["QUERY_TAG"] == TAG
-    statements = [call.args[0] for call in cursor.execute.call_args_list]
-    assert statements[:2] == [
-        "show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session",
-        "alter session set statement_timeout_in_seconds = 3",
-    ]
-    assert "COUNT(1)" in statements[2] and TAG not in statements[2]
-    assert statements[3] == "alter session set statement_timeout_in_seconds = 29"
+    assert connect.call_args.kwargs["account"] == "example"
+    assert connect.call_args.kwargs["user"] == "reader"
+    session = connect.call_args.kwargs["session_parameters"]
+    assert (session["QUERY_TAG"], session["WEEK_START"]) == (TAG, 1)
+    statements = _sent(cursor)
+    assert statements[0] == "alter session set statement_timeout_in_seconds = 3"
+    assert "COUNT(1)" in statements[1] and TAG not in statements[1]
+    assert statements[1].endswith("\n/* semantic-rails: answer */")
 
 
 def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypatch):
     client = Mock()
     client.query.return_value.result.return_value = []
-    driver = SimpleNamespace(Client=Mock(return_value=client), QueryJobConfig=SimpleNamespace)
+    driver = SimpleNamespace(
+        Client=Mock(return_value=client),
+        QueryJobConfig=SimpleNamespace,
+        ConnectionProperty=lambda key, value: (key, value),
+    )
     monkeypatch.setattr(
         "semantic_rails.db_parts.bigquery.import_driver", lambda *args, **kw: driver
     )
@@ -188,9 +379,11 @@ def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypat
     for call in client.query.call_args_list:
         assert call.args[0].startswith(f"/* semantic-rails: {TAG} */\n")
         assert 0 < call.kwargs["job_config"].job_timeout_ms <= 3000
+        # The package is in Denver, and its SQL reads a DATETIME in UTC by the job's default zone.
+        assert call.kwargs["job_config"].connection_properties == [("time_zone", "UTC")]
 
 
-def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeypatch):
+def test_databricks_native_tags_statement_and_sets_timeout(package_on, monkeypatch):
     cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
     driver = Mock()
     driver.connect.return_value.cursor.return_value = cursor
@@ -206,7 +399,24 @@ def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeyp
     statements = [call.args[0] for call in cursor.execute.call_args_list]
     assert statements[0] == "SET STATEMENT_TIMEOUT = 3"
     assert statements[1].startswith(f"/* semantic-rails: {TAG} */\nSELECT")
-    assert statements[2] == "RESET STATEMENT_TIMEOUT"
+    # The package is in Denver, and its SQL is written for a session in UTC, set as it opens.
+    assert driver.connect.call_args_list
+    for call in driver.connect.call_args_list:
+        assert call.kwargs["session_configuration"] == {"timezone": "UTC"}
+    assert not any("zone" in sql.split("SELECT")[0].lower() for sql in statements)
+
+
+def test_databricks_with_a_literal_token_opens_in_utc_too(package_on, monkeypatch):
+    driver = Mock()
+    cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
+    driver.connect.return_value.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.databricks.import_driver", lambda *args, **kw: driver
+    )
+    connection = {"host": "example.test", "http_path": "/sql/1.0/warehouses/1", "token": "example"}
+    out = query(package_on("databricks"), COUNT, connection=connection)
+    assert out.verdict == "defined", out.warehouse_error
+    assert driver.connect.call_args.kwargs["session_configuration"] == {"timezone": "UTC"}
 
 
 @pytest.mark.parametrize("warehouse", supported_warehouses())
@@ -301,7 +511,8 @@ def test_offset_without_limit_in_each_dialect(package_on, warehouse):
 @pytest.mark.parametrize("warehouse", supported_warehouses())
 def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on, warehouse):
     """A balance with empty: zero reads 0 where its SELECT counted no row, on every dialect; the
-    same balance without it is written with no guard."""
+    same balance without it is written with no guard. PostgreSQL's 0 is in quotes, so it takes the
+    type of the balance beside it."""
     call = {"metrics": ["credit_balance"], "where": ["account.plan = 'pro'"]}
     plain = query(package_on(warehouse), call, dry_run=True)
     line = "  credit_balance: last(balance_usd) as usd\n"
@@ -313,7 +524,8 @@ def test_empty_zero_guards_the_balance_by_its_row_count(pigeon_texts, package_on
     zero = query(package_on(warehouse), call, dry_run=True)
     assert plain.verdict == zero.verdict == "defined", (plain.message, zero.message)
     assert plain.sql is not None and zero.sql is not None
-    assert "= 0 THEN 0" in zero.sql and "= 0 THEN 0" not in plain.sql
+    guard = "= 0 THEN '0'" if warehouse == "postgres" else "= 0 THEN 0"
+    assert guard in zero.sql and "= 0 THEN" not in plain.sql
 
 
 @pytest.mark.parametrize("warehouse", supported_warehouses())
@@ -374,3 +586,168 @@ def test_only_recognized_numeric_types_pass_an_extremum_probe(warehouse_type, nu
     from semantic_rails._comparison_types import probe_problem
 
     assert (probe_problem(((warehouse_type,),), ("numeric0",)) is None) is numeric
+
+
+# Each warehouse's form of a value column as a number or blank, legal for a column of any type.
+NUMBER_OR_BLANK = {
+    "snowflake": "COALESCE(AS_DOUBLE(TO_VARIANT({x})), TRY_CAST(CAST({x} AS VARCHAR) AS DOUBLE))",
+    "bigquery": "LAX_FLOAT64(TO_JSON({x}, stringify_wide_numbers => TRUE))",
+    "databricks": (
+        "CASE WHEN SUBSTRING_INDEX(LOWER(TYPEOF({x})), '(', 1) = 'float' "
+        "THEN CAST(TRY_CAST(CAST({x} AS STRING) AS FLOAT) AS DOUBLE) "
+        "ELSE TRY_CAST(CAST({x} AS STRING) AS DOUBLE) END"
+    ),
+    "athena": "TRY_CAST(CAST({x} AS VARCHAR) AS DOUBLE)",
+}
+
+
+@pytest.mark.parametrize("warehouse", NUMBER_OR_BLANK)
+def test_summaries_try_cast_only_text(warehouse):
+    """Snowflake takes TRY_CAST from a string alone, Databricks and Athena refuse one from a date
+    to a number as the statement compiles, and BigQuery has no TRY_CAST and no DOUBLE. A value
+    column may hold a number, a ratio, a date or a text, so each median reads its column in one
+    form that is legal for all."""
+    loaded = load_package_texts(
+        {
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": (
+                "table: orders\nclocks: [ordered_at]\nmeasures:\n  orders: count()\n"
+                "  revenue: sum(amount) as usd\n  last_day: max(ordered_on)\n"
+                "  last_note: max(note)\n"
+            ),
+        }
+    )
+    assert loaded.package, loaded.findings
+    metrics = ["orders", "revenue", {"mean": "revenue / orders"}, "last_day", "last_note"]
+    out = query(loaded.package, {"metrics": metrics}, dry_run=True)
+    assert out.verdict == "composed" and out.sql_also is not None, out.message
+    summaries = next(s.sql for s in out.sql_also if s.for_ == "column_summaries")
+    for column in ("orders", "revenue", "mean", "last_day", "last_note"):
+        assert NUMBER_OR_BLANK[warehouse].format(x=f"answer.{column}") in summaries
+    refused = r"TRY_CAST\((?!CAST\(\S+ AS (VARCHAR|STRING)\))"
+    if warehouse == "bigquery":
+        refused = r"TRY_CAST|\bDOUBLE\b"
+    assert not any(re.search(refused, sql) for sql in [out.sql, *(s.sql for s in out.sql_also)])
+
+
+def test_compared_routes_number_their_rows_in_an_order():
+    """Snowflake refuses ROW_NUMBER() with no ORDER BY in its window."""
+    seen = []
+
+    def one(statement):
+        seen.append(render_statement(statement, "snowflake").sql)
+        return {field.alias: 0 for field in statement.select}
+
+    def side(name):
+        found = [SqlIdentifier([name])], SqlLiteral(1), SqlLiteral(False)
+        run = Mock(expr=lambda model, column: SqlIdentifier([column]))
+        run.endpoints.return_value = found
+        return name, run, SimpleNamespace(model="events", hops=[SimpleNamespace(columns=["user"])])
+
+    sides = [side("old"), side("new")]
+    assert set(_counts(SimpleNamespace(one=one), sides, SqlTableRef("events"), 3).values()) == {0}
+    assert "ROW_NUMBER() OVER (ORDER BY old0 ASC) AS source_id" in seen[0]
+    assert "OVER ()" not in seen[0]
+
+
+class _BigQueryCatalog:
+    """An executor over a project whose dataset holds one table, `letters`, with one column."""
+
+    def __init__(self):
+        self.read = []
+
+    def execute(self, sql, params=()):
+        self.read.append(re.search(r"FROM (\S+)", sql)[1])
+        place = {"catalog": "mail-prod", "schema": "pigeon"}
+        if self.read[-1].endswith(".TABLES"):
+            return [{**place, "name": "letters", "kind": "BASE TABLE"}]
+        if self.read[-1].endswith(".COLUMNS"):
+            column = {"table_name": "letters", "column_name": "letter_id", "data_type": "INT64"}
+            return [{**place, **column}]
+        return []
+
+
+@pytest.mark.parametrize(
+    ("schema", "dataset"), [("pigeon", "pigeon"), ("mail-prod.pigeon", "`mail-prod`.pigeon")]
+)
+def test_bigquery_reads_the_catalog_of_the_package_dataset(pigeon_texts, schema, dataset):
+    """BigQuery refuses a read of INFORMATION_SCHEMA that names neither a dataset nor a region. The
+    table is then read in the project that the catalog names."""
+    pigeon_texts["package.yml"] = f"package: pigeon\nwarehouse: bigquery\nschema: {schema}\n"
+    package = load_package_texts(pigeon_texts).package
+    catalog = [f"{dataset}.INFORMATION_SCHEMA.{view}" for view in ("TABLES", "COLUMNS")]
+    executor = _BigQueryCatalog()
+    assert [t.name for t in profile(package, connection=executor).tables] == ["letters"]
+    assert executor.read == catalog
+    executor = _BigQueryCatalog()
+    profile(package, "letters", connection=executor)
+    assert executor.read == [*catalog, "`mail-prod`.pigeon.letters"]
+
+
+def test_a_bigquery_call_reads_a_project_by_its_own_name(pigeon_texts):
+    """A project's id may hold a dash. No field's may, so a field's name is made legal, and mapped
+    back in the reply; a table's is written as it is."""
+    pigeon_texts["package.yml"] = "package: pigeon\nwarehouse: bigquery\nschema: mail-prod.pigeon\n"
+    package = load_package_texts(pigeon_texts).package
+    out = query(package, {"metrics": ["emails_sent"], "by": ["account.plan"]}, dry_run=True)
+    assert "FROM `mail-prod`.pigeon.email_sends AS" in out.sql
+    assert "JOIN `mail-prod`.pigeon.accounts AS" in out.sql
+    assert "mail_prod" not in out.sql
+
+
+# Words each warehouse reserves and the others do not, as its own documentation lists them.
+RESERVED = {
+    "bigquery": ("`", ("groups", "hash", "window")),
+    "databricks": ("`", ("anti", "minus", "semi")),
+    "athena": ('"', ("first", "skip", "table")),
+}
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_a_word_the_warehouse_reserves_is_quoted_as_a_name(warehouse):
+    quote, reserved = RESERVED.get(warehouse, ("", ()))
+    for word in (word for _, words in RESERVED.values() for word in words):
+        read = SqlSelect(
+            [SqlField(SqlIdentifier([word, "id"]), "id"), SqlField(SqlIdentifier([word]), "n")],
+            SqlTableRef(f"mail.{word}", word),
+        )
+        name = f"{quote}{word}{quote}" if word in reserved else word
+        written = re.findall(rf"[`\"]?\b{word}\b[`\"]?", render_statement(read, warehouse).sql)
+        assert written == [name] * 4
+
+
+@pytest.mark.parametrize("warehouse", RESERVED)
+def test_a_table_and_a_column_with_a_reserved_name_are_read(warehouse):
+    """Quoted, and in the letters the package gives. Databricks and Athena ignore the case of a name,
+    and BigQuery that of a column. A table's counts on BigQuery, so its letters may not change."""
+    quote, (table, column, group) = RESERVED[warehouse]
+    table, column = table.title(), column.title()
+    loaded = load_package_texts(
+        {
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": (
+                f"table: {table}\ndimensions: [{group}]\nmeasures:\n  total: sum({column})\n"
+            ),
+        }
+    )
+    assert loaded.package, loaded.findings
+    out = query(loaded.package, {"metrics": ["total"], "by": [group]}, dry_run=True)
+    assert out.verdict == "defined" and out.sql_also, out.message
+    assert f"FROM shop.{quote}{table}{quote} AS" in out.sql
+    for sql in (out.sql, *(also.sql for also in out.sql_also)):
+        code = re.sub(r"'[^']*'", "", sql)
+        for name in (table, column, group):
+            assert not re.search(rf"(?<![`\"\w]){name}(?![`\"\w])", code, re.IGNORECASE), sql
+    for name in (column, group):
+        assert f"{quote}{name}{quote}" in out.sql
+
+
+def test_bigquery_quotes_the_groups_a_call_fills(package_on):
+    """The periods with no rows are filled in for each group, listed in a CTE named `groups`."""
+    months = {"grain": "month", "fill": "zero", "now": "2026-04-01T12:00:00Z"}
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"], "time": months}
+    out = query(package_on("bigquery"), call, dry_run=True)
+    assert "\n`groups` AS (" in out.sql and "CROSS JOIN `groups`" in out.sql
+    assert not re.search(r"(?<!`)\bgroups\b(?!`)", out.sql)

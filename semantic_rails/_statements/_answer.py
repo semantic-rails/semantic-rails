@@ -21,7 +21,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect, PostgresDialect
+from semantic_rails.dialects import (
+    BigQueryDialect,
+    ClickHouseDialect,
+    DuckDbDialect,
+    PostgresDialect,
+)
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -907,7 +912,7 @@ def fill_periods(
     for j, atom in enumerate(order):
         value = layer.atoms[atom]
         if atom in layer.summed:
-            value = zero_where_no_row(value, added)
+            value = zero_where_no_row(ctx, value, added)
         elif layer.additive.get(atom, False):
             value = SqlCall("COALESCE", [value, SqlLiteral(0)])
         fields.append(SqlField(value, f"a{j}"))
@@ -1094,7 +1099,10 @@ def _with_types(
     DuckDB and PostgreSQL name the type of a blank of the column: one row (``SELECT 1``) left
     joined to the answer on a condition that never holds. ClickHouse names the type of the
     column's minimum, which keeps the column's type over no rows. On other warehouses, only
-    a type probe reads the type of the blank."""
+    a type probe reads the type of the blank, and on BigQuery, which refuses an outer join with
+    no equality between its sides, of ANY_VALUE over no rows: NULL, of the column's own type
+    whatever it is (docs.cloud.google.com/bigquery/docs/reference/standard-sql/
+    aggregate_functions)."""
     table = SqlTableRef(name, name)
     if isinstance(ctx.dialect, ClickHouseDialect):
         fields = fields + [
@@ -1106,15 +1114,16 @@ def _with_types(
         ]
         return SqlSelect(select=fields, from_table=table, ctes=[cte])
     pg_type = isinstance(ctx.dialect, DuckDbDialect | PostgresDialect)
+    joined = not isinstance(ctx.dialect, BigQueryDialect)
     if not typed or (not probe and not pg_type):
         return SqlSelect(select=fields, from_table=table, ctes=[cte])
     summary = ctx.name("summary")
-    one = ctx.name("one_row")
+    one = ctx.name("one_row") if joined else ""
     types = ctx.name("column_types")
     blank = ctx.name("blank")
 
     def type_name(column: str) -> SqlExpr:
-        expr = SqlIdentifier([blank, column])
+        expr: SqlExpr = SqlIdentifier([blank, column])
         if probe and isinstance(ctx.dialect, PostgresDialect):
             # An untyped ELSE resolves even nested domains to the underlying type. Keep the
             # regtype here: the numeric gate compares type identities after this projection.
@@ -1122,16 +1131,22 @@ def _with_types(
             return SqlCall("PG_TYPEOF", [base])
         if pg_type:
             return SqlCast(SqlCall("PG_TYPEOF", [expr]), "VARCHAR")
+        if not joined:
+            expr = SqlCall("ANY_VALUE", [expr])
         function = "SYSTEM$TYPEOF" if ctx.package.warehouse == "snowflake" else "TYPEOF"
         return SqlCall(function, [expr])
 
     type_fields = [SqlField(type_name(column), f"c{i}_type") for i, column in typed]
-    never = SqlBinary(SqlLiteral(1), "=", SqlLiteral(0))
-    type_query = SqlSelect(
-        select=type_fields,
-        from_table=SqlTableRef(one, one),
-        joins=[SqlJoin("LEFT", SqlTableRef(name, blank), never)],
-    )
+    of_answer = SqlTableRef(name, blank)
+    if joined:
+        never = SqlBinary(SqlLiteral(1), "=", SqlLiteral(0))
+        type_query = SqlSelect(
+            select=type_fields,
+            from_table=SqlTableRef(one, one),
+            joins=[SqlJoin("LEFT", of_answer, never)],
+        )
+    else:  # an aggregate with no GROUP BY gives its one row over no rows too
+        type_query = SqlSelect(select=type_fields, from_table=of_answer, where=[SqlLiteral(False)])
     out = [SqlField(SqlIdentifier([summary, f.alias]), f.alias) for f in fields]
     out += [SqlField(SqlIdentifier([types, f.alias]), f.alias) for f in type_fields]
     return SqlSelect(
@@ -1141,7 +1156,7 @@ def _with_types(
         ctes=[
             cte,
             SqlCte(summary, SqlSelect(select=fields, from_table=table)),
-            SqlCte(one, SqlSelect(select=[SqlField(SqlLiteral(1), "one")])),
+            *([SqlCte(one, SqlSelect(select=[SqlField(SqlLiteral(1), "one")]))] if joined else []),
             SqlCte(types, type_query),
         ],
     )

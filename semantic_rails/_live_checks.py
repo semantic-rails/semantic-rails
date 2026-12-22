@@ -45,7 +45,12 @@ from semantic_rails._profiler import (
 from semantic_rails._statements._context import Ctx, Unsupported, in_order_of, key_pairs, matched
 from semantic_rails._statements._lower import row_value
 from semantic_rails.call import ParsedCall
-from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
+from semantic_rails.dialects import (
+    DatabricksDialect,
+    SnowflakeDialect,
+    SqlDialect,
+    dialect_for_warehouse,
+)
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.findings import read_yaml_text
 from semantic_rails.grammar import CallNode, Reference
@@ -1974,8 +1979,8 @@ def _lower(ctx: Ctx, value: Any, column: Callable[[str], SqlExpr]) -> SqlExpr:
 # Dialects whose `timezone(zone, x)` shows an instant as wall time in a zone, and reads a time with
 # no zone as wall time there: DuckDB (with MotherDuck and DuckLake) and PostgreSQL.
 _TIMEZONE_CALL = ("duckdb", "motherduck", "ducklake", "postgres")
-# Types that hold an instant: a time with a zone (BigQuery's TIMESTAMP; ClickHouse's DateTime
-# always holds one, shown in the column's or the server's zone).
+# Types that hold an instant: a time with a zone (BigQuery's and Databricks' TIMESTAMP;
+# ClickHouse's DateTime always holds one, shown in the column's or the server's zone).
 _INSTANT_TYPES = re.compile(
     r"TIMESTAMP(?:\(\d+\))? WITH TIME ZONE|TIMESTAMPTZ|TIMESTAMP_TZ|TIMESTAMP_LTZ"
 )
@@ -1994,7 +1999,9 @@ def _clock_kind(type_name: str | None, warehouse: str) -> str | None:
         if written.startswith("DATETIME"):
             return "instant"
         return "date" if written.startswith("DATE") else None
-    if _INSTANT_TYPES.fullmatch(written) or (warehouse == "bigquery" and written == "TIMESTAMP"):
+    if _INSTANT_TYPES.fullmatch(written):
+        return "instant"
+    if warehouse in ("bigquery", "databricks") and written == "TIMESTAMP":
         return "instant"
     if written.startswith(("TIMESTAMP", "DATETIME")):
         return "naive"
@@ -2012,10 +2019,12 @@ def _wall_time(expr: SqlExpr, kind: str | None, zone: str, dialect: SqlDialect) 
         return SqlCast(shown, "Nullable(DateTime64(6))")
     if dialect.name in _TIMEZONE_CALL and kind == "instant":
         return SqlCall("TIMEZONE", [SqlLiteral(zone), expr])
-    if zone == "UTC":
+    if zone == "UTC":  # a TIMESTAMP_TZ is cut into days by its own offset, so it is put in UTC
+        if kind == "instant" and isinstance(dialect, SnowflakeDialect):
+            return dialect.replay_peer(expr)
         return expr
     try:
-        return dialect.convert_timezone("UTC", zone, dialect.timestamp_cast(expr))
+        return dialect.wall_time(expr, zone)
     except SemanticLayerError:  # a warehouse with no conversion: its session's zone stands
         return expr
 
@@ -2028,6 +2037,11 @@ def _utc_time(expr: SqlExpr, kind: str | None, zone: str, dialect: SqlDialect) -
             return SqlCall("TO_TIME_ZONE", [expr, SqlLiteral("UTC")])
         if dialect.name in _TIMEZONE_CALL:
             return SqlCall("TIMEZONE", [SqlLiteral("UTC"), expr])
+        # text is compared with an instant in session time
+        if isinstance(dialect, SnowflakeDialect) or (
+            zone != "UTC" and isinstance(dialect, DatabricksDialect)
+        ):
+            return dialect.replay_peer(expr)
         return expr
     if kind == "date":
         midnight = dialect.timestamp_cast(expr)

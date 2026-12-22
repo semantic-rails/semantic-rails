@@ -25,6 +25,13 @@ from .base import SqlDialect
 from .expressions import PORTABLE_CALL_NAMES, _value_and_key_known, backslash_quoted_string_literal
 from .mixins import _ConvertTimezone, _OrderedSetPercentile
 
+# As a table's alias, and as a column in an expression (docs.databricks.com/aws/en/sql/
+# language-manual/sql-ref-reserved-words).
+_RESERVED = """
+ANTI CROSS DEFAULT EXCEPT FALSE FULL INNER INTERSECT JOIN LATERAL LEFT MASK MINUS NATURAL NULL ON
+RIGHT SEMI TRUE UNION USING
+"""
+
 
 @dataclass(frozen=True)
 class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
@@ -46,6 +53,7 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     name: str = "databricks"
     offset_only_limit = "ALL"  # its LIMIT is a 32-bit count
     quoted_identifiers_case_sensitive = False
+    reserved_words = frozenset(_RESERVED.split())
     reads_coverage = True
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
     # A column's own collation (UNICODE, UTF8_LCASE) is set aside: LIKE reads binary text.
@@ -56,22 +64,59 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         sql = rewrite_double_quoted_identifiers(sql, backslash=True)
         return PreparedQuery(float_nullif_divisions(sql, backslash=True))
 
+    @staticmethod
+    def _type_name(value: Any) -> Any:
+        """The type's name in lower case with no precision, as TIMESTAMP_NTZ(9) has one."""
+        name = SqlCall("LOWER", [SqlCall("TYPEOF", [value])])
+        return SqlCall("SUBSTRING_INDEX", [name, SqlLiteral("("), SqlLiteral(1)])
+
+    def _aware(self, value: Any) -> Any:
+        """Whether a value is an instant: TIMESTAMP is one here, shown in the session's zone."""
+        kind = self._type_name(value)
+        return SqlIn(kind, [SqlLiteral("timestamp"), SqlLiteral("timestamp_ltz")])
+
     def replay_peer(self, value: Any) -> Any:
         """Read an instant in UTC, preserving a plain timestamp's written coordinates."""
         wall = SqlCast(value, "TIMESTAMP_NTZ")
-        kind = SqlCall(
-            "SUBSTRING_INDEX",
-            [SqlCall("LOWER", [SqlCall("TYPEOF", [value])]), SqlLiteral("("), SqlLiteral(1)],
-        )
-        aware = SqlIn(kind, [SqlLiteral("timestamp"), SqlLiteral("timestamp_ltz")])
+        return SqlCase([SqlCaseWhen(self._aware(value), self._utc_instant(value))], wall)
+
+    def _utc_instant(self, value: Any) -> Any:
+        """An instant as its wall time in UTC, whatever the session's zone."""
         # Epoch microseconds identify both occurrences of a repeated hour without a date parser.
         micros = SqlCall("UNIX_MICROS", [SqlCast(value, "TIMESTAMP_LTZ")])
         seconds = SqlBinary(micros, "*", SqlCast(SqlLiteral("0.000001"), "DECIMAL(7,6)"))
         duration = SqlCall(
             "MAKE_DT_INTERVAL", [SqlLiteral(0), SqlLiteral(0), SqlLiteral(0), seconds]
         )
-        instant = SqlBinary(SqlCast(SqlLiteral("1970-01-01"), "TIMESTAMP_NTZ"), "+", duration)
-        return SqlCase([SqlCaseWhen(aware, instant)], wall)
+        return SqlBinary(SqlCast(SqlLiteral("1970-01-01"), "TIMESTAMP_NTZ"), "+", duration)
+
+    # A cast of a TIMESTAMP to TIMESTAMP_NTZ, which CONVERT_TIMEZONE makes of its input, gives the
+    # wall time of the session's zone, not of UTC (docs.databricks.com/aws/en/sql/language-manual/
+    # functions/cast, .../convert_timezone).
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        is_date = SqlBinary(self._type_name(clock), "=", SqlLiteral("date"))
+        midnight = SqlCast(self.timestamp_cast(clock), "TIMESTAMP_NTZ")
+        shown = self.convert_timezone("UTC", zone, self._utc_instant(clock))
+        return SqlCase(
+            [SqlCaseWhen(is_date, midnight), SqlCaseWhen(self._aware(clock), shown)],
+            super().wall_time(clock, zone),
+        )
+
+    def shown_in(self, value: Any, zone: str) -> Any:
+        shown = self.convert_timezone("UTC", zone, self._utc_instant(value))
+        wall = SqlCase([SqlCaseWhen(self._aware(value), shown)], SqlCast(value, "TIMESTAMP_NTZ"))
+        return SqlCast(wall, "TIMESTAMP_NTZ")  # the type call_date_diff counts with no session
+
+    def number_or_blank(self, value: Any) -> Any:
+        # TRY_CAST guards a value, not a type: a DATE or a TIMESTAMP_NTZ cast to DOUBLE is refused
+        # as the statement compiles, and a TIMESTAMP gives its seconds since 1970
+        # (docs.databricks.com/aws/en/sql/language-manual/functions/try_cast, .../cast). Every
+        # type is cast to STRING, and the text of a date, a time or a boolean is no number. A
+        # FLOAT's text is read back as a FLOAT first, so it widens to the DOUBLE the column holds.
+        text = SqlCast(value, "STRING")
+        single = SqlBinary(self._type_name(value), "=", SqlLiteral("float"))
+        widened = SqlCast(SqlCast(text, "FLOAT", try_cast=True), "DOUBLE")
+        return SqlCase([SqlCaseWhen(single, widened)], SqlCast(text, "DOUBLE", try_cast=True))
 
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)

@@ -31,7 +31,7 @@ from ._answer import (
     sorted_answer,
     total,
 )
-from ._comparison import comparison_types
+from ._comparison import LiteralUse, comparison_types, literal_uses
 from ._context import Ctx, Unsupported
 from ._counts import data_through, unmatched
 from ._equi import equal_joins
@@ -43,25 +43,19 @@ if TYPE_CHECKING:
     from semantic_rails.routing import RoutedCall
     from semantic_rails.seam import BoundView
 
+    from ._frame import Key
+
 
 def build(
     package: LoadedPackage, routed: RoutedCall, *, now: dt.datetime, view: BoundView | None
 ) -> StatementSet | Refusal:
-    """Every statement the call would run, in the order they run: the page,
-    ``rows_total``, the total, each ``data_through``, the unmatched counts, the counts of the
-    ``for`` entries, the column summaries. A call with no metric (a listing) has the page,
+    """Every statement the call would run, in the order they run (``_RUN_ORDER``): the page, the
+    unmatched counts, the counts of the ``for`` entries, ``rows_total``, each ``data_through``,
+    the total, the column summaries. A call with no metric (a listing) has the page,
     ``rows_total`` and the column summaries only.
     A dry run builds the same set."""
     try:
-        ctx = Ctx(package, routed, now, view)
-        keys = call_keys(ctx)
-        columns = [Column(metric.name, metric.formula) for metric in ctx.call.metrics]
-        ctx.reserve_columns(
-            [key.name for key in keys]
-            + [column.name for column in columns]
-            + [m.name for m in ctx.call.order_metrics]
-            + [print_tree(r) for r in ctx.call.order_attributes]
-        )
+        ctx, keys, columns = _begun(package, routed, now, view)
         if not ctx.call.metrics and routed.listing is None:  # nothing to count or to list
             raise Unsupported(None, "the call names no metric and lists nothing")
         if routed.listing is not None:
@@ -108,15 +102,8 @@ def build(
             before_show = answer_tree
             answer_tree = project(ctx, before_show, names, [])
             statements[0] = replace(statements[0], tree=project(ctx, statements[0].tree, names, []))
-        types = comparison_types(ctx.fresh())
+        types = _equal_types(ctx, comparison_types(ctx.fresh()))
         if types is not None:
-            if isinstance(ctx.dialect, ClickHouseDialect):
-                types = replace(
-                    types,
-                    tree=equal_joins(
-                        types.tree, ctx.dialect, scoped=bool(view and view.conditions)
-                    ),
-                )
             statements.insert(0, types)
     except InvalidPresentation as fault:
         return Refusal(
@@ -131,12 +118,67 @@ def build(
         # its own text is not passed on, so no value or table name can reach a reply. A call of
         # one metric names it, so the fault can be found.
         return Refusal("not_available", "unsupported", _one_metric(routed), _CANNOT)
-    return StatementSet(answer_tree, names, tuple(statements), before_show)
+    return StatementSet(answer_tree, names, tuple(sorted(statements, key=_turn)), before_show)
+
+
+# The type gate, the page, then the checks: the unmatched rows first, since they say what the rows
+# leave out, so they are the last to go without when the checks' time runs out.
+_RUN_ORDER = (
+    "comparison_types",
+    "page",
+    "unmatched",
+    "rows_total",
+    "data_through",
+    "total",
+    "column_summaries",
+)
+
+
+def _turn(statement: Statement) -> int:
+    return next(i for i, purpose in enumerate(_RUN_ORDER) if purpose in statement.purposes)
+
+
+def _begun(
+    package: LoadedPackage, routed: RoutedCall, now: dt.datetime, view: BoundView | None
+) -> tuple[Ctx, tuple[Key, ...], list[Column]]:
+    ctx = Ctx(package, routed, now, view)
+    keys = call_keys(ctx)
+    columns = [Column(metric.name, metric.formula) for metric in ctx.call.metrics]
+    ctx.reserve_columns(
+        [key.name for key in keys]
+        + [column.name for column in columns]
+        + [m.name for m in ctx.call.order_metrics]
+        + [print_tree(r) for r in ctx.call.order_attributes]
+    )
+    return ctx, keys, columns
+
+
+def _equal_types(ctx: Ctx, types: Statement | None) -> Statement | None:
+    """The type statement as ClickHouse joins it, by equality alone."""
+    if types is None or not isinstance(ctx.dialect, ClickHouseDialect):
+        return types
+    scoped = bool(ctx.view and ctx.view.conditions)
+    return replace(types, tree=equal_joins(types.tree, ctx.dialect, scoped=scoped))
+
+
+def literals(
+    package: LoadedPackage, routed: RoutedCall, *, now: dt.datetime, view: BoundView | None
+) -> tuple[list[LiteralUse], Statement | None]:
+    """Every comparison with a literal the call wrote, and the statement that reads the column
+    types the package does not say. Built only for a call the warehouse has already refused, so
+    unlike ``build`` it may raise."""
+    ctx, keys, columns = _begun(package, routed, now, view)
+    if routed.listing is not None:
+        build_listing(ctx, keys)
+    else:
+        sorted_answer(ctx, keys, columns)
+    uses, types = literal_uses(ctx.fresh())
+    return uses, _equal_types(ctx, types)
 
 
 def _counts(ctx: Ctx, columns: list[Column]) -> list[Statement]:
-    """The statements of a grouped call between ``rows_total`` and the column summaries: the
-    total, each ``data_through``, the unmatched counts, the counts of the ``for`` entries."""
+    """The checks of a grouped call but ``rows_total`` and the column summaries: the total, each
+    ``data_through``, the unmatched counts, the counts of the ``for`` entries."""
     statements: list[Statement] = []
     totals = total(ctx.fresh(), columns)
     if totals is not None:

@@ -7,8 +7,8 @@ SQL. The text of the four reports is in `_report_text`.
 
 It reads only its argument: no package, no warehouse, no clock, no environment. A control
 character in any value or name is printed as a visible escape. A table name reaches the text
-only from four places (`tables_read`, `sql`, `to_set_one`, `warehouse_error.message`);
-`physical_lineage` and `sql_also` are never printed.
+only from five places (`tables_read`, `sql`, `sql_also`, `to_set_one`, `warehouse_error.message`);
+`physical_lineage` is never printed.
 """
 
 from __future__ import annotations
@@ -34,8 +34,10 @@ from semantic_rails._report_text import (
 from semantic_rails.findings import ArgumentInvalid, Finding
 from semantic_rails.reports import Catalog, CheckReport, Profile, Values
 from semantic_rails.result import (
+    Check,
     ForResult,
     GroupColumn,
+    NotMeasuredReason,
     QueryResult,
     ResultColumn,
     TimeColumn,
@@ -144,7 +146,8 @@ def _query_text(r: QueryResult, include: set[str], *, verbose: bool) -> str:
 
     The default prints rows 1 to 11 and the first line of 16, the empty-periods lines only when
     a period was left out or filled; `include` adds 13, 14 and 15 each in its place, a dry run
-    prints 15 (the SQL) without being asked. A field withheld from the caller is null, so its
+    prints 15 (the SQL) without being asked. Asked for the SQL, the statements beside it come
+    after the next page, so "the SQL above" is the answer's. A field withheld from the caller is null, so its
     row never prints. The package line ends the text whenever row 13 (the definitions) does not
     print.
     """
@@ -155,7 +158,12 @@ def _query_text(r: QueryResult, include: set[str], *, verbose: bool) -> str:
         sections.append(_what(r) + _moments(r) + _for(r) + _rows_line(r))
     empty = _empty_periods(r) if verbose or _periods_left_out_or_filled(r) else []
     if r.rows is not None:
-        block = _table(r) + _added_up(r)
+        block = _table(r)
+        unmeasured = _not_measured(r)
+        if unmeasured:  # straight after the rows, before anything read from them
+            sections += [block, unmeasured]
+            block = []
+        block += _added_up(r)
         about = _about(r)
         if about:
             sections += [block, about]
@@ -183,6 +191,8 @@ def _query_text(r: QueryResult, include: set[str], *, verbose: bool) -> str:
         if sql_printed:
             next_page.append("The whole table: run the SQL above yourself.")
         sections.append(next_page)
+    if sql_printed and "sql" in include:
+        sections += [[f"SQL ({other.for_}):", other.sql] for other in r.sql_also or ()]
     if not definitions:
         sections.append([f"Package {r.package}, revision {r.revision}."])
     return "\n\n".join("\n".join(lines) for lines in sections if lines)
@@ -211,7 +221,57 @@ def _verdict_line(r: QueryResult) -> str:
     if r.verdict == "failed":
         kind = "" if r.warehouse_error is None else r.warehouse_error.kind
         return f"{word}: " + _FAILED_LINE.get(kind, "the warehouse returned an error.")
+    if r.rows is None and r.statement_sent:
+        return f"{word}: refused after a statement was sent to the warehouse; no rows came back."
     return f"{word}: {_VERDICT_LINE[r.verdict]}"
+
+
+# ---------------------------------------------------------------- the checks not measured
+
+_UNMEASURED_WORDS: dict[Check, str] = {
+    "unmatched": "unmatched rows",
+    "rows_total": "the row count",
+    "data_through": "the data's last day",
+    "for": "how many entities pass each for entry",
+    "total": "totals",
+    "column_summaries": "column summaries",
+}
+_UNMEASURED_WHY: dict[NotMeasuredReason, str] = {
+    "warehouse_error": "the warehouse returned an error",
+    "timeout": "the call ran past its time limit",
+    "memory_limit_exceeded": "DuckDB ran out of memory",
+    "connection_failed": "the connection closed after an earlier check failed",
+    "out_of_time": "the time for checks ran out",
+}
+
+
+def _not_measured(r: QueryResult) -> list[str]:
+    """A line for each check the answer came back without: what, why, and what the rows may hide."""
+    return [
+        f"Not measured: {_UNMEASURED_WORDS[entry.check]} ({_UNMEASURED_WHY[entry.reason]})."
+        + _unknown_without(r, entry.check)
+        for entry in r.not_measured
+    ]
+
+
+def _unknown_without(r: QueryResult, check: Check) -> str:
+    if check == "unmatched":
+        return " Rows may be missing from this answer."
+    if check == "data_through":
+        what = "The last period" if _grain(r) is not None else "The window"
+        return f" {what} may be incomplete."
+    if check == "total":
+        return " Each total is unknown."
+    if check == "column_summaries":
+        if _grain(r) is not None:
+            return " Periods with no rows are not counted."
+        if not any(isinstance(c, GroupColumn) for c in r.columns):
+            return " The source may have no rows."
+    return ""
+
+
+def _missed(r: QueryResult, check: Check) -> bool:
+    return any(entry.check == check for entry in r.not_measured)
 
 
 # ---------------------------------------------------------------- rows 2 to 4
@@ -325,7 +385,8 @@ def _rows_line(r: QueryResult) -> list[str]:
             if grain and r.order[:1] == [f"{grain} asc"]
             else ""
         )
-        lines.append(f"Row limit {r.limit:,} reached. More rows follow this page.{detail}")
+        follow = "follow" if r.rows_total is not None else "may follow"
+        lines.append(f"Row limit {r.limit:,} reached. More rows {follow} this page.{detail}")
     return lines
 
 
@@ -390,6 +451,8 @@ def _added_up(r: QueryResult) -> list[str]:
             start = f"{c.name} may be added up across {axis}"
             if may:
                 total = f" ({cell_text(c.total)})" if c.total is not None else ""
+                if not total and _missed(r, "total"):
+                    total = " (total unknown)"
                 lines.append(f"{start}: yes{total}.")
             else:
                 total = f" {cell_text(c.total)} in all." if c.total is not None else ""

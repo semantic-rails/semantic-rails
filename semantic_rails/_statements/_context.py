@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -99,6 +99,46 @@ class ReplayTimestamp(SqlCast):
         )
 
 
+class SessionTime(SqlCast):
+    """A clock as its wall time in the session's zone, which in a UTC package is UTC, on a
+    warehouse whose clocks of different types do not meet in one statement as they are.
+
+    Snowflake shows a TIMESTAMP_LTZ in the session's zone and reads a plain timestamp or a date in
+    it, so a TIMESTAMP_TZ gives the session's day and not that of its own offset, and a plain
+    timestamp or a date is itself (docs.snowflake.com/en/sql-reference/data-types-datetime,
+    docs.snowflake.com/en/user-guide/date-time-examples).
+
+    BigQuery has no type that both a DATETIME and a TIMESTAMP become, so it refuses the two in one
+    comparison or one column of a UNION ALL, and DATETIME_ADD takes no TIMESTAMP
+    (docs.cloud.google.com/bigquery/docs/reference/standard-sql/conversion_rules,
+    .../datetime_functions). Cast to DATETIME, a TIMESTAMP is shown in the session's zone, a
+    DATETIME is itself and a DATE is its midnight."""
+
+    @classmethod
+    def of(cls, dialect: SqlDialect, clock: SqlExpr) -> SqlExpr:
+        """The clock so read on Snowflake and BigQuery, and as it is on any other warehouse."""
+        if isinstance(dialect, SnowflakeDialect):
+            return cls(SqlCast(clock, "TIMESTAMP_LTZ"), "TIMESTAMP_NTZ")
+        if isinstance(dialect, BigQueryDialect):
+            return cls(clock, "DATETIME")
+        return clock
+
+    @staticmethod
+    def stored(expr: SqlExpr) -> SqlExpr:
+        """The clock (or the first one of a table) as the table holds it, to compare with a day or
+        a moment in quotes. The warehouse reads that text in the session's zone and as the type of
+        the column, so the answer is the same, and the bare column still limits the partitions
+        read. BigQuery reads no text with a time of day as a DATE, so a dated table read at now
+        keeps the cast (``Source.covers``)."""
+        if isinstance(expr, SessionTime) and expr.type_name == "DATETIME":
+            return expr.expr
+        if isinstance(expr, SessionTime) and isinstance(expr.expr, SqlCast):
+            return expr.expr.expr
+        if isinstance(expr, SqlCall) and expr.name == "MIN" and len(expr.args) == 1:
+            return SqlCall("MIN", [SessionTime.stored(expr.args[0])])
+        return expr
+
+
 class Unsupported(Exception):
     """A shape the builder cannot build: the call is refused ``not_available``, ``unsupported``."""
 
@@ -153,6 +193,10 @@ class Ctx:
     window_forms: dict[int, tuple[Any, str]] = field(default_factory=dict, init=False)
     comparisons: dict[tuple[ComparisonOperand, ComparisonOperand], None] = field(
         default_factory=dict, init=False
+    )
+    # Each condition lowered, with what a name in it reads (`_comparison.literal_uses`).
+    conditions: list[tuple[Any, Callable[[Reference], ComparisonOperand | None]]] = field(
+        default_factory=list, init=False
     )
     _used: dict[str, int] = field(default_factory=dict, init=False)
     # Schema, table and output names that a generated CTE or table alias must not shadow.
@@ -268,21 +312,23 @@ class Ctx:
         the zone; an instant (a timestamp with a time zone) is shown in the zone; a date has no
         time of day and is its own day in every zone.
 
-        On DuckDB, PostgreSQL and ClickHouse the clock's type is read where the statement runs
-        (the package does not say it), so each kind takes its own way; other warehouses read
-        every clock as a plain timestamp stored in UTC. The
+        The clock's type is read where the statement runs (the package does not say it), so each
+        kind takes its own way (``SqlDialect.wall_time``). The
         ``valid_from`` and ``valid_to`` of a dated table, and every moment it is read at, are
         read by the same rule. On ClickHouse it is done in every zone, UTC too, so a ``Date``
-        column compares with a moment that has a time of day."""
+        column compares with a moment that has a time of day. On Snowflake and BigQuery a UTC
+        package reads its clocks in the session's zone (``SessionTime``), with no test of the
+        type; elsewhere a UTC package reads a clock as it is."""
         dialect = self.dialect
         if isinstance(dialect, ClickHouseDialect):
             return dialect.wall_time(clock, self.zone)
         if self.zone == "UTC":
-            return clock
-        stamped = clock if isinstance(clock, ReplayTimestamp) else dialect.timestamp_cast(clock)
+            return clock if isinstance(clock, ReplayTimestamp) else SessionTime.of(dialect, clock)
+        is_now = isinstance(clock, ReplayTimestamp)  # a plain timestamp in UTC, whatever it reads
+        stamped = clock if is_now else dialect.timestamp_cast(clock)
         naive = dialect.convert_timezone("UTC", self.zone, stamped)
         if not isinstance(dialect, DuckDbDialect | PostgresDialect):
-            return naive
+            return naive if is_now else dialect.wall_time(clock, self.zone)
         kind = SqlCast(SqlCall("PG_TYPEOF", [clock]), "VARCHAR")
         instant = SqlCall("TIMEZONE", [SqlLiteral(self.zone), SqlCast(clock, "TIMESTAMPTZ")])
         return SqlCase(
@@ -325,6 +371,7 @@ class Ctx:
         2300-01-01 as 2299-12-31, and holds no moment on or after it: there every known moment
         is before it."""
         after = last + dt.timedelta(days=1)
+        clock = SessionTime.stored(clock)
         if isinstance(self.dialect, ClickHouseDialect) and after == _CLICKHOUSE_DAY_AFTER_LAST:
             known = SqlBinary(clock, "IS NOT", SqlLiteral(None))
             return SqlCase([SqlCaseWhen(known, SqlLiteral(op == "<"))])
@@ -362,7 +409,8 @@ class Ctx:
             clock = held[0]
             conditions.append(held[1])
         if window.start is not None:
-            conditions.append(SqlBinary(clock, ">=", self.day_literal(window.start)))
+            start = self.day_literal(window.start)
+            conditions.append(SqlBinary(SessionTime.stored(clock), ">=", start))
         if window.end is not None and window.end < dt.date.max:  # no day follows 9999-12-31
             conditions.append(self.from_day_after(clock, "<", window.end))
         return conditions

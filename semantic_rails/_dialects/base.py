@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 
 from ..errors import SemanticLayerError
 from ..sql_ast import SqlBinary, SqlCall, SqlCast, SqlInterval, SqlLiteral
+from ..sql_identifiers import quote_identifier
 from ..sql_preparation import PreparedQuery
 from .expressions import (
     CONVERSION_WINDOW_UNITS,
@@ -36,6 +37,9 @@ class SqlDialect:
     # Whether quoted names are case-sensitive (Postgres, Snowflake, ClickHouse); DuckDB, BigQuery,
     # Databricks and Athena read a quoted name in any ASCII case as one column.
     quoted_identifiers_case_sensitive = True
+    # The words, in upper case, that this warehouse takes as a name only in quotes, beyond the few
+    # that are quoted on every warehouse.
+    reserved_words: ClassVar[frozenset[str]] = frozenset()
     # How a text word folds both its column and its text ("{}" is the operand), so the two always
     # fold alike: one Unicode-aware lowercase function on every warehouse.
     case_fold = "LOWER({})"
@@ -78,6 +82,8 @@ class SqlDialect:
     # Whether ROUND of a float breaks a tie to even (PostgreSQL), where DuckDB rounds a half away
     # from zero: a call's round(x) is then written to give DuckDB's value.
     round_ties_to_even = False
+    # What a sum reads where its measure counted no row.
+    zero_sum: ClassVar[int | str] = 0
     # The type a call's date_trunc(...) is cast to: a date.
     date_type_name = "DATE"
 
@@ -134,6 +140,10 @@ class SqlDialect:
         """Finalize the executable statement and result-column mapping, once, before
         execution: the warehouse's last syntax and precision rules."""
         return PreparedQuery(sql)
+
+    def quote_table_part(self, part: str) -> str:
+        """One part of a warehouse table's dotted name, in quotes."""
+        return quote_identifier(part)
 
     def quote_string_literal(self, value: str) -> str:
         """Render ``value`` as a single-quoted SQL string literal.
@@ -244,6 +254,22 @@ class SqlDialect:
                 "target_timezone": target_tz,
             },
         )
+
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        """A clock as its wall time in ``zone``, a time with no zone of its own. Here it is read as
+        a plain timestamp stored in UTC. Each hosted warehouse reads the clock's type where the
+        statement runs: a plain timestamp in the form here, an instant in ``zone``, and a date as
+        midnight of its own day, whatever the zone. The type is not known when the SQL is written,
+        so every branch of its CASE must compile for every type of time. A type name that is not
+        known takes the form here."""
+        return self.convert_timezone("UTC", zone, self.timestamp_cast(clock))
+
+    def shown_in(self, value: Any, zone: str) -> Any:
+        """An operand of an authored ``DATE_DIFF`` in a package whose ``zone`` is not UTC: an
+        instant as its wall time in ``zone``, and a plain timestamp or a date as stored. Here the
+        session is in ``zone`` and shows an instant so; a warehouse whose session is not, or whose
+        instants keep an offset of their own, tests the type where the statement runs."""
+        return value
 
     def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         return SqlCall(

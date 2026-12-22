@@ -58,15 +58,16 @@ def test_adbc_export_batches(profile, slot, options, shop_for, tmp_path, monkeyp
     )
     arrow = SimpleNamespace(OpaqueType=(), types=types, time64=lambda unit: "time64")
     monkeypatch.setattr(adbc, "import_driver", lambda *a, **kw: arrow)
-    cursor = Mock()
+    cursor = Mock(fetchone=lambda: (None,))
     cursor.fetch_record_batch.return_value = nullcontext(Reader([Batch(VALUES)]))
     adapter = adbc.AdbcAdapter(profile=profile)
     connection = SimpleNamespace(cursor=lambda: nullcontext(cursor))
     monkeypatch.setattr(adapter, "_connection", lambda: connection)
     monkeypatch.setattr(adapter, "_session_settings", lambda c: ("UTC", "0"))
     write_customers(adapter, options, shop_for, tmp_path, monkeypatch)
-    cursor.execute.assert_called_once()
-    sql, bound = cursor.execute.call_args.args
+    # PostgreSQL is first asked which tables hold a type its driver returns as an integer.
+    *asked, (sql, bound) = [call.args for call in cursor.execute.call_args_list]
+    assert len(asked) == (1 if profile is adbc.POSTGRES_PROFILE else 0)
     assert slot in sql and "4218" not in sql and bound == (4218,)
     cursor.fetch_record_batch.assert_called_once_with()
 

@@ -29,8 +29,10 @@ Implements how the connection module opens a warehouse, on the adapters in `db.p
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
+import threading
 import weakref
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -80,12 +82,17 @@ def open_adapter(
     base: Path | None,
     query_tag: str | None,
     catalog: str | None = None,
+    time_zone: str | None = None,
+    files: SharedFiles | None = None,
 ) -> WarehouseAdapter:
     """The adapter for one call, connected. `options` are the map's options as text, without
     the literal secrets, which are in `secrets`. `catalog` is the one a dotted `schema:` names,
-    which a DuckDB file is attached under. Raises what the adapter or its driver raises."""
+    which a DuckDB file is attached under. `time_zone` is the zone the call's statements name:
+    Snowflake's native session opens in it, so no statement has to set it; the other adapters
+    read it from each statement. With `files`, a DuckDB file is read together with the calls that
+    overlap. Raises what the adapter or its driver raises."""
     if warehouse == "duckdb":
-        return _duckdb(options, base, catalog)
+        return _duckdb(options, base, catalog, files)
     kind = connection_kind(warehouse, {**options, **secrets})
     if warehouse == "postgres":
         adapter: WarehouseAdapter = _postgres(dict(options), secrets.get("password"))
@@ -93,6 +100,10 @@ def open_adapter(
         adapter = _clickhouse(dict(options), secrets.get("password"), query_tag)
     elif warehouse == "snowflake":
         adapter = _snowflake(dict(options), secrets, kind, query_tag)
+        from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
+
+        if isinstance(adapter, SnowflakeNativeAdapter):
+            adapter.time_zone = time_zone or ""
     elif warehouse == "databricks" and secrets:
         adapter = _databricks(dict(options), secrets)
     elif warehouse == "motherduck" and secrets:
@@ -101,6 +112,7 @@ def open_adapter(
         if secrets:  # the argument check lets through no literal secret another adapter has
             raise _no_literal_secret(warehouse, secrets)
         adapter = _from_registry(warehouse, kind, options)
+    adapter.one_call = True
     try:
         _connect_now(adapter)
     except BaseException:
@@ -113,7 +125,9 @@ def open_adapter(
 # ---------------------------------------------------------------- DuckDB
 
 
-def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) -> WarehouseAdapter:
+def _duckdb(
+    options: Mapping[str, str], base: Path | None, catalog: str | None, files: SharedFiles | None
+) -> WarehouseAdapter:
     """A DuckDB database file, read-only. `path_env` can override `path`. The variable is read
     here, when the call connects. A relative path in `package.yml` is relative to the package
     folder; one in the argument, to the working folder. Only a regular file that exists is
@@ -151,7 +165,8 @@ def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) 
             f"The DuckDB connection.{option} names no "
             "database file that exists: give the path of the .duckdb file.",
         )
-    return _attached_duckdb(str(file.absolute()), catalog, options.get("memory_limit"))
+    attach = _attached_duckdb if files is None else files.join
+    return attach(str(file.absolute()), catalog, options.get("memory_limit"))
 
 
 # The catalog name a DuckDB file is attached under when its own name cannot be used. Attached
@@ -222,7 +237,7 @@ def _attached_duckdb(
             except BaseException:
                 self._remove_spill()
                 raise
-            self._db = Database(conn=_UsingCatalog(connection, catalog), engine="duckdb")
+            self._db = Database(conn=_UsingCatalog(connection, catalog))
 
         def close(self) -> None:
             try:
@@ -231,6 +246,75 @@ def _attached_duckdb(
                 self._remove_spill()
 
     return AttachedDuckDB(path)
+
+
+@dataclass
+class _SharedFile:
+    """One DuckDB file open for the calls that read it now."""
+
+    file: tuple[int, int]  # the file itself: its device and inode
+    key: tuple[Any, ...]  # what a call must have in common with the others to read it with them
+    adapter: Any
+    readers: int = 0
+    most: int = 1  # the most readers at once so far
+
+
+class SharedFiles:
+    """The DuckDB files a server's calls read, each opened once for the calls that overlap.
+
+    Closing any handle of a file drops every lock this process holds on it (POSIX `fcntl`). With
+    a handle a call, the first call to end would let another process write the file while the
+    others still read it, and DuckDB then returns wrong rows, not an error. So calls that overlap
+    read through one database instance, each on cursors of its own (a DuckDB cursor is a
+    connection: its time zone, catalog and interrupt are its own), and no handle of a file is
+    closed while a call reads it. The last call to end closes the file, so a writer waits for the
+    running calls only, and the next call reads what it wrote."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()  # held while a file is opened or closed
+        self._open: list[_SharedFile] = []
+
+    def join(self, path: str, named: str | None, memory_limit: str | None) -> WarehouseAdapter:
+        """An adapter over the file for one call; its `close` leaves the file to the others."""
+        from semantic_rails.db import DuckDBAdapter
+
+        with self._lock:
+            found = os.stat(path)
+            file = (found.st_dev, found.st_ino)
+            # A file replaced or copied over is not the one the running calls read.
+            key = (*file, found.st_mtime_ns, found.st_size, named, memory_limit)
+            held = [one for one in self._open if one.key == key]
+            if not held:
+                held = [_SharedFile(file, key, _attached_duckdb(path, named, memory_limit))]
+                self._open += held
+            shared = held[0]
+            if memory_limit and shared.readers == shared.most:
+                # The limit is the instance's: raised, so each call has what it would have alone.
+                raised = (shared.most + 1) * int(memory_limit.removesuffix("B"))
+                shared.adapter._db.conn.execute(f"SET memory_limit = '{raised}B'")
+                shared.most += 1
+            shared.readers += 1
+        leave = self._leave
+
+        class Reader(DuckDBAdapter):
+            def __init__(self) -> None:
+                self._db = shared.adapter._db
+
+            def close(self) -> None:
+                leave(shared)
+
+        return Reader()
+
+    def _leave(self, shared: _SharedFile) -> None:
+        with self._lock:
+            shared.readers -= 1
+            same = [one for one in self._open if one.file == shared.file]
+            if any(one.readers for one in same):
+                return
+            self._open = [one for one in self._open if one.file != shared.file]
+            for one in same:
+                with suppress(Exception):
+                    one.adapter.close()
 
 
 def _attach_file(connection: Any, path: str, named: str | None) -> str:
@@ -279,6 +363,10 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     `schema` names is set inside that transaction, so no statement of the call runs
     before it.
 
+    A statement the server refuses is undone to a savepoint at the transaction's start, so the
+    call's later statements run, on the same snapshot. After any other error (a timeout, a
+    cancel, a lost connection, one with no SQLSTATE) the connection is closed.
+
     The connection is the map's alone: the map names its host and its user, and every other
     value libpq would take from its own `PG*` variables or password file (host address,
     database, password) is pinned before the map's own values, which libpq reads last and so
@@ -308,6 +396,7 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     schema = options.pop("schema", "")
 
     class ReadOnlyPostgres(AdbcAdapter):
+        one_call = True  # and never dialed again
         _dialed = False
 
         def _connect_uri(self) -> str:
@@ -331,18 +420,40 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
                     # doubled, which is safe only while backslashes in a literal are plain
                     # characters; the server, a role or PGOPTIONS may have turned that off.
                     # Set in the session, outside any transaction, it holds for the session.
-                    cursor.execute("SET standard_conforming_strings = on")
-                    cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-                    cursor.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    if schema:
-                        quoted = '"' + schema.replace('"', '""') + '"'
-                        cursor.execute("SELECT set_config('search_path', $1, false)", (quoted,))
+                    # A script is one round trip, where `execute` takes three.
+                    cursor.executescript(
+                        "SET standard_conforming_strings = on; "
+                        "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"
+                    )
+                    cursor.executescript(
+                        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; "
+                        "SAVEPOINT call_start"
+                    )
+                if schema:  # sent with the first statement's time zone and timeout
+                    self._always["search_path"] = '"' + schema.replace('"', '""') + '"'
             except BaseException:
                 self.close()
                 raise
             return conn
 
+        def _recovered(self, fault: Exception) -> bool:
+            code = getattr(fault, "sqlstate", None)
+            if self._conn is None or str(code or "")[:2] not in _REFUSED_STATEMENT:
+                return False
+            try:
+                with self._conn.cursor() as cursor:
+                    cursor.executescript("ROLLBACK TO SAVEPOINT call_start")
+            except Exception:  # noqa: BLE001 - the server does not say the session is sound
+                return False
+            self._sent = {}  # the rollback took back what `_settle` had set
+            return True
+
     return ReadOnlyPostgres(options, profile=POSTGRES_PROFILE)
+
+
+# The SQLSTATE classes that are about the statement alone: not supported, cardinality, data, the
+# syntax and names of the statement, a program limit, an error a function raised.
+_REFUSED_STATEMENT = frozenset({"0A", "21", "22", "42", "54", "P0"})
 
 
 def _socket_folder(options: Mapping[str, str]) -> bool:
@@ -683,6 +794,13 @@ def _connect_now(adapter: WarehouseAdapter) -> None:
         if callable(dial):
             dial()
             return
+
+
+def holds_connection(adapter: WarehouseAdapter) -> bool:
+    """Whether the adapter still holds the connection the call opened. PostgreSQL's drops its own
+    unless the server only refused the statement, Snowflake's through ADBC after any error, and
+    Snowflake's own driver a session it could not reset; a call never opens a second."""
+    return getattr(adapter, "_conn", adapter) is not None
 
 
 def _second_connection(warehouse: str) -> SemanticLayerError:

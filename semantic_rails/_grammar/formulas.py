@@ -209,7 +209,10 @@ def _formula(allow_distinct: bool) -> pp.ParserElement:
         calls = (_skw("count_distinct") + _LP + _reference() + _RP).set_parse_action(
             distinct
         ) | calls
-    name = (_name() + pp.Optional(_skw("where") + _CONDITION)).set_parse_action(
+    # A table's column (`orders.amount`): no formula reads one. It is read here as a name no
+    # definition has, so the reply is the one a bare column gets, not a fault of the brackets.
+    column = pp.Regex(rf"{_IDENT}(?:\.{_IDENT})+")
+    name = ((column | _name()) + pp.Optional(_skw("where") + _CONDITION)).set_parse_action(
         lambda s, loc, toks: NameRef(str(toks[0]), toks[1] if len(toks) == 2 else None)
     )
     factor = (

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import replace
 from typing import Any
 
+from semantic_rails._hidden import written_hidden
 from semantic_rails.call import ParsedCall
 from semantic_rails.grammar import (
     And,
@@ -29,7 +30,7 @@ from semantic_rails.grammar import (
     print_tree,
 )
 from semantic_rails.package_files import references_in
-from semantic_rails.package_model import LoadedPackage
+from semantic_rails.package_model import UNNAMED, LoadedPackage
 from semantic_rails.refusal import CallError
 
 from .references import _ANY_IN_WHERE_FIX, _MEASURE_IN_WHERE_FIX, _MODEL_NAME_FIX, _model_name_fault
@@ -37,10 +38,14 @@ from .types import RoutedCall, RoutedMeasure
 
 
 # ---------------------------------------------------------------- a whole call
-def call_faults(package: LoadedPackage, call: ParsedCall) -> tuple[CallError, ...]:
+def call_faults(
+    package: LoadedPackage, call: ParsedCall, hidden: Collection[str] = ()
+) -> tuple[CallError, ...]:
     """The three call faults that need the package's names:
     a table or model name where an entity is due, any() and a measure in where, and a time.clock
-    no measure's table lists. Each at its entry."""
+    no measure's table lists. Each at its entry. `hidden` holds the names the caller's view
+    hides: a fault that turns on what such a name is, is left to the seam, which refuses the
+    name, and the clocks listed are those the caller may use."""
     errors: list[CallError] = []
     for index, metric in enumerate(call.metrics):  # a composed count names what by names
         for node in _call_counts(metric.formula):
@@ -61,22 +66,24 @@ def call_faults(package: LoadedPackage, call: ParsedCall) -> tuple[CallError, ..
                 CallError(at=f"by[{index}]", problem=f"{text} names a table.", fix=_MODEL_NAME_FIX)
             )
     for index, condition in enumerate(call.where):
-        fault = _condition_fault(package, condition)
+        fault = _condition_fault(package, condition, hidden)
         if fault is not None:
             errors.append(CallError(at=f"where[{index}]", problem=fault[0], fix=fault[1]))
     for index, entry in enumerate(call.for_):
         fault = None
-        if _model_name_fault(package, Reference((ChainStep(entry.entity),)), entity_slot=True):
+        slot = Reference((ChainStep(entry.entity),))
+        if entry.entity not in hidden and _model_name_fault(package, slot, entity_slot=True):
             fault = (f"{entry.entity} names a table.", _MODEL_NAME_FIX)
         elif entry.where is not None:
-            fault = _condition_fault(package, entry.where)
+            fault = _condition_fault(package, entry.where, hidden)
         if fault is not None:
             errors.append(CallError(at=f"for[{index}]", problem=fault[0], fix=fault[1]))
     clock = None if call.time is None or call.time.clock is None else print_tree(call.time.clock)
-    if clock is not None:
-        listed = _call_clocks(package, call)
+    if clock is not None and not _asks_hidden(package, call, hidden):
+        listed = _call_clocks(package, call, hidden)
         if listed is not None and clock not in listed:
-            fix = ", ".join(listed) if listed else "leave out clock: these measures have none"
+            offered = [name for name in listed if name not in hidden]
+            fix = ", ".join(offered) if offered else "leave out clock: these measures have none"
             errors.append(
                 CallError(
                     at="time.clock", problem=f"No measure of the call is dated by {clock}.", fix=fix
@@ -102,13 +109,28 @@ def _call_counts(formula: Any) -> Iterator[DistinctCount]:
             stack.append(node.operand)
 
 
-def _condition_fault(package: LoadedPackage, condition: Any) -> tuple[str, str] | None:
+def _asks_hidden(package: LoadedPackage, call: ParsedCall, hidden: Collection[str]) -> bool:
+    """Whether the call names a measure or a metric the view hides. A composed column's own name
+    is the call's, whatever else has it."""
+    own = {metric.name for metric in call.metrics if metric.composed}
+    return any(
+        name in package.measures or name in package.metrics
+        for name in written_hidden(package, call, hidden)
+        if name not in own
+    )
+
+
+def _condition_fault(
+    package: LoadedPackage, condition: Any, hidden: Collection[str]
+) -> tuple[str, str] | None:
     for reference in references_in(condition):
         text = print_tree(reference)
         if _model_name_fault(package, reference):
             return f"{text} names a table.", _MODEL_NAME_FIX
         if any(step.any for step in reference.steps):
             return f"any() is for by only: {text}.", _ANY_IN_WHERE_FIX
+        if text in hidden:
+            continue
         if len(reference.steps) == 1 and (
             reference.steps[0].name in package.measures
             or reference.steps[0].name in package.metrics
@@ -140,14 +162,17 @@ def _written(text: str) -> Reference:
     )
 
 
-def _call_clocks(package: LoadedPackage, call: ParsedCall) -> list[str] | None:
+def _call_clocks(
+    package: LoadedPackage, call: ParsedCall, hidden: Collection[str]
+) -> list[str] | None:
     """Every clock the tables of the call's measures list; None when a name is unknown, so the
-    clock cannot be judged."""
+    clock cannot be judged. A hidden name is read as unknown; one left out of an edition is no
+    clock of it."""
     names: list[str] = []
     for metric in call.metrics:
-        names += _formula_names(package, metric.formula)
+        names += _formula_names(package, metric.formula, hidden=hidden)
     for entry in call.for_:
-        names += _formula_names(package, NameRef(entry.measure))
+        names += _formula_names(package, NameRef(entry.measure), hidden=hidden)
     if call.needs_detail_model and call.detail_model is None:
         return None  # the inferred model's clocks will be checked during routing
     anchor = package.models.get(call.detail_model) if call.detail_model else None
@@ -159,6 +184,7 @@ def _call_clocks(package: LoadedPackage, call: ParsedCall) -> list[str] | None:
         for clock in package.models[measure.model].clocks:
             if clock.name not in clocks:
                 clocks.append(clock.name)
+    clocks = [name for name in clocks if not name.startswith(UNNAMED)]
     return clocks if names or anchor else None
 
 
@@ -176,17 +202,24 @@ def answer_measures(
 
 
 def _formula_names(
-    package: LoadedPackage, formula: Any, *, with_for: bool = True, converted: bool = True
+    package: LoadedPackage,
+    formula: Any,
+    *,
+    with_for: bool = True,
+    converted: bool = True,
+    hidden: Collection[str] = (),
 ) -> list[str]:
     """Every measure name a formula reads, metrics opened; with ``with_for`` false, not the
     measures a metric's ``for:`` entries count; with ``converted`` false, not the measure a
-    conversion matches its base events against."""
+    conversion matches its base events against; never what a ``hidden`` name stands for."""
     found: list[str] = []
 
     def walk(node: Any, opened: tuple[str, ...]) -> None:
         if isinstance(node, MetricLine):
             walk(node.formula, opened)
         elif isinstance(node, NameRef):
+            if node.name in hidden:
+                return
             if node.name in package.measures:
                 found.append(node.name)
             elif node.name in package.metrics and node.name not in opened:

@@ -135,20 +135,21 @@ class _MetricChecks(_LoadState):
             if name in self.measures or name in self.metrics:
                 continue
             faults += 1
-            if name in columns:
-                on_table = [n for n, d in self.measures.items() if d.model == columns[name].name]
+            column = name.rpartition(".")[2]  # of `orders.amount`, a column with its table
+            if column in columns:
+                on_table = [n for n, d in self.measures.items() if d.model == columns[column].name]
                 self.add(
                     "raw_column",
                     metric.file,
                     metric.line,
-                    f"{metric.name} reads {name}, a column; a formula reads measures and metrics.",
-                    f"name a measure of {columns[name].name}: {', '.join(on_table)}"
+                    f"{metric.name} reads {column}, a column; a formula reads measures and metrics.",
+                    f"name a measure of {columns[column].name}: {', '.join(on_table)}"
                     if on_table
-                    else f"define a measure on {name} in {columns[name].file}, and name it here",
+                    else f"define a measure on {column} in {columns[column].file}, and name it here",
                 )
             else:
                 known = [*self.measures, *self.metrics]
-                close = difflib.get_close_matches(name, known, n=3)
+                close = difflib.get_close_matches(column, known, n=3)
                 self.add(
                     "unknown_name",
                     metric.file,

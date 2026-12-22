@@ -172,6 +172,62 @@ def test_an_aggregate_of_a_raw_column_is_raw_column_naming_the_measure_that_read
     assert closest["sms_cost"].expr == "sum(cost_usd) as usd"
 
 
+@pytest.mark.parametrize(
+    ("bare", "dotted"),
+    [
+        ("max(cost_usd)", "max(sms_sends.cost_usd)"),
+        ("avg(country per account)", "avg(user.country per account)"),
+        ("median(country)", "median(account.user.country)"),
+        ("sms_sent / segments", "sms_sent / sms_sends.segments"),
+        ("cost_usd where segments > 1", "sms_sends.cost_usd where segments > 1"),
+    ],
+)
+def test_a_column_written_with_its_table_gets_the_reply_of_the_bare_column(pkg, bare, dotted):
+    plain, result = (query(pkg, {"metrics": [{"x": text}]}) for text in (bare, dotted))
+    assert (result.verdict, result.reason) == ("not_available", "raw_column")
+    assert result.closest and result.instead
+    same = ("subject", "message", "closest", "instead")
+    assert [getattr(result, field) for field in same] == [getattr(plain, field) for field in same]
+
+
+def test_a_dotted_name_nothing_defines_is_not_defined_with_the_closest_names(pkg):
+    for written, subject in (
+        ("sms_sends.cost_eur", "cost_eur"),
+        ("sms_sends.sms_cost", "sms_cost"),
+    ):
+        result = query(pkg, {"metrics": [{"x": f"max({written})"}]})
+        assert (result.verdict, result.reason, result.subject) == (
+            "not_available",
+            "not_defined",
+            subject,
+        )
+        assert result.message.startswith(f"{written} is not a measure or a metric;")
+        assert "sms_cost" in [c.name for c in result.closest]
+
+
+# ---------------------------------------------------------------- numbers with no measure
+@pytest.mark.parametrize("formula", ["0", "1 + 2", "-1", "(3)", "share(3)", "sum(0)"])
+@pytest.mark.parametrize(
+    "rest", [{}, {"by": ["user.country"]}, {"time": {**WINDOW, "grain": "month"}}]
+)
+def test_a_formula_of_numbers_alone_says_it_needs_a_measure(pkg, formula, rest):
+    result = query(pkg, {"metrics": [{"zero": formula}], **rest})
+    assert (result.verdict, result.reason, result.subject) == (
+        "not_available",
+        "unsupported",
+        "zero",
+    )
+    assert result.message == (
+        "zero reads no measure; a composed metric needs at least one measure or metric."
+    )
+    _nothing_ran(result)
+
+
+def test_a_number_beside_a_measure_still_answers(pkg):
+    for metrics in (["sms_sent", {"zero": "0"}], [{"zero": "0"}, "sms_sent"]):
+        assert query(pkg, {"metrics": metrics}, dry_run=True).verdict == "composed"
+
+
 def test_a_sum_of_the_daily_balance_across_days_is_forbidden_by_rule(pkg):
     call = {
         "metrics": [{"weekly": "sum(credit_balance per day)"}],

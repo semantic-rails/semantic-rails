@@ -21,7 +21,7 @@ presence and order, a value as printed, a name sent back), never a sentence's wo
 - rows 14 to 16: "Read from the warehouse:", "SQL:" and "Next page:" exactly when tables_read,
   sql and next_offset are not null, in that order; the next page names the offset to send.
 - the table-name rule: with the six table-naming fields null, no table name is in the text;
-  physical_lineage and sql_also are never printed."""
+  physical_lineage is never printed, and sql_also only when the SQL is asked for."""
 
 from __future__ import annotations
 
@@ -121,12 +121,45 @@ def test_the_text_opens_with_the_verdict_in_capitals(query_reply, name):
     assert text_of(j).startswith(VERDICT_WORDS[j["verdict"]])
 
 
+@pytest.mark.parametrize("name", ["6.5 invalid_request", "6.4 not_available no_route"])
+def test_a_refusal_says_nothing_was_run_only_when_nothing_was_sent(query_reply, name):
+    j = query_reply(name)
+    first = text_of(j).splitlines()[0]
+    assert j["statement_sent"] is False and "nothing was run" in first
+    sent = text_of({**j, "statement_sent": True}).splitlines()
+    assert sent[0].startswith(VERDICT_WORDS[j["verdict"]])
+    assert "nothing was run" not in sent[0] and "sent to the warehouse" in sent[0]
+    assert sent[1:] == text_of(j).splitlines()[1:]
+    # a reply written before the key existed reads as it did
+    before = {key: value for key, value in j.items() if key != "statement_sent"}
+    assert text_of(before).splitlines()[0] == first
+
+
 @pytest.mark.parametrize("name", ALL)
 def test_a_dry_run_is_said_on_the_verdict_line_and_only_on_a_dry_run(query_reply, name):
     """Row 1: on a dry run, "(dry run: nothing was run)" follows the verdict word."""
     j = query_reply(name)
     first = text_of(j).splitlines()[0]
     assert ("dry run" in first) == j["dry_run"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "why"),
+    [
+        ("warehouse_error", "the warehouse returned an error"),
+        ("timeout", "the call ran past its time limit"),
+        ("memory_limit_exceeded", "DuckDB ran out of memory"),
+        ("connection_failed", "the connection closed after an earlier check failed"),
+        ("out_of_time", "the time for checks ran out"),
+    ],
+)
+def test_a_check_not_measured_is_said_between_the_rows_and_the_totals(ex, reason, why):
+    j = ex.reply_6_1()
+    j.update(unmatched=None, not_measured=[{"check": "unmatched", "reason": reason}])
+    text = text_of(j)
+    line = f"Not measured: unmatched rows ({why}). Rows may be missing from this answer."
+    assert text.index("starter") < text.index(line) < text.index("may be added up")
+    assert text.startswith("DEFINED")
 
 
 def test_a_timeout_opens_with_another_verdict_line_than_a_warehouse_error(ex):
@@ -500,15 +533,16 @@ def test_physical_lineage_is_never_printed(ex):
         assert table not in text
 
 
-def test_sql_also_is_never_printed(ex):
+def test_sql_also_is_printed_only_with_the_answers_own_sql(ex):
     j = ex.reply_6_1()
     j["sql_also"] = [
         {"for": "total", "sql": "SELECT 'sql_also_total_statement'"},
         {"for": "data_through", "sql": "SELECT 'sql_also_data_through_statement'"},
     ]
     text = text_of(j)
-    assert "sql_also_total_statement" not in text
-    assert "sql_also_data_through_statement" not in text
+    assert "sql_also_total_statement" in text and "sql_also_data_through_statement" in text
+    j["sql"] = None  # withheld: the others name the same tables
+    assert "sql_also" not in text_of(j)
 
 
 def test_a_row_limit_warning_appears_only_when_another_page_exists(ex):

@@ -4,15 +4,18 @@
 before now, in the package's time zone, read through the caller's condition only, never the call's
 filters. It is built only when the call has a window or a grain.
 
-The unmatched counts are one statement of their own. For each measure it numbers the rows the
+The unmatched counts are one statement of their own. For each measure it reads the rows the
 measure counts (its own condition, the call's filters and ``for`` entries, the caller's condition;
 the window kept as a mark, since a blank clock is counted outside it; a measure only a ``for``
-entry counts is read with that entry's condition and scope), follows each way the checks name, and
+entry counts is read with that entry's condition and scope) and groups those that agree on every
+value a count can read, with how many they are (``weight``), so no row needs a number and a lookup
+that finds two rows never counts one twice. It then follows each way the checks name, and
 counts each case of ``routing.unmatched_checks`` in that order, as ``u<i>_rows`` and ``u<i>_keys``
 for the i-th check. A step's key is looked up in the table the next step reads its key from, or,
 at the last step, in the table an attribute is read from; ``no_member`` is counted on the step whose
 key is looked up, so on a two-step way each lookup is counted on its own step. A count never
-depends on the looked-up side reading blank: it tests the carried key against the looked-up table.
+depends on the looked-up side reading blank: it tests the carried key against the looked-up
+table's keys, joined once per table and never as a subquery inside an aggregate.
 A filter or a ``for`` entry does not apply to the counts of the steps it
 reads through; the rows that broke on its chain are counted once, as ``filter_untested``, and the
 other cases of every step on that chain are counted over the rows every filter keeps, so a row
@@ -51,7 +54,6 @@ from semantic_rails.sql_ast import (
     SqlExpr,
     SqlField,
     SqlIdentifier,
-    SqlInQuery,
     SqlIsNull,
     SqlJoin,
     SqlLiteral,
@@ -206,8 +208,18 @@ def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
 
 # ---------------------------------------------------------------- unmatched
 @dataclass(frozen=True)
+class _Pick:
+    """How one column chooses the days a snapshot is read on: the grain of the periods it closes
+    (None: the whole window), and the flags of the conditions that hold before it chooses, the
+    call's filters and the ``for`` entries. Any other condition is tested on the rows read."""
+
+    grain: str | None
+    before: frozenset[str]
+
+
+@dataclass(frozen=True)
 class _Rows:
-    """The rows a measure's counts number: the conditions beside its own, the ``for`` entries
+    """The rows a measure's counts read: the conditions beside its own, the ``for`` entries
     they pass, and the window."""
 
     where: tuple[Any, ...]
@@ -218,6 +230,8 @@ class _Rows:
     # ``where[j]``, ``g<j>`` for ``for_[j]``): a row is counted when one column counts it. None:
     # one column, every condition.
     columns: tuple[frozenset[str], ...] | None = None
+    # The different picks of those columns. None: one, by the call's grain, every condition before.
+    picks: tuple[_Pick, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -242,11 +256,15 @@ class _Step:
     # entity's member table beside one of its dated side table): each is counted in no_member
     others: tuple[_Lookup, ...] = ()
     keys: tuple[str, ...] = ()  # the stage-2 columns of the key carried at this step
-    # with a key of several columns: a number for each different key, to count them, and per
-    # table looked up, whether a row was found there
+    # with a key of several columns that is looked up: a number for each different key, to count them
     rank: str = ""
+    # per table looked up, the column that says whether a row was found there
     matched: dict[_Lookup, str] = field(default_factory=dict)
     versions: str = ""  # on a dated lookup: how many versions cover the row's moment
+    # on an any() step, the columns that say whether the key before it has members, and whether
+    # it has one whose own key is not blank
+    has_members: str = ""
+    named_member: str = ""
 
 
 @dataclass(frozen=True)
@@ -261,7 +279,7 @@ class _Filter:
 
 @dataclass
 class _Measure:
-    """The checks of one measure, and the columns its numbered rows carry."""
+    """The checks of one measure, and the columns its grouped rows carry."""
 
     measure: RoutedMeasure
     checks: list[tuple[int, UnmatchedCheck]]
@@ -269,9 +287,10 @@ class _Measure:
     filters: list[_Filter] = field(default_factory=list)
     # a chain whose key the counted row itself carries -> the stage-1 columns of that key
     starts: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    members: list[SqlExpr] = field(default_factory=list)  # each any() step's member key
+    members: list[SqlExpr] = field(default_factory=list)  # what tells each any() step's members
     columns: tuple[frozenset[str], ...] = ()  # the flags each column counting the measure applies
-    weighted: bool = False  # each numbered input represents identical rows before an any() join
+    # every column of the grouped rows but their weight: together they name one group
+    inputs: list[str] = field(default_factory=list)
 
 
 def unmatched(ctx: Ctx) -> list[Statement]:
@@ -308,18 +327,28 @@ def _counts(ctx: Ctx, measures: list[_Measure]) -> Statement:
     return Statement(frozenset({"unmatched"}), query)
 
 
+# A measure a formula counts, and the grain it is read by.
+_Read = tuple[Leaf, str | None]
+
+
 def _leaves(
-    ctx: Ctx, formula: Any, where: tuple[Any, ...] = (), for_: tuple[ForEntry, ...] = ()
-) -> list[Leaf]:
-    """Every measure a formula counts over its own rows, a per statistic's inner ones too."""
-    found: list[Leaf] = []
+    ctx: Ctx,
+    formula: Any,
+    grain: str | None,
+    where: tuple[Any, ...] = (),
+    for_: tuple[ForEntry, ...] = (),
+) -> list[_Read]:
+    """Every measure a formula counts over its own rows, by ``grain``, and a per statistic's
+    inner ones, by the statistic's own grain when it has one."""
+    found: list[_Read] = []
     for atom in parts(ctx, formula, where, for_):
         if isinstance(atom, Leaf) and atom.distinct is None:
-            found.append(atom)
+            found.append((atom, grain))
         elif isinstance(atom, PerStat):
-            found += _leaves(ctx, atom.input, atom.where, atom.for_)
+            inner = atom.per if isinstance(atom.per, str) else grain
+            found += _leaves(ctx, atom.input, inner, atom.where, atom.for_)
         elif isinstance(atom, Converted):
-            found.append(Leaf(atom.node.base, atom.where, atom.for_))
+            found.append((Leaf(atom.node.base, atom.where, atom.for_), grain))
     return found
 
 
@@ -349,48 +378,57 @@ def _every(groups: list[tuple[Any, ...]]) -> tuple[Any, ...]:
     return tuple(found)
 
 
-def _by_measure(leaves: list[Leaf]) -> dict[str, list[Leaf]]:
-    out: dict[str, list[Leaf]] = {}
-    for leaf in leaves:
-        out.setdefault(leaf.measure, []).append(leaf)
+def _by_measure(leaves: list[_Read]) -> dict[str, list[_Read]]:
+    out: dict[str, list[_Read]] = {}
+    for leaf, grain in leaves:
+        out.setdefault(leaf.measure, []).append((leaf, grain))
     return out
 
 
 def _plans(ctx: Ctx) -> dict[str, _Rows]:
-    """For each measure, the rows its counts number: a counted measure's rows pass the call's
+    """For each measure, the rows its counts read: a counted measure's rows pass the call's
     filters and ``for`` entries in the call's window; a measure only a ``for`` entry counts is
     read as that entry reads it, with the entry's own condition and scope.
     Where one measure is read under several conditions (a plain column beside one with a
     ``where``), each column's conditions are kept apart: a row is the measure's when one column
     counts it."""
-    counted = _by_measure([leaf for m in ctx.call.read_metrics for leaf in _leaves(ctx, m.formula)])
+    counted = _by_measure(
+        [leaf for m in ctx.call.read_metrics for leaf in _leaves(ctx, m.formula, ctx.grain)]
+    )
     plans: dict[str, _Rows] = {}
     for name, leaves in counted.items():
-        where = _every([(*ctx.call.where, *leaf.where) for leaf in leaves])
-        for_ = _every([(*ctx.call.for_, *leaf.for_) for leaf in leaves])
-        columns: list[frozenset[str]] = []
-        for leaf in leaves:
-            flags = frozenset(
-                [f"f{where.index(w)}" for w in (*ctx.call.where, *leaf.where)]
+        where = _every([(*ctx.call.where, *leaf.where) for leaf, _ in leaves])
+        for_ = _every([(*ctx.call.for_, *leaf.for_) for leaf, _ in leaves])
+        columns: dict[frozenset[str], None] = {}
+        picks: dict[_Pick, None] = {}
+        for leaf, grain in leaves:
+            before = frozenset(
+                [f"f{where.index(w)}" for w in ctx.call.where]
                 + [f"g{for_.index(e)}" for e in (*ctx.call.for_, *leaf.for_)]
             )
-            if flags not in columns:
-                columns.append(flags)
-        plans[name] = _Rows(where, for_, ctx.call_window(), columns=tuple(columns))
+            columns[before | {f"f{where.index(w)}" for w in leaf.where}] = None
+            picks[_Pick(grain, before)] = None
+        plans[name] = _Rows(
+            where, for_, ctx.call_window(), columns=tuple(columns), picks=tuple(picks)
+        )
     for name in _converted(ctx):
         plans.setdefault(name, _Rows((), (), Window(None, None)))
-    entries = [*ctx.call.for_, *(e for ls in counted.values() for leaf in ls for e in leaf.for_)]
+    entries = [*ctx.call.for_, *(e for ls in counted.values() for leaf, _ in ls for e in leaf.for_)]
     shape = Shape((), ctx.call_window(), ctx.grain, ())
     for entry in entries:
-        window, _ = for_scope(ctx, shape, entry.scope)
-        inner = _by_measure(_leaves(ctx, NameRef(entry.measure, entry.where)))
+        window, by_period = for_scope(ctx, shape, entry.scope)
+        read_by = ctx.grain if by_period else None
+        inner = _by_measure(_leaves(ctx, NameRef(entry.measure, entry.where), read_by))
         for name, leaves in inner.items():
             if name not in plans:
+                for_ = _common([leaf.for_ for leaf, _ in leaves])
+                before = frozenset(f"g{j}" for j in range(len(for_)))
                 plans[name] = _Rows(
-                    _common([leaf.where for leaf in leaves]),
-                    _common([leaf.for_ for leaf in leaves]),
+                    _common([leaf.where for leaf, _ in leaves]),
+                    for_,
                     window,
                     grouped=False,
+                    picks=tuple(dict.fromkeys(_Pick(grain, before) for _, grain in leaves)),
                 )
     return plans
 
@@ -479,31 +517,23 @@ def _measure_counts(
                 item.steps[chain] = _Step(chain, step.way, index, step.reading, lookup)
     for step in item.steps.values():
         _all_lookups(ctx, measure, step)
-    item.weighted = (
-        ctx.package.warehouse == "duckdb"
-        and ctx.model(measure.model).snapshot is None
-        and any(s.way.hops[s.index].kind == "any" for s in item.steps.values())
-    )
-    rows_ctes, rows = _numbered(ctx, item, rows_plan)
-    per_row_cte, per_row = _per_row(ctx, item, rows)
-    ctes = [*rows_ctes, per_row_cte]
+    rows_ctes, rows = _grouped(ctx, item, rows_plan)
+    per_row_ctes, per_row = _per_row(ctx, item, rows)
+    ctes = [*rows_ctes, *per_row_ctes]
     counts = ctx.name(f"unmatched_{measure.model}")
-    row_counts = ctx.name(f"unmatched_totals_{measure.model}") if item.weighted else counts
+    row_counts = ctx.name(f"unmatched_totals_{measure.model}") if item.members else counts
     fields: list[SqlField] = []
     weights: list[SqlField] = []
     columns: list[tuple[str, str]] = []
-    rid = SqlIdentifier([per_row, "rid"])
     for index, check in item.checks:
         rows_test, key = _case(ctx, item, check, per_row)
-        # Count an input once for each condition, even if several members fail it.
-        if item.weighted:
-            weight = SqlCase([SqlCaseWhen(rows_test, SqlIdentifier([per_row, "weight"]))])
-            weights.append(SqlField(SqlCall("MAX", [weight]), f"u{index}_rows"))
+        name = f"u{index}_rows"
+        weight = SqlCase([SqlCaseWhen(rows_test, SqlIdentifier([per_row, "weight"]))])
+        if item.members:  # count a group once for each check, even if several members fail it
+            weights.append(SqlField(SqlCall("MAX", [weight]), name))
         else:
-            matched = SqlCase([SqlCaseWhen(rows_test, rid if item.members else SqlLiteral(1))])
-            total = SqlCall("COUNT", [matched], distinct=bool(item.members))
-            fields.append(SqlField(total, f"u{index}_rows"))
-        columns.append((row_counts, f"u{index}_rows"))
+            fields.append(SqlField(_total(ctx, weight), name))
+        columns.append((row_counts, name))
         if check.case in {"no_member", "no_version", "two_versions"}:
             if key is None:
                 raise Unsupported(check.step, f"{check.case} has no key to count")
@@ -515,47 +545,74 @@ def _measure_counts(
         ctes.append(SqlCte(counts, SqlSelect(select=fields, from_table=source)))
     if weights:
         name = ctx.name(f"unmatched_weights_{measure.model}")
-        ctes.append(SqlCte(name, SqlSelect(select=weights, from_table=source, group_by=[rid])))
-        sums = []
-        for field in weights:
-            summed = SqlCall("SUM", [SqlIdentifier([name, field.alias])])
-            sums.append(SqlField(SqlCall("COALESCE", [summed, SqlLiteral(0)]), field.alias))
+        group: list[SqlExpr] = [SqlIdentifier([per_row, column]) for column in item.inputs]
+        ctes.append(SqlCte(name, SqlSelect(select=weights, from_table=source, group_by=group)))
+        sums = [SqlField(_total(ctx, SqlIdentifier([name, w.alias])), w.alias) for w in weights]
         ctes.append(SqlCte(row_counts, SqlSelect(select=sums, from_table=SqlTableRef(name, name))))
     return ctes, columns
 
 
-def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
-    """Stage one: each row the measure counts, numbered, with its clock, a mark for the window,
-    a mark per filter and ``for`` entry, and the key of every step the counted row carries
-    itself. A snapshot measure counts the rows it reads: each period's closing-day rows (its
-    opening day for ``first()``), or with ``carry_forward`` each member's last row in it."""
+def _total(ctx: Ctx, weight: SqlExpr) -> SqlExpr:
+    """The rows behind the groups whose ``weight`` is not blank; 0 when there are none."""
+    return SqlCall("COALESCE", [ctx.dialect.whole_sum(SqlCall("SUM", [weight])), SqlLiteral(0)])
+
+
+def _looked_up(item: _Measure) -> set[str]:
+    """The chains whose key is compared with another table's. Every other key the counted row
+    carries is only tested for a blank, so its value is not read."""
+    found = {chain for chain, step in item.steps.items() if step.lookup is not None}
+    for step in item.steps.values():
+        chains = _chains(step.way)[: step.index + 1]
+        found |= {
+            before
+            for before, chain in zip(chains, chains[1:], strict=False)
+            if chain not in item.starts
+        }
+    return found
+
+
+def _grouped(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
+    """Stage one: one row per different set of values the counted rows hold (``_inputs``), and
+    its ``weight``, how many rows hold them. No later join or count can tell those rows apart,
+    so each group is followed as one row and counted as many times as it weighs."""
+    ctes, name, kept = _inputs(ctx, item, plan)
+    keys: list[SqlExpr] = [SqlIdentifier([name, column]) for column in item.inputs]
+    fields = [SqlField(key, column) for key, column in zip(keys, item.inputs, strict=True)]
+    fields.append(SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "weight"))
+    rows = ctx.name(f"unmatched_rows_{item.measure.model}")
+    query = SqlSelect(fields, SqlTableRef(name, name), where=kept, group_by=keys)
+    return [*ctes, SqlCte(rows, query)], rows
+
+
+def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str, list[SqlExpr]]:
+    """Each row the measure counts, with its clock, a mark for the window, a mark per filter and
+    ``for`` entry, and the key of every step the counted row carries itself. A snapshot measure
+    counts the rows it reads (``_read_on_day``), its own condition tested on them, as the answer
+    tests it: the condition is returned, to be applied after the days are chosen."""
     measure = item.measure
     reader = Reader(ctx, Shape((), plan.window, ctx.grain, (), filters=False), measure)
     source = reader.source
     definition = ctx.package.measures.get(measure.name)
+    snapshot = ctx.model(measure.model).snapshot if reader.local is not None else None
+    own_test = None
     if definition is not None and definition.tree.where is not None:
-        source.where.append(reader.own_condition(definition.tree.where))
+        own_test = reader.own_condition(definition.tree.where)
+        if snapshot is None:
+            source.where.append(own_test)
     source.apply_view(reader.local)
-    rank = SqlWindow(SqlCall("ROW_NUMBER", []))
-    snapshot = ctx.model(measure.model).snapshot
-    # The clock is read only where a count needs it: a blank clock, a dated lookup read at the
-    # row's time, or a snapshot's day. Otherwise it decides nothing and is not read.
-    timed = (
-        snapshot is not None
-        or any(check.case == "blank_clock" for _, check in item.checks)
-        or any(step.lookup is not None and step.lookup.dated for step in item.steps.values())
-    )
     moment = reader.local
     held = None if moment is None else ctx.held_in(moment, plan.window)
     if held is not None and snapshot is None:
         # a row ClickHouse cannot hold is outside the window: its time is read only as blank or
         # not, and never stops the statement
         moment = held[0]
-    fields = [
-        SqlField(rank, "rid"),
-        # the row's time as its wall time, the moment a dated lookup is read at
-        SqlField(moment if moment is not None and timed else SqlLiteral(None), "t"),
-    ]
+    # The clock is read only where a count needs it: as the row's wall time where a dated lookup
+    # is read at it, else as blank or not, so that rows of different times stay one group.
+    fields: list[SqlField] = []
+    if moment is not None and any(s.lookup and s.lookup.dated for s in item.steps.values()):
+        fields.append(SqlField(moment, "t"))
+    elif moment is not None and any(check.case == "blank_clock" for _, check in item.checks):
+        fields.append(SqlField(_known(moment), "t"))
     inside = None
     if reader.local is not None and measure.window_applied is not False:
         inside = all_of(ctx.window_conditions(reader.local, plan.window))
@@ -579,49 +636,45 @@ def _numbered(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]
         entry_breaks = frozenset(_breaks(ctx, reading, "for"))
         item.filters.append(_Filter(f"g{j}", frozenset({for_entry.entity}), entry_breaks))
     item.columns = plan.columns or (frozenset(f.flag for f in item.filters),)
+    own: dict[str, tuple[str, ...]] = {}
     for step in item.steps.values():
         for chain, columns in _own_steps(ctx, measure, step.way):
-            if chain not in item.starts:
-                carried = tuple(f"h{len(item.starts)}_{j}" for j in range(len(columns)))
-                item.starts[chain] = carried
-                fields += [
-                    SqlField(source.column(c), n) for c, n in zip(columns, carried, strict=True)
-                ]
-    rows = ctx.name(f"unmatched_rows_{measure.model}")
-    if item.weighted:
-        # Group the complete visible input, including clock, filter flags and every carried key.
-        # No later join or diagnostic can distinguish rows sharing all these values.
-        name = ctx.name(f"unmatched_inputs_{measure.model}")
-        inputs = SqlCte(name, source.select(fields[1:]))
-        keys = [SqlField(SqlIdentifier([name, f.alias]), f.alias) for f in fields[1:]]
-        grouped = SqlSelect(
-            select=[fields[0], *keys, SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "weight")],
-            from_table=SqlTableRef(name, name),
-            group_by=[k.expression for k in keys],
-        )
-        return [inputs, SqlCte(rows, grouped)], rows
+            own.setdefault(chain, columns)
+    for i, (chain, columns) in enumerate(own.items()):
+        item.starts[chain] = tuple(f"h{i}_{j}" for j in range(len(columns)))
+    looked_up = _looked_up(item)
+    for chain, columns in own.items():
+        for column, name in zip(columns, item.starts[chain], strict=True):
+            value = source.column(column)
+            fields.append(SqlField(value if chain in looked_up else _known(value), name))
+    item.inputs = [f.alias for f in fields]
+    rows = ctx.name(f"unmatched_inputs_{measure.model}")
     if snapshot is None or reader.local is None:
-        return [SqlCte(rows, source.select(fields))], rows
-    member = source.snapshot_member(snapshot.of, measure.name)
-    period = ctx.bucket(ctx.grain, reader.local) if ctx.grain is not None else SqlLiteral(1)
-    # Only a where part that reads nothing but the snapshot's clock moves the closing day; the
-    # call's other filters choose among that day's rows.
+        return [SqlCte(rows, source.select(fields))], rows, []
+    picks = plan.picks or (_Pick(ctx.grain, frozenset(f.flag for f in item.filters)),)
+    # Only a part of the call's where that reads nothing but the snapshot's clock moves the
+    # closing day; its other filters choose among that day's rows.
     on_clock = [
         reader.condition(part, measure, ("where",))
-        for entry in plan.where
+        for j, entry in enumerate(plan.where)
+        if all(f"f{j}" in pick.before for pick in picks)
         for part in (entry.args if isinstance(entry, And) else (entry,))
         if (read := {written(r) for r in references_in(part)}) and read <= {measure.clock}
     ]
+    grains = list(dict.fromkeys(pick.grain for pick in picks))
+    periods = [SqlLiteral(1) if g is None else ctx.bucket(g, reader.local) for g in grains]
     fields += [
         SqlField(ctx.bucket("day", reader.local), "sd"),
-        SqlField(period, "sp"),
-        SqlField(member, "sm"),
+        *(SqlField(period, f"sp{i}") for i, period in enumerate(periods)),
+        SqlField(source.snapshot_member(snapshot.of, measure.name), "sm"),
         SqlField(_flag(all_of(on_clock)), "sc"),
+        SqlField(_flag(own_test), "so"),
     ]
     first = _pick_of(ctx, measure) == "first"
     gaps = (definition.gaps if definition is not None else None) or snapshot.gaps
     gaps = gaps or ctx.package.snapshot_gaps
-    return _read_on_day(ctx, rows, source.select(fields), fields, item, first, gaps == "none")
+    days = [(f"sp{grains.index(pick.grain)}", pick.before) for pick in picks]
+    return _read_on_day(ctx, rows, source.select(fields), item, days, first, gaps == "none")
 
 
 def _own_steps(
@@ -651,47 +704,49 @@ def _read_on_day(
     ctx: Ctx,
     rows: str,
     query: SqlSelect,
-    fields: list[SqlField],
     item: _Measure,
+    picks: list[tuple[str, frozenset[str]]],
     first: bool,
     on_day: bool,
-) -> tuple[list[SqlCte], str]:
-    """The rows a snapshot measure reads, marked in ``w``: those on each period's closing day
+) -> tuple[list[SqlCte], str, list[SqlExpr]]:
+    """The rows a snapshot measure reads, marked in ``w``: every row of each period's closing day
     (opening day for ``first()``), the last (first) day of the window's rows that the call's
-    where on the snapshot's clock keeps, whatever its other filters keep;
-    or with ``carry_forward`` each member's last (first) row in the period among the
-    rows it would count."""
+    where on the snapshot's clock keeps, whatever its other filters keep; or with
+    ``carry_forward`` every row of each member's own last (first) day in the period, among the
+    rows that pass what is applied before the day is chosen. A member none of whose rows pass is
+    read on its last day in the window, where a filter that could not test it is counted. Each of
+    ``picks`` is a column's period and what it applies before; a row is read when one reads it.
+    The measure's own condition is returned, to keep the rows that pass it once the days are
+    chosen: it never moves a day, as in the answer."""
 
     def col(name: str) -> SqlExpr:
         return SqlIdentifier([rows, name])
 
-    window = SqlBinary(col("w"), "=", SqlLiteral(1))
-    counted = SqlBinary(
-        window,
-        "AND",
-        _any_column(item.columns, lambda flag: SqlBinary(col(flag), "=", SqlLiteral(1))),
-    )
-    if on_day:
-        on_clock = SqlBinary(col("sc"), "=", SqlLiteral(1))
-        day = SqlCase([SqlCaseWhen(SqlBinary(window, "AND", on_clock), col("sd"))])
-        edge = SqlWindow(SqlCall("MIN" if first else "MAX", [day]), [col("sp")])
-        read = SqlBinary(col("sd"), "=", edge)
-    else:
-        order = [
-            SqlOrderTerm(SqlCase([SqlCaseWhen(counted, SqlLiteral(1))], SqlLiteral(0)), "DESC"),
-            SqlOrderTerm(col("sd"), "ASC" if first else "DESC"),
-        ]
-        number = SqlWindow(SqlCall("ROW_NUMBER", []), [col("sp"), col("sm")], order)
-        read = SqlBinary(number, "=", SqlLiteral(1))
-    kept = [
-        SqlField(SqlCase([SqlCaseWhen(read, col("w"))], SqlLiteral(0)), "w")
-        if f.alias == "w"
-        else SqlField(col(f.alias), f.alias)
-        for f in fields
-    ]
+    def one(name: str) -> SqlExpr:
+        return SqlBinary(col(name), "=", SqlLiteral(1))
+
+    def edge(tests: list[str], *partition: str) -> SqlExpr:
+        passing = boolean_chain("AND", [one(name) for name in tests])
+        day = SqlCase([SqlCaseWhen(passing, col("sd"))])
+        return SqlWindow(SqlCall("MIN" if first else "MAX", [day]), [col(p) for p in partition])
+
+    chosen: list[SqlExpr] = []
+    for period, before in picks:
+        if on_day:
+            day = edge(["w", "sc"], period)
+        else:
+            day = edge(["w", *sorted(before)], period, "sm")
+            if before:
+                day = SqlCall("COALESCE", [day, edge(["w"], period, "sm")])
+        test = SqlBinary(col("sd"), "=", day)
+        if test not in chosen:
+            chosen.append(test)
+    read = SqlCase([SqlCaseWhen(boolean_chain("OR", chosen), col("w"))], SqlLiteral(0))
+    kept = [SqlField(read if c == "w" else col(c), c) for c in (*item.inputs, "so")]
     name = ctx.name(f"unmatched_read_{item.measure.model}")
     marked = SqlSelect(select=kept, from_table=SqlTableRef(rows, rows))
-    return [SqlCte(rows, query), SqlCte(name, marked)], name
+    own = SqlBinary(SqlIdentifier([name, "so"]), "=", SqlLiteral(1))
+    return [SqlCte(rows, query), SqlCte(name, marked)], name, [own]
 
 
 def _any_column(
@@ -713,6 +768,11 @@ def _flag(test: SqlExpr | None) -> SqlExpr:
     if test is None:
         return SqlLiteral(1)
     return SqlCase([SqlCaseWhen(test, SqlLiteral(1))], SqlLiteral(0))
+
+
+def _known(value: SqlExpr) -> SqlExpr:
+    """1 where ``value`` is known, else blank: all that is read of a value only tested for one."""
+    return SqlCase([SqlCaseWhen(SqlBinary(value, "IS NOT", SqlLiteral(None)), SqlLiteral(1))])
 
 
 def _breaks(ctx: Ctx, reading: Reading | None, place: str) -> list[str]:
@@ -760,28 +820,25 @@ def _moment(
     return row_time
 
 
-def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
-    """Stage two: one row per numbered row, each step's key and, on a dated lookup, how many
+def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
+    """Stage two: one row per grouped row, each step's key and, on a dated lookup, how many
     versions cover the row's moment. One dated table is read per measure, so the versions are
     not multiplied by another's. A key of several columns is paired with the table it is looked
     up in through the entity's primary line (``paired``), and whether it was found there is read from a join on all its columns."""
     measure = item.measure
-    fields = [
-        SqlField(SqlIdentifier([rows, "rid"]), "rid"),
-        SqlField(SqlCall("MAX", [SqlIdentifier([rows, "t"])]), "t"),
-        SqlField(SqlCall("MAX", [SqlIdentifier([rows, "w"])]), "w"),
-    ]
-    fields += [
-        SqlField(SqlCall("MAX", [SqlIdentifier([rows, f.flag])]), f.flag) for f in item.filters
-    ]
-    if item.weighted:
-        fields.append(SqlField(SqlCall("MAX", [SqlIdentifier([rows, "weight"])]), "weight"))
+    own: list[SqlExpr] = [SqlIdentifier([rows, name]) for name in (*item.inputs, "weight")]
+    fields = [SqlField(e, n) for e, n in zip(own, (*item.inputs, "weight"), strict=True)]
     joins: list[SqlJoin] = []
     lookup_ctes: list[SqlCte] = []
     walked: dict[str, tuple[SqlExpr, ...]] = {}  # chain -> the key carried there
     versions: dict[str, str] = {}  # chain of a dated join -> its versions column
     clocks: dict[str, SqlExpr | None] = {}  # chain of an any() step -> the member's own clock
     row_time = SqlIdentifier([rows, "t"])
+    dated = any(step.lookup is not None and step.lookup.dated for step in item.steps.values())
+    # the chains of what is read at the moment of a member of an any() step
+    at_member = {m.reads for m in measure.moments if m.moment == "member_time"}
+    ways = [r.way for r in measure.readings if r.reference in at_member and r.way is not None]
+    timed = {chain for way in ways for chain in _chains(way)}
     for chain, names in item.starts.items():
         walked[chain] = tuple(SqlIdentifier([rows, n]) for n in names)
 
@@ -791,20 +848,28 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         return clocks[passed[-1]] if passed else None
 
     def lookup_table(
-        model: str, columns: Sequence[str], visible_on: Sequence[str], *, distinct: bool = False
+        model: str,
+        columns: Sequence[str],
+        visible_on: Sequence[str],
+        *,
+        distinct: bool = False,
+        clocks: Sequence[str] = (),
     ) -> tuple[SqlTableRef, list[SqlExpr]]:
         """Project derived keys before the left join so a missing row leaves every part NULL.
-        A membership lookup needs one row per complete key, however many versions it has."""
+        A membership lookup needs one row per complete key, however many versions it has. One with
+        ``clocks`` holds their wall times, and is read by its own name."""
         alias = ctx.alias(model)
         if not distinct and not any(column in ctx.model(model).derived for column in columns):
             return lookup_source(ctx, alias, model, visible_on, lookup_ctes)
         source = Source(ctx, model)
-        projected = [SqlField(source.column(column), column) for column in dict.fromkeys(columns)]
+        read = {column: source.column(column) for column in columns}
+        read |= {clock: ctx.local(read[clock]) for clock in clocks}
+        projected = [SqlField(value, column) for column, value in read.items()]
         source.apply_view(None)
         query = source.select(projected, distinct=distinct)
         name = ctx.name(f"lookup_{model}")
         lookup_ctes.append(SqlCte(name, query))
-        return SqlTableRef(name, alias), []
+        return SqlTableRef(name, name if clocks else alias), []
 
     def count_versions(alias: str, column: str) -> str:
         if versions:
@@ -861,14 +926,20 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
     def any_step(
         chain: str, before: Hop, hop: Hop, carried: tuple[SqlExpr, ...], step: _Step, i: int
     ) -> tuple[SqlExpr, ...]:
-        """Each member of the entity before the step, one row each."""
+        """Each member of the entity before the step, one row each. Beside a dated lookup its
+        table is read as the query reads it, each different row once and in a group of its own: a
+        member listed twice would count each version twice."""
         link = ctx.foreign_key(hop.model, before.entity)
         if link is None:
             raise Unsupported(chain, f"no member of {hop.entity} names its {before.entity}")
         model = ctx.model(hop.model)
-        own = [c.name for c in model.clocks if c.borrowed is None]
-        columns = (*link, *hop.columns, *(model.valid or ()), *own[:1])
-        table, visibility = lookup_table(hop.model, columns, hop.columns)
+        own = [c.name for c in model.clocks if c.borrowed is None][:1]
+        if dated and chain not in timed:
+            own = []
+        columns = (*link, *hop.columns, *(model.valid or ()), *own)
+        table, visibility = lookup_table(
+            hop.model, columns, hop.columns, distinct=dated, clocks=own if dated else ()
+        )
         alias = table.alias
         tests: list[SqlExpr] = equal(alias, link, before_columns(step, i), carried, before.entity)
         if hop.dated:
@@ -876,8 +947,10 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
             tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
         joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*tests, *visibility])))
         key = tuple(SqlIdentifier([alias, c]) for c in hop.columns)
-        item.members.extend(key)
-        clocks[chain] = ctx.local(SqlIdentifier([alias, own[0]])) if own else None
+        told_by = dict.fromkeys(columns) if dated else hop.columns
+        item.members.extend(SqlIdentifier([alias, c]) for c in told_by)
+        clock = SqlIdentifier([alias, own[0]]) if own else None
+        clocks[chain] = clock if dated or clock is None else ctx.local(clock)
         walked[chain] = key
         return key
 
@@ -898,21 +971,75 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
         fields.append(SqlField(SqlCall("MAX", [hit]), name))
         step.matched[lookup] = name
 
+    # a step's key column -> the key each joined row reads, and the one the grouped row holds
+    values: dict[str, tuple[SqlExpr, SqlExpr]] = {}
+    # (key column, table, its key columns, a column that must not be blank) -> the mark's column
+    tested: dict[tuple[str, str, tuple[str, ...], str | None], str] = {}
+
+    def known_key(
+        step: _Step, model: str, columns: tuple[str, ...], known: str | None = None
+    ) -> str:
+        """The mark that says whether the step's key is among ``model``'s keys."""
+        return tested.setdefault((step.keys[0], model, columns, known), f"i{len(tested)}")
+
+    def test_keys(
+        values: dict[str, tuple[SqlExpr, SqlExpr]],
+        fields: list[SqlField],
+        joins: list[SqlJoin],
+        ctes: list[SqlCte],
+    ) -> None:
+        """Add the mark of each tested key, from one join to the different keys of its table. A
+        grouped row that reads several keys holds the lowest: it is known when it is also the
+        lowest of those found."""
+        for (column, model, columns, known), mark in tested.items():
+            keys = ctx.name(f"known_{model}")
+            ctes.append(SqlCte(keys, _keys_of(ctx, model, columns, known)))
+            read, held = values[column]
+            listed = SqlIdentifier([keys, "k"])
+            joins.append(SqlJoin("LEFT", SqlTableRef(keys, keys), SqlBinary(listed, "=", read)))
+            found = SqlBinary(listed, "IS NOT", SqlLiteral(None))
+            if held is read:
+                test: SqlExpr = SqlCall("MAX", [_flag(found)])
+            else:
+                lowest = _lowest(ctx, SqlCase([SqlCaseWhen(found, read)]))
+                test = _flag(SqlBinary(lowest, "=", held))
+            fields.append(SqlField(test, mark))
+
     for step in sorted(item.steps.values(), key=lambda s: s.index):
         key = walk(step, step.index)
-        stem = f"k_{_safe(step.chain)}"
-        step.keys = (stem,) if len(key) == 1 else tuple(f"{stem}_{j}" for j in range(len(key)))
-        if all(f.alias != step.keys[0] for f in fields):
-            fields += [SqlField(_lowest(ctx, k), n) for k, n in zip(key, step.keys, strict=True)]
-            if len(key) > 1:
-                step.rank = f"{stem}_n"
-                order = [SqlOrderTerm(_lowest(ctx, k)) for k in key]
-                fields.append(SqlField(SqlWindow(SqlCall("DENSE_RANK", []), [], order), step.rank))
-                for lookup in (step.lookup, *step.others):
-                    if lookup is not None:
-                        found_in(step, lookup, key)
+        stem = f"k{len(fields)}_{_safe(step.chain)}"  # numbered: a.b and a_b are two steps
+        hop = step.way.hops[step.index]
+        # The counted row's own key and a member's are grouped by: one value for a grouped row.
+        # Any other key may be read from several rows, and the lowest is held.
+        grouped = step.chain in item.starts or hop.kind == "any"
+        held = key if grouped else tuple(_lowest(ctx, k) for k in key)
+        if step.chain in item.starts:
+            step.keys = item.starts[step.chain]
+        else:
+            step.keys = tuple(f"{stem}_{j}" for j in range(len(key))) if len(key) > 1 else (stem,)
+            fields += [SqlField(k, n) for k, n in zip(held, step.keys, strict=True)]
+        values[step.keys[0]] = key[0], held[0]
+        if hop.kind == "any":
+            before = item.steps[_chains(step.way)[step.index - 1]]
+            if len(before.keys) != 1:
+                raise Unsupported(step.chain, "any() is read over a key of one column")
+            link = ctx.foreign_key(hop.model, before.way.hops[before.index].entity)
+            assert link is not None and len(link) == 1  # any_step joined the members on it
+            step.has_members = known_key(before, hop.model, link)
+            step.named_member = known_key(before, hop.model, link, hop.columns[0])
         lookup = step.lookup
-        if lookup is None or not lookup.dated:
+        if lookup is None:
+            continue
+        if len(key) > 1:
+            step.rank = f"{stem}_n"
+            order = [SqlOrderTerm(k) for k in held]
+            fields.append(SqlField(SqlWindow(SqlCall("DENSE_RANK", []), [], order), step.rank))
+        for table_read in (lookup, *step.others):
+            if len(key) > 1:
+                found_in(step, table_read, key)
+            else:
+                step.matched[table_read] = known_key(step, table_read.model, table_read.columns)
+        if not lookup.dated:
             continue
         hops = step.way.hops
         if step.index + 1 < len(hops):
@@ -931,34 +1058,39 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[SqlCte, str]:
             step.versions = count_versions(alias, lookup.columns[0])
             versions[step.chain + "#supplier"] = step.versions
             joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*on, *visibility])))
-    name = ctx.name(f"unmatched_each_{measure.model}")
-    query = SqlSelect(
-        select=fields,
-        from_table=SqlTableRef(rows, rows),
-        joins=joins,
-        group_by=[SqlIdentifier([rows, "rid"]), *item.members],
-        ctes=lookup_ctes,
-    )
-    return SqlCte(name, query), name
+    each = ctx.name(f"unmatched_each_{measure.model}")
+    if not versions:
+        test_keys(values, fields, joins, lookup_ctes)
+    group: list[SqlExpr] = [*own, *item.members] if joins else []
+    first = SqlSelect(fields, SqlTableRef(rows, rows), joins, group_by=group, ctes=lookup_ctes)
+    if not versions or not tested:
+        return [SqlCte(each, first)], each
+    # On a dated lookup the keys are tested after the versions are counted: a key equal to two
+    # of a table's keys (1 to '1' and to '01') would double the count.
+    columns: dict[str, SqlExpr] = {f.alias: SqlIdentifier([each, f.alias]) for f in fields}
+    kept = [SqlField(column, name) for name, column in columns.items()]
+    group = list(columns.values())
+    joins, lookup_ctes = [], []
+    test_keys({n: (c, c) for n, c in columns.items()}, kept, joins, lookup_ctes)
+    query = SqlSelect(kept, SqlTableRef(each, each), joins, group_by=group, ctes=lookup_ctes)
+    name = ctx.name(f"unmatched_tested_{measure.model}")
+    return [SqlCte(each, first), SqlCte(name, query)], name
 
 
 def _safe(chain: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in chain)
 
 
-def _in(
-    ctx: Ctx, value: SqlExpr, model: str, columns: tuple[str, ...], known: str | None = None
-) -> SqlExpr:
-    """``value`` is a key of ``model`` (with ``known`` not blank, when named): the test on the
-    carried key itself, never on a looked-up side reading blank."""
+def _keys_of(ctx: Ctx, model: str, columns: tuple[str, ...], known: str | None) -> SqlSelect:
+    """The different keys of ``model`` (with ``known`` not blank, when named), as ``k``: a carried
+    key is tested against them, never by a looked-up side reading blank."""
     source = Source(ctx, model)
     source.apply_view(ctx.now_literal())
-    # A blank in the looked-up column is no key: left out, so `NOT IN` never turns unknown and a
-    # count never depends on the looked-up side reading blank.
+    # A blank in the looked-up column is no key.
     names = [columns[0]] if known is None else [columns[0], known]
     where = [SqlBinary(source.column(name), "IS NOT", SqlLiteral(None)) for name in names]
-    query = source.select([SqlField(source.column(columns[0]), "k")], where=where)
-    return SqlInQuery(value, query)
+    key = SqlField(source.column(columns[0]), "k")
+    return source.select([key], where=where, distinct=True)
 
 
 def _case(
@@ -991,9 +1123,7 @@ def _case(
         return col(step.rank) if step.rank else col(step.keys[0])
 
     def in_table(step: _Step, lookup: _Lookup) -> SqlExpr:
-        if lookup in step.matched:
-            return one(step.matched[lookup])
-        return _in(ctx, col(step.keys[0]), lookup.model, lookup.columns)
+        return one(step.matched[lookup])
 
     def listed(step: _Step) -> SqlExpr:
         assert step.lookup is not None
@@ -1065,23 +1195,14 @@ def _case(
     test: SqlExpr | None
     counted: SqlExpr | None = None
     if hop.kind == "any":
-        previous = chain_step(step.index - 1, step)
-        if len(previous.keys) != 1:
-            raise Unsupported(step.chain, "any() is read over a key of one column")
-        before = col(previous.keys[0])
-        link = ctx.foreign_key(hop.model, hops[step.index - 1].entity)
-        if link is None or len(link) != 1:
-            before_entity = hops[step.index - 1].entity
-            raise Unsupported(step.chain, f"no member of {hop.entity} names its {before_entity}")
-        has_members = _in(ctx, before, hop.model, link)
+        before = col(chain_step(step.index - 1, step).keys[0])
         if check.case == "no_member":  # a member whose key has no row where it is looked up
             test = missing(step)
             counted = key_of(step)
         elif check.case == "no_any_member":
-            test = SqlBinary(known(before), "AND", build_negation(has_members))
+            test = SqlBinary(known(before), "AND", build_negation(one(step.has_members)))
         elif check.case == "blank_key":
-            named = _in(ctx, before, hop.model, link, hop.columns[0])
-            test = boolean_chain("AND", [has_members, build_negation(named)])
+            test = SqlBinary(one(step.has_members), "AND", build_negation(one(step.named_member)))
         else:
             raise Unsupported(step.chain, f"{check.case} is not counted at an any() step")
     elif check.case == "blank_key":

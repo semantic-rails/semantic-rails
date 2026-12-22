@@ -160,6 +160,10 @@ class EntityGraph:  # graph.yml, checked against the models
     routes: tuple[RouteDef, ...]
 
 
+# Stands before a name no reply may show: a code point Unicode keeps for a program's own use
+UNNAMED = "\ufdd0"
+
+
 @dataclass(frozen=True)
 class LoadedPackage:
     name: str
@@ -182,6 +186,11 @@ class LoadedPackage:
     metrics: Mapping[str, MetricDef]
     business_owner: str | None = None
     technical_owner: str | None = None
+    # Set only on the edition of a package one caller may name (`_undefined.edition`):
+    unknown: frozenset[str] = frozenset()  # the names left out: words that mean nothing here,
+    # also where a table or a column of the warehouse is spelled the same. A clock it has to keep
+    # is named with `UNNAMED` before it, so no call writes it and no reply can show it unseen
+    whole: LoadedPackage | None = None  # the package the names were left out of
 
 
 class Package(Shape):  # public

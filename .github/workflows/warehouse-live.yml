@@ -1,0 +1,404 @@
+name: Warehouse live tests
+
+# Started by hand only: every run costs money on a hosted warehouse. Run it on the release commit
+# before tagging, or with `select` for a targeted check:
+# `gh workflow run warehouse-live.yml --ref main -f warehouse=snowflake -f select=month_and_lookup`.
+#
+# It runs `tests/query/test_every_statement.py` on DuckDB and on the chosen warehouse, in a new
+# schema that the tests drop (`tests/query/conftest.py`). No other workflow waits for it.
+#
+# One-time setup: for each warehouse an environment of its own in the repository settings, so that a
+# job can read no other warehouse's secrets. The logs of this repository are public, so hosts,
+# projects, users and paths are secrets too, and GitHub masks them. Use a login that is for these
+# tests alone, and give it the rights below and no more: it owns the schema it makes, so it needs
+# none on tables.
+#
+# snowflake-live holds these five secrets:
+#
+#   SR_SNOWFLAKE_ACCOUNT    the account identifier, such as an_organization-an_account
+#   SR_SNOWFLAKE_USER       the user's login name
+#   SR_SNOWFLAKE_ROLE       a role granted to that user
+#   SR_SNOWFLAKE_WAREHOUSE  a warehouse of size X-Small; any other size is refused
+#   SR_SNOWFLAKE_DATABASE   the database that each run makes its schema in
+#
+# and exactly one login, or the run stops:
+#
+#   SR_SNOWFLAKE_TOKEN        a programmatic access token of that user, or
+#   SR_SNOWFLAKE_PRIVATE_KEY  the text of a PKCS #8 private key (PEM), with
+#                             SR_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE when the key is encrypted
+#
+# The role needs USAGE on the warehouse, and USAGE and CREATE SCHEMA on the database.
+#
+# A token has rules a key has not (docs.snowflake.com/en/user-guide/programmatic-access-tokens).
+# By default its user must be under a network policy, and that policy must let GitHub's runners in:
+# Snowflake keeps the rule SNOWFLAKE.NETWORK_SECURITY.GITHUBACTIONS_GLOBAL for them. A token of a
+# service user must also name one role (ROLE_RESTRICTION): name the role above. A token expires, by
+# default after 15 days.
+#
+# databricks-live holds these four secrets:
+#
+#   SR_DATABRICKS_HOST       the workspace's host name, without https://
+#   SR_DATABRICKS_HTTP_PATH  /sql/1.0/warehouses/<id> of a SQL warehouse of size 2X-Small; any other
+#                            size is refused before the warehouse is started
+#   SR_DATABRICKS_TOKEN      a personal access token, best of a service principal; one that is limited
+#                            by API scopes needs `sql`
+#   SR_DATABRICKS_CATALOG    the Unity Catalog catalog that each run makes its schema in
+#
+# The principal needs CAN USE on the warehouse, and USE CATALOG and CREATE SCHEMA on the catalog.
+# Choose a serverless warehouse with a short auto stop: it starts in seconds, where another takes
+# minutes, and the tests do not check when it stops. A token expires, after a year at most.
+#
+# motherduck-live holds these two secrets:
+#
+#   SR_MOTHERDUCK_TOKEN     a read/write access token, best of a service account
+#   SR_MOTHERDUCK_DATABASE  the database that each run makes its schema in: letters, digits and _
+#
+# The account must own the database, and its read/write Duckling must be of size Pulse. Two limits
+# cannot be enforced here. MotherDuck may refuse to tell the size to the account's own token, which
+# is then a warning in the summary and not a failure. It also has no time limit for a statement, so
+# only the job's own limit stops one.
+#
+# bigquery-live holds these two secrets:
+#
+#   SR_BIGQUERY_PROJECT           the project that runs the statements and holds each run's dataset,
+#                                 with billing on: the free sandbox refuses INSERT
+#   SR_BIGQUERY_CREDENTIALS_JSON  the text of a service account's key file (JSON)
+#
+# and one environment variable, since GitHub masks a secret in every word that holds its letters:
+#
+#   SR_BIGQUERY_LOCATION     the location of the dataset, such as EU or US
+#
+# The service account needs the role BigQuery User (roles/bigquery.user) on the project, or a custom
+# role with bigquery.jobs.create and bigquery.datasets.create. The tests give each statement a limit
+# of 100 MiB billed. BigQuery has no limit for a run or a day but the project's own quota, "Query
+# usage per day": set it too.
+#
+# athena-live holds no key. The job signs in to AWS with GitHub's own token for this run
+# (docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws), so
+# the role's trust policy must name this repository and the environment athena-live, and nothing
+# wider. The environment holds these three secrets:
+#
+#   SR_ATHENA_ROLE_ARN        the role that the job takes
+#   SR_ATHENA_WORKGROUP       a workgroup of Athena engine version 3 that overrides the settings of a
+#                             client, limits the data that one query scans, and writes its results to
+#                             the folder below; any other is refused before a query runs
+#   SR_ATHENA_S3_STAGING_DIR  s3://<bucket>/<folder> in the same region. Have the bucket expire its
+#                             files after a day
+#
+# and one environment variable:
+#
+#   SR_ATHENA_REGION          the region of the three, such as eu-west-1
+#
+# The role needs, and no more than:
+#
+#   on the workgroup  athena:GetWorkGroup, StartQueryExecution, GetQueryExecution, GetQueryResults
+#                     and StopQueryExecution
+#   in Glue           on the catalog, the databases sr_query_* and their tables and functions:
+#                     glue:CreateDatabase, GetDatabase, GetDatabases, DeleteDatabase, CreateTable,
+#                     GetTable, GetTables, UpdateTable and DeleteTable; and on the database
+#                     `default`, GetDatabase, GetDatabases and CreateDatabase, which Athena needs in
+#                     every region
+#                     (docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html)
+#   on the bucket     s3:GetBucketLocation, ListBucket and ListBucketMultipartUploads
+#   in the folder     s3:GetObject, PutObject, AbortMultipartUpload and ListMultipartUploadParts,
+#                     and DeleteObject on sr_query_* alone
+#
+# Athena bills each query for at least 10 MB, and a run has about 60 of them, so it costs less than a
+# cent. The results of the queries stay in the folder until the bucket expires them. A run that is
+# killed also leaves its Glue database, which is then safe to drop, and its tables' files.
+on:
+  workflow_dispatch:
+    inputs:
+      warehouse:
+        description: "Where to run; each one costs money"
+        required: true
+        type: choice
+        options: [snowflake, databricks, motherduck, bigquery, athena, all]
+      select:
+        description: "A pytest -k expression, such as snapshot; blank runs every test"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+# In each job, `--tb=short` leaves out the arguments of a function that failed, which in a driver may
+# be a token. `--timeout-method=signal` lets a test that hangs still drop its schema; the
+# repository's own method ends the process.
+jobs:
+  snowflake-live:
+    name: Every kind of statement on Snowflake
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'semantic-rails/semantic-rails'
+      && (inputs.warehouse == 'snowflake' || inputs.warehouse == 'all')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: snowflake-live
+    concurrency:
+      # One run at a time. A run in progress ends by itself, so its schema is dropped.
+      group: snowflake-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --extra snowflake --locked
+      - name: Run the tests on Snowflake
+        env:
+          SELECT: ${{ inputs.select }}
+          SR_SNOWFLAKE_ACCOUNT: ${{ secrets.SR_SNOWFLAKE_ACCOUNT }}
+          SR_SNOWFLAKE_USER: ${{ secrets.SR_SNOWFLAKE_USER }}
+          SR_SNOWFLAKE_ROLE: ${{ secrets.SR_SNOWFLAKE_ROLE }}
+          SR_SNOWFLAKE_WAREHOUSE: ${{ secrets.SR_SNOWFLAKE_WAREHOUSE }}
+          SR_SNOWFLAKE_DATABASE: ${{ secrets.SR_SNOWFLAKE_DATABASE }}
+          SR_SNOWFLAKE_TOKEN: ${{ secrets.SR_SNOWFLAKE_TOKEN }}
+          SR_SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SR_SNOWFLAKE_PRIVATE_KEY }}
+          SR_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SR_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+        run: |
+          # With no account the Snowflake tests are not collected, so stop here.
+          if [ -z "$SR_SNOWFLAKE_ACCOUNT" ]; then
+            echo "::error::The environment has no secret SR_SNOWFLAKE_ACCOUNT"; exit 1
+          fi
+          if [ -n "$SR_SNOWFLAKE_TOKEN" ] && [ -n "$SR_SNOWFLAKE_PRIVATE_KEY" ]; then
+            echo "::error::The environment has both SR_SNOWFLAKE_TOKEN and SR_SNOWFLAKE_PRIVATE_KEY: keep one"; exit 1
+          fi
+          if [ -z "$SR_SNOWFLAKE_TOKEN" ] && [ -z "$SR_SNOWFLAKE_PRIVATE_KEY" ]; then
+            echo "::error::The environment has neither SR_SNOWFLAKE_TOKEN nor SR_SNOWFLAKE_PRIVATE_KEY: set one"; exit 1
+          fi
+          if [ -n "$SR_SNOWFLAKE_PRIVATE_KEY" ]; then
+            export SR_SNOWFLAKE_PRIVATE_KEY_FILE="$RUNNER_TEMP/snowflake_key.p8"
+            trap 'rm -f "$SR_SNOWFLAKE_PRIVATE_KEY_FILE"' EXIT
+            (umask 077 && printf '%s\n' "$SR_SNOWFLAKE_PRIVATE_KEY" > "$SR_SNOWFLAKE_PRIVATE_KEY_FILE")
+          fi
+          unset SR_SNOWFLAKE_PRIVATE_KEY
+          args=()
+          [ -z "$SELECT" ] || args=(-k "$SELECT")
+          uv run --no-sync pytest tests/query/test_every_statement.py -q -rfEs --tb=short \
+            --timeout-method=signal --junitxml=live-results.xml "${args[@]}"
+      - name: Verify the Snowflake tests ran
+        env:
+          SELECT: ${{ inputs.select }}
+        run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml snowflake --select="$SELECT"
+
+  databricks-live:
+    name: Every kind of statement on Databricks
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'semantic-rails/semantic-rails'
+      && (inputs.warehouse == 'databricks' || inputs.warehouse == 'all')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: databricks-live
+    concurrency:
+      # One run at a time. A run in progress ends by itself, so its schema is dropped.
+      group: databricks-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --extra databricks --locked
+      - name: Run the tests on Databricks
+        env:
+          SELECT: ${{ inputs.select }}
+          SR_DATABRICKS_HOST: ${{ secrets.SR_DATABRICKS_HOST }}
+          SR_DATABRICKS_HTTP_PATH: ${{ secrets.SR_DATABRICKS_HTTP_PATH }}
+          SR_DATABRICKS_TOKEN: ${{ secrets.SR_DATABRICKS_TOKEN }}
+          SR_DATABRICKS_CATALOG: ${{ secrets.SR_DATABRICKS_CATALOG }}
+        run: |
+          # With no host the Databricks tests are not collected, so stop here.
+          if [ -z "$SR_DATABRICKS_HOST" ]; then
+            echo "::error::The environment has no secret SR_DATABRICKS_HOST"; exit 1
+          fi
+          args=()
+          [ -z "$SELECT" ] || args=(-k "$SELECT")
+          uv run --no-sync pytest tests/query/test_every_statement.py -q -rfEs --tb=short \
+            --timeout-method=signal --junitxml=live-results.xml "${args[@]}"
+      - name: Verify the Databricks tests ran
+        env:
+          SELECT: ${{ inputs.select }}
+        run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml databricks --select="$SELECT"
+
+  motherduck-live:
+    name: Every kind of statement on MotherDuck
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'semantic-rails/semantic-rails'
+      && (inputs.warehouse == 'motherduck' || inputs.warehouse == 'all')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: motherduck-live
+    concurrency:
+      # One run at a time. A run in progress ends by itself, so its schema is dropped.
+      group: motherduck-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --locked
+      - name: Run the tests on MotherDuck
+        env:
+          SELECT: ${{ inputs.select }}
+          SR_MOTHERDUCK_TOKEN: ${{ secrets.SR_MOTHERDUCK_TOKEN }}
+          SR_MOTHERDUCK_DATABASE: ${{ secrets.SR_MOTHERDUCK_DATABASE }}
+        run: |
+          # With no token the MotherDuck tests are not collected, so stop here.
+          if [ -z "$SR_MOTHERDUCK_TOKEN" ]; then
+            echo "::error::The environment has no secret SR_MOTHERDUCK_TOKEN"; exit 1
+          fi
+          args=()
+          [ -z "$SELECT" ] || args=(-k "$SELECT")
+          uv run --no-sync pytest tests/query/test_every_statement.py -q -rfEs --tb=short \
+            --timeout-method=signal --junitxml=live-results.xml "${args[@]}"
+      - name: Verify the MotherDuck tests ran
+        env:
+          SELECT: ${{ inputs.select }}
+        run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml motherduck --select="$SELECT"
+
+  bigquery-live:
+    name: Every kind of statement on BigQuery
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'semantic-rails/semantic-rails'
+      && (inputs.warehouse == 'bigquery' || inputs.warehouse == 'all')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: bigquery-live
+    concurrency:
+      # One run at a time. A run in progress ends by itself, so its schema is dropped.
+      group: bigquery-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --extra bigquery --locked
+      - name: Run the tests on BigQuery
+        env:
+          SELECT: ${{ inputs.select }}
+          SR_BIGQUERY_PROJECT: ${{ secrets.SR_BIGQUERY_PROJECT }}
+          SR_BIGQUERY_LOCATION: ${{ vars.SR_BIGQUERY_LOCATION }}
+          SR_BIGQUERY_CREDENTIALS_JSON: ${{ secrets.SR_BIGQUERY_CREDENTIALS_JSON }}
+        run: |
+          # With no project the BigQuery tests are not collected, so stop here.
+          if [ -z "$SR_BIGQUERY_PROJECT" ]; then
+            echo "::error::The environment has no secret SR_BIGQUERY_PROJECT"; exit 1
+          fi
+          if [ -z "$SR_BIGQUERY_CREDENTIALS_JSON" ]; then
+            echo "::error::The environment has no secret SR_BIGQUERY_CREDENTIALS_JSON"; exit 1
+          fi
+          export SR_BIGQUERY_CREDENTIALS_FILE="$RUNNER_TEMP/bigquery_key.json"
+          trap 'rm -f "$SR_BIGQUERY_CREDENTIALS_FILE"' EXIT
+          (umask 077 && printf '%s\n' "$SR_BIGQUERY_CREDENTIALS_JSON" > "$SR_BIGQUERY_CREDENTIALS_FILE")
+          unset SR_BIGQUERY_CREDENTIALS_JSON
+          # GitHub masks the key file as it is written, so have it mask each part of it too.
+          uv run --no-sync python - <<'PY'
+          import json
+          import os
+
+          with open(os.environ["SR_BIGQUERY_CREDENTIALS_FILE"]) as file:
+              key = json.load(file)
+          for part in ("client_email", "client_id", "private_key_id", "private_key"):
+              for line in filter(None, key[part].splitlines()):
+                  print(f"::add-mask::{line}")
+          PY
+          args=()
+          [ -z "$SELECT" ] || args=(-k "$SELECT")
+          uv run --no-sync pytest tests/query/test_every_statement.py -q -rfEs --tb=short \
+            --timeout-method=signal --junitxml=live-results.xml "${args[@]}"
+      - name: Verify the BigQuery tests ran
+        env:
+          SELECT: ${{ inputs.select }}
+        run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml bigquery --select="$SELECT"
+
+  athena-live:
+    name: Every kind of statement on Athena
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'semantic-rails/semantic-rails'
+      && (inputs.warehouse == 'athena' || inputs.warehouse == 'all')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # to sign in to AWS
+    timeout-minutes: 15
+    environment: athena-live
+    concurrency:
+      # One run at a time. A run in progress ends by itself, so its database is dropped.
+      group: athena-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --extra athena --locked
+      - name: Check that the environment names a role
+        env:
+          SR_ATHENA_ROLE_ARN: ${{ secrets.SR_ATHENA_ROLE_ARN }}
+        run: |
+          if [ -z "$SR_ATHENA_ROLE_ARN" ]; then
+            echo "::error::The environment has no secret SR_ATHENA_ROLE_ARN"; exit 1
+          fi
+      # Last before the tests, so that no step before them has the login. It ends after an hour.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.SR_ATHENA_ROLE_ARN }}
+          aws-region: ${{ vars.SR_ATHENA_REGION }}
+          mask-aws-account-id: true
+      - name: Run the tests on Athena
+        env:
+          SELECT: ${{ inputs.select }}
+          SR_ATHENA_WORKGROUP: ${{ secrets.SR_ATHENA_WORKGROUP }}
+          SR_ATHENA_S3_STAGING_DIR: ${{ secrets.SR_ATHENA_S3_STAGING_DIR }}
+          SR_ATHENA_REGION: ${{ vars.SR_ATHENA_REGION }}
+        run: |
+          # With no workgroup the Athena tests are not collected, so stop here.
+          if [ -z "$SR_ATHENA_WORKGROUP" ]; then
+            echo "::error::The environment has no secret SR_ATHENA_WORKGROUP"; exit 1
+          fi
+          args=()
+          [ -z "$SELECT" ] || args=(-k "$SELECT")
+          uv run --no-sync pytest tests/query/test_every_statement.py -q -rfEs --tb=short \
+            --timeout-method=signal --junitxml=live-results.xml "${args[@]}"
+      - name: Verify the Athena tests ran
+        env:
+          SELECT: ${{ inputs.select }}
+        run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml athena --select="$SELECT"

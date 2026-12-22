@@ -164,8 +164,8 @@ def _plain_name(raw: str) -> bool:
 
 def _quote_ident(value: str) -> str:
     raw = str(value)
-    if _plain_name(raw):
-        dialect = _ACTIVE_DIALECT.get()
+    dialect = _ACTIVE_DIALECT.get()
+    if _plain_name(raw) and (dialect is None or raw.upper() not in dialect.reserved_words):
         folds = (
             _AS_WRITTEN.get()
             and dialect is not None
@@ -187,7 +187,7 @@ def _quote_ident(value: str) -> str:
 # reads them, and an enclosing statement's), or to a table or table function, which hides an
 # enclosing CTE alias of that name. So a warehouse table named or aliased like a CTE elsewhere,
 # or like a CTE defined after it, is read as a table.
-# One render's parameter marker and the slot of each parameter it emits (``render_with_slots``).
+# One render's parameter marker and the slot of each parameter it emits (``collecting_slots``).
 _EMITTED_SLOTS: ContextVar[tuple[str, list[ParameterSlot]] | None] = ContextVar(
     "emitted_slots", default=None
 )
@@ -491,11 +491,25 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         for part in expr.path:
             rendered += ":" + _quote_ident(str(part))
         return f"{rendered}::STRING" if expr.as_text else rendered
+    if isinstance(expr, SqlNamedArg):
+        return _render_named_arg(expr)
     raise TypeError(f"Unsupported SQL expression: {type(expr)!r}")
 
 
 def _render_named_arg(arg: SqlNamedArg) -> str:
     return f"{_quote_ident(arg.name)} => {render_expr(arg.value)}"
+
+
+def _table_path(name: str) -> str:
+    """A dotted name is a warehouse table's, each part quoted as a table's; one with no dot may be a
+    CTE's, quoted as it is where the CTE is defined."""
+    parts = name.split(".")
+    dialect = _ACTIVE_DIALECT.get()
+    if len(parts) == 1 or dialect is None:
+        return ".".join(map(_quote_ident, parts))
+    return ".".join(
+        part if _quote_ident(part) == part else dialect.quote_table_part(part) for part in parts
+    )
 
 
 def _render_table_ref(table: SqlTableRef | SqlTableFunction) -> str:
@@ -511,7 +525,7 @@ def _render_table_ref(table: SqlTableRef | SqlTableFunction) -> str:
             if table.columns:
                 rendered += "(" + ", ".join(_quote_ident(column) for column in table.columns) + ")"
         return rendered
-    rendered = ".".join(_quote_ident(part) for part in str(table.name).split("."))
+    rendered = _table_path(str(table.name))
     if table.distinct:
         # Qualify each name so a missing column cannot bind to an enclosing query.
         columns = ", ".join(f"p0.{_quote_ident(c)}" for c in table.distinct)
@@ -721,15 +735,6 @@ def collecting_slots() -> Iterator[_Slots]:
         _EMITTED_SLOTS.reset(token)
 
 
-def render_with_slots(
-    query: SqlSelect, profile: str | None = None, *, dialect: SqlDialect | None = None
-) -> tuple[str, tuple[ParameterSlot, ...]]:
-    """``render_select_for_profile``, with the slot of each ``?`` in text order."""
-    with collecting_slots() as slots:
-        sql = render_select_for_profile(query, profile, dialect=dialect)
-    return slots.read(sql)
-
-
 # The nine warehouses a 0.4.0 package may name.
 _WAREHOUSES = frozenset(
     {
@@ -777,4 +782,5 @@ def render_statement(statement: SqlQuery, warehouse: str) -> RenderedStatement:
             with use_dialect(dialect):
                 sql = render_query(statement)
     text, parameters = slots.read(sql)
-    return RenderedStatement(sql=dialect.prepare_query(text).sql, parameters=parameters)
+    prepared = dialect.prepare_query(text)
+    return RenderedStatement(prepared.sql, parameters, prepared.column_mapping)

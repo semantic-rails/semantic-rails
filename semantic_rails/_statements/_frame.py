@@ -8,7 +8,8 @@ measures, and a blank group meets the blank group of the other table. One SELECT
 alone is the answer's own SELECT, so a one-table call is one SELECT with no CTE.
 
 A snapshot measure reads each period's closing day (or, for ``first()``, its opening day): with
-``gaps: none`` the rows of that day, with ``carry_forward`` each member's last row inside the period.
+``gaps: none`` the rows of that day, with ``carry_forward`` those of each member's own last day inside
+the period.
 A ``per`` statistic groups once more by its member or period, leaves out the blank member, and takes
 the statistic over those values. A ``for`` entry is a grouped CTE of the entities that pass, read
 through a LEFT join on the counted row's key for that entity.
@@ -19,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from semantic_rails.dialects import BigQueryDialect
 from semantic_rails.grammar import And, ForEntry, NameRef, Period, Reference
 from semantic_rails.package_files import references_in
 from semantic_rails.routing import Reading, RoutedMeasure, resolve_reference
@@ -34,7 +36,6 @@ from semantic_rails.sql_ast import (
     SqlIsNull,
     SqlJoin,
     SqlLiteral,
-    SqlOrderTerm,
     SqlSelect,
     SqlSetQuery,
     SqlTableRef,
@@ -152,11 +153,11 @@ def grouped(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     return _stack(ctx, shape, built)
 
 
-def zero_where_no_row(value: SqlExpr, none: SqlExpr) -> SqlExpr:
+def zero_where_no_row(ctx: Ctx, value: SqlExpr, none: SqlExpr) -> SqlExpr:
     """A sum that may be added up, read 0 exactly where its measure counted no row (``none``
     holds there) and its own value elsewhere, blank where every value of its rows is blank. The one
     rule for every place a group, a period or a whole answer may hold no row of the measure."""
-    return SqlCase([SqlCaseWhen(none, SqlLiteral(0))], value)
+    return SqlCase([SqlCaseWhen(none, SqlLiteral(ctx.dialect.zero_sum))], value)
 
 
 def no_row(rows: SqlExpr) -> SqlExpr:
@@ -236,7 +237,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             test = conditions[leaf] if keep_periods or len(leaves) > 1 else None
             counted = SqlCase([SqlCaseWhen(test, SqlLiteral(1))]) if test else SqlLiteral(1)
             if test is not None or not reader.keys:
-                value = zero_where_no_row(value, no_row(SqlCall("COUNT", [counted])))
+                value = zero_where_no_row(ctx, value, no_row(SqlCall("COUNT", [counted])))
         values[leaf] = value
     return Grouped(
         base,
@@ -664,7 +665,8 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     reader.source.ctes.append(events)
     alias = ctx.name("converted")
     at = SqlIdentifier([alias, "t"])
-    ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), reader.clock)
+    starts = _event_time(ctx, reader.clock)
+    ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), starts)
     # Joined on every key, the time test inside the count: ClickHouse takes no inequality
     # between two tables in a join's ON under join_use_nulls.
     on = boolean_chain(
@@ -677,7 +679,7 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     reader.source.joins_after.append(SqlJoin("LEFT", SqlTableRef(events.name, alias), on))
     own = _primary(ctx, base)
     event = reader.source.column(own)
-    inside = boolean_chain("AND", [SqlBinary(at, ">=", reader.clock), SqlBinary(at, "<", ends)])
+    inside = boolean_chain("AND", [SqlBinary(at, ">=", starts), SqlBinary(at, "<", ends)])
     converted = SqlCall("COUNT", [SqlCase([SqlCaseWhen(inside, event)])], distinct=True)
     value = divide(ctx.dialect, converted, SqlCall("COUNT", [event], distinct=True))
     return Grouped(reader.source.select([]), reader.keys, {atom: value}, {atom: False})
@@ -688,6 +690,12 @@ _DAYS_IN = {
     "minute": 1 / 1440, "hour": 1 / 24, "day": 1, "week": 7, "month": 31, "quarter": 92, "year": 366,
 }  # fmt: skip
 _LONGEST_DAYS = 366_000
+
+
+def _event_time(ctx: Ctx, clock: SqlExpr) -> SqlExpr:
+    """The moment of an event, compared with one of another table. BigQuery compares no DATETIME
+    with a TIMESTAMP, so there each is a DATETIME."""
+    return ctx.dialect.timestamp_cast(clock) if isinstance(ctx.dialect, BigQueryDialect) else clock
 
 
 def _primary(ctx: Ctx, measure: RoutedMeasure) -> str:
@@ -715,7 +723,8 @@ def _conversion_events(ctx: Ctx, shape: Shape, name: str, keys: list[tuple[str, 
         reader.source.where.append(SqlBinary(value, "IS NOT", SqlLiteral(None)))
         fields.append(SqlField(value, column))
     reader.source.where.append(SqlBinary(reader.clock, "IS NOT", SqlLiteral(None)))
-    query = reader.source.select([*fields, SqlField(reader.clock, "t")], distinct=True)
+    at = SqlField(_event_time(ctx, reader.clock), "t")
+    query = reader.source.select([*fields, at], distinct=True)
     return SqlCte(ctx.name("conversion_events"), query)
 
 
@@ -830,28 +839,25 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         )
         source = rows
     else:
-        ranked = ctx.name("snapshot_ranked")
+        # Each member's own closing day in the period, and every row of it, as ``gaps: none`` reads
+        # every row of the period's: the lookups have run, so one row of an ``any()`` call stands
+        # here once per group it reaches, and picking one of them would drop the other groups.
+        carried = ctx.name("snapshot_carried")
         partition = [col(rows, "mk")]
         if period_index is not None:
             partition.insert(0, col(rows, f"k{period_index}"))
-        rank = SqlWindow(
-            SqlCall("ROW_NUMBER", []),
-            partition,
-            [SqlOrderTerm(col(rows, "d"), "DESC" if pick == "last" else "ASC")],
+        closing = SqlWindow(
+            SqlCall("MAX" if pick == "last" else "MIN", [col(rows, "d")]), partition
         )
         kept = [SqlField(col(rows, f.alias), f.alias) for f in fields]
-        ctes.append(
-            SqlCte(
-                ranked,
-                SqlSelect(select=[*kept, SqlField(rank, "rn")], from_table=SqlTableRef(rows, rows)),
-            )
-        )
+        query = SqlSelect([*kept, SqlField(closing, "md")], SqlTableRef(rows, rows))
+        ctes.append(SqlCte(carried, query))
         base = SqlSelect(
             select=[],
-            from_table=SqlTableRef(ranked, ranked),
-            where=[SqlBinary(col(ranked, "rn"), "=", SqlLiteral(1))],
+            from_table=SqlTableRef(carried, carried),
+            where=[SqlBinary(col(carried, "d"), "=", col(carried, "md"))],
         )
-        source = ranked
+        source = carried
     atoms: dict[Atom, SqlExpr] = {}
     additive: dict[Atom, bool] = {}
     for j, (leaf, (_, function)) in enumerate(picks.items()):
@@ -866,7 +872,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
             if leaf in zero:
                 counted = SqlLiteral(1) if zero[leaf] is None else col(source, f"c{j}")
                 rows_read = SqlCall("COUNT", [counted])
-                atoms[leaf] = zero_where_no_row(atoms[leaf], no_row(rows_read))
+                atoms[leaf] = zero_where_no_row(ctx, atoms[leaf], no_row(rows_read))
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
@@ -1039,7 +1045,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
             if zero:
                 members = SqlCall("COUNT", [member_key])
-                found[atom] = zero_where_no_row(found[atom], no_row(members))
+                found[atom] = zero_where_no_row(ctx, found[atom], no_row(members))
     base = SqlSelect(
         select=[],
         from_table=SqlTableRef(values, values),
@@ -1105,7 +1111,7 @@ def _stack(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         top = SqlCall("MAX", [SqlIdentifier([stacked, f"a{j}"])])
         if atom in summed:
             rows = SqlCall("COUNT", [SqlIdentifier([stacked, f"n{owned[atom]}"])])
-            atoms[atom] = zero_where_no_row(top, no_row(rows))
+            atoms[atom] = zero_where_no_row(ctx, top, no_row(rows))
         elif additive[atom]:
             atoms[atom] = SqlCall("COALESCE", [top, SqlLiteral(0)])
         else:

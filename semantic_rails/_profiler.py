@@ -36,7 +36,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -78,6 +78,7 @@ from semantic_rails.sql_ast import (
     build_negation,
     sql_nodes,
 )
+from semantic_rails.sql_preparation import marked
 
 if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
@@ -94,7 +95,7 @@ _KEY_SUFFIXES = ("_id", "_key", "_code", "_sk")
 # Warehouses whose information_schema holds table_constraints and key_column_usage.
 _DECLARES_KEYS = frozenset({"duckdb", "motherduck", "postgres"})
 # Warehouses whose tables are named catalog.schema.table in a statement.
-_THREE_PART_NAMES = frozenset({"duckdb", "motherduck", "ducklake"})
+_THREE_PART_NAMES = frozenset({"duckdb", "motherduck", "ducklake", "bigquery"})
 # The longest statement bound sent, in seconds (`_connection.py`'s `_LONGEST_S`): a 32-bit count
 # of milliseconds, which every adapter takes.
 _LONGEST_S = 2_147_483
@@ -282,6 +283,8 @@ class _Session:
             rendered = render_select_for_profile(query, dialect=self.dialect)
         prepared = self.dialect.prepare_query(rendered)
         self.sql.append(prepared.sql)
+        if not isinstance(self.adapter, ExecutorAdapter):
+            prepared = replace(prepared, sql=marked(prepared.sql, "profile"))
         # rounded up, so the adapter stops a statement no earlier than the budget ends; at most
         # what every adapter takes, so a larger (or infinite) bound runs unbounded
         limits: dict[str, Any] = {
@@ -382,6 +385,16 @@ def list_tables(
     )
 
 
+def _catalog_view(warehouse: str, catalog: str | None, schema: str, view: str) -> SqlTableRef:
+    """A view of the warehouse's catalog. BigQuery keeps one in each dataset, and refuses a read
+    that names neither a dataset nor a region (docs.cloud.google.com/bigquery/docs/
+    information-schema-intro)."""
+    if warehouse != "bigquery":
+        return SqlTableRef(f"information_schema.{view}")
+    dataset = f"{catalog}.{schema}" if catalog else schema
+    return SqlTableRef(f"{dataset}.INFORMATION_SCHEMA.{view.upper()}")
+
+
 def _catalog(
     session: _Session,
     warehouse: str,
@@ -412,7 +425,7 @@ def _catalog(
                 _field(_col("", "table_name"), "name"),
                 _field(_col("", "table_type"), "kind"),
             ],
-            from_table=SqlTableRef("information_schema.tables"),
+            from_table=_catalog_view(warehouse, catalog, schema, "tables"),
             where=where(""),
             order_by=[SqlOrder(_col("", "table_name"), "ASC")],
             limit=MAX_TABLES + 1,
@@ -428,7 +441,7 @@ def _catalog(
                 _field(_col("", "column_name"), "column_name"),
                 _field(_col("", "data_type"), "data_type"),
             ],
-            from_table=SqlTableRef("information_schema.columns"),
+            from_table=_catalog_view(warehouse, catalog, schema, "columns"),
             where=where(""),
             order_by=[
                 SqlOrder(_col("", "table_name"), "ASC"),
@@ -521,7 +534,8 @@ def _catalog(
 def relation(warehouse: str, catalog: object, schema: str, table: str) -> str:
     """A table's name as a statement reads it: `schema.table`, and on DuckDB, MotherDuck and
     DuckLake `catalog.schema.table`, since a database file named like its schema makes
-    `schema.table` ambiguous there."""
+    `schema.table` ambiguous there. So it is on BigQuery, where `schema.table` is read in the
+    connection's project, which a package may not mean."""
     if warehouse in _THREE_PART_NAMES and isinstance(catalog, str) and catalog:
         return f"{catalog}.{schema}.{table}"
     return f"{schema}.{table}"

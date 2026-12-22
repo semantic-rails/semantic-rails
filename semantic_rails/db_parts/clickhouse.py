@@ -283,8 +283,11 @@ class ClickHouseAdapter(WarehouseAdapter):
             )
             if not bound:
                 raise error from exc
+            if isinstance(code := getattr(exc, "code", None), int):
+                error.details["server_code"] = code
         # Raised after the handler has ended: a driver's error may quote a bound value in its
-        # escaped wire form, so it is neither the cause nor the context of this one.
+        # escaped wire form, so it is neither the cause nor the context of this one. Only the
+        # server's number for it is kept.
         raise error
 
     def close(self) -> None:

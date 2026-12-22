@@ -131,3 +131,68 @@ def test_replay_clock_has_a_temporal_result_type():
     from semantic_rails.grammar import CallNode
 
     assert row_family(CallNode("now", ()), lambda _: None) == "time"
+
+
+@pytest.mark.parametrize(
+    ("warehouse", "code", "message", "by_type"),
+    [
+        ("duckdb", None, "Binder Error: Cannot compare values of type VARCHAR and type INT", True),
+        ("duckdb", None, "Conversion Error: Could not convert string 'x' to INT32", True),
+        ("duckdb", None, "Binder Error: Referenced column x not found", False),
+        ("postgres", "42883", "operator does not exist: text < integer", True),
+        ("postgres", "42703", "column x does not exist", False),
+        ("clickhouse", "386", "There is no supertype for types String, UInt16", True),
+        ("clickhouse", "47", "Unknown identifier x", False),
+        # its words are read for DuckDB alone, whose driver gives no code
+        ("postgres", None, "Binder Error: Cannot compare values of type VARCHAR", False),
+        ("snowflake", "100038", "Numeric value 'x' is not recognized", False),
+    ],
+)
+def test_only_an_error_over_a_type_is_explained(warehouse, code, message, by_type):
+    from semantic_rails._comparison_types import refused_by_type
+    from semantic_rails.result import WarehouseError
+
+    error = WarehouseError(kind="warehouse_error", message=message, code=code)
+    assert refused_by_type(warehouse, error) is by_type
+    late = WarehouseError(kind="timeout", message=message, code=code)
+    assert not refused_by_type(warehouse, late)
+
+
+@pytest.mark.parametrize(
+    ("kind", "condition", "example"),
+    [
+        ("text", "c < 56", "c < '56'"),
+        ("text", "c in ('a', 5, 5.5)", "c in ('a', '5', '5.5')"),
+        ("text", "c = true", "c = 'true'"),
+        ("number", "c > 'many'", "c > 10"),
+        ("number", "c = true", "c = 10"),
+        ("boolean", "c = 1", "c = true"),
+        ("time", "c >= 2026", "c >= 2026-01-01"),
+        ("time", "c not in (5, 7)", "c not in (2026-01-31)"),
+        ("time-of-day", "c < 9", "c < '10:30:00'"),
+        ("uuid", "c = 'a'", "c = '00000000-0000-0000-0000-000000000000'"),
+        # a literal that reads as the column's type is never blamed
+        ("text", "c < '56'", None),
+        ("text", "c = 2026-01", None),
+        ("number", "c > '5'", None),
+        ("boolean", "c = 'yes'", None),
+        ("time", "c >= '2026-01-31'", None),
+        ("time", "c >= '2026-01-31 10:00:00'", None),
+        ("uuid", "c = '3f2b8c1e-7a4d-4e9b-9c0a-5d6e7f8a9b0c'", None),
+        # nor is any beside a column whose type is not known
+        (None, "c < 56", None),
+    ],
+)
+def test_a_literal_no_value_of_its_column_is_named_with_one_to_write(kind, condition, example):
+    from semantic_rails._comparison_types import literal_fault
+    from semantic_rails.grammar import parse, print_tree
+
+    fault = literal_fault("where[0]", parse(condition, "condition"), kind)
+    if example is None:
+        assert fault is None
+        return
+    assert fault.at == "where[0]" and fault.problem.startswith("c is a")
+    assert fault.fix.endswith(example)
+    # the example is itself a condition the grammar reads, and no fault
+    again = parse(example, "condition")
+    assert print_tree(again) == example and literal_fault("where[0]", again, kind) is None

@@ -359,7 +359,11 @@ def _parser() -> argparse.ArgumentParser:
     q.add_argument("--timeout-s", type=float, default=None, help="bound the call's warehouse time")
     q.add_argument("--query-tag", default=None, help="tag the call's warehouse statements")
     q.add_argument("--verbose", action="store_true", help="print every section of the text")
-    q.add_argument("--sql", action="store_true", help="add the SQL to the text")
+    q.add_argument(
+        "--sql",
+        action="store_true",
+        help="add the SQL to the text, each check's beside the answer's",
+    )
     json_flag(q)
 
     c = command("catalog", _catalog, "List the names a call may use.")

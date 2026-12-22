@@ -115,7 +115,8 @@ def warehouse_code(fault: BaseException, warehouse: str) -> str | None:
     no code is ever read out of the text of a message, which can quote a caller's value."""
     root = driver_fault(fault)
     if isinstance(root, SemanticLayerError):
-        return None
+        code = root.details.get("server_code")  # of an error the adapter keeps back
+        return str(code) if isinstance(code, int) else None
     sqlstate = getattr(root, "sqlstate", None)
     if isinstance(sqlstate, str) and sqlstate:
         return sqlstate
@@ -172,3 +173,8 @@ class ConnectionFailed(WarehouseFailure):
 
 class StatementFailed(WarehouseFailure):
     """A statement of the call failed or the call's time ran out."""
+
+
+class StatementLimited(StatementFailed):
+    """A statement stopped at the limit it was given for itself (`limit_s`), with time left for
+    the call."""

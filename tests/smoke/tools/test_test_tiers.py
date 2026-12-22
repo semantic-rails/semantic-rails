@@ -1,0 +1,143 @@
+"""CI's second tier runs as parts at once (scripts/test_tiers.py), and no test is lost by it.
+
+Rules held:
+- Every part runs to its end though another fails. A failed part's log is printed after the others',
+  and ends as pytest ends it, with the names of the tests that failed.
+- `verify` passes only when every part left its results, each folder ran as many tests as CI expects,
+  every test file is in the results, and no test was skipped but those of a warehouse's server. A
+  skip for want of a driver passes only where CI does not install every driver.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+SERVER = '<properties><property name="needs" value="server" /></properties>'
+NO_HOST = f'{SERVER}<skipped message="SR_POSTGRES_HOST is not set" />'
+NO_DRIVER = """<skipped message="could not import 'pyarrow': No module named 'pyarrow'" />"""
+
+
+@pytest.fixture
+def tiers(monkeypatch, tmp_path):
+    """The script in an empty folder, with two parts of its own."""
+    found = importlib.util.spec_from_file_location("test_tiers", ROOT / "scripts" / "test_tiers.py")
+    script = importlib.util.module_from_spec(found)
+    found.loader.exec_module(script)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(script, "PARTS", ("one", "two"))
+    monkeypatch.setattr(script, "LEAST", {"smoke": 2, "query": 1})
+    monkeypatch.setattr(script, "WITH_DRIVERS", {"query": 1})
+    return script
+
+
+# ---------------------------------------------------------------- run
+def test_every_part_ends_and_a_failed_one_is_printed_last(tiers, tmp_path, monkeypatch, capfd):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    tests = {
+        "one": "def test_breaks():\n    assert 1 == 2\n",
+        "two": "def test_holds():\n    pass\n",
+        "three": "import os\ndef test_is_killed():\n    os.kill(os.getpid(), 9)\n",
+        "four": "def test_comes_last():\n    pass\n",
+    }
+    for name, text in tests.items():
+        (tmp_path / f"test_{name}.py").write_text(text)
+    parts = {name: (f"test_{name}.py",) for name in tests}
+    last = {"four": parts.pop("four")}
+    assert tiers.run(parts, last) == 1
+    said = capfd.readouterr().out
+    order = ["::group::two: 1 passed", "::group::four: 1 passed", "==== one (exit 1)"]
+    places = [said.index(text) for text in order]
+    assert places == sorted(places)
+    assert "FAILED test_one.py::test_breaks - assert 1 == 2" in said[places[-1] :]
+    assert said.endswith("failed: one (exit 1), three (killed by signal 9)\n")
+    assert [name for name in tests if not (tiers.RESULTS / f"{name}.xml").exists()] == ["three"]
+
+
+# ---------------------------------------------------------------- verify
+def _results(folder: pathlib.Path) -> dict[str, dict[str, str]]:
+    """Results that pass: {part: {test: what its result holds}}, and the files of the tests."""
+    parts = {
+        "one": {"tests.smoke.api.test_a::test_1": "", "tests.smoke.api.test_a::test_2": ""},
+        "two": {
+            "tests.query.test_b::test_1": "",
+            "tests.query.test_b::test_2": "",
+            "tests.query.test_c::test_1": NO_HOST,
+        },
+    }
+    for name in ("smoke/api/test_a", "query/test_b", "query/test_c"):
+        file = folder / "tests" / f"{name}.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    return parts
+
+
+def _write(script, parts: dict[str, dict[str, str]]) -> None:
+    script.RESULTS.mkdir()
+    for part, tests in parts.items():
+        cases = "".join(
+            '<testcase classname="{}" name="{}">{}</testcase>'.format(*test.split("::"), holds)
+            for test, holds in tests.items()
+        )
+        text = f"<testsuites><testsuite>{cases}</testsuite></testsuites>"
+        (script.RESULTS / f"{part}.xml").write_text(text)
+
+
+def test_results_with_nothing_missing_pass(tiers, tmp_path):
+    _write(tiers, _results(tmp_path))
+    assert tiers.problems(every_driver=True) == []
+
+
+LOST = {
+    "a_part": (lambda parts: parts.pop("one"), "one left no results"),
+    "a_test": (
+        lambda parts: parts["one"].popitem(),
+        "tests/smoke: 1 tests ran, and 2 are expected",
+    ),
+    "a_failed_test": (
+        lambda parts: parts["one"].update({"tests.smoke.api.test_a::test_2": "<failure />"}),
+        "tests/smoke: 1 tests ran, and 2 are expected",
+    ),
+    "a_file": (
+        lambda parts: parts["two"].pop("tests.query.test_c::test_1"),
+        "tests/query/test_c.py is in no part's results",
+    ),
+    "a_skipped_test_of_no_server": (
+        lambda parts: parts["two"].update(
+            {
+                "tests.query.test_b::test_postgres": '<skipped message="SR_POSTGRES_HOST is not set" />'
+            }
+        ),
+        "tests.query.test_b::test_postgres was skipped: SR_POSTGRES_HOST is not set",
+    ),
+    "a_missing_driver": (
+        lambda parts: parts["two"].update({"tests.query.test_b::test_3": NO_DRIVER}),
+        "tests.query.test_b::test_3 was skipped: could not import 'pyarrow'",
+    ),
+}
+
+
+@pytest.mark.parametrize("lost", LOST)
+def test_each_way_to_lose_a_test_is_an_error(tiers, tmp_path, lost):
+    lose, said = LOST[lost]
+    parts = _results(tmp_path)
+    lose(parts)
+    _write(tiers, parts)
+    assert any(problem.startswith(said) for problem in tiers.problems(every_driver=True))
+
+
+def test_results_cut_short_are_none(tiers, tmp_path):
+    _write(tiers, _results(tmp_path))
+    file = tiers.RESULTS / "one.xml"
+    file.write_text(file.read_text()[:60])
+    assert "one left no results" in tiers.problems(every_driver=False)[0]
+
+
+def test_a_python_without_every_driver_may_miss_their_tests(tiers, tmp_path):
+    parts = _results(tmp_path)
+    parts["two"]["tests.query.test_b::test_2"] = NO_DRIVER
+    _write(tiers, parts)
+    assert tiers.problems(every_driver=False) == []

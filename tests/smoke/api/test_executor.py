@@ -101,12 +101,19 @@ def test_a_run_through_an_executor_answers_with_the_rows_of_the_reference(pkg, d
     ]
 
 
+def less_summaries_sql(reply: dict) -> dict:
+    """The reply without the summaries' statement in `sql_also`: an executor is sent it, and the
+    engine's own connection is not when the page's rows give the same summaries."""
+    kept = [s for s in reply["sql_also"] if s["for"] != "column_summaries"]
+    return {**reply, "sql_also": kept}
+
+
 def test_a_run_through_an_executor_is_the_typed_result_of_the_engines_own_connection(pkg, duck):
     # "returns the same typed result"
     through = query(pkg, CALL_61, connection=DuckExecutor(duck)).model_dump(mode="json")
     own = query(pkg, CALL_61, connection={"path": str(PIGEON_DB)}).model_dump(mode="json")
-    assert own["verdict"] == "defined"
-    assert through == own
+    assert own["verdict"] == "defined" and own["column_summaries"]
+    assert less_summaries_sql(through) == own
 
 
 def test_every_statement_of_the_call_goes_through_execute_as_text_and_params(pkg, duck):
@@ -145,7 +152,7 @@ def test_a_row_condition_binds_through_an_executor_that_supports_parameters(pkg,
         pkg, CALL_61, connection={"path": str(PIGEON_DB)}, caller_view=on_plan()
     ).model_dump(mode="json")
     assert through["verdict"] == "defined"
-    assert through == own
+    assert less_summaries_sql(through) == own
     assert [row[0] for row in through["rows"]] == [PLAN]  # only the caller's plan is left
     assert any(PLAN in params for _, params in executor.calls)
     assert through["caller_view"] == {"row_conditions_applied": ["account"], "sees_sql": True}

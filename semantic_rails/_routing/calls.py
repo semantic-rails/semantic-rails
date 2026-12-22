@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from semantic_rails.call import ParsedCall
@@ -25,6 +25,7 @@ from semantic_rails.refusal import Instead, Refusal
 
 from .call_inputs import _formula_names, call_faults
 from .call_router import _PLACE_RANK, VERDICT_RANK, _CallRouter
+from .clocks import clocks_for
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments
 from .references import _BY_NAME, _NOTHING_REACHES, _replace_refusal, _row_entity
 from .types import Place, RoutedCall
@@ -38,11 +39,12 @@ def route_call(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal
 
 
 def route_call_ranked(
-    package: LoadedPackage, call: ParsedCall
+    package: LoadedPackage, call: ParsedCall, hidden: Collection[str] = ()
 ) -> tuple[RoutedCall | Refusal, tuple[int, int, int] | None]:
     """`route_call`, with the rank of the refusal that won: (verdict, call key, index), so
-    `query` can weigh it against `check_formula`'s. The rank is None when the call is routed."""
-    errors = call_faults(package, call)
+    `query` can weigh it against `check_formula`'s. The rank is None when the call is routed.
+    No fault offers a name in `hidden`, those the caller's view hides."""
+    errors = call_faults(package, call, hidden)
     if errors:
         refusal = Refusal(
             "invalid_request", None, None, "the call could not be read", errors=errors
@@ -167,10 +169,10 @@ def _dated_by_several(package: LoadedPackage, routed: RoutedCall) -> Refusal | N
     listed = routed.listing
     if listed is None:
         return None
-    clocks = [c.name for c in package.models[listed.model].clocks]
+    clocks = clocks_for(package.models[listed.model], routed.call.hidden)
     if len(clocks) < 2:
         return None
-    dated = _moments(package, listed.model, list(listed.readings), clocks[0], routed.call.time)
+    dated = _moments(package, listed.model, list(listed.readings), clocks[0], routed.call)
     first = next((m.reads for m in dated if m.moment != "now"), None)
     if first is None:
         return None
@@ -200,7 +202,7 @@ def _reads_own_versions(package: LoadedPackage, routed: RoutedCall) -> Refusal |
             moment = "as of now"
             if listed.clock is not None:
                 moment = _moment_words(
-                    package, listed.model, reading, [listed.clock], routed.call.time, listed=True
+                    package, listed.model, reading, [listed.clock], routed.call, listed=True
                 )
             return Refusal(
                 "not_available",

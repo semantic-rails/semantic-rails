@@ -18,11 +18,13 @@ from typing import Any, Literal
 from semantic_rails._answer import _cell, _names, _type_word
 from semantic_rails._comparison_types import probe_problem
 from semantic_rails._connection import ConnectionFailed, StatementFailed, opened
+from semantic_rails._literal_faults import LiteralFaults
 from semantic_rails._view_slots import values_for
 from semantic_rails.call import Call
 from semantic_rails.caller_view import CallerView
 from semantic_rails.dialects import DuckDbDialect
 from semantic_rails.package_model import Package
+from semantic_rails.refusal import Refusal
 from semantic_rails.renderer import render_statement
 from semantic_rails.reports import ExportColumn, ExportReport
 from semantic_rails.sql_ast import RenderedStatement, StatementSet
@@ -67,10 +69,12 @@ def export(
     type_check: RenderedStatement | None = None
     type_columns: tuple[str, ...] = ()
     dry_run = False
+    faults: LiteralFaults | None = None
 
-    def prepare(read: Call, built: StatementSet) -> None:
-        nonlocal statement, type_check, type_columns, dry_run
+    def prepare(read: Call, built: StatementSet, literals: LiteralFaults) -> None:
+        nonlocal statement, type_check, type_columns, dry_run, faults
         dry_run = read.dry_run
+        faults = literals
         limits = [read.limit] if "limit" in read.model_fields_set else []
         if max_rows is not None:
             limits.append(max_rows)
@@ -103,6 +107,19 @@ def export(
     )
     if statement is None or dry_run or result.verdict not in ("defined", "composed"):
         return report
+    assert faults is not None  # given with the statement
+
+    def refused(refusal: Refusal) -> ExportReport:
+        return report.model_copy(
+            update=dict(
+                verdict=refusal.verdict,
+                reason=refusal.reason,
+                message=refusal.message,
+                errors=list(refusal.errors),
+                sql=None,
+                seconds=time.monotonic() - started,
+            )
+        )
 
     def check_time() -> None:
         if timeout_s is not None and time.monotonic() - started >= timeout_s:
@@ -119,20 +136,20 @@ def export(
                 if type_check is not None:
                     params = values_for(caller_view, type_check.parameters) if caller_view else ()
                     problem = probe_problem(
-                        conn.run(type_check, params, columns=type_columns).rows, type_columns
+                        conn.run(
+                            type_check, params, purpose="comparison_types", columns=type_columns
+                        ).rows,
+                        type_columns,
                     )
                     if problem:
-                        return report.model_copy(
-                            update=dict(
-                                verdict="not_available",
-                                reason=problem.reason,
-                                message=problem.message,
-                                sql=None,
-                                seconds=time.monotonic() - started,
-                            )
-                        )
+                        return refused(problem)
                 bound = values_for(caller_view, statement.parameters) if caller_view else ()
-                conn.run(statement, bound, export_sink=sink)
+                try:
+                    conn.run(statement, bound, purpose="export", export_sink=sink)
+                except StatementFailed as failed:
+                    if refusal := faults.of_error(conn, failed.error):
+                        return refused(refusal)
+                    raise
             sink.finish()
             with sink.temp.open("rb") as source:
                 digest = hashlib.sha256()

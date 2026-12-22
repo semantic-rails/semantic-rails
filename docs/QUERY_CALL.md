@@ -123,9 +123,11 @@ status = 'bounced') / emails_sent`. Its `base_definitions` are the definitions u
 
 A new name that repeats a name given before it in `metrics` is refused as a repeated column; it is
 never read as a new formula for that name. A new name that is a measure's or a metric's name is
-`invalid_request` too (`<name> is the name of a definition.`). A new name that `graph.yml` lists
-under an entity's `disallowed_names` is `not_available`, `forbidden_by_rule`, with an `instead` to
-choose another name. A new name may be an entity's or a dimension's name.
+`invalid_request` too (`<name> is the name of a definition.`); under a `caller_view` the measures
+and metrics are those `catalog` lists for that caller, and any other name is free. A new name that
+`graph.yml` lists under an entity's `disallowed_names` is `not_available`, `forbidden_by_rule`, with
+an `instead` to choose another name. A new name may be an entity's or a dimension's name. Whatever
+its name, the column is marked `composed`, with its formula in `composed_columns`.
 
 Each of these is `invalid_request` at `metrics[i]`, the entry at fault:
 
@@ -271,7 +273,11 @@ Compare two columns with `=`, `!=`, `<`, `<=`, `>` or `>=`, for example
 `a != b` keeps rows with either or both values blank. Equality and ordered comparisons require
 both values to be present. If a required lookup has no matching member, the filter excludes the row even for
 `!=`. A measure reports the untested row under `unmatched`. Quote a text value, as in
-`state = 'active'`. Without quotes, `active` names another column.
+`state = 'active'`. Without quotes, `active` names another column. A text column of numbers takes
+quotes too: `frame_size < '56'`. A literal of another type is sent as written, because
+warehouses differ in which ones they cast. When DuckDB, PostgreSQL or ClickHouse refuses it, the
+reply is `invalid_request` with the column, its type and the literal to write. `dry_run` sends
+nothing, so it does not find this.
 `IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
 **Where the condition sits decides which groups are listed.** A call's `where` drops rows before
@@ -419,11 +425,13 @@ print(result.verdict, result.rows_total)
   `execute(sql: str, params: Sequence[Any] = ()) -> Sequence[Mapping[str, Any]]` and an optional
   attribute `supports_parameters`, for a program that holds its own pooled connections, credentials
   and time limits; `timeout_s` and `query_tag` are then refused: set them in the executor.
-- **timeout_s**: bounds the call's whole warehouse time; reaching it is `failed` with
-  `warehouse_error.kind` `timeout`, and nothing partial comes back.
+  It also sets its session's time zone, [as each warehouse needs](#what-an-executor-sets).
+- **timeout_s**: bounds the call's whole warehouse time. Reaching it before the rows are read is
+  `failed` with `warehouse_error.kind` `timeout`, and nothing partial comes back. Reaching it
+  after, in a check, keeps the rows ([below](#a-check-that-was-not-measured)).
 - On embedded DuckDB, `connection={"path": "shop.duckdb", "memory_limit": "512MB"}` limits
-  buffer memory. If DuckDB cannot allocate memory, the verdict is `failed` with
-  `warehouse_error.kind` `memory_limit_exceeded`. The reply contains no partial results.
+  buffer memory. If DuckDB cannot allocate memory for the rows, the verdict is `failed` with
+  `warehouse_error.kind` `memory_limit_exceeded`, and the reply contains no partial results.
 - **query_tag**: goes to the warehouse's own query tag, or a leading SQL comment; at most 200
   characters of ASCII letters, digits, space and `_ - . : = , /`.
 - **caller_view**: limits what one caller may see; a hidden name is `not_available`,
@@ -435,20 +443,41 @@ print(result.verdict, result.rows_total)
   as a step, the last step too (`customer.store` reads the key of `store`); hiding a clock hides
   it as another table borrows it (`order.ordered_at`), and hiding an entity hides a clock
   borrowed through it. A `derived:` column that reads a hidden column of its own table is hidden
-  with it. A call by time (a window, a grain, a `for` entry over a period) whose measure is
-  dated by a hidden clock is `not_permitted` even when it names no clock; with no time the
-  measure answers, and the reply names no clock. A measure of a `snapshot:` table is read at a
-  day of its clock whatever the call asks, so with that clock hidden it is `not_permitted` with
-  no time too. A call that names nothing hidden is answered even where a statement reads a
-  column a hidden name stands for (the key of a hidden entity on the way): `sql`, `sql_also`,
-  `tables_read` and `physical_lineage` are then null with `withheld_from_caller`, as they are
-  with `sees_sql: false`, so no reply names a hidden column. Under a row
-  condition, each version of a dated table (`valid:`) the condition applies to is tested on its
+  with it. The rows of a table with several clocks are dated by those the caller may use, as if
+  the table listed no other: with one, a measure answers by it without asking, and
+  `time.measures` names it with `clock_set_by` `only_clock`; with two or more, the reply is
+  `more_than_one_meaning` and offers those. A clock the package names itself is not replaced by
+  another: a measure's own (`by closed_at`), or the `every` of a `snapshot:` table. A call by
+  time (a window, a grain, a `for` entry over a period) whose measure is dated by a hidden clock
+  is `not_permitted` even when it names no clock; with no time the measure answers, and the reply
+  names no clock. A measure of a `snapshot:` table is read at a day of its clock whatever the call
+  asks, so with that clock hidden it is `not_permitted` with no time too. A call that names
+  nothing hidden is answered even where a statement reads a column a hidden name stands for (the
+  key of a hidden entity on the way): `sql`, `sql_also`, `tables_read` and `physical_lineage` are
+  then null with `withheld_from_caller`, as they are with `sees_sql: false`. An answer names
+  definitions the caller may use and those the call wrote: a column made by `any()` whose long
+  form passes a hidden name is named as the call wrote it, and `order` and `show` take that name;
+  `same_as_metric` is a metric the caller may use, or null. Hiding is per table and column: a
+  column of another table spelled like a hidden one is a different column, and a reply may show
+  it. Under a row condition, each version of a dated table (`valid:`) the condition applies to is tested on its
   own: what a call reads from a looked-up version is shown only when that version passes the
   condition, not when another version of the same member does. A version the condition hides
   reads blank, as if it were not in the warehouse. A condition tested through a dated table is
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
+
+  `hidden_as` says how a hidden name is answered. `"not_permitted"`, the default, is described
+  above. With `"not_defined"`, `query`, `values`, `catalog` and `export` answer a hidden name as a
+  name the package does not define: the verdict, the reason, the message, the fixes, the options
+  and the text are those an unused name gets, also where a table or a column of the warehouse is
+  spelled the same. Any other value is refused when the view is built. With it:
+
+  - The numbers of an answer are the same with either value. What is left also answers: an entity
+    with two ways, one of them through a hidden name, is reached by the other.
+  - A call by time that only a hidden clock could date stays `not_permitted`, as does a measure of
+    a `snapshot:` table whose `every` names a hidden clock: a measure with no clock counts all
+    its rows whatever window is asked, so it is not answered as one. No reply names the clock.
+  - A call the row conditions stop stays `not_permitted`.
 
   Row conditions rely on the following key and validity guarantees:
 
@@ -482,6 +511,7 @@ class DuckDBExecutor:
 
     def __init__(self, path: str) -> None:
         self.connection = duckdb.connect(path, read_only=True)
+        self.connection.execute("SET TimeZone = 'UTC'")  # the package's timezone
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Sequence[Mapping[str, Any]]:
         cursor = self.connection.execute(sql, list(params))
@@ -493,6 +523,27 @@ package = load_package("examples/pigeon")
 result = query(package, {"metrics": ["emails_sent"]}, connection=DuckDBExecutor("pigeon.duckdb"))
 ```
 
+### What an executor sets
+
+A connection the engine opens itself needs none of this, except where the table says so. An
+executor's session is its own, and the engine cannot see how it is set. In another zone the call
+still answers, with no error, and a timestamp with a zone may be counted on the wrong day.
+
+| Warehouse | Set for every statement |
+|---|---|
+| DuckDB, MotherDuck, DuckLake | `SET TimeZone = '<zone>'`, the package's `timezone`. The default is the machine's zone |
+| PostgreSQL | `SET TIME ZONE '<zone>'`, the package's `timezone` |
+| Snowflake | `ALTER SESSION SET TIMEZONE = '<zone>'`, the package's `timezone`. The default is `America/Los_Angeles`. Also `WEEK_START = 1`, for either `week_start` of the package: the SQL makes a Sunday week from a Monday one |
+| Databricks | `SET TIME ZONE 'UTC'`, for a package in any zone |
+| BigQuery | the connection property `time_zone` = `UTC` on each query job, for a package in any zone |
+| ClickHouse | `session_timezone = 'UTC'`, for a package in any zone, unless the server is in UTC; the engine's own connection takes the server's zone. ClickHouse 24 also needs `allow_experimental_join_condition = 1` |
+| Athena | nothing |
+
+No other warehouse has a session setting that moves the start of a week.
+
+A statement names each table by the package's `schema:`, so the session also needs the database,
+catalog or project that holds that schema as its default.
+
 ## What comes back
 
 Every reply has one verdict; `not_available`, one reason.
@@ -502,18 +553,25 @@ Every reply has one verdict; `not_available`, one reason.
 | `defined` | rows; every result column is one governed definition, unchanged, or a `by` entry of a listing |
 | `composed` | rows; at least one column was built in this call from governed parts |
 | `more_than_one_meaning` | the call reads more than one way; nothing runs; `options` lists each reading as one thing to send |
-| `not_available` | the answer is not in the definitions, or the caller may not have it; nothing runs |
+| `not_available` | the answer is not in the definitions, or the caller may not have it |
 | `invalid_request` | the call could not be read; `errors` lists each fault: `at`, `problem`, `fix` |
 | `failed` | no rows: the warehouse returned an error, the connection failed, or the timeout was reached; the SQL is kept |
 
 | Reason, with `not_available` | Means |
 |---|---|
 | `not_defined` | a name has no definition, or is `internal`, or is one `graph.yml` disallows (its entity first in `closest`) |
-| `raw_column` | a column was named where a defined name is required |
+| `raw_column` | a column was named where a defined name is required, in a formula with or without its table (`avg(cost_usd)`, `avg(sms_sends.cost_usd)`) |
 | `forbidden_by_rule` | a rule of a definition forbids it, such as adding a balance across days; or a composed column takes a name `graph.yml` disallows |
-| `unsupported` | the engine cannot compute this shape of question, such as a listing given `time` |
+| `unsupported` | the engine cannot compute this shape of question, such as a listing given `time`, or a formula of numbers with no measure |
 | `no_route` | nothing declared connects the measure's table (a listing's rows) to what was asked |
 | `not_permitted` | the caller's view hides it |
+
+`statement_sent` says whether a statement of the call went to the warehouse. It is `true` beside
+rows, and `false` on a dry run and on a refusal the definitions decide, on which nothing runs. Three
+refusals need the warehouse first, so they come back with `true` and no rows: a literal of a type
+the warehouse refused, two columns whose types do not compare, and on ClickHouse a date before 1900
+or after 2299. A `failed` reply has `true` unless it failed before a statement was sent, as when the
+connection could not be opened.
 
 A refusal is an answer, not an error: `instead` holds calls that are allowed, each as a fragment to
 send, and `closest` the names nearest an unknown one. Beside the rows, the reply states the window
@@ -522,7 +580,8 @@ way each entity was reached (`routing`), the scope of each `for` entry, how many
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
 added up (`may_be_added_up`). A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50). `render_text(result)` prints it as text,
-compact by default; `include` adds the definitions used, the tables read and the SQL.
+compact by default; `include` adds the definitions used, the tables read and the SQL: the
+answer's, and that of each [statement beside it](#the-statements-a-call-runs).
 
 ```json
 {"metrics": [{"naive": "sum(credit_balance per day)"}], "time": {"from": "2026-01", "to": "2026-01"}}
@@ -531,6 +590,78 @@ compact by default; `include` adds the definitions used, the tables read and the
 This one is refused: `forbidden_by_rule`, because `credit_balance` is a snapshot and adding it
 across days counts one balance once per day. `instead` offers `credit_balance`,
 `avg(credit_balance per day)` and `avg(credit_balance per account)`.
+
+### A check that was not measured
+
+After the rows, a call runs its checks: the unmatched rows, the row count, the data's last day, the
+total and the column summaries. When one of them fails, the rows still come back with their
+verdict, and `not_measured` lists the check. It is `[]` on every other reply.
+
+```text
+{"verdict": "defined", "rows": [["free", 149], ["pro", 19729]], "unmatched": null,
+ "not_measured": [{"check": "unmatched", "reason": "memory_limit_exceeded"}],
+ "null_reasons": {"unmatched": "failed"}}
+```
+
+The text says it straight after the rows: `Not measured: unmatched rows (DuckDB ran out of memory).
+Rows may be missing from this answer.`
+
+| `check` | Null in the reply |
+|---|---|
+| `unmatched` | `unmatched`, and a snapshot column's `read_on`. A row no filter could test is not in the answer, and nothing else in the reply says so |
+| `rows_total` | `rows_total`. A full page still gives `next_offset`, since more rows may follow it |
+| `data_through` | `time.data_through`, `time.partial_periods` and the missing `time.measures[].data_through`: the last period may be incomplete |
+| `for` | `for[].passing` and `for[].of` |
+| `total` | each column's `total`, and `per.members` |
+| `column_summaries` | `column_summaries`, the counts of `time.empty_periods`, `time.partial_periods` of a total with no grain, and a column's `type` when every value on the page is blank |
+
+Each of these fields is then null, never an empty list or 0, and `null_reasons` gives its path as
+`failed`. A field that rests on two checks is null without either: the counts of empty periods
+need the data's last day when periods are filled or the call has no window.
+
+| `reason` | Means |
+|---|---|
+| `warehouse_error` | the warehouse refused the statement, or returned a value that cannot be read; `sql_also` holds the statement, to run by hand |
+| `memory_limit_exceeded` | DuckDB could not allocate memory |
+| `timeout` | the call reached its `timeout_s`, or an executor raised `TimeoutError` |
+| `out_of_time` | the checks' own time ran out |
+| `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL's closes after a check that was stopped or lost its server, not after one the server refused; Snowflake's ADBC driver closes it after any error. A call never opens a second |
+
+The column summaries of a grouped call or a listing with no grain are read from the rows, and
+their statement is not sent (nor listed in `sql_also`), when the page holds every row of the
+answer and the rows are sure to give the warehouse's own values. That is so on DuckDB, DuckLake,
+PostgreSQL and ClickHouse; elsewhere, and through an executor, the statement always runs.
+
+The checks of a call share 10 seconds, or as long as the rows took when that was longer, and never
+more than `timeout_s` leaves them. The unmatched rows run first. A check is stopped by the
+warehouse's own statement timeout. Athena, MotherDuck and DuckLake have none, so there the reply
+stops waiting for the statement, and the warehouse may still finish it. Nothing stops a statement
+inside an executor: its result is used, and the checks after it are not sent.
+
+## The statements a call runs
+
+A call runs the statement that answers it and, on the same connection, the statements that say
+what the rows leave out. The warehouse bills each like any other query. `dry_run` runs none of
+them, and lists them all with their SQL: the answer's in `sql`, the others in `sql_also`, each with
+its purpose. On a run, `sql_also` lists those that ran.
+
+| Purpose | What it is for | Skipped when |
+|---|---|---|
+| `answer` | the rows | never |
+| `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not. A call the warehouse refused over a type sends one more, to name the literal to change | the package files settle every type |
+| `rows_total` | how many rows the answer has beyond this page | the page holds every row |
+| `total` | each column over all rows, since a ratio or a distinct count is no sum of its groups | the call is a listing, or no column has a total |
+| `data_through` | the last day with data, one statement per table and clock: which periods are partial | the call has no window and no grain |
+| `unmatched` | the rows that a lookup could not match, a filter could not test or a clock does not date; the days a snapshot lacks; and, in a statement of its own, how many entities pass each `for` entry | the call reads only the measure's own table, with no window, grain, snapshot or `for` entry, or is a listing with no `for` entry |
+| `column_summaries` | what each column holds over every row (distinct values, least, greatest, median), and the periods with no rows | the page holds every row and gives the same values ([above](#a-check-that-was-not-measured)) |
+
+No option turns them off: a row that a filter could not test is missing from the answer, and only
+`unmatched` says so. To see what they cost, read the warehouse's query history. On a connection
+the engine opens, each statement ends with a comment that names its purpose, such as
+`/* semantic-rails: unmatched */`; those of `values` and `export` say `values` and `export`, and
+those of `check` and `profile` say `profile`. The comment never changes, so a warehouse's result
+cache still works. `sql` and `sql_also` hold the text without it, and an executor is sent the text
+without it.
 
 ## What is refused
 
@@ -551,6 +682,7 @@ every one.
 | neither a metric nor a `by` entry | name a measure or metric, or list with `by` alone |
 | a table or model name where an entity belongs | "write the entity or role" |
 | a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`; the `for` form |
+| a literal the warehouse will not compare with its column (`frame_size < 56` on a text column), found when the call runs | the comparison with a literal of the column's type: `frame_size < '56'` |
 | `like`; a function the grammar does not know | `contains`, `starts_with`, `ends_with`; the functions it knows |
 | the same key twice in the JSON text | send it once |
 
@@ -581,6 +713,15 @@ none reads as it did in 0.4.0. Use `catalog(package, name=...)` for a named defi
 by owner, filter the visible entries:
 `[e for e in catalog(package, caller_view=view).entries if e.technical_owner == "data-team"]`.
 
+From Python, `catalog(package, tables_read=True)` also gives each entry its own `tables_read`: the
+tables it reads, each with its columns, as a dry run that names only that entry reports them. No
+warehouse is opened. A measure or metric that must be told which date to use gets what it reads
+whichever of its `clocks` is chosen; a clock gets its own column. It is null, and left out of the
+entry's JSON, where no call can name the entry alone (a column several tables list, an entity no
+table lists the members of, a measure that may not be added up), and where that reply would
+withhold it under the `caller_view`. A call that combines entries can read more tables than each of
+them does: ask for the call's own `tables_read` with `dry_run`.
+
 In a query reply, the measure and metric records in `definitions_used` carry each resolved
 owner that is set. In a package check, model-specific findings and check items carry the
 model's `technical_owner` when it has one.
@@ -603,6 +744,9 @@ It returns one page: `name` as asked; `count_of`, the entity whose members each 
 `values` then empty. `search` keeps the values whose text holds the word, letter case ignored; a
 word whose lower case differs from one warehouse to another (`Straße`) is refused, `unsupported`,
 and nothing is sent. `values` takes no `timeout_s`.
+
+The Query MCP runs up to four calls at once; a call's timeout starts when it runs. Overlapping calls
+on one DuckDB file share it, with up to the memory limit for each.
 
 The Query MCP gives engine-managed `query` and `values` calls 30 seconds to open the connection
 and run their statements. Set `--timeout-s 120` for a longer call or `--timeout-s 0` to disable

@@ -62,12 +62,15 @@ SQL_CAST_TYPE_NAMES = frozenset(
         "FLOAT64",
         "INT64",
         "INTEGER",
+        # PostgreSQL: a money's text read back (dialects.PostgresDialect.number_or_blank).
+        "MONEY",
         "NUMBER",
         "NUMERIC",
         "STRING",
         "TEXT",
         "TIMESTAMP",
         "TIMESTAMPTZ",
+        "TIMESTAMP WITH TIME ZONE",
         "TIMESTAMP_NTZ",
         "TIMESTAMP_LTZ",
         "VARCHAR",
@@ -76,6 +79,9 @@ SQL_CAST_TYPE_NAMES = frozenset(
 SQL_FUNCTION_NAMES = frozenset(
     {
         "ABS",
+        # BigQuery: a blank of a column's own type, over no rows (_statements._answer._with_types).
+        # Engine-only: the dialects' call_names keep it out of `call` expressions.
+        "ANY_VALUE",
         # Trino/Athena percentile aggregate.
         "APPROX_PERCENTILE",
         # BigQuery percentile path (PERCENTILE_CONT is window-only there).
@@ -89,6 +95,9 @@ SQL_FUNCTION_NAMES = frozenset(
         # A generated series of days, in Snowflake's, BigQuery's, Trino/Athena's and Databricks'
         # spellings. Engine-only: the dialects' call_names keep them out of `call` expressions.
         "ARRAY_GENERATE_RANGE",
+        # Snowflake: a VARIANT's number as a float, blank for any other type
+        # (dialects.SnowflakeDialect.number_or_blank).
+        "AS_DOUBLE",
         "AVG",
         # A boolean group's lowest and highest value (dialects.SqlDialect.boolean_bounds).
         "BOOL_AND",
@@ -130,6 +139,9 @@ SQL_FUNCTION_NAMES = frozenset(
         "JSON_EXTRACT",
         "JSON_EXTRACT_STRING",
         "LAG",
+        # BigQuery: a JSON number as a float, blank for a JSON value that is none
+        # (dialects.BigQueryDialect.number_or_blank).
+        "LAX_FLOAT64",
         "LEAD",
         "LEFT",
         "LENGTH",
@@ -154,6 +166,7 @@ SQL_FUNCTION_NAMES = frozenset(
         "PG_TYPEOF",
         "SYSTEM$TYPEOF",
         "TYPEOF",
+        "TO_JSON",
         "TO_VARIANT",
         "SUBSTRING_INDEX",
         "UNIX_MICROS",
@@ -278,7 +291,9 @@ _FUNCTION_CANONICAL_NAMES = {
     "TO_TYPE_NAME": "toTypeName",
 }
 _FUNCTION_CANONICAL_VALUES = frozenset(_FUNCTION_CANONICAL_NAMES.values())
-_CAST_TYPE_RE = re.compile(r"^(?P<base>[A-Z_][A-Z0-9_]*)(?:\((?P<args>\d+(?:,\d+)?)\))?$")
+_CAST_TYPE_RE = re.compile(
+    r"^(?P<base>TIMESTAMP WITH TIME ZONE|[A-Z_][A-Z0-9_]*)(?:\((?P<args>\d+(?:,\d+)?)\))?$"
+)
 _WINDOW_FRAME_RE = re.compile(r"^ROWS BETWEEN (?:UNBOUNDED|\d+) PRECEDING AND CURRENT ROW$")
 
 
@@ -525,7 +540,8 @@ class SqlCase:
 class SqlCast:
     expr: SqlExpr
     type_name: str
-    # TRY_CAST (DuckDB): blank where the value has no such reading, the type pair included.
+    # TRY_CAST: blank where the value has no such reading, the type pair included on DuckDB;
+    # Snowflake takes only a string.
     try_cast: bool = False
 
     def __post_init__(self) -> None:
@@ -656,6 +672,7 @@ SqlExpr = (
     | SqlIndexAccess
     | SqlParameterizedCall
     | SqlJsonExtract
+    | SqlNamedArg
 )
 
 
@@ -1053,3 +1070,5 @@ class RenderedStatement:
 
     sql: str
     parameters: tuple[Any, ...]  # one ParameterSlot per placeholder
+    # (the name in the text, the name written) where the warehouse cannot hold the written one
+    column_mapping: tuple[tuple[str, str], ...] = ()

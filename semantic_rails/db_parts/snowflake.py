@@ -1,23 +1,17 @@
-"""Snowflake warehouse adapters and connection-option helpers.
-
-Extracted from :mod:`semantic_rails.db` to keep that module under the
-500-LOC ceiling. The public API is unchanged — :mod:`semantic_rails.db`
-re-exports every name defined here, so external callers should keep
-importing from ``semantic_rails.db``.
+"""Snowflake's native-connector adapter, its connection options and the registry factory, which
+also opens the ADBC path.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
-import subprocess
 from collections.abc import Mapping
-from decimal import Decimal
 from typing import Any, cast
 
 from ..dialects import (
-    SNOWFLAKE_CLI_CONNECTION_OPTIONS,
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
+    SNOWFLAKE_WEEK_START,
+    backslash_escaped_string_literal,
     dialect_for_warehouse,
     normalize_connection_option_name,
     snowflake_native_direct_connect_errors,
@@ -41,6 +35,7 @@ from .common import (
     require_missing_env,
     rows_from_cursor,
     secret_value,
+    session_time_zone,
     timeout_option,
 )
 from .common import (
@@ -48,96 +43,12 @@ from .common import (
 )
 
 
-def _extract_snowflake_json_rows(stdout: str) -> list[dict[str, Any]]:
-    text = str(stdout or "").strip()
-    if not text:
-        return []
-    # CLI stdout may contain query result rows — never attach it to error
-    # details, which flow into public HTTP/MCP/CLI error envelopes. Only
-    # bounded metadata (length, JSON error position) is safe to surface.
-    try:
-        payload = json.loads(text, parse_float=Decimal)
-    except json.JSONDecodeError as exc:
-        raise SemanticLayerError(
-            "QUERY_EXECUTION_ERROR",
-            f"Snowflake CLI returned invalid JSON_EXT output: {exc}",
-            details={"engine": "snowflake", "stdout_bytes": len(text), "stdout_redacted": True},
-        ) from exc
-    if isinstance(payload, list):
-        return [dict(row or {}) for row in payload if isinstance(row, dict)]
-    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-        return [dict(row or {}) for row in payload["data"] if isinstance(row, dict)]
-    raise SemanticLayerError(
-        "QUERY_EXECUTION_ERROR",
-        "Snowflake CLI returned an unexpected JSON_EXT payload",
-        details={"engine": "snowflake", "stdout_bytes": len(text), "stdout_redacted": True},
-    )
-
-
-class SnowflakeCliAdapter(WarehouseAdapter):
-    engine = "snowflake"
-    # Honors statement_timeout_ms via ALTER SESSION wrapper around the SQL.
-    supports_statement_timeout = True
-
-    def __init__(self, connection_name: str, options: dict[str, Any] | None = None):
-        self.connection_name = str(connection_name).strip()
-        if not self.connection_name:
-            raise SemanticLayerError(
-                "INVALID_CONFIG", "Snowflake adapter requires a connection name"
-            )
-        self.options = _normalize_snowflake_cli_options(options or {})
-
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
-
-    def query_prepared(
-        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
-        reject_parameters(prepared, self)
-        timeout_s = _limit_timeout_seconds(limits)
-        effective_sql = prepared.sql
-        if timeout_s > 0:
-            # Snowflake supports session-level statement timeout via ALTER SESSION.
-            # Compose a multi-statement script so the timeout is set then released.
-            effective_sql = (
-                f"alter session set statement_timeout_in_seconds = {timeout_s};\n"
-                f"{effective_sql};\n"
-                "alter session unset statement_timeout_in_seconds;"
-            )
-        cmd = build_snowflake_cli_command(self.connection_name, effective_sql, self.options)
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise query_execution_error(
-                {
-                    "engine": self.engine,
-                    "connection_kind": "snowflake_cli",
-                    "connection": self.connection_name,
-                    "option_keys": sorted(self.options),
-                    "sql_redacted": True,
-                    "exit_code": result.returncode,
-                },
-            )
-        try:
-            rows = _extract_snowflake_json_rows(result.stdout)
-        except SemanticLayerError as exc:
-            details = dict(exc.details)
-            details.setdefault("connection_kind", "snowflake_cli")
-            details.setdefault("connection", self.connection_name)
-            details.setdefault("sql_redacted", True)
-            raise SemanticLayerError(exc.code, str(exc), details=details) from exc
-        return restore_column_names(_clip_rows(rows, limits), prepared)
-
-    def close(self) -> None:
-        return None
-
-
 class SnowflakeNativeAdapter(WarehouseAdapter):
     engine = "snowflake"
     # Honors statement_timeout_ms via ALTER SESSION on the session-level
     # STATEMENT_TIMEOUT_IN_SECONDS parameter.
     supports_statement_timeout = True
+    _kept_timeout_s = 0  # the timeout a statement of `one_call` left; 0: the session's
 
     def __init__(
         self,
@@ -159,6 +70,10 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     f"Snowflake native connection is incomplete: {'; '.join(direct_errors)}",
                 )
         self._conn: Any = None
+        # The zone the session is opened in; blank leaves the account's, the user's or the named
+        # profile's. A statement that names another runs in its own, and the session gets its
+        # zone back.
+        self.time_zone = ""
 
     def _uses_direct_connection(self) -> bool:
         return self.credential_provider is not None or not snowflake_native_direct_connect_errors(
@@ -320,7 +235,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         for key in ("authenticator", "database", "schema", "warehouse", "role"):
             if self.options.get(key):
                 kwargs[key] = self.options[key]
-        session_parameters: dict[str, Any] = {}
+        session_parameters: dict[str, Any] = dict(SNOWFLAKE_WEEK_START)
         if self.options.get("query_tag"):
             session_parameters["QUERY_TAG"] = self.options["query_tag"]
         statement_timeout = int_option(
@@ -333,10 +248,11 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         )
         if "statement_timeout_seconds" in self.options:
             session_parameters["STATEMENT_TIMEOUT_IN_SECONDS"] = statement_timeout
-        # Named profiles own their session map. Apply authored numeric timeouts separately
-        # after connecting so connector's shallow merge cannot drop inherited keys.
+        # Named profiles own their session map. Apply the week's start and authored numeric
+        # timeouts separately after connecting so connector's shallow merge cannot drop
+        # inherited keys.
         named_profile = "connection_name" in kwargs
-        if session_parameters and not named_profile:
+        if not named_profile:
             kwargs["session_parameters"] = session_parameters
         if not named_profile or "connect_timeout_seconds" in self.options:
             kwargs["login_timeout"] = timeout_option(
@@ -363,6 +279,9 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         ):
             kwargs.update(_revocation_check_kwargs(self.options))
         kwargs.setdefault("application", "semantic-rails")
+        if self.time_zone:
+            # Sent at login with the session's parameters, those of a named profile kept.
+            kwargs["timezone"] = self.time_zone
         return kwargs
 
     def _connection(self) -> Any:
@@ -377,14 +296,16 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 ) from exc
             kwargs = self._connect_kwargs()
             connection = snowflake.connector.connect(**kwargs)
-            if "connection_name" in kwargs and "statement_timeout_seconds" in self.options:
+            if "connection_name" in kwargs:
+                parameters: dict[str, Any] = dict(SNOWFLAKE_WEEK_START)
+                if "statement_timeout_seconds" in self.options:
+                    timeout = int(self.options["statement_timeout_seconds"])
+                    parameters["STATEMENT_TIMEOUT_IN_SECONDS"] = timeout
+                settings = " ".join(f"{key.lower()} = {n}" for key, n in parameters.items())
                 try:
                     cursor = connection.cursor()
                     try:
-                        timeout = int(self.options["statement_timeout_seconds"])
-                        cursor.execute(
-                            f"alter session set statement_timeout_in_seconds = {timeout}"
-                        )
+                        cursor.execute(f"alter session set {settings}")
                     finally:
                         cursor.close()
                 except Exception:
@@ -393,6 +314,10 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     raise
             self._conn = connection
         return self._conn
+
+    @staticmethod
+    def _set_zone(cursor: Any, zone: str) -> None:
+        cursor.execute("alter session set timezone = " + backslash_escaped_string_literal(zone))
 
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         return self.query_prepared(
@@ -412,6 +337,8 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 for key in ("_network_timeout", "_socket_timeout")
             }
             original_timeout: int | None = None
+            zone = session_time_zone(limits)
+            original_zone: str | None = None
             try:
                 if timeout_s > 0:
                     read_timeout = timeout_option(
@@ -428,24 +355,33 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                             key,
                             client_wait_timeout(max(read_timeout, value or 0), timeout_s),
                         )
+                if self.one_call:
+                    self._keep_timeout(cursor, timeout_s)
+                elif timeout_s > 0:
                     cursor.execute("show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session")
                     original_timeout = int(cursor.fetchone()[1])
                     cursor.execute(f"alter session set statement_timeout_in_seconds = {timeout_s}")
+                if zone and zone != self.time_zone:
+                    cursor.execute("show parameters like 'TIMEZONE' in session")
+                    original_zone = str(cursor.fetchone()[1])
+                    self._set_zone(cursor, zone)
                 cursor.execute(prepared.sql)
                 rows = rows_from_cursor(cursor, limits=limits)
                 return restore_column_names(_clip_rows(rows, limits), prepared)
             finally:
-                if original_timeout is not None:
-                    try:
+                try:
+                    if original_zone is not None:
+                        self._set_zone(cursor, original_zone)
+                    if original_timeout is not None:
                         cursor.execute(
                             f"alter session set statement_timeout_in_seconds = {original_timeout}"
                         )
-                    except Exception:
-                        # A session whose inherited deadline could not be restored
-                        # must never be reused by the next query.
-                        self._conn = None
-                        connection.close()
-                        raise
+                except Exception:
+                    # A session whose inherited zone or deadline could not be restored
+                    # must never be reused by the next query.
+                    self._conn = None
+                    connection.close()
+                    raise
                 for key, value in original_waits.items():
                     setattr(connection, key, value)
                 cursor.close()
@@ -462,11 +398,25 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 },
             ) from exc
 
+    def _keep_timeout(self, cursor: Any, timeout_s: int) -> None:
+        """Give the session of `one_call` this statement's timeout, if the statement before left
+        another. With none, it is again the one the session was opened with."""
+        if timeout_s == self._kept_timeout_s:
+            return
+        wanted = timeout_s or int(self.options.get("statement_timeout_seconds") or 0)
+        cursor.execute(
+            f"alter session set statement_timeout_in_seconds = {wanted}"
+            if wanted
+            else "alter session unset statement_timeout_in_seconds"
+        )
+        self._kept_timeout_s = timeout_s
+
     def close(self) -> None:
         try:
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None
+                self._kept_timeout_s = 0
         finally:
             provider = self.credential_provider
             self.credential_provider = None
@@ -476,23 +426,16 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     clear()
 
 
-def _normalize_snowflake_options(
-    kind: str, options: dict[str, Any], allowed: tuple[str, ...]
-) -> dict[str, str]:
+def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, str]:
     # Shared logic (unknown-option rejection, literal-secret rejection,
     # key normalization) lives in db_parts.common so every adapter
     # enforces the same secrets contract.
-    label = "Snowflake CLI" if kind == "snowflake_cli" else "Snowflake native"
-    return normalize_connection_options("snowflake", kind, options, allowed, label=label)
-
-
-def _normalize_snowflake_cli_options(options: dict[str, Any]) -> dict[str, str]:
-    return _normalize_snowflake_options("snowflake_cli", options, SNOWFLAKE_CLI_CONNECTION_OPTIONS)
-
-
-def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, str]:
-    normalized = _normalize_snowflake_options(
-        "snowflake_native", options, SNOWFLAKE_NATIVE_CONNECTION_OPTIONS
+    normalized = normalize_connection_options(
+        "snowflake",
+        "snowflake_native",
+        options,
+        SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
+        label="Snowflake native",
     )
     secret_literal_keys = {"password", "token", "private_key"}
     for key in secret_literal_keys:
@@ -554,32 +497,9 @@ def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
         from .adbc import SNOWFLAKE_PROFILE, AdbcAdapter
 
         return AdbcAdapter(package.connection.options, profile=SNOWFLAKE_PROFILE)
-    if kind not in ("snowflake_cli", "snowflake_native"):
+    if kind != "snowflake_native":
         raise SemanticLayerError(
             "INVALID_CONFIG",
             f"Unsupported Snowflake connection kind '{kind}'",
         )
-    if kind == "snowflake_native":
-        return SnowflakeNativeAdapter(package.connection.name, options=package.connection.options)
-    return SnowflakeCliAdapter(package.connection.name, options=package.connection.options)
-
-
-def build_snowflake_cli_command(
-    connection_name: str, sql: str, options: dict[str, Any] | None = None
-) -> list[str]:
-    connection = str(connection_name).strip()
-    if not connection:
-        raise SemanticLayerError("INVALID_CONFIG", "Snowflake adapter requires a connection name")
-    normalized = _normalize_snowflake_cli_options(options or {})
-    cmd = ["snow", "sql", "-c", connection]
-    option_flags = {
-        "database": "--database",
-        "schema": "--schema",
-        "warehouse": "--warehouse",
-        "role": "--role",
-    }
-    for option_name in SNOWFLAKE_CLI_CONNECTION_OPTIONS:
-        if option_name in normalized:
-            cmd.extend([option_flags[option_name], normalized[option_name]])
-    cmd.extend(["--format", "JSON_EXT", "-q", sql])
-    return cmd
+    return SnowflakeNativeAdapter(package.connection.name, options=package.connection.options)

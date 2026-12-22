@@ -60,13 +60,17 @@ class WarehouseAdapter(ABC):
     # the warehouse level set this to False; the runtime surfaces a
     # `warnings` entry so the caller learns the limit was best-effort.
     # Defaults to False — adapters that can enforce timeouts must
-    # explicitly opt in. (DuckDB: False; SnowflakeCliAdapter: True via
-    # session-level ALTER SESSION.)
+    # explicitly opt in.
     supports_statement_timeout: bool = False
     # Whether ``query_prepared`` accepts ``parameters=`` and sends those values
     # to the driver separately from the SQL. Every other adapter denies a
     # statement with parameter slots before reaching its driver.
     supports_parameters: bool = False
+    # The connection is one call's own and closes with the call, so a statement's time zone and
+    # timeout may stay set: the next statement sends only what differs, and nothing is put back.
+    # False for an adapter its maker may go on using: each statement leaves the session's
+    # settings as it found them.
+    one_call: bool = False
 
     @abstractmethod
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:

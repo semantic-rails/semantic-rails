@@ -23,6 +23,7 @@ Used by the seam (`seam.permit`), the catalog (`_catalog`) and the closest names
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass
@@ -34,14 +35,16 @@ from semantic_rails.grammar import (
     ChainStep,
     Conversion,
     ForEntry,
+    GrammarError,
     NameRef,
     Reference,
     names_in,
+    parse,
     print_tree,
 )
 from semantic_rails.package_files import columns_read
 from semantic_rails.package_model import LoadedPackage
-from semantic_rails.result import QueryResult, ValueColumn
+from semantic_rails.result import ComposedColumn, QueryResult, ValueColumn
 
 
 # ---------------------------------------------------------------- what the package defines
@@ -371,7 +374,12 @@ def written_hidden(
 
     def look(node: Any) -> None:
         for part in _nodes(node):
-            if isinstance(part, NameRef) and part.name in hidden:
+            if isinstance(part, NameRef) and "." in part.name:  # an attribute in a formula
+                steps = tuple(ChainStep(step) for step in part.name.split("."))
+                spelled = reference_hidden(package, Reference(steps), hidden, models)
+                if spelled is not None:
+                    found.setdefault(spelled)
+            elif isinstance(part, NameRef) and part.name in hidden:
                 found.setdefault(part.name)
             elif isinstance(part, Conversion):
                 for name in (part.base, part.converted):
@@ -390,8 +398,13 @@ def written_hidden(
     for metric in call.read_metrics:
         look(metric.formula)
     for shown in call.show or ():
-        if shown in hidden:
+        if shown in hidden and shown not in columns:
             found.setdefault(shown)
+    for column in (*(call.show or ()), *(entry.column for entry in call.order)):
+        # a group column made by `any()`, in the long form an open reply names it by
+        if "any(" in column:
+            with contextlib.suppress(GrammarError):
+                look(parse(column, "reference"))
     for reference in (*call.by, *call.order_attributes):
         look(reference)
     for condition in call.where:
@@ -451,13 +464,16 @@ def entry_hidden(package: LoadedPackage, name: str, kind: str, hidden: Collectio
 
 
 # ---------------------------------------------------------------- an answered reply
-def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> QueryResult:
+def answer_without_hidden(
+    package: LoadedPackage, result: QueryResult, hidden: Collection[str]
+) -> QueryResult:
     """An answer with every hidden name the engine wrote left out: hidden names are left
     out everywhere. The call wrote none,
     or `permit` would have refused it, so a hidden name in an answer is one the package's route,
     a definition's own line or a clock brought: a routing entry for a hidden entity, an
     unmatched count at a hidden step, a definition whose line names one, and a moment read at a
-    hidden clock are left out; a hidden clock's name is null where a field holds one."""
+    hidden clock are left out; a hidden clock's name is null where a field holds one. The metric
+    a composed column is the same as is the first the caller may use, or none."""
     if not hidden:
         return result
 
@@ -471,6 +487,13 @@ def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> Query
         c.model_copy(update={"clock": clock(c.clock)}) if isinstance(c, ValueColumn) else c
         for c in result.columns
     ]
+
+    def same_as(made: ComposedColumn) -> str | None:
+        if made.same_as_metric not in hidden:
+            return made.same_as_metric
+        same = (name for name, m in package.metrics.items() if m.text == made.expr)
+        return next((name for name in same if name not in hidden), None)
+
     time = result.time
     if time is not None:
         measures = [
@@ -496,6 +519,9 @@ def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> Query
             if result.unmatched is None
             else [u for u in result.unmatched if not named(u.step)],
             "routing": [r for r in result.routing if not named(r.entity)],
+            "composed_columns": [
+                c.model_copy(update={"same_as_metric": same_as(c)}) for c in result.composed_columns
+            ],
             "definitions_used": [
                 d for d in result.definitions_used if not (named(d.name) or named(d.expr))
             ],
@@ -526,13 +552,33 @@ def _reads_hidden(tables: Any, columns: dict[str, set[str]]) -> bool:
     )
 
 
+def _without_composed(text: str, composed: Collection[str], models: Collection[str]) -> str:
+    """A statement's text without the places that write a composed column's name as the call's
+    own: after AS, or read off a step of the statement. Read off a table (`orders_1.status`, or
+    `p0.status` in a lookup's projection) the name is the table's column, and stays."""
+    if not composed:
+        return text
+
+    def kept(found: re.Match[str]) -> str:
+        step = found["step"] or ""
+        off_a_table = step == "p0" or re.sub(r"_\d+$", "", step) in models
+        return found[0] if off_a_table else ""
+
+    names = "|".join(map(re.escape, composed))
+    return re.sub(rf"""\b(?:AS |(?P<step>\w+)\.)["`]?(?:{names})\b["`]?""", kept, text)
+
+
 def shows_hidden_column(
-    package: LoadedPackage, result: QueryResult, hidden: Collection[str]
+    package: LoadedPackage,
+    result: QueryResult,
+    hidden: Collection[str],
+    composed: Collection[str] = (),
 ) -> bool:
     """Whether what a reply says of the warehouse names a column a hidden name stands for. The
     call wrote no hidden name, but a statement may read one all the same: a snapshot reads its
     clock with no window, a route passes the key of a hidden entity. The lineage is asked first;
-    each statement's text is read too, so nothing rests on the lineage being whole."""
+    each statement's text is read too, so nothing rests on the lineage being whole. `composed`
+    are the call's composed names, which its statements write as their own."""
     columns = hidden_columns(package, hidden)
     if not columns:
         return False
@@ -544,6 +590,7 @@ def shows_hidden_column(
     if result.warehouse_error is not None:
         texts.append(result.warehouse_error.message or "")
     for text in texts:
+        text = _without_composed(text, composed, package.models)
         words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
         if any(table in words and not names.isdisjoint(words) for table, names in columns.items()):
             return True

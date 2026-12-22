@@ -1,2 +1,0 @@
-compile -n q16_revenue_by_customer_segment_as_of_delivered_time
-execute compiled SQL in DuckDB

@@ -13,11 +13,20 @@ from .types import EntityWay, Hop, WayChoice
 
 # ---------------------------------------------------------------- plain ways
 def plain_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityWay, ...]:
-    """Every plain way from a model to an entity; see `_plain_ways`. Worked out once."""
+    """Every plain way from a model to an entity; see `_plain_ways`. Worked out once. Those of an
+    edition are the whole package's that pass no name left out."""
+    if package.whole is not None:
+        every = plain_ways(package.whole, model, entity)
+        return tuple(w for w in every if not _passes(w, package.unknown))
     found: tuple[EntityWay, ...] = _once(
         package, ("plain_ways", model, entity), lambda: _plain_ways(package, model, entity)
     )
     return found
+
+
+def _passes(way: EntityWay, names: frozenset[str]) -> bool:
+    """Whether a way takes a step one of the names writes: a role, or the entity it lands on."""
+    return any(hop.name in names or hop.entity in names for hop in way.hops)
 
 
 def _plain_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityWay, ...]:
@@ -127,7 +136,15 @@ def _pick(
     tuple[EntityWay, ...],
 ]:
     """Own key, else the routes line, else the single plain way; hop count never decides.
-    Worked out once per package, model and entity."""
+    Worked out once per package, model and entity. In an edition, the way the whole package
+    picks, so no caller's rows are reached another way than everyone's; where it picks none, the
+    single way that passes no name left out."""
+    if package.whole is not None:
+        way, chosen, _ = _pick(package.whole, model, entity)
+        seen = plain_ways(package, model, entity)
+        if way is None and len(seen) == 1:
+            return seen[0], "single_way", seen
+        return way, chosen, seen
     picked: tuple[
         EntityWay | None,
         Literal["own_key", "package_route", "single_way"] | None,

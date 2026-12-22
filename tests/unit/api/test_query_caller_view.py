@@ -883,3 +883,33 @@ def test_a_condition_value_binds_by_its_own_type_and_is_nowhere_in_the_reply(
     for item in value if isinstance(value, list) else [value]:
         if not isinstance(item, bool):  # "True" may stand in a reply for other reasons
             assert str(item) not in reply, item
+
+
+# ---------------------------------------------------------------- a column in a formula
+def test_a_hidden_attribute_in_a_formula_is_not_permitted_as_in_by(pkg):
+    """`user.country` written with its entity is one of the call's names wherever it stands."""
+    view = CallerView(hidden_names=frozenset(["user.country"]))
+    grouped = _dry(pkg, {"metrics": ["emails_sent"], "by": ["user.country"]}, view)
+    for formula in ("max(user.country)", "emails_sent / user.country", "(user.country)"):
+        reply = _dry(pkg, {"metrics": [{"x": formula}]}, view)
+        assert (reply["verdict"], reply["reason"]) == ("not_available", "not_permitted")
+        for field in ("message", "not_permitted", "closest", "instead"):
+            assert reply[field] == grouped[field]
+
+
+@pytest.mark.parametrize("shape", ["avg({})", "avg(sms_sends.{})", "sms_sent / sms_sends.{}"])
+def test_a_column_in_a_formula_is_read_against_the_names_the_view_shows(pkg, shape):
+    """`cost_usd` is shown by `sms_cost` alone. A view without that measure replies as for a name
+    nothing defines; the whole package replies with the measure to use."""
+    view = CallerView(hidden_names=frozenset(["sms_cost"]), sees_sql=False)
+    real, made_up = (
+        _dry(pkg, {"metrics": [{"x": shape.format(name)}]}, view)
+        for name in ("cost_usd", "zzzz_zzz")
+    )
+    assert (real["verdict"], real["reason"]) == ("not_available", "not_defined")
+    text = json.dumps(real)
+    assert "sms_cost" not in text and "column of" not in text and "raw" not in text
+    assert real["message"].replace("cost_usd", "zzzz_zzz") == made_up["message"]
+    assert real["instead"] == made_up["instead"]
+    seen = _dry(pkg, {"metrics": [{"x": shape.format("cost_usd")}]}, None)
+    assert seen["reason"] == "raw_column" and "sms_cost" in json.dumps(seen["closest"])

@@ -79,6 +79,7 @@ SIGNATURES = {
         ("name", KW, None),
         ("tag", KW, None),
         ("caller_view", KW, None),
+        ("tables_read", KW, False),
     ],
     "values": [
         ("package", POK, NO),

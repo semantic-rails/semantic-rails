@@ -16,6 +16,12 @@ Connection contract:
 - Every query runs with ``QueryJobConfig(default_dataset=
   "<project>.<dataset>")`` so unqualified table names (``jaffle_order``)
   resolve inside the configured dataset.
+- Every query runs with the connection property ``time_zone`` ``UTC``. The
+  dialect writes the package's zone into the SQL and reads a ``DATETIME`` as
+  UTC through ``CAST(x AS TIMESTAMP)``, which takes the job's default zone.
+  That is UTC unless the project or the organization has another
+  (docs.cloud.google.com/bigquery/docs/default-configuration). It is a
+  property of the job and makes no session.
 - ``limits.statement_timeout_ms`` maps to ``QueryJobConfig
   .job_timeout_ms`` — BigQuery's native job timeout: the service
   attempts to stop the job server-side once the timeout elapses.
@@ -177,6 +183,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
             client = self.client()
             bigquery = self._bigquery()
             job_config = bigquery.QueryJobConfig()
+            job_config.connection_properties = [bigquery.ConnectionProperty("time_zone", "UTC")]
             default_dataset = self.default_dataset_id()
             if default_dataset:
                 job_config.default_dataset = default_dataset

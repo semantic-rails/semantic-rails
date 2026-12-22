@@ -16,7 +16,11 @@ from semantic_rails.sql_preparation import bigquery_quoted_identifier
 def bigquery(shop_for, tmp_path, monkeypatch):
     package = shop_for(tmp_path / "package", "bigquery", "shop")
     client = Mock()
-    driver = SimpleNamespace(Client=lambda **kwargs: client, QueryJobConfig=SimpleNamespace)
+    driver = SimpleNamespace(
+        Client=lambda **kwargs: client,
+        QueryJobConfig=SimpleNamespace,
+        ConnectionProperty=lambda key, value: (key, value),
+    )
     monkeypatch.setattr("semantic_rails.db_parts.bigquery.import_driver", lambda *a, **kw: driver)
     return package, client
 
@@ -54,7 +58,7 @@ def test_bigquery_export_pages_and_sql(bigquery, tmp_path, offset, limit):
     assert report.verdict == "defined" and report.rows == 4, report.message
     assert target.read_bytes() == b'customer.tier\r\nsame\r\nsame\r\nother\r\n""\r\n'
     sql = client.query.call_args.args[0]
-    assert sql == report.sql and f"`{alias}`" in sql
+    assert sql == f"{report.sql}\n/* semantic-rails: export */" and f"`{alias}`" in sql
     if offset:
         assert f"LIMIT {limit or (2**63 - 1)}\nOFFSET {offset}" in sql
     else:
