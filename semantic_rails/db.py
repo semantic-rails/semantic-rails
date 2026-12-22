@@ -15,7 +15,6 @@ from __future__ import annotations
 import importlib
 import inspect
 import os
-import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -73,18 +72,10 @@ def _row_to_dict(description: Any, row: Any) -> dict[str, Any]:
 @dataclass
 class Database:
     conn: Any
-    engine: str
 
     @classmethod
-    def connect(cls, db_path: str, *, engine: str = "duckdb", read_only: bool = False) -> Database:
-        if engine == "duckdb":
-            return cls(
-                conn=connect_duckdb(db_path, read_only=read_only),
-                engine=engine,
-            )
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        return cls(conn=conn, engine="sqlite")
+    def connect(cls, db_path: str, *, read_only: bool = False) -> Database:
+        return cls(conn=connect_duckdb(db_path, read_only=read_only))
 
     def execute(self, sql: str, params: Iterable[Any] | None = None) -> None:
         cur = self.conn.cursor()
@@ -104,13 +95,8 @@ class Database:
         cur = self.conn.cursor()
         if on_cursor is not None:
             on_cursor(cur)  # e.g. a statement timeout must interrupt this cursor, not self.conn
-        if self.engine == "duckdb":
-            set_duckdb_time_zone(cur, time_zone)
-            description, fetched = materialized_duckdb_result(cur, sql, params, max_rows=max_rows)
-        else:
-            cur.execute(sql, list(params or []))
-            description = cur.description
-            fetched = cur.fetchmany(max_rows + 1) if max_rows is not None else cur.fetchall()
+        set_duckdb_time_zone(cur, time_zone)
+        description, fetched = materialized_duckdb_result(cur, sql, params, max_rows=max_rows)
         truncated = max_rows is not None and len(fetched) > max_rows
         if truncated:
             fetched = fetched[:max_rows]

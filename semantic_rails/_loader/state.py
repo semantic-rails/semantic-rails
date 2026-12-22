@@ -66,7 +66,6 @@ class _LoadState:
         self.bad_routes: dict[Any, Any] = {}  # routes lines the grammar refused, as written
         self.measures: dict[str, MeasureDef] = {}
         self.metric_defs: dict[str, MetricDef] = {}
-        self.package_ok = False
         self.graph_ok = False
         self.links_dropped = False  # a link's model file did not load, so its link is not known
         self.reads_cycle: set[str] = set()  # metrics in a loop, and every metric that reads one

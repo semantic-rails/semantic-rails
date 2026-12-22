@@ -222,7 +222,7 @@ def _attached_duckdb(
             except BaseException:
                 self._remove_spill()
                 raise
-            self._db = Database(conn=_UsingCatalog(connection, catalog), engine="duckdb")
+            self._db = Database(conn=_UsingCatalog(connection, catalog))
 
         def close(self) -> None:
             try:

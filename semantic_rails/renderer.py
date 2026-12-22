@@ -187,7 +187,7 @@ def _quote_ident(value: str) -> str:
 # reads them, and an enclosing statement's), or to a table or table function, which hides an
 # enclosing CTE alias of that name. So a warehouse table named or aliased like a CTE elsewhere,
 # or like a CTE defined after it, is read as a table.
-# One render's parameter marker and the slot of each parameter it emits (``render_with_slots``).
+# One render's parameter marker and the slot of each parameter it emits (``collecting_slots``).
 _EMITTED_SLOTS: ContextVar[tuple[str, list[ParameterSlot]] | None] = ContextVar(
     "emitted_slots", default=None
 )
@@ -719,15 +719,6 @@ def collecting_slots() -> Iterator[_Slots]:
         yield slots
     finally:
         _EMITTED_SLOTS.reset(token)
-
-
-def render_with_slots(
-    query: SqlSelect, profile: str | None = None, *, dialect: SqlDialect | None = None
-) -> tuple[str, tuple[ParameterSlot, ...]]:
-    """``render_select_for_profile``, with the slot of each ``?`` in text order."""
-    with collecting_slots() as slots:
-        sql = render_select_for_profile(query, profile, dialect=dialect)
-    return slots.read(sql)
 
 
 # The nine warehouses a 0.4.0 package may name.

@@ -21,8 +21,3 @@ def relation_parts(relation: str) -> list[str] | None:
 
 def quote_identifier(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
-
-
-def quote_relation(relation: str) -> str:
-    """Quote each dotted part, as the SQL renderer splits it."""
-    return ".".join(quote_identifier(part) for part in str(relation).split("."))

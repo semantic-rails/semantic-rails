@@ -293,7 +293,6 @@ class _Ran:
     rows: dict[int, tuple[tuple[str, ...], tuple[tuple[Any, ...], ...]]] = field(
         default_factory=dict
     )
-    rows_total_ran: bool = False
 
 
 def _names(tree: Any) -> tuple[str, ...]:
@@ -377,8 +376,6 @@ def _run(
                 ran.rows[index] = (names, got.rows)
                 if "page" in statement.purposes:
                     page_rows = len(got.rows)
-                if "rows_total" in statement.purposes:
-                    ran.rows_total_ran = True
     except (ConnectionFailed, StatementFailed) as fault:
         raise _Failed(fault.error) from None
     return ran
