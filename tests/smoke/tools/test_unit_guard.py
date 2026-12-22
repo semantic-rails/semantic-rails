@@ -9,6 +9,7 @@ Rules held:
 - A session fixture that a smoke test set up, and whose teardown waits (as stopping a server does), is
   finished outside the guard: the unit test that ran last passes, with no error at its teardown.
 - The time that fixture takes to stop is no unit test's: it is not in the unit budget.
+- Unit tests that together go over the budget get a warning, shown on GitHub too, and still pass.
 - The guard still covers a unit test's own work: a unit test that sleeps in its own call fails, even when
   it catches the guard's exception; so does one whose own fixture opens a file for writing; and a unit test
   that does neither, in the same run, passes."""
@@ -169,6 +170,15 @@ def test_the_time_a_smoke_tests_server_takes_to_stop_is_not_in_the_unit_budget(s
     assert (int(found[1]), float(found[3])) == (1, BUDGET)
     assert float(found[2]) < BUDGET < STOPPING_TAKES
     assert "OVER BUDGET" not in smoke_then_unit.out
+
+
+def test_unit_tests_over_the_budget_pass_with_a_warning(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    files = {"tests/unit/pure/test_pure.py": PURE_UNIT_TEST}
+    run = _run(tmp_path / "over", files, "-o", "unit_budget_seconds=0")
+    assert run.code == 0, run.out
+    assert "s of 0.00 s  -- OVER BUDGET" in run.out
+    assert "\n::warning title=The unit tests are over their budget::unit tests: 1, " in run.out
 
 
 def test_a_unit_test_that_sleeps_in_its_own_call_still_fails_though_it_catches_the_guards_exception(

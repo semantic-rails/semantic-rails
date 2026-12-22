@@ -4,10 +4,12 @@ of both tiers ran.
 
     python scripts/test_tiers.py run                      # the second tier
     python scripts/test_tiers.py verify [--every-driver]  # after the unit tests and `run`
+    python scripts/test_tiers.py verify-servers           # after the tests of PostgreSQL and ClickHouse
 
 `run` starts one pytest a part and prints each part's log when all have ended, those that failed
 last. Each writes a JUnit file to `test-results/`, where CI's unit tests write theirs, and `verify`
-reads them: a part that was killed or never ran left none, and that is an error.
+reads them: a part that was killed or never ran left none, and that is an error. `verify-servers`
+reads `test-results/servers.xml`, which CI's job with the two servers writes.
 """
 
 from __future__ import annotations
@@ -39,6 +41,9 @@ PARTS = ("unit", *TOGETHER, *AFTERWARDS)
 # that CI's Python 3.12 job installs. A pull request that removes a test lowers its number here.
 LEAST = {"unit": 7458, "smoke": 421, "cases": 2308, "query": 2245}
 WITH_DRIVERS = {"query": 40}
+# How many tests run with the two servers, and how many of them name each one.
+LEAST_WITH_SERVERS = 410
+LEAST_ON_SERVER = {"postgres": 202, "clickhouse": 180}
 
 
 # ---------------------------------------------------------------- run
@@ -114,6 +119,30 @@ def problems(every_driver: bool) -> list[str]:
     return found
 
 
+def server_problems() -> list[str]:
+    """What is wrong with the results of the tests of PostgreSQL and ClickHouse, or nothing."""
+    try:
+        tests = ET.parse(RESULTS / "servers.xml").findall(".//testcase")
+    except (OSError, ET.ParseError):
+        return ["the tests of the servers left no results: they were stopped, or never ran"]
+    found, passed = [], []
+    for test in tests:
+        name = f"{test.attrib['classname']}::{test.attrib['name']}"
+        if (skipped := test.find("skipped")) is not None:
+            found.append(f"{name} was skipped: {skipped.get('message')}")
+        elif test.find("failure") is None and test.find("error") is None:
+            passed.append(test.attrib["name"])
+    on = {server: sum(f"[{server}" in name for name in passed) for server in LEAST_ON_SERVER}
+    for what, ran, least in (
+        ("with the servers", len(passed), LEAST_WITH_SERVERS),
+        *((f"on {server}", on[server], least) for server, least in LEAST_ON_SERVER.items()),
+    ):
+        print(f"{ran} tests ran {what}, of at least {least}")
+        if ran < least:
+            found.append(f"{ran} tests ran {what}, and {least} are expected")
+    return found
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -122,10 +151,11 @@ def main() -> int:
     verify.add_argument(
         "--every-driver", action="store_true", help="no test may miss a warehouse's driver"
     )
+    commands.add_parser("verify-servers", help="check that every test of a server ran")
     given = parser.parse_args()
     if given.command == "run":
         return run(TOGETHER, AFTERWARDS)
-    found = problems(given.every_driver)
+    found = problems(given.every_driver) if given.command == "verify" else server_problems()
     print(*found, sep="\n", file=sys.stderr)
     return 1 if found else 0
 
