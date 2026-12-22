@@ -72,6 +72,38 @@ name: Warehouse live tests
 # role with bigquery.jobs.create and bigquery.datasets.create. The tests give each statement a limit
 # of 100 MiB billed. BigQuery has no limit for a run or a day but the project's own quota, "Query
 # usage per day": set it too.
+#
+# athena-live holds no key. The job signs in to AWS with GitHub's own token for this run
+# (docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws), so
+# the role's trust policy must name this repository and the environment athena-live, and nothing
+# wider. The environment holds these three secrets:
+#
+#   SR_ATHENA_ROLE_ARN        the role that the job takes
+#   SR_ATHENA_WORKGROUP       a workgroup of Athena engine version 3 that overrides the settings of a
+#                             client, limits the data that one query scans, and writes its results to
+#                             the folder below; any other is refused before a query runs
+#   SR_ATHENA_S3_STAGING_DIR  s3://<bucket>/<folder> in the same region. Have the bucket expire its
+#                             files after a day
+#
+# and one environment variable:
+#
+#   SR_ATHENA_REGION          the region of the three, such as eu-west-1
+#
+# The role needs, and no more than:
+#
+#   on the workgroup  athena:GetWorkGroup, StartQueryExecution, GetQueryExecution, GetQueryResults
+#                     and StopQueryExecution
+#   in Glue           on the catalog, the databases sr_query_* and their tables and functions:
+#                     glue:CreateDatabase, GetDatabase, GetDatabases, DeleteDatabase, CreateTable,
+#                     GetTable, GetTables, UpdateTable and DeleteTable; and on the database
+#                     `default`, GetDatabase and GetDatabases, without which Athena runs nothing
+#   on the bucket     s3:GetBucketLocation, ListBucket and ListBucketMultipartUploads
+#   in the folder     s3:GetObject, PutObject, DeleteObject, AbortMultipartUpload and
+#                     ListMultipartUploadParts
+#
+# Athena bills each query for at least 10 MB, and a run has about 60 of them, so it costs less than a
+# cent. The results of the queries stay in the folder until the bucket expires them. A run that is
+# killed also leaves its Glue database, which is then safe to drop, and its tables' files.
 on:
   workflow_dispatch:
     inputs:
@@ -79,7 +111,7 @@ on:
         description: "Where to run; each one costs money"
         required: true
         type: choice
-        options: [snowflake, databricks, motherduck, bigquery, all]
+        options: [snowflake, databricks, motherduck, bigquery, athena, all]
       select:
         description: "A pytest -k expression, such as snapshot; blank runs every test"
         required: false
@@ -307,3 +339,64 @@ jobs:
         env:
           SELECT: ${{ inputs.select }}
         run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml bigquery --select="$SELECT"
+
+  athena-live:
+    name: Every kind of statement on Athena
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'semantic-rails/semantic-rails'
+      && (inputs.warehouse == 'athena' || inputs.warehouse == 'all')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # to sign in to AWS
+    timeout-minutes: 15
+    environment: athena-live
+    concurrency:
+      # One run at a time. A run in progress ends by itself, so its database is dropped.
+      group: athena-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --group dev --extra athena --locked
+      - name: Check that the environment names a role
+        env:
+          SR_ATHENA_ROLE_ARN: ${{ secrets.SR_ATHENA_ROLE_ARN }}
+        run: |
+          if [ -z "$SR_ATHENA_ROLE_ARN" ]; then
+            echo "::error::The environment has no secret SR_ATHENA_ROLE_ARN"; exit 1
+          fi
+      # Last before the tests, so that no step before them has the login. It ends after an hour.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.SR_ATHENA_ROLE_ARN }}
+          aws-region: ${{ vars.SR_ATHENA_REGION }}
+          mask-aws-account-id: true
+      - name: Run the tests on Athena
+        env:
+          SELECT: ${{ inputs.select }}
+          SR_ATHENA_WORKGROUP: ${{ secrets.SR_ATHENA_WORKGROUP }}
+          SR_ATHENA_S3_STAGING_DIR: ${{ secrets.SR_ATHENA_S3_STAGING_DIR }}
+          SR_ATHENA_REGION: ${{ vars.SR_ATHENA_REGION }}
+        run: |
+          # With no workgroup the Athena tests are not collected, so stop here.
+          if [ -z "$SR_ATHENA_WORKGROUP" ]; then
+            echo "::error::The environment has no secret SR_ATHENA_WORKGROUP"; exit 1
+          fi
+          args=()
+          [ -z "$SELECT" ] || args=(-k "$SELECT")
+          uv run --no-sync pytest tests/query/test_every_statement.py -q -rfEs --tb=short \
+            --timeout-method=signal --junitxml=live-results.xml "${args[@]}"
+      - name: Verify the Athena tests ran
+        env:
+          SELECT: ${{ inputs.select }}
+        run: uv run --no-sync python scripts/verify_live_tests.py live-results.xml athena --select="$SELECT"

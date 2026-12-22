@@ -1,6 +1,7 @@
-"""What the Databricks, MotherDuck and BigQuery fixtures of conftest.py send, on stand-ins for their
-drivers and for the REST API that tells a size: no account is needed, and nothing leaves the
-machine. Snowflake's fixture has its own module, test_snowflake_fixture.py."""
+"""What the Databricks, MotherDuck, BigQuery and Athena fixtures of conftest.py send, on stand-ins
+for their drivers, for the REST API that tells a size and for AWS's own clients: no account is
+needed, and nothing leaves the machine. Snowflake's fixture has its own module,
+test_snowflake_fixture.py."""
 
 from __future__ import annotations
 
@@ -31,9 +32,24 @@ SETTINGS = {
         "SR_BIGQUERY_LOCATION": "a_location",
         "SR_BIGQUERY_CREDENTIALS_FILE": "a_key.json",
     },
+    "athena": {
+        "SR_ATHENA_WORKGROUP": "a-secret-group",
+        "SR_ATHENA_S3_STAGING_DIR": "s3://a-bucket/a-folder",
+        "SR_ATHENA_REGION": "eu-west-1",
+    },
 }
-SMALLEST = {"databricks": "2X-Small", "motherduck": "pulse", "bigquery": ""}
+SMALLEST = {"databricks": "2X-Small", "motherduck": "pulse", "bigquery": "", "athena": ""}
 CAP = 100 * 1024**2
+# What Athena tells of a workgroup that the fixture takes.
+WORKGROUP = {
+    "EnforceWorkGroupConfiguration": True,
+    "BytesScannedCutoffPerQuery": CAP,
+    "ResultConfiguration": {"OutputLocation": "s3://a-bucket/a-folder/"},
+    "EngineVersion": {
+        "SelectedEngineVersion": "AUTO",
+        "EffectiveEngineVersion": "Athena engine version 3",
+    },
+}
 ITEMS = {
     "graph": "entities: []\n",
     "models": {"items": "table: items\nmeasures: {items: count()}\n"},
@@ -43,8 +59,9 @@ ITEMS = {
 
 class Driver:
     """One warehouse's driver. It keeps the options of each connection, each statement with the
-    settings of its job (BigQuery's), and each question to the REST API. A login or a statement
-    that holds `refuse` fails, and its error repeats what it was given, as a driver's may."""
+    settings of its job (BigQuery's), each question to the REST API, and what Athena's fixture asks
+    of Glue and S3. A login or a statement that holds `refuse` fails, and its error repeats what it
+    was given, as a driver's may."""
 
     def __init__(self, warehouse: str, folder) -> None:
         self.refuse, self.size = "", SMALLEST[warehouse]
@@ -53,6 +70,10 @@ class Driver:
         self.jobs: list[dict] = []
         self.asked: list[tuple] = []
         self.closed = 0
+        self.workgroup: dict = json.loads(json.dumps(WORKGROUP))
+        self.made: list[dict] = []
+        self.files: list[str] = []
+        self.kept: list[str] = []  # the files that S3 does not let the run delete
         self._file = str(folder / "a_database.duckdb")
         self._connect = duckdb.connect
 
@@ -89,6 +110,43 @@ class Driver:
             return SimpleNamespace(result=lambda **_: [])
 
         return SimpleNamespace(query=send, close=self.close)
+
+    def athena(self, **options):
+        self._login(options)
+        cursor = MagicMock(description=None, fetchmany=MagicMock(return_value=[]))
+        cursor.__enter__.return_value = cursor
+        cursor.execute.side_effect = self._send
+        return SimpleNamespace(cursor=lambda **_: cursor, close=self.close)
+
+    def aws(self, service, region_name):
+        """The client of one service of AWS: Athena, Glue or S3."""
+        assert region_name == "eu-west-1"
+
+        def get_work_group(**asked):
+            self.asked.append(asked)
+            if self.refuse == "login":
+                raise RuntimeError(f"refused {asked}")
+            return {"WorkGroup": {"Configuration": self.workgroup}}
+
+        def pages(Bucket, Prefix):  # noqa: N803 - as S3 names them
+            found = [file for file in self.files if file.startswith(f"s3://{Bucket}/{Prefix}")]
+            keys = [{"Key": file.removeprefix(f"s3://{Bucket}/")} for file in found]
+            return [{"Contents": keys[:2]}, {"Contents": keys[2:]}] if keys else [{}]
+
+        def delete_objects(Bucket, Delete):  # noqa: N803
+            named = [f"s3://{Bucket}/{file['Key']}" for file in Delete["Objects"]]
+            self.files = [file for file in self.files if file not in named or file in self.kept]
+            left = [{"Code": "AccessDenied"} for file in named if file in self.kept]
+            return {"Errors": left} if left else {}
+
+        return {
+            "athena": SimpleNamespace(get_work_group=get_work_group),
+            "glue": SimpleNamespace(create_table=lambda **table: self.made.append(table)),
+            "s3": SimpleNamespace(
+                get_paginator=lambda _: SimpleNamespace(paginate=pages),
+                delete_objects=delete_objects,
+            ),
+        }[service]
 
     def https(self, host, timeout):
         """The REST API, which refuses to tell a size of None."""
@@ -143,6 +201,9 @@ def driver_of(monkeypatch, tmp_path):
             monkeypatch.setitem(sys.modules, "databricks.sql", sql)
         elif warehouse == "motherduck":
             monkeypatch.setattr(duckdb, "connect", driver.motherduck)
+        elif warehouse == "athena":
+            monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=driver.aws))
+            monkeypatch.setitem(sys.modules, "pyathena", SimpleNamespace(connect=driver.athena))
         else:
             bigquery = SimpleNamespace(
                 Client=driver.bigquery,
@@ -379,6 +440,7 @@ def test_a_duckling_whose_size_is_not_told_is_a_warning(driver_of, open_hosted):
         ("motherduck", "USE "),  # a database that is not there
         ("bigquery", "login"),
         ("bigquery", "SELECT 1"),  # its client logs in with its first statement
+        ("athena", "login"),
     ],
 )
 def test_a_refused_connection_does_not_repeat_the_settings(
@@ -395,3 +457,145 @@ def test_a_refused_question_does_not_repeat_the_token(driver_of, open_hosted):
     driver = driver_of("databricks")
     driver.refuse = "header"
     assert _refusal(open_hosted("databricks")).endswith("not told (ValueError)")
+
+
+@pytest.mark.parametrize(
+    ("setting", "told", "said"),
+    [
+        ("EnforceWorkGroupConfiguration", False, "override the settings of a client"),
+        ("BytesScannedCutoffPerQuery", None, "limit the data that one query scans"),
+        (
+            "ResultConfiguration",
+            {"OutputLocation": "s3://a-bucket/another-folder/"},
+            "write its results to SR_ATHENA_S3_STAGING_DIR",
+        ),
+        # Athena keeps the results itself, and tells no place of them.
+        ("ResultConfiguration", {}, "write its results to SR_ATHENA_S3_STAGING_DIR"),
+        (
+            "EngineVersion",
+            {"EffectiveEngineVersion": "DuckDB engine version 1"},
+            "run Athena engine version 3",
+        ),
+    ],
+)
+def test_an_athena_workgroup_must_hold_the_run_to_its_limits(
+    driver_of, open_hosted, setting, told, said
+):
+    driver = driver_of("athena")
+    driver.workgroup[setting] = told
+    assert _refusal(open_hosted("athena")) == f"the workgroup must {said}"
+    assert driver.asked == [{"WorkGroup": "a-secret-group"}]
+    assert driver.options == driver.sent == driver.made == []
+
+
+def test_athena_tables_are_made_by_glue_and_filled_by_athena(driver_of, open_hosted):
+    """An Iceberg table keeps an instant in a type that no CREATE TABLE of Athena has."""
+    driver = driver_of("athena")
+    clocks = [("day", "date"), ("at", "timestamp"), ("seen", "instant?")]
+    with open_hosted("athena") as opened:
+        row = ("2026-01-02", "2026-01-02 03:04:05", "2026-01-02 03:04:05-05:00")
+        clocked = {"clocked": ([*clocks, ("kind", "text")], [(*row, "it's")])}
+        opened.build(**{**ITEMS, "tables": {**ITEMS["tables"], **clocked}})
+    assert [(table["DatabaseName"], table["Name"]) for table in driver.made] == [
+        (opened.schema, "items"),
+        (opened.schema, "clocked"),
+    ]
+    iceberg = [table["OpenTableFormatInput"]["IcebergInput"] for table in driver.made]
+    tables = [table["CreateIcebergTableInput"] for table in iceberg]
+    assert tables[1]["Location"] == f"s3://a-bucket/a-folder/{opened.schema}/clocked"
+    types = {f["Name"]: f["Type"] for table in tables for f in table["Schema"]["Fields"]}
+    assert types == {
+        "id": "int",
+        "price": "decimal(10,2)",
+        "day": "date",
+        "at": "timestamp",
+        "seen": "timestamptz",
+        "kind": "string",
+    }
+    create, items, clocked, drop = driver.sent
+    assert items == (
+        f"INSERT INTO {opened.schema}.items VALUES (1, CAST('1.50' AS DECIMAL(10, 2))), (2, NULL)"
+    )
+    assert clocked == (
+        f"INSERT INTO {opened.schema}.clocked VALUES (CAST('2026-01-02' AS DATE), "
+        "CAST('2026-01-02 03:04:05' AS TIMESTAMP(6)), "
+        "CAST('2026-01-02 03:04:05-05:00' AS TIMESTAMP(6) WITH TIME ZONE), 'it''s')"
+    )
+
+
+@pytest.mark.parametrize("refuse", ["", "DROP SCHEMA"])
+def test_athena_leaves_no_file_of_the_run_and_touches_no_other(driver_of, open_hosted, refuse):
+    driver = driver_of("athena")
+    driver.refuse = refuse
+    others = ["s3://a-bucket/a-folder/a-result.csv", "s3://a-bucket/a-folder/sr_query_0/items/1"]
+    failure = pytest.raises(RuntimeError, match=refuse or "a test failed")
+    with failure, open_hosted("athena") as opened:
+        own = [f"s3://a-bucket/a-folder/{opened.schema}/items/{n}" for n in range(3)]
+        driver.files = [*others, *own]
+        raise RuntimeError("a test failed")
+    assert driver.files == others
+
+
+def test_a_file_that_athenas_run_may_not_delete_fails_it(driver_of, open_hosted):
+    driver = driver_of("athena")
+    left = pytest.raises(pytest.fail.Exception, match=r"^1 files are left in S3 \(AccessDenied\)$")
+    with left, open_hosted("athena") as opened:
+        driver.files = [f"s3://a-bucket/a-folder/{opened.schema}/items/{n}" for n in range(3)]
+        driver.kept = driver.files[1:2]
+
+
+def test_the_installed_aws_clients_take_what_athenas_run_asks(monkeypatch, open_hosted):
+    """Each request is held to AWS's own description of it, which botocore carries, and is answered
+    here, so nothing leaves the machine."""
+    sent = []
+
+    def answer(client, operation, asked):
+        described = client.meta.service_model.operation_model(operation).input_shape
+        assert not (faults := validate_parameters(asked, described)), faults
+        sent.append((operation, asked))
+        ended = {"QueryExecutionId": "a_query", "Query": "a text", "Status": {"State": "SUCCEEDED"}}
+        column = {"Name": "items", "Type": "bigint", "Precision": 19, "Scale": 0}
+        column["Nullable"] = "UNKNOWN"
+        rows = [{"Data": [{"VarCharValue": value}]} for value in ("items", "2")]
+        return {
+            "GetWorkGroup": {"WorkGroup": {"Configuration": WORKGROUP}},
+            "StartQueryExecution": {"QueryExecutionId": "a_query"},
+            "GetQueryExecution": {"QueryExecution": {**ended, "StatementType": "DML"}},
+            "GetQueryResults": {
+                "ResultSet": {"Rows": rows, "ResultSetMetadata": {"ColumnInfo": [column]}}
+            },
+            "ListObjectsV2": {"Contents": [{"Key": "a-folder/a-file"}]},
+        }.get(operation, {})
+
+    monkeypatch.setattr(BaseClient, "_make_api_call", answer)
+    for name, value in {
+        **SETTINGS["athena"],
+        "AWS_ACCESS_KEY_ID": "a_key",
+        "AWS_SECRET_ACCESS_KEY": "a_secret",
+    }.items():
+        monkeypatch.setenv(name, value)
+    with open_hosted("athena") as opened:
+        package = opened.build(**ITEMS)
+        call = {"metrics": ["items"]}
+        result = query(package, call, connection=opened.connection, timeout_s=120)
+    assert result.rows == [[2]], result
+    started = [asked for operation, asked in sent if operation == "StartQueryExecution"]
+    assert {asked["WorkGroup"] for asked in started} == {"a-secret-group"}
+    engine = [asked for asked in started if "COUNT(1)" in asked["QueryString"]]
+    assert engine[0]["QueryExecutionContext"]["Database"] == opened.schema
+    others = {operation for operation, _ in sent} - {"GetQueryExecution", "GetQueryResults"}
+    assert others == {
+        "GetWorkGroup",
+        "StartQueryExecution",
+        "CreateTable",
+        "ListObjectsV2",
+        "DeleteObjects",
+    }
+
+
+try:
+    import pyathena  # noqa: F401
+    from botocore.client import BaseClient
+    from botocore.validate import validate_parameters
+except ImportError:  # CI allows no such skip, and has no Athena driver
+    del test_the_installed_aws_clients_take_what_athenas_run_asks

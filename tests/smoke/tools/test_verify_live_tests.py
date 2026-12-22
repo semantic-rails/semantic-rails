@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "verify_live_tests.py"
-WAREHOUSES = ["snowflake", "databricks", "motherduck", "bigquery"]
+WAREHOUSES = ["snowflake", "databricks", "motherduck", "bigquery", "athena"]
 WHOLE = [f"test_{n}" for n in range(10)]
 
 

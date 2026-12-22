@@ -43,10 +43,11 @@ Any test module reaches the helpers through fixtures, with no import:
   SR_CLICKHOUSE_* variables (`.env.example`); with no host set, the warehouse's tests are skipped.
   No secret is printed or written into a test's name or message.
 - `hosted_or_duckdb`: once per module, a `LiveWarehouse` on DuckDB and one on each hosted warehouse
-  whose switch is set (`HOSTED`: Snowflake, Databricks, MotherDuck and BigQuery). They are not among
-  `live_warehouse`'s, so only a module that asks for them runs there, which costs money. With its
-  switch unset, a hosted warehouse's tests are not collected, since CI allows a skip of no other
-  warehouse than `live_warehouse`'s.
+  whose switch is set (`HOSTED`: Snowflake, Databricks, MotherDuck, BigQuery and Athena). They are
+  not among `live_warehouse`'s, so only a module that asks for them runs there, which costs money.
+  With its switch unset, a hosted warehouse's tests are not collected, since CI allows a skip of no
+  other warehouse than `live_warehouse`'s.
+- `print_at_the_end(line)`: a line that the run prints after its last test, also when all passed.
 - `plain(rows)`: numbers as floats rounded to six places, so each warehouse's number types compare.
 """
 
@@ -320,11 +321,24 @@ TYPES = {
         "local_instant": "TIMESTAMP",
         "money": "NUMERIC(10, 2)",
     },
+    # As a statement names them: an Iceberg table keeps a time to the microsecond, and Athena's
+    # plain TIMESTAMP is one of milliseconds. An Iceberg table has one type for an instant, which
+    # keeps the moment and no offset, so it stands for both kinds.
+    "athena": {
+        "int": "INTEGER",
+        "text": "VARCHAR",
+        "bool": "BOOLEAN",
+        "date": "DATE",
+        "timestamp": "TIMESTAMP(6)",
+        "instant": "TIMESTAMP(6) WITH TIME ZONE",
+        "local_instant": "TIMESTAMP(6) WITH TIME ZONE",
+        "money": "DECIMAL(10, 2)",
+    },
 }
 TYPES["motherduck"] = TYPES["duckdb"]
 # Where a text is not stored in a column of another type unless it is cast: BigQuery refuses it for
-# a number, and Databricks for some types.
-CASTS = {"databricks", "bigquery"}
+# a number, Databricks for some types, and Athena for every type.
+CASTS = {"databricks", "bigquery", "athena"}
 
 
 def _literal(value: Any) -> str:
@@ -357,7 +371,8 @@ def _column_type(warehouse: str, table: str, column: str, kind: str, rows: Seque
 
 def table_statements(warehouse: str, schema: str, tables: Mapping[str, Table]) -> list[str]:
     """The statements that create and fill `tables` in `schema` (a database on ClickHouse); the
-    schema itself is created by the caller. A table with no rows is created and left empty."""
+    schema itself is created by the caller. A table with no rows is created and left empty. On
+    Athena they only fill them (`LiveWarehouse.make_table`)."""
     statements = []
     for table, (columns, rows) in tables.items():
         typed = ", ".join(
@@ -365,7 +380,8 @@ def table_statements(warehouse: str, schema: str, tables: Mapping[str, Table]) -
             for i, (name, kind) in enumerate(columns)
         )
         engine = " ENGINE = MergeTree ORDER BY tuple()" if warehouse == "clickhouse" else ""
-        statements.append(f"CREATE TABLE {schema}.{table} ({typed}){engine}")
+        if warehouse != "athena":
+            statements.append(f"CREATE TABLE {schema}.{table} ({typed}){engine}")
         if rows:
             kinds = [kind for _, kind in columns]
             stored = [
@@ -621,6 +637,8 @@ class LiveWarehouse:
     schema: str
     connection: dict[str, Any]
     folders: pytest.TempPathFactory = field(repr=False)
+    # Makes an empty table of a name and columns, where no statement can make every type.
+    make_table: Callable[[str, Sequence[Column]], None] | None = field(default=None, repr=False)
 
     def build(
         self,
@@ -634,6 +652,9 @@ class LiveWarehouse:
     ) -> Package:
         """Creates and fills `tables` in the module's schema, and writes and loads the package
         (named `name`, in the zone `timezone`) that reads them."""
+        if self.make_table:
+            for table, (columns, _) in tables.items():
+                self.make_table(table, columns)
         for statement in table_statements(self.name, self.schema, tables):
             self.run(statement)
         folder = self.folders.mktemp(self.name) / name
@@ -738,7 +759,9 @@ def _connected(warehouse: str, connect: Callable[[], Any]) -> Any:
     try:
         return connect()
     except Exception as fault:
-        failed = f"{type(fault).__name__} {getattr(fault, 'errno', None) or ''}".strip()
+        told = getattr(fault, "response", None)  # AWS's reply, whose code names no setting
+        code = told["Error"]["Code"] if isinstance(told, dict) else getattr(fault, "errno", None)
+        failed = f"{type(fault).__name__} {code or ''}".strip()
     # Outside the `except`, or pytest would print the driver's error as what led to this one. No
     # context manager can do this: its own failure always keeps the error it was given.
     settings = f"the SR_{warehouse.upper()}_ settings"
@@ -1036,6 +1059,117 @@ def _bigquery_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehou
             yield LiveWarehouse("bigquery", run, name, options, folders)
 
 
+ATHENA_WORKGROUP = "SR_ATHENA_WORKGROUP"
+# The types of an Iceberg table's own schema (iceberg.apache.org/spec/#schemas-and-data-types).
+ICEBERG = {
+    "int": "int",
+    "text": "string",
+    "bool": "boolean",
+    "date": "date",
+    "timestamp": "timestamp",
+    "instant": "timestamptz",
+    "local_instant": "timestamptz",
+    "money": "decimal(10,2)",
+}
+
+
+def _check_athena_workgroup(client: Callable[[str], Any], folder: str) -> None:
+    """Fails unless the workgroup, whatever a client asks for, limits the data that a query may
+    scan and writes to the staging folder. Such a workgroup ignores a client's own folder, so where
+    the two differ, the results would go where no one looks for them."""
+    name = os.environ[ATHENA_WORKGROUP]
+    told = _connected("Athena", lambda: client("athena").get_work_group(WorkGroup=name))
+    settings = told["WorkGroup"]["Configuration"]
+    results = settings.get("ResultConfiguration", {}).get("OutputLocation", "")
+    engine = settings.get("EngineVersion", {}).get("EffectiveEngineVersion", "")
+    needs = {
+        "override the settings of a client": settings.get("EnforceWorkGroupConfiguration"),
+        "limit the data that one query scans": settings.get("BytesScannedCutoffPerQuery"),
+        "write its results to SR_ATHENA_S3_STAGING_DIR": results.rstrip("/") + "/" == folder,
+        "run Athena engine version 3": engine.endswith("version 3"),
+    }
+    if missing := [need for need, met in needs.items() if not met]:
+        pytest.fail(f"the workgroup must {' and '.join(missing)}", pytrace=False)
+
+
+@contextlib.contextmanager
+def _new_folder(client: Any, address: str) -> Iterator[None]:
+    """An S3 folder of the run's own, emptied at the end also when a test or a DROP fails."""
+    bucket, _, prefix = address.removeprefix("s3://").partition("/")
+    try:
+        yield
+    finally:
+        pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+        for page in pages:  # of at most 1,000 files, as many as one request deletes
+            if files := [{"Key": file["Key"]} for file in page.get("Contents", ())]:
+                done = client.delete_objects(
+                    Bucket=bucket, Delete={"Objects": files, "Quiet": True}
+                )
+                if left := done.get("Errors"):
+                    codes = sorted({fault["Code"] for fault in left})
+                    pytest.fail(f"{len(left)} files are left in S3 ({', '.join(codes)})")
+
+
+@contextlib.contextmanager
+def _athena_warehouse(folders: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new Glue database of Iceberg tables, whose files are in a new folder of the staging folder.
+    A DROP takes an Iceberg table's files with it, and a Hive table's it leaves. Athena's own
+    CREATE TABLE has no type for an instant, so Glue's API makes the tables, and Athena fills them
+    (docs.aws.amazon.com/athena/latest/ug/querying-iceberg-supported-data-types.html)."""
+    staging, region = "SR_ATHENA_S3_STAGING_DIR", "SR_ATHENA_REGION"
+    _need("Athena", ATHENA_WORKGROUP, staging, region)
+    import boto3
+    import pyathena
+
+    def client(service: str) -> Any:
+        return boto3.client(service, region_name=os.environ[region])
+
+    folder = os.environ[staging].rstrip("/") + "/"
+    _check_athena_workgroup(client, folder)
+    glue, s3 = client("glue"), client("s3")
+    connection = pyathena.connect(
+        work_group=os.environ[ATHENA_WORKGROUP],
+        s3_staging_dir=folder,
+        region_name=os.environ[region],
+    )
+
+    def run(statement: str) -> Any:
+        with connection.cursor() as cursor:
+            cursor.execute(statement)
+            return cursor.fetchall() if cursor.description else None
+
+    name = _new_name()
+
+    def make_table(table: str, columns: Sequence[Column]) -> None:
+        fields = [
+            {"Id": i, "Name": column, "Type": ICEBERG[kind.removesuffix("?")], "Required": False}
+            for i, (column, kind) in enumerate(columns, 1)
+        ]
+        made = {
+            "Location": f"{folder}{name}/{table}",
+            "Schema": {"Type": "struct", "Fields": fields},
+        }
+        iceberg = {"MetadataOperation": "CREATE", "Version": "2", "CreateIcebergTableInput": made}
+        glue.create_table(
+            DatabaseName=name, Name=table, OpenTableFormatInput={"IcebergInput": iceberg}
+        )
+
+    options = {
+        "region_env": region,
+        "s3_staging_dir_env": staging,
+        "workgroup": os.environ[ATHENA_WORKGROUP],
+        "database": name,
+    }
+    create = f"CREATE SCHEMA {name} COMMENT {_literal(SAFE_TO_DROP)}"
+    drop = f"DROP SCHEMA IF EXISTS {name} CASCADE"
+    with (
+        contextlib.closing(connection),
+        _new_folder(s3, f"{folder}{name}/"),
+        _new_schema(run, create, drop),
+    ):
+        yield LiveWarehouse("athena", run, name, options, folders, make_table)
+
+
 Opened = contextlib.AbstractContextManager[LiveWarehouse]
 # Each hosted warehouse: the variable that alone turns its tests on, when they are collected, and
 # what opens it.
@@ -1044,6 +1178,7 @@ HOSTED: dict[str, tuple[str, Callable[[pytest.TempPathFactory], Opened]]] = {
     "databricks": ("SR_DATABRICKS_HOST", _databricks_warehouse),
     "motherduck": (MOTHERDUCK_TOKEN, _motherduck_warehouse),
     "bigquery": ("SR_BIGQUERY_PROJECT", _bigquery_warehouse),
+    "athena": (ATHENA_WORKGROUP, _athena_warehouse),
 }
 TURNED_ON = [name for name, (switch, _) in HOSTED.items() if os.environ.get(switch)]
 
@@ -1059,6 +1194,19 @@ def hosted_or_duckdb(
         return
     with HOSTED[request.param][1](tmp_path_factory) as warehouse:
         yield warehouse
+
+
+_AT_THE_END = pytest.StashKey[list[str]]()
+
+
+@pytest.fixture(scope="session")
+def print_at_the_end(request) -> Callable[[str], None]:
+    return request.config.stash.setdefault(_AT_THE_END, []).append
+
+
+def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
+    for line in config.stash.get(_AT_THE_END, []):
+        terminalreporter.write_line(line)
 
 
 @pytest.fixture(scope="session")

@@ -1,5 +1,5 @@
 """Every kind of statement the engine writes, run at least once on DuckDB and on each hosted
-warehouse: Snowflake, Databricks, MotherDuck and BigQuery.
+warehouse: Snowflake, Databricks, MotherDuck, BigQuery and Athena.
 
 On a hosted warehouse it runs only when that warehouse's switch is set (`.env.example`), in a schema
 of its own that is dropped after the module. CI sets no switch, so there it runs on DuckDB alone. It
@@ -15,22 +15,27 @@ would. The answers below are worked out from these rows by hand.
 
 A second package is in UTC, over one table that holds each moment four times: as a date, as a plain
 timestamp, and as an instant of each kind. All four count it in the same month, in a session that
-begins in another zone.
+begins in another zone, except on Athena, whose sessions are all in UTC.
 
 One call asks for weeks, on Snowflake in a session that begins with Sunday as the first day of a
 week, as an account or a user may set it. The other warehouses have no such setting.
+
+A run on a hosted warehouse ends by printing how long the checks of each call took, and which of them
+ended past the time that a call gives them.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from collections.abc import Callable
 from typing import Any, get_args
 
 import pytest
 
-from semantic_rails import query
+from semantic_rails import _answer, query
+from semantic_rails._connection import WarehouseConnection
 from semantic_rails.result import OtherStatement, QueryResult
 
 GRAPH = "entities: [site, tag]\nlinks:\n  site <-> tag: site_tags\n"
@@ -319,8 +324,58 @@ UTC_TABLES = {
 }
 
 
+def _times(call: str, rows_s: float, checks: list[tuple[str, float]]) -> str:
+    """What the checks of one call took, each with the seconds since the rows came at which it ended.
+    They run one after another, and share what the engine gives them, which this reads."""
+    limit = max(_answer._CHECKS_S, rows_s)
+    ended, spent = [], 0.0
+    for name, took in checks:
+        spent += took
+        ended.append((name, spent))
+    late = [name for name, at in ended if at > limit]
+    told = ", ".join(f"{name} {at:.1f}" for name, at in ended) or "none"
+    verdict = f"PAST {limit:.0f} s: {', '.join(late)}" if late else f"all within {limit:.0f} s"
+    return f"{call}: rows in {rows_s:.1f} s; checks ended at {told}; {verdict}"
+
+
 @pytest.fixture(scope="module")
-def package(hosted_or_duckdb):
+def timed_checks(hosted_or_duckdb, print_at_the_end):
+    """Times the checks of each call on a hosted warehouse, and gives them longer on Athena.
+
+    The checks of a call share 10 seconds (`_CHECKS_S`), and one that is not done by then is not
+    measured. The calls here have up to seven, and Athena may take a second or more for each. This
+    module tests what a warehouse makes of each statement, so on Athena every one gets its time. What
+    a caller would have missed is in the times that the run prints (`_times`)."""
+    if hosted_or_duckdb.name == "duckdb":
+        yield
+        return
+    calls: dict[WarehouseConnection, tuple[str, list[tuple[str, float]], list[float]]] = {}
+    run = WarehouseConnection.run
+
+    def timed(self, *args, purpose, limit_s=None, **options):
+        test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
+        _, checks, others = calls.setdefault(self, (test, [], []))
+        before = self.seconds
+        try:
+            return run(self, *args, purpose=purpose, limit_s=limit_s, **options)
+        finally:
+            took = self.seconds - before
+            if limit_s is None:  # the rows, or the types that a call asks for before them
+                others.append(took)
+            else:
+                checks.append((purpose, took))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(WarehouseConnection, "run", timed)
+        if hosted_or_duckdb.name == "athena":
+            patch.setattr(_answer, "_CHECKS_S", 100.0)
+        yield
+    for test, checks, others in calls.values():  # `_CHECKS_S` is the engine's own again
+        print_at_the_end(_times(test, others[-1], checks))
+
+
+@pytest.fixture(scope="module")
+def package(hosted_or_duckdb, timed_checks):
     return hosted_or_duckdb.build(
         graph=GRAPH, models=MODELS, tables=TABLES, timezone="America/Denver"
     )
@@ -331,7 +386,7 @@ UTC_CALL = {"metrics": UTC_UNITS, "time": {**MONTHLY, "from": "2026-01", "to": "
 
 
 @pytest.fixture(scope="module")
-def utc_package(hosted_or_duckdb):
+def utc_package(hosted_or_duckdb, timed_checks):
     return hosted_or_duckdb.build(
         graph="entities: []\n", models=UTC_MODELS, tables=UTC_TABLES, name="utc_shop"
     )
@@ -445,11 +500,11 @@ def test_in_utc_every_type_of_clock_counts_a_moment_in_the_same_month(
 ):
     """The engine puts its session in the zone it needs, whatever zone the session begins in. Where
     that is UTC already, this could not fail. On Snowflake it is the user's own zone, which the test
-    asks for."""
+    asks for. Every session of Athena is in UTC, so there this holds the types of the clocks alone."""
     if hosted_or_duckdb.name == "snowflake":
         ((_, zone, *_),) = hosted_or_duckdb.run("SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION")
         assert zone not in ("UTC", "Etc/UTC"), "run this as a user whose TIMEZONE is not UTC"
-    else:
+    elif hosted_or_duckdb.name != "athena":
         _begin_in_los_angeles(hosted_or_duckdb.name, monkeypatch)
     result = query(utc_package, UTC_CALL, connection=hosted_or_duckdb.connection, timeout_s=120)
     assert result.warehouse_error is None, result.warehouse_error
@@ -506,3 +561,14 @@ def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):
     assert kinds == set(get_args(OtherStatement.model_fields["for_"].annotation))
     # The counts of a `for` entry are a statement of their own among the unmatched counts.
     assert any('AS "for_entry"' in statement.sql for statement in written)
+
+
+def test_the_printed_times_name_a_check_that_a_caller_would_miss():
+    """They hold the time each check ended to the engine's own limit, or to the time the rows took
+    when that is longer."""
+    checks = [("unmatched", 4.0), ("total", 5.5), ("column_summaries", 1.0)]
+    ended = "checks ended at unmatched 4.0, total 9.5, column_summaries 10.5"
+    assert _times("a_call", 2.0, checks) == (
+        f"a_call: rows in 2.0 s; {ended}; PAST 10 s: column_summaries"
+    )
+    assert _times("a_call", 12.0, checks) == f"a_call: rows in 12.0 s; {ended}; all within 12 s"
