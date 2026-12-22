@@ -21,8 +21,7 @@ fix or disclosure path when the issue affects supported code.
 ## Supported Surface
 
 Security reports should focus on the active runtime, package loading, the command line, the MCP
-servers, the documentation and the example packages shipped in this repository. The comparison
-material under `comparisons/` is not a supported runtime surface.
+servers, the documentation and the example packages shipped in this repository.
 
 ## Trust Boundaries In The OSS Default
 
