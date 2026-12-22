@@ -113,6 +113,7 @@ RESULT_KEYS = [
     "sql_also",
     "caller_view",
     "dry_run",
+    "statement_sent",
     "null_reasons",
 ]
 
@@ -157,6 +158,7 @@ INVALID_REQUEST_REPLY = {
     "sql_also": [],
     "caller_view": None,
     "dry_run": False,
+    "statement_sent": False,
     "null_reasons": {},
 }
 
@@ -287,7 +289,7 @@ def test_call_time_reads_from_by_its_alias():
 # ---------------------------------------------------------------- the result
 def test_query_result_has_the_references_keys_in_order_less_caveats():
     assert [f.alias or name for name, f in QueryResult.model_fields.items()] == RESULT_KEYS
-    assert len(RESULT_KEYS) == 35 and "caveats" not in RESULT_KEYS
+    assert len(RESULT_KEYS) == 36 and "caveats" not in RESULT_KEYS
 
 
 def test_the_references_invalid_request_reply_validates_and_dumps_back_equal():

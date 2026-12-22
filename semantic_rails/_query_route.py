@@ -518,7 +518,7 @@ def refusal_reply(
     view_echo: dict[str, Any] | None,
     hidden: frozenset[str] = frozenset(),
 ) -> QueryResult:
-    """The reply for a refusal decided before anything ran, with the forms whose entity does not
+    """The reply for a refusal, with the forms whose entity does not
     reach the measure dropped and `closest` filled. Under a caller's view the names it hides are
     left out of `closest`, of the readings `routing` lists by name and as ways, and of every
     option and `instead` whose `send` writes one."""
@@ -874,6 +874,7 @@ def _reply(
             "sql_also": [],
             "caller_view": view_echo,
             "dry_run": dry_run,
+            "statement_sent": refusal.statement_sent,
             "null_reasons": {},
         }
     )

@@ -321,6 +321,7 @@ class WarehouseConnection:
         self._running: threading.Event | None = None
         self._managed: ConnectionWorker | None = None
         self._left_running = False  # the call stopped waiting for a statement that did not stop
+        self.sent = False  # whether a statement of the call was handed to the warehouse
 
     @property
     def binds_parameters(self) -> bool:
@@ -405,6 +406,7 @@ class WarehouseConnection:
             # at most what every adapter takes, so a bound beyond it (or infinite) runs.
             limits["statement_timeout_ms"] = max(1, math.ceil(min(left, _LONGEST_S) * 1000))
         started = time.monotonic()
+        self.sent = True
         try:
             # A streaming writer owns its cursor and file until it returns. Use the
             # adapter's native timeout and join before publishing or removing the file.

@@ -530,7 +530,7 @@ Every reply has one verdict; `not_available`, one reason.
 | `defined` | rows; every result column is one governed definition, unchanged, or a `by` entry of a listing |
 | `composed` | rows; at least one column was built in this call from governed parts |
 | `more_than_one_meaning` | the call reads more than one way; nothing runs; `options` lists each reading as one thing to send |
-| `not_available` | the answer is not in the definitions, or the caller may not have it; nothing runs |
+| `not_available` | the answer is not in the definitions, or the caller may not have it |
 | `invalid_request` | the call could not be read; `errors` lists each fault: `at`, `problem`, `fix` |
 | `failed` | no rows: the warehouse returned an error, the connection failed, or the timeout was reached; the SQL is kept |
 
@@ -542,6 +542,13 @@ Every reply has one verdict; `not_available`, one reason.
 | `unsupported` | the engine cannot compute this shape of question, such as a listing given `time`, or a formula of numbers with no measure |
 | `no_route` | nothing declared connects the measure's table (a listing's rows) to what was asked |
 | `not_permitted` | the caller's view hides it |
+
+`statement_sent` says whether a statement of the call went to the warehouse. It is `true` beside
+rows, and `false` on a dry run and on a refusal the definitions decide, on which nothing runs. Three
+refusals need the warehouse first, so they come back with `true` and no rows: a literal of a type
+the warehouse refused, two columns whose types do not compare, and on ClickHouse a date before 1900
+or after 2299. A `failed` reply has `true` unless it failed before a statement was sent, as when the
+connection could not be opened.
 
 A refusal is an answer, not an error: `instead` holds calls that are allowed, each as a fragment to
 send, and `closest` the names nearest an unknown one. Beside the rows, the reply states the window

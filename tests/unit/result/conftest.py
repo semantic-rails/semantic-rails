@@ -74,12 +74,12 @@ REPLY_6_1 = r"""
  "sql": "<compiled SQL>",
  "sql_also": "<one OtherStatement per other statement the call ran>",
  "caller_view": null,
- "dry_run": false, "null_reasons": {}}
+ "dry_run": false, "statement_sent": true, "null_reasons": {}}
 """
 
 SQL_ALSO_6_1 = [{"for": "total", "sql": "SELECT ..."}, {"for": "data_through", "sql": "SELECT ..."}]
 
-# The keys, in order: its 35 less `caveats`, so 34, and `not_measured`
+# The keys, in order: its 35 less `caveats`, so 34, and `not_measured` and `statement_sent`
 TOP_KEYS = [
     "verdict",
     "reason",
@@ -115,6 +115,7 @@ TOP_KEYS = [
     "sql_also",
     "caller_view",
     "dry_run",
+    "statement_sent",
     "null_reasons",
 ]
 
@@ -144,6 +145,7 @@ def _refusal_base(j: dict) -> dict:
             "tables_read": None,
             "physical_lineage": None,
             "composed_columns": [],
+            "statement_sent": False,
         }
     )
     j["time"].update({"data_through": None, "partial_periods": None})
@@ -448,6 +450,7 @@ def reply_6_6(kind: str = "warehouse_error") -> dict:
             "next_offset": None,
             "column_summaries": None,
             "unmatched": None,
+            "statement_sent": kind != "connection_failed",
             "null_reasons": dict(_FAILED_NULL_REASONS),
         }
     )
@@ -521,6 +524,7 @@ def reply_6_7() -> dict:
                 {"for": "data_through", "sql": "SELECT ..."},
             ],
             "dry_run": True,
+            "statement_sent": False,
             "null_reasons": {p: "dry_run" for p in _DRY_RUN_PATHS},
         }
     )
@@ -724,6 +728,7 @@ def reply_snapshot(dry_run: bool = False) -> dict:
                 "next_offset": None,
                 "unmatched": None,
                 "dry_run": True,
+                "statement_sent": False,
                 "null_reasons": {p: "dry_run" for p in _DRY_RUN_PATHS},
             }
         )
@@ -744,6 +749,7 @@ def reply_one_period(grain: str) -> tuple[dict, str, str]:
     j.update(
         {
             "dry_run": False,
+            "statement_sent": True,
             "null_reasons": {},
             "computed": f"emails_sent by {grain}",
             "rows": [["2026-01-01", value]],
@@ -782,6 +788,7 @@ def reply_for_entry() -> dict:
     j.update(
         {
             "dry_run": False,
+            "statement_sent": True,
             "null_reasons": {},
             "computed": "emails_sent by month",
             "rows": [["2026-01-01", 3197]],

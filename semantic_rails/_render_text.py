@@ -221,6 +221,8 @@ def _verdict_line(r: QueryResult) -> str:
     if r.verdict == "failed":
         kind = "" if r.warehouse_error is None else r.warehouse_error.kind
         return f"{word}: " + _FAILED_LINE.get(kind, "the warehouse returned an error.")
+    if r.rows is None and r.statement_sent:
+        return f"{word}: refused after a statement was sent to the warehouse; no rows came back."
     return f"{word}: {_VERDICT_LINE[r.verdict]}"
 
 

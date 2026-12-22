@@ -289,6 +289,9 @@ class QueryResult(Shape):
     caller_view: CallerViewEcho | None
 
     dry_run: bool
+    # whether a statement of the call went to the warehouse, whatever came of it. Null only in a
+    # reply written before this key existed.
+    statement_sent: bool | None = None
     null_reasons: dict[str, Literal["dry_run", "withheld_from_caller", "failed"]]
 
 
@@ -393,7 +396,9 @@ def _holds_null(value: Any, path: Sequence[str]) -> bool:
     return _holds_null(held, path[1:])
 
 
-def failed_result(dry_run_reply: QueryResult, error: WarehouseError) -> QueryResult:
+def failed_result(
+    dry_run_reply: QueryResult, error: WarehouseError, *, statement_sent: bool
+) -> QueryResult:
     """The reply when the warehouse refused a statement or the call ran past its time limit.
 
     It takes the reply a dry run of the same call gives, which holds every field that does not
@@ -415,6 +420,7 @@ def failed_result(dry_run_reply: QueryResult, error: WarehouseError) -> QueryRes
             "subject": None,
             "warehouse_error": error.model_dump(mode="json"),
             "dry_run": False,
+            "statement_sent": statement_sent,
             "null_reasons": {
                 path: "failed" if why == "dry_run" else why
                 for path, why in data["null_reasons"].items()

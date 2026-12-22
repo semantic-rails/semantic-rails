@@ -121,6 +121,20 @@ def test_the_text_opens_with_the_verdict_in_capitals(query_reply, name):
     assert text_of(j).startswith(VERDICT_WORDS[j["verdict"]])
 
 
+@pytest.mark.parametrize("name", ["6.5 invalid_request", "6.4 not_available no_route"])
+def test_a_refusal_says_nothing_was_run_only_when_nothing_was_sent(query_reply, name):
+    j = query_reply(name)
+    first = text_of(j).splitlines()[0]
+    assert j["statement_sent"] is False and "nothing was run" in first
+    sent = text_of({**j, "statement_sent": True}).splitlines()
+    assert sent[0].startswith(VERDICT_WORDS[j["verdict"]])
+    assert "nothing was run" not in sent[0] and "sent to the warehouse" in sent[0]
+    assert sent[1:] == text_of(j).splitlines()[1:]
+    # a reply written before the key existed reads as it did
+    before = {key: value for key, value in j.items() if key != "statement_sent"}
+    assert text_of(before).splitlines()[0] == first
+
+
 @pytest.mark.parametrize("name", ALL)
 def test_a_dry_run_is_said_on_the_verdict_line_and_only_on_a_dry_run(query_reply, name):
     """Row 1: on a dry run, "(dry run: nothing was run)" follows the verdict word."""

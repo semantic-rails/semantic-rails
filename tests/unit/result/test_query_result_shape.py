@@ -73,7 +73,7 @@ def test_the_reply_of_6_1_dumps_back_equal_key_for_key_and_in_order(ex):
 def test_the_reply_has_the_keys_of_the_reference_in_order_less_caveats(ex):
     dump = QueryResult.model_validate(ex.reply_6_1()).model_dump(mode="json")
     assert list(dump) == ex.TOP_KEYS
-    assert len(ex.TOP_KEYS) == 35 and "caveats" not in ex.TOP_KEYS
+    assert len(ex.TOP_KEYS) == 36 and "caveats" not in ex.TOP_KEYS
 
 
 @pytest.mark.parametrize("name", REPLIES)

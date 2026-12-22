@@ -15,7 +15,7 @@ import datetime as dt
 import math
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from functools import cached_property, wraps
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, get_args
@@ -223,18 +223,30 @@ def answer(
         ):
             return Refusal("not_available", "unsupported", None, _UNBOUND)
         return dry
+    ran = _Ran()
     try:
-        ran = _run(
-            package, loaded, built, timeout_s, query_tag, connection, parsed, view, bound, faults
+        _run(
+            ran,
+            package,
+            loaded,
+            built,
+            timeout_s,
+            query_tag,
+            connection,
+            parsed,
+            view,
+            bound,
+            faults,
         )
     except _IncompatibleTypes as fault:
-        return fault.refusal
+        return replace(fault.refusal, statement_sent=ran.reached)
     except _Unbound:
         return Refusal("not_available", "unsupported", None, _UNBOUND)
     except _OutOfDays:
-        return Refusal("not_available", "unsupported", None, CLICKHOUSE_OUT_OF_DAYS + ".")
+        said = CLICKHOUSE_OUT_OF_DAYS + "."
+        return Refusal("not_available", "unsupported", None, said, statement_sent=ran.reached)
     except _Failed as fault:
-        failed = failed_result(dry, fault.error)
+        failed = failed_result(dry, fault.error, statement_sent=ran.reached)
         return message_withheld(failed) if fault.conditioned else failed
     while True:
         try:
@@ -243,7 +255,7 @@ def answer(
             ran.drop(fault.check, built)
         except Unreadable:
             error = WarehouseError(kind="warehouse_error", message=UNREADABLE_VALUE, code=None)
-            return failed_result(dry, error)
+            return failed_result(dry, error, statement_sent=ran.reached)
 
 
 def _unbound_executor(connection: object) -> bool:
@@ -316,10 +328,16 @@ class _Ran:
     """What the warehouse returned, statement by statement, and the statements that ran."""
 
     rows: dict[int, _Rows] = field(default_factory=dict)
+    connection: WarehouseConnection | None = None
     sent: set[int] = field(default_factory=set)
     ended: bool = False  # every statement was run or listed in `missed`
     # the checks with a statement that gave nothing, and why the first of them did not
     missed: dict[Check, NotMeasuredReason] = field(default_factory=dict)
+
+    @property
+    def reached(self) -> bool:
+        """Whether a statement of the call went to the warehouse."""
+        return self.connection is not None and self.connection.sent
 
     def drop(self, check: Check, built: StatementSet) -> None:
         """A check with a value that cannot be read: not measured, and none of its rows kept."""
@@ -341,6 +359,7 @@ def _names(tree: Any) -> tuple[str, ...]:
 
 
 def _run(
+    ran: _Ran,
     package: Package,
     loaded: LoadedPackage,
     built: StatementSet,
@@ -351,7 +370,7 @@ def _run(
     view: CallerView | None,
     bound: BoundView | None,
     faults: LiteralFaults,
-) -> _Ran:
+) -> None:
     """Every statement of the call in order, on one connection. The row count runs only when the
     page does not hold every row. A statement's values are its placeholders' values, from the
     view, sent apart from its text; on a connection that binds nothing no statement of the call
@@ -365,7 +384,6 @@ def _run(
         StatementLimited,
     )
 
-    ran = _Ran()
     try:
         with opened(
             package,
@@ -376,9 +394,17 @@ def _run(
         ) as conn:
             if conn is None:
                 raise _Failed(no_connection_error())
+            ran.connection = conn
             rendered_all = [render_statement(s.tree, loaded.warehouse) for s in built.statements]
             if not conn.binds_parameters and any(r.parameters for r in rendered_all):
                 raise _Unbound
+            try:
+                bound_values = [
+                    () if view is None else values_for(view, rendered.parameters)
+                    for rendered in rendered_all
+                ]
+            except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
+                raise _Unbound from None
             page_rows = 0
             until = 0.0  # the warehouse time of the call at which its checks stop
             for index, statement in enumerate(built.statements):
@@ -394,16 +420,11 @@ def _run(
                     ran.missed.setdefault(check, reason)
                     continue
                 names = _names(statement.tree)
-                rendered = rendered_all[index]
-                try:
-                    values = () if view is None else values_for(view, rendered.parameters)
-                except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
-                    raise _Unbound from None
                 ran.sent.add(index)
                 try:
                     got = conn.run(
-                        rendered,
-                        values,
+                        rendered_all[index],
+                        bound_values[index],
                         purpose=_purpose(statement) or "answer",
                         column_count=len(names) or None,
                         columns=names or None,
@@ -441,10 +462,8 @@ def _run(
                     until = conn.seconds + max(_CHECKS_S, got.seconds)
             ran.ended = True
     except (ConnectionFailed, StatementFailed) as fault:
-        if ran.ended:  # the close outlasted the call's deadline: the rows are already read
-            return ran
-        raise _Failed(fault.error) from None
-    return ran
+        if not ran.ended:  # else the close outlasted the call's deadline: the rows are read
+            raise _Failed(fault.error) from None
 
 
 def _read_summaries(
@@ -614,6 +633,7 @@ class _Shape:
                 "sql_also": sql_also,
                 "caller_view": self.view_echo,
                 "dry_run": ran is None,
+                "statement_sent": ran is not None,
                 "null_reasons": null_reasons,
             }
         )

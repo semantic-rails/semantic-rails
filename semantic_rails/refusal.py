@@ -1,7 +1,7 @@
 """semantic_rails.refusal: what a refusal carries.
 
-The eight small reply models, and `Refusal`, the one value every "nothing runs"
-outcome is returned as. Types only.
+The eight small reply models, and `Refusal`, the one value every refused call is
+returned as. Types only.
 """
 
 from __future__ import annotations
@@ -84,3 +84,4 @@ class Refusal:  # internal; never leaves the engine
     errors: tuple[CallError, ...] = ()
     routing: tuple[RoutingEntry, ...] = ()
     not_permitted: NotPermitted | None = None
+    statement_sent: bool = False  # decided only once the warehouse had been asked

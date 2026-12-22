@@ -1304,6 +1304,7 @@ def _refusal(
             "sql_also": [],
             "caller_view": view_echo,
             "dry_run": dry_run,
+            "statement_sent": False,
             "null_reasons": {},
         }
     )
