@@ -8,6 +8,8 @@ Rules held, on Pigeon with no connection (a refusal decided before SQL is built 
   the entry the fix shows answers when it is sent; and the `for` form a refusal offers for `any()`
   in `where` is in the new spelling. Brackets round a measure with no `where` are refused the same
   way, and the fix shows the entry without them.
+- The columns the fix of a `having` entry names are those a `having` entry can compare: sent in
+  one, each answers. The period's column and one made by `any()` are not among them.
 - A call with no metric (no `metrics` key, or an empty list) is `not_available`, `unsupported`,
   `subject` "metrics", two `instead` entries each with `send` null, and `errors` empty, even when
   other keys would be refused: it is checked before the `Call` model runs. But a call with no metric
@@ -346,6 +348,35 @@ def test_the_for_form_offered_for_any_in_where_has_its_where_inside_the_brackets
     fix = result.errors[0].fix
     assert not OLD_FOR_SPELLING.search(fix)
     assert re.search(r"\bwith\s*\(\s*users\s+where\b", fix)
+
+
+@pytest.mark.parametrize("entry", ["nope > 1", "avg(emails_sent) > 1", "any(user).country = 'US'"])
+@pytest.mark.parametrize(
+    "by, compared",
+    [
+        (["account.any(user).country"], []),
+        (["account.any(user).country", "account.plan"], ["account.plan"]),
+    ],
+)
+def test_every_column_a_having_fix_names_can_be_compared(pkg, entry, by, compared):
+    call = {"metrics": ["emails_sent"], "by": by, "time": {"grain": "month"}}
+    result = query(pkg, {**call, "having": [entry]}, dry_run=True)
+    assert _invalid(result) == ["having[0]"]
+    lead, _, named = result.errors[0].fix.partition(": ")
+    assert (lead, named.split(", ")) == (
+        "compare a result column by name",
+        [*compared, "emails_sent"],
+    )
+    for column in named.split(", "):
+        sent = query(pkg, {**call, "having": [f"{column} is not null"]}, dry_run=True)
+        assert (sent.verdict, sent.errors) == ("defined", [])
+
+
+def test_a_having_with_no_column_to_compare_asks_for_a_metric(pkg):
+    call = {"by": ["account.any(user).country"], "having": ["nope > 1"]}
+    result = query(pkg, call, dry_run=True)
+    assert _invalid(result) == ["having[0]"]
+    assert result.errors[0].fix == "name a metric in metrics, and compare it by name"
 
 
 def test_to_before_from_is_invalid_request_at_time(pkg):

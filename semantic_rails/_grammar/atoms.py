@@ -179,7 +179,7 @@ def _build_atom(s: str, loc: int, toks: pp.ParseResults) -> Any:
             "unknown_word",
             "any() is for by only; a condition cannot read many members as one.",
             # the for form
-            "filter entities in for: account with (users where country = 'US') > 0",
+            "filter entities in for, such as account with (users where country = 'US') > 0",
             s,
             loc,
         )

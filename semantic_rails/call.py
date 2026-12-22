@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import Any, Literal
 
@@ -313,14 +313,13 @@ class Call(StrictShape):
         names = [
             m if isinstance(m, str) else next(iter(m), "") for m in info.data.get("metrics", [])
         ]
-        columns = ", ".join(dict.fromkeys([*info.data.get("by", []), *names]))
+        fix = having_fix([*info.data.get("by", []), *names])
 
         def check(text: str, at: str) -> object:
             try:
                 return parse(text, "condition")
             except GrammarError as error:
-                fix = f"compare a result column by name: {columns}" if columns else error.fix
-                raise _refuse(error.code, at, error.problem, fix) from None
+                raise _refuse(error.code, at, error.problem, fix or error.fix) from None
 
         return _each(values, "having", check)
 
@@ -342,6 +341,20 @@ class Call(StrictShape):
     @classmethod
     def _order(cls, values: list[str]) -> list[str]:
         return _each(values, "order", _reader("order_entry"))
+
+
+def having_fix(columns: Iterable[str]) -> str:
+    """The result columns a `having` entry can compare, "" with none: a condition reads neither
+    the period's column, named by a word of the grammar, nor one made by `any()`."""
+
+    def compared(name: str) -> bool:
+        try:
+            return parse(f"{name} is not null", "condition") is not None
+        except GrammarError:
+            return False
+
+    names = ", ".join(filter(compared, dict.fromkeys(columns)))
+    return names and f"compare a result column by name: {names}"
 
 
 def _check_metric(entry: str | dict[str, str], at: str) -> None:
