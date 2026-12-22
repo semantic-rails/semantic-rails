@@ -123,7 +123,9 @@ def test_a_changed_meaning_shows_in_a_dry_run(tmp_path, shop):
     assert old.sql != new.sql
 
 
-@pytest.mark.xfail(strict=True, reason="a check compares routes, and not what a name means")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="a check compares routes, and not what a name means"
+)
 def test_a_check_names_a_definition_whose_meaning_changed(tmp_path):
     folder = edited(tmp_path / "shop", "models/orders.yml", "= 'paid'", "!= 'paid'")
     report = engine.check_package(folder, against=HERE / "shop", live=False)
@@ -182,6 +184,7 @@ def test_a_hidden_name_reads_as_one_the_package_never_had(shop, function, asked)
     ]
     for reply in replies:  # which names are closest turns on the spelling; the next test reads them
         reply["closest"] = bool(reply.get("closest"))
+        (reply.get("refusal") or {}).pop("fix", None)  # `catalog` and `values` name them here
     assert misspelled(replies[0]) == replies[1]
 
 
@@ -271,7 +274,7 @@ def places(value, at: str = "reply") -> set[str]:
 
 # Each fact that some recorded reply has. A reply recorded without it was blank there, and has to
 # stay so. What no recorded reply has is a new field of the engine, and no difference.
-KNOWN = set().union(*(places(entry["reply"]) for entry in RECORDED.values()))
+KNOWN = set().union(*(places(entry.get("reply")) for entry in RECORDED.values()))
 
 
 def differences(recorded, reply, at: str = "reply") -> list[str]:
@@ -291,7 +294,7 @@ def differences(recorded, reply, at: str = "reply") -> list[str]:
 @pytest.mark.parametrize("question", RECORDED)
 def test_a_recorded_question_gets_its_recorded_facts(question, shop, warehouse):
     entry = RECORDED[question]
-    if changed := differences(entry["reply"], answer(shop, entry["call"], warehouse)):
+    if changed := differences(entry.get("reply"), answer(shop, entry["call"], warehouse)):
         pytest.fail("\n".join([*changed, f"on DuckDB {duckdb.__version__}"]), pytrace=False)
 
 
@@ -339,10 +342,11 @@ class Executor:
         return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
-def test_an_applications_executor_is_sent_only_single_selects(shop, warehouse):
+def test_an_applications_executor_gets_the_same_facts_and_only_single_selects(shop, warehouse):
     executor = Executor(**warehouse)
-    for entry in RECORDED.values():
-        engine.query(shop, entry["call"], connection=executor)
+    for question, entry in RECORDED.items():
+        reply = answer(shop, entry["call"], executor)
+        assert not differences(entry.get("reply"), reply), question
     engine.values(shop, "customer.country", connection=executor)
     assert len(executor.sent) > 6
     for sql in executor.sent:
@@ -350,6 +354,7 @@ def test_an_applications_executor_is_sent_only_single_selects(shop, warehouse):
         assert statement.type == duckdb.StatementType.SELECT
 
 
+@pytest.mark.alone
 def test_a_query_really_stops_at_its_time_limit(shop, tmp_path):
     path = tmp_path / "slow.duckdb"
     with duckdb.connect(str(path)) as connection:

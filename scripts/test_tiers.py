@@ -76,6 +76,11 @@ def run(*phases: Mapping[str, Sequence[str]]) -> int:
 
 
 # ---------------------------------------------------------------- verify
+def has(test: ET.Element, name: str, value: str) -> bool:
+    """Whether tests/conftest.py gave the test this property."""
+    return test.find(f"./properties/property[@name='{name}'][@value='{value}']") is not None
+
+
 def problems(every_driver: bool) -> list[str]:
     """What is wrong with the results of the parts, or nothing."""
     cases: dict[tuple[str, str], ET.Element] = {}
@@ -91,11 +96,15 @@ def problems(every_driver: bool) -> list[str]:
     ran: Counter[str] = Counter()
     for (module, name), test in cases.items():
         skipped = test.find("skipped")
-        # A test that is expected to fail, and did, ran: pytest writes it as one of this type.
-        if skipped is not None and skipped.get("type") != "pytest.xfail":
-            server = test.find("./properties/property[@name='needs'][@value='server']") is not None
+        # pytest writes a test that is expected to fail as skipped, whether or not it ran.
+        if skipped is not None and not has(test, "failed_as_expected", "yes"):
             driver = "could not import" in skipped.get("message", "")
-            if not server and (every_driver or not driver):
+            if skipped.get("type") == "pytest.xfail":
+                found.append(
+                    f"{module}::{name} is expected to fail, and did not itself raise the error "
+                    f"that its mark names in raises=: {skipped.get('message')}"
+                )
+            elif not has(test, "needs", "server") and (every_driver or not driver):
                 found.append(f"{module}::{name} was skipped: {skipped.get('message')}")
         elif test.find("failure") is None and test.find("error") is None:
             ran[module.split(".")[1]] += 1
