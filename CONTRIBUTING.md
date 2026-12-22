@@ -123,14 +123,45 @@ uv build --wheel
 ## Dependency advisories
 
 Run `uv run --no-sync python scripts/audit_dependencies.py` after syncing the dev
-group. CI's Security audit checks the locked base install, then every extra declared
-in `pyproject.toml` on its own. The `all` extra must equal the union of the others,
-so it isn't audited again.
+group. CI's Security audit checks the locked base install as a hard gate, then
+audits every extra declared in `pyproject.toml` separately, except the aggregate
+`all` extra. Only `snowflake`, `postgres`, `bigquery`, `databricks`, `athena`, and
+`clickhouse` can receive exceptions; core-reachable packages can never receive an
+exception.
 
 On a pull request or merge group the audit runs in diff mode (`--base HEAD^1`): it
 fails only on findings the base branch doesn't already have, and prints the others
 as `PRE-EXISTING`. So an advisory published against a dependency that is already
 locked doesn't fail unrelated pull requests. It fails the full audit instead, which
 runs nightly and on main (`.github/workflows/dependency-audit.yml`) and opens a
-"Dependency audit fails on main" issue until a fix merges. Fix it in its own pull
-request, usually the Dependabot security update.
+"Dependency audit fails on main" issue until a fix or an exception merges. Fix it
+in its own pull request, usually the Dependabot security update.
+
+When an upstream connector caps a dependency below its patched version, add one
+`[[exceptions]]` entry per advisory to `security/audit-exceptions.toml`, with `id`,
+`package`, the affected connector `extras`, `blocked_by` (`capping-package: specifier`),
+`fixed_in`, an HTTPS tracking `issue`, `review_by` (a TOML date no more
+than 30 days away), and `reason`. Every finding needs an entry for its own extra.
+The checker rejects expired or unused entries and core-reachable packages.
+The normalized `blocked_by` package must appear in the extra's audit report and
+be named by an active direct requirement in `project.dependencies` or that extra's
+`optional-dependencies`. A blocker reached only transitively cannot authorize an
+exception. Its latest release must declare an active dependency requirement in
+PyPI's JSON `requires_dist` metadata with an upper bound admitting no version at
+or above the lowest patched version reported by the advisory, including backports.
+`<V` qualifies when `V` is at most that patched version; `<=V`, `==V` and `===V`
+qualify only when `V` is lower. For `~=V` and `==V.*`, the implied exclusive upper
+bound must be at most the patched version. Lower bounds (`>=`, `>`) and exclusions
+(`!=`) never establish a cap; unknown operators or unparseable versions fail the
+check. `fixed_in` must appear among the reported patched versions. Markers are
+evaluated for the current interpreter and platform; only active direct edges
+select the blocker's requested extras.
+The combined active requirements must also exclude every reported patched version
+under packaging specifier rules, including versions with local labels.
+A lifted cap fails with "cap lifted: upgrade now"; missing requirements, metadata
+fetch or parse failures, and audit errors fail the check. Resolver explanations
+cannot authorize an exception. Once the cap lifts,
+upgrade the lockfile and remove the exception; if the advisory disappears, remove
+the unused entry. Review the tracking issue before renewing a blocked exception.
+The `all` extra must equal the union of the other extras, with normalized package
+names and specifiers. It inherits their findings and cannot have a separate exception.

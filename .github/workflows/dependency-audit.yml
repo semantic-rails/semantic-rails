@@ -12,6 +12,7 @@ on:
     paths:
       - "pyproject.toml"
       - "uv.lock"
+      - "security/audit-exceptions.toml"
       - "scripts/audit_dependencies.py"
       - ".github/workflows/dependency-audit.yml"
   workflow_dispatch:
@@ -62,5 +63,5 @@ jobs:
           elif [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "The full dependency audit failed on main. Pull requests fail only on advisories they introduce, so this one fails here until a fix merges (see CONTRIBUTING.md, Dependency advisories). Run: $RUN_URL"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "The full dependency audit failed on main. Pull requests fail only on advisories they introduce, so this one fails here until a fix or a listed exception merges (see CONTRIBUTING.md, Dependency advisories). Run: $RUN_URL"
           fi

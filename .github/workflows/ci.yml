@@ -51,6 +51,7 @@ jobs:
               - "pyproject.toml"
               - "README.md"
               - "scripts/**"
+              - "security/**"
               - "schemas/**"
               - "semantic_rails/**"
               - "tests/**"
