@@ -692,6 +692,15 @@ none reads as it did in 0.4.0. Use `catalog(package, name=...)` for a named defi
 by owner, filter the visible entries:
 `[e for e in catalog(package, caller_view=view).entries if e.technical_owner == "data-team"]`.
 
+From Python, `catalog(package, tables_read=True)` also gives each entry its own `tables_read`: the
+tables it reads, each with its columns, as a dry run that names only that entry reports them. No
+warehouse is opened. A measure or metric that must be told which date to use gets what it reads
+whichever of its `clocks` is chosen; a clock gets its own column. It is null, and left out of the
+entry's JSON, where no call can name the entry alone (a column several tables list, an entity no
+table lists the members of, a measure that may not be added up), and where that reply would
+withhold it under the `caller_view`. A call that combines entries can read more tables than each of
+them does: ask for the call's own `tables_read` with `dry_run`.
+
 In a query reply, the measure and metric records in `definitions_used` carry each resolved
 owner that is set. In a package check, model-specific findings and check items carry the
 model's `technical_owner` when it has one.

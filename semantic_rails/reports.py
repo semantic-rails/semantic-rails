@@ -64,6 +64,9 @@ class ListRefusal(Shape):
 class _CatalogEntry(DeclaredMetadata):
     # Only present on an exact inspection or a source-column match.
     details: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    # Only present when asked for: the `tables_read` of a dry run that names the entry alone. None
+    # where no call can, or where that reply would withhold it from the caller.
+    tables_read: dict[str, list[str]] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class CatalogEntry(_CatalogEntry):  # every kind but a measure and a metric

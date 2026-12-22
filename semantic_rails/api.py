@@ -42,7 +42,16 @@ from semantic_rails.findings import ArgumentInvalid, Finding
 from semantic_rails.grammar import Reference
 from semantic_rails.package_model import LoadedPackage, Package
 from semantic_rails.refusal import CallError, Instead, Refusal
-from semantic_rails.reports import Catalog, CheckReport, ListRefusal, Profile, Values
+from semantic_rails.reports import (
+    Catalog,
+    CatalogEntry,
+    CheckReport,
+    ListRefusal,
+    MeasureEntry,
+    MetricEntry,
+    Profile,
+    Values,
+)
 from semantic_rails.result import QueryResult, withhold_from_caller
 from semantic_rails.seam import (
     BoundView,
@@ -394,8 +403,10 @@ def catalog(
     name: str | None = None,
     tag: str | list[str] | None = None,  # one tag or a list
     caller_view: CallerView | None = None,
+    tables_read: bool = False,  # fill each entry's own `tables_read`
 ) -> Catalog:
     _require_package(package)
+    _require_type(tables_read, bool, "tables_read is true or false")
     caller_view = _require_view(caller_view)
     if caller_view is not None:  # a view with a fault raises
         _check_view_argument(package, caller_view)
@@ -455,6 +466,11 @@ def catalog(
             for e in catalog_entries(loaded, caller_view, exact={e.name for e in entries})
             if (e.kind, e.name) in selected
         ]
+    if tables_read:
+        entries = [
+            e.model_copy(update={"tables_read": _tables_read_alone(package, e, caller_view)})
+            for e in entries
+        ]
     return Catalog(
         package=package.name,
         revision=package.revision,
@@ -462,6 +478,46 @@ def catalog(
         total=len(entries),
         refusal=None,
     )
+
+
+def _tables_read_alone(
+    package: Package,
+    entry: MeasureEntry | MetricEntry | CatalogEntry,
+    view: CallerView | None,
+) -> dict[str, list[str]] | None:
+    """The `tables_read` of the caller's own dry run that names the entry alone. A measure or a
+    metric that has to be told which of its clocks dates it reads what the dry runs by every clock
+    read. No call names a clock alone: it reads its own column, on each table that lists it."""
+    if view is not None and not view.sees_sql:
+        return None
+    if entry.kind == "clock":
+        from semantic_rails.contracts._walk import named_columns, table_of
+
+        loaded = package._loaded
+        found: dict[str, set[str]] = {}
+        for model, named in named_columns(loaded).items():
+            own = {column for column, by in named.items() if f"clock:{entry.name}" in by}
+            if own:
+                found.setdefault(table_of(loaded, model), set()).update(own)
+        return {table: sorted(found[table]) for table in sorted(found)}
+
+    def read(call: dict[str, Any]) -> dict[str, list[str]] | None:
+        return query(package, call, caller_view=view, dry_run=True).tables_read
+
+    if not isinstance(entry, MeasureEntry | MetricEntry):
+        return read({"by": [entry.name]})
+    alone = read({"metrics": [entry.name]})
+    if alone is not None or not entry.clocks:
+        return alone
+    dated = [read({"metrics": [entry.name], "time": {"clock": c}}) for c in entry.clocks]
+    kept = [tables for tables in dated if tables is not None]
+    if len(kept) < len(dated):
+        return None
+    return {
+        table: sorted(set(kept[0][table]).intersection(*(tables[table] for tables in kept)))
+        for table in kept[0]
+        if all(table in tables for tables in kept)
+    }
 
 
 def values(
