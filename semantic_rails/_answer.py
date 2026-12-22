@@ -392,6 +392,7 @@ def _run(
                     got = conn.run(
                         rendered,
                         values,
+                        purpose=_purpose(statement) or "answer",
                         column_count=len(names) or None,
                         columns=names or None,
                         limit_s=until - conn.seconds if check else None,

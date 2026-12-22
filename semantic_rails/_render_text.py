@@ -7,8 +7,8 @@ SQL. The text of the four reports is in `_report_text`.
 
 It reads only its argument: no package, no warehouse, no clock, no environment. A control
 character in any value or name is printed as a visible escape. A table name reaches the text
-only from four places (`tables_read`, `sql`, `to_set_one`, `warehouse_error.message`);
-`physical_lineage` and `sql_also` are never printed.
+only from five places (`tables_read`, `sql`, `sql_also`, `to_set_one`, `warehouse_error.message`);
+`physical_lineage` is never printed.
 """
 
 from __future__ import annotations
@@ -146,7 +146,8 @@ def _query_text(r: QueryResult, include: set[str], *, verbose: bool) -> str:
 
     The default prints rows 1 to 11 and the first line of 16, the empty-periods lines only when
     a period was left out or filled; `include` adds 13, 14 and 15 each in its place, a dry run
-    prints 15 (the SQL) without being asked. A field withheld from the caller is null, so its
+    prints 15 (the SQL) without being asked. Asked for the SQL, the statements beside it come
+    after the next page, so "the SQL above" is the answer's. A field withheld from the caller is null, so its
     row never prints. The package line ends the text whenever row 13 (the definitions) does not
     print.
     """
@@ -190,6 +191,8 @@ def _query_text(r: QueryResult, include: set[str], *, verbose: bool) -> str:
         if sql_printed:
             next_page.append("The whole table: run the SQL above yourself.")
         sections.append(next_page)
+    if sql_printed and "sql" in include:
+        sections += [[f"SQL ({other.for_}):", other.sql] for other in r.sql_also or ()]
     if not definitions:
         sections.append([f"Package {r.package}, revision {r.revision}."])
     return "\n\n".join("\n".join(lines) for lines in sections if lines)

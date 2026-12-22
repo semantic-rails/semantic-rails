@@ -546,7 +546,8 @@ way each entity was reached (`routing`), the scope of each `for` entry, how many
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
 added up (`may_be_added_up`). A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50). `render_text(result)` prints it as text,
-compact by default; `include` adds the definitions used, the tables read and the SQL.
+compact by default; `include` adds the definitions used, the tables read and the SQL: the
+answer's, and that of each [statement beside it](#the-statements-a-call-runs).
 
 ```json
 {"metrics": [{"naive": "sum(credit_balance per day)"}], "time": {"from": "2026-01", "to": "2026-01"}}
@@ -597,6 +598,31 @@ more than `timeout_s` leaves them. The unmatched rows run first. A check is stop
 warehouse's own statement timeout. Athena, MotherDuck and DuckLake have none, so there the reply
 stops waiting for the statement, and the warehouse may still finish it. Nothing stops a statement
 inside an executor: its result is used, and the checks after it are not sent.
+
+## The statements a call runs
+
+A call runs the statement that answers it and, on the same connection, the statements that say
+what the rows leave out. The warehouse bills each like any other query. `dry_run` runs none of
+them, and lists them all with their SQL: the answer's in `sql`, the others in `sql_also`, each with
+its purpose. On a run, `sql_also` lists those that ran.
+
+| Purpose | What it is for | Skipped when |
+|---|---|---|
+| `answer` | the rows | never |
+| `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not | the package files settle every type |
+| `rows_total` | how many rows the answer has beyond this page | the page holds every row |
+| `total` | each column over all rows, since a ratio or a distinct count is no sum of its groups | the call is a listing, or no column has a total |
+| `data_through` | the last day with data, one statement per table and clock: which periods are partial | the call has no window and no grain |
+| `unmatched` | the rows that a lookup could not match, a filter could not test or a clock does not date; the days a snapshot lacks; and, in a statement of its own, how many entities pass each `for` entry | the call reads only the measure's own table, with no window, grain, snapshot or `for` entry, or is a listing with no `for` entry |
+| `column_summaries` | what each column holds over every row (distinct values, least, greatest, median), and the periods with no rows | never |
+
+No option turns them off: a row that a filter could not test is missing from the answer, and only
+`unmatched` says so. To see what they cost, read the warehouse's query history. On a connection
+the engine opens, each statement ends with a comment that names its purpose, such as
+`/* semantic-rails: unmatched */`; those of `values` and `export` say `values` and `export`, and
+those of `check` and `profile` say `profile`. The comment never changes, so a warehouse's result
+cache still works. `sql` and `sql_also` hold the text without it, and an executor is sent the text
+without it.
 
 ## What is refused
 

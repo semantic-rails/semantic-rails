@@ -18,6 +18,9 @@ The connection rules:
   call goes on. Nothing stops a statement inside an executor, whose embedder holds its limit.
 - **`query_tag`** is the warehouse's own tag on ClickHouse and Snowflake and a leading comment
   `/* semantic-rails: <tag> */` on every statement elsewhere, never part of the reply's `sql`.
+- **The mark.** Every statement ends with a comment that says what it is for
+  (`/* semantic-rails: unmatched */`), never part of the reply's `sql` either. An executor is sent
+  the text unmarked, exactly as the reply holds it.
 - **Binding.** A statement's values are sent apart from its text, one per placeholder, on a
   warehouse whose adapter binds (DuckDB, ClickHouse, and the ADBC paths of PostgreSQL and Snowflake). A
   statement with placeholders is never sent to one that does not. No value is ever written into
@@ -88,7 +91,12 @@ from semantic_rails.result import WarehouseError
 
 if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
-    from semantic_rails.sql_preparation import ParameterSlot, ParameterValue, PreparedQuery
+    from semantic_rails.sql_preparation import (
+        ParameterSlot,
+        ParameterValue,
+        PreparedQuery,
+        Purpose,
+    )
 
 __all__ = [
     "NO_CONNECTION",
@@ -340,6 +348,7 @@ class WarehouseConnection:
         statement: RenderedStatement,
         values: Sequence[ParameterValue] = (),
         *,
+        purpose: Purpose,
         max_rows: int | None = None,
         column_count: int | None = None,
         columns: Sequence[str] | None = None,
@@ -349,6 +358,7 @@ class WarehouseConnection:
         """Send one rendered statement, its values apart from its text, one per placeholder in
         order, with the time the call has left; return its rows, or raise `StatementFailed`.
 
+        `purpose` is the word its mark says to the warehouse's query history.
         `max_rows` (0 or more) stops the read after that many rows. `column_count`, when given,
         is the number of output columns the statement names: rows that come back with another
         number fail, since the adapters key a row by column name and two columns of one
@@ -363,7 +373,7 @@ class WarehouseConnection:
             raise StatementFailed(
                 warehouse_error("warehouse_error", "The call's connection is closed.")
             )
-        prepared, bound = self._prepared(statement, values, hidden)
+        prepared, bound = self._prepared(statement, values, hidden, purpose)
         hidden = (*hidden, *_value_texts(bound))  # a UUID is bound as its canonical text
         limits: dict[str, Any] = {} if export_sink is None else {"export_sink": export_sink}
         if max_rows is not None:
@@ -459,17 +469,26 @@ class WarehouseConnection:
     # ------------------------------------------------------------ inside run
 
     def _prepared(
-        self, statement: RenderedStatement, values: Sequence[Any], hidden: tuple[str, ...]
+        self,
+        statement: RenderedStatement,
+        values: Sequence[Any],
+        hidden: tuple[str, ...],
+        purpose: Purpose,
     ) -> tuple[PreparedQuery, tuple[ParameterValue, ...]]:
-        """The statement as sent (the tag's comment first) and its values as bound."""
+        """The statement as sent (the tag's comment first, the mark last) and its values as
+        bound."""
         from semantic_rails.sql_preparation import (
             PreparedQuery,
             checked_bound_values,
             finalize_parameters,
+            marked,
             postgres_parameter_tokens,
         )
 
-        prepared = PreparedQuery(self._comment + statement.sql, parameters=statement.parameters)
+        text = self._comment + statement.sql
+        if not isinstance(self.adapter, ExecutorAdapter):
+            text = marked(text, purpose)
+        prepared = PreparedQuery(text, parameters=statement.parameters)
         if prepared.parameters and not self.binds_parameters:
             raise StatementFailed(
                 warehouse_error(

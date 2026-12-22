@@ -432,7 +432,13 @@ def _run(
                 except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
                     return _UNBOUND
                 try:
-                    return conn.run(statement, values, column_count=len(names), columns=names)
+                    return conn.run(
+                        statement,
+                        values,
+                        purpose="values",
+                        column_count=len(names),
+                        columns=names,
+                    )
                 except StatementFailed as fault:  # a row's value may be quoted
                     error = fault.error
                     if withheld or reads_conditioned(loaded, tree, bound):

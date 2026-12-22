@@ -58,7 +58,7 @@ def test_bigquery_export_pages_and_sql(bigquery, tmp_path, offset, limit):
     assert report.verdict == "defined" and report.rows == 4, report.message
     assert target.read_bytes() == b'customer.tier\r\nsame\r\nsame\r\nother\r\n""\r\n'
     sql = client.query.call_args.args[0]
-    assert sql == report.sql and f"`{alias}`" in sql
+    assert sql == f"{report.sql}\n/* semantic-rails: export */" and f"`{alias}`" in sql
     if offset:
         assert f"LIMIT {limit or (2**63 - 1)}\nOFFSET {offset}" in sql
     else:

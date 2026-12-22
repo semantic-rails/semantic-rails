@@ -119,7 +119,7 @@ CALL_PROPERTIES: dict[str, Any] = {
 INCLUDE: dict[str, Any] = {  # read by the text reply only
     "type": "array",
     "items": {"enum": ["definitions", "lineage", "sql"]},
-    "description": "Sections the text adds: the definitions used, the tables read, the SQL",
+    "description": "Sections the text adds: definitions used, tables read, SQL (each check's too)",
 }
 
 QUERY_DESCRIPTION = (

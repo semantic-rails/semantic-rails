@@ -135,6 +135,45 @@ def test_timeout_and_tag_belong_to_the_executor(package_on, warehouse):
     executor.execute.assert_not_called()
 
 
+def unlimited(sql: str) -> str:
+    """The page as the reply's `sql` holds it: without the row limit."""
+    return sql.replace("\nLIMIT 50", "")
+
+
+@pytest.mark.parametrize("tag", [None, TAG], ids=["untagged", "tagged"])
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_every_statement_ends_with_what_it_is_for_on_a_connection_the_engine_opens(
+    package_on, monkeypatch, warehouse, tag
+):
+    adapter = Mock(supports_parameters=True)
+    adapter.query_prepared.return_value = []
+    monkeypatch.setattr("semantic_rails._connection.open_adapter", Mock(return_value=adapter))
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"]}
+    options = {"path": "x.duckdb"} if warehouse == "duckdb" else {}
+    package = package_on(warehouse)
+    query(package, call, connection=options, query_tag=tag)
+    out = query(package, call, dry_run=True)
+    beside = [(s.for_, s.sql) for s in out.sql_also if s.for_ != "rows_total"]
+    assert {word for word, _ in beside} == {"total", "unmatched", "column_summaries"}
+    sent = [unlimited(call.args[0].sql) for call in adapter.query_prepared.call_args_list]
+    own_tag = warehouse in ("clickhouse", "snowflake")
+    lead = f"/* semantic-rails: {tag} */\n" if tag and not own_tag else ""
+    assert sorted(sent) == sorted(
+        f"{lead}{sql}\n/* semantic-rails: {purpose} */"
+        for purpose, sql in [("answer", out.sql), *beside]
+    )
+    assert "semantic-rails:" not in out.sql + "".join(s.sql for s in out.sql_also)
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_an_executor_is_sent_the_text_the_reply_holds(package_on, warehouse):
+    executor = Mock(supports_parameters=True)
+    executor.execute.return_value = []
+    out = query(package_on(warehouse), COUNT, connection=executor)
+    sent = [unlimited(call.args[0]) for call in executor.execute.call_args_list]
+    assert sorted(sent) == sorted([out.sql, *(s.sql for s in out.sql_also)])
+
+
 @pytest.fixture
 def snowflake_native(monkeypatch):
     """The connector's `connect`, and the cursor of the one connection it gives."""
@@ -296,6 +335,7 @@ def test_snowflake_native_applies_session_tag_and_scopes_timeout(
         "alter session set statement_timeout_in_seconds = 3",
     ]
     assert "COUNT(1)" in statements[2] and TAG not in statements[2]
+    assert statements[2].endswith("\n/* semantic-rails: answer */")
     assert statements[3] == "alter session set statement_timeout_in_seconds = 29"
 
 

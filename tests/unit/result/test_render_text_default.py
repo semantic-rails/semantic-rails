@@ -101,6 +101,7 @@ ROWS, ABOUT, CHOICE, DEFINITIONS, READ, SQL_, NEXT, WHOLE, FILL = (
     "The whole table:",
     "(fill: ",
 )
+BESIDE = "SQL ("  # the heading of each statement beside the answer, up to its purpose
 WORDS = ("definitions", "lineage", "sql")  # The three words `include` takes
 OPENER = {"definitions": DEFINITIONS, "lineage": READ, "sql": SQL_}
 
@@ -204,13 +205,16 @@ def test_the_default_text_is_the_verbose_text_less_what_it_leaves_out_then_the_p
 ):
     """Whole and line for line. The default text is therefore, in this order: the
     verbose lines before those sections, less an empty-periods line whose counts are not above 0; on
-    a dry run that holds its SQL; the first line; the package line. Nothing else may be added,
-    dropped or moved. Blank lines are not compared."""
+    a dry run that holds its SQL; the first line; the package line. The statements beside the
+    answer end the verbose text and are not in the default. Nothing else may be added, dropped or
+    moved. Blank lines are not compared."""
     j = query_reply(name)
     full = lines_of(verbose(j))
     if DEFINITIONS not in verbose(j):
         assert full[-1] == package_line(j)  # ends with the package line, as the default text does
         full = full[:-1]
+    beside = first_line_with(full, BESIDE)
+    full = full[:beside]
     at = {opener: first_line_with(full, opener) for opener in (DEFINITIONS, READ, SQL_, NEXT)}
     next_page = at[NEXT] if at[NEXT] is not None else len(full)
     left_out_from = min([i for i in at.values() if i is not None] + [len(full)])
@@ -549,7 +553,7 @@ def test_with_sees_sql_false_the_withheld_sections_never_print_whatever_is_inclu
     ways = [{}, {"verbose": True}, {"include": WORDS}] + [{"include": (word,)} for word in WORDS]
     for way in ways:
         text = render_text(result, **way)
-        for absent in (SQL_, READ, WHOLE):
+        for absent in (SQL_, BESIDE, READ, WHOLE):
             assert absent not in text, (way, absent)
         for table in ex.TABLE_KEYS_6_1:
             assert table not in text, (way, table)
@@ -626,18 +630,43 @@ def test_including_sql_adds_the_second_line_of_the_next_page_section(ex):
     assert WHOLE not in including(j, "definitions", "lineage")
 
 
-def test_including_sql_on_a_dry_run_changes_nothing(ex):
+def test_including_sql_on_a_dry_run_adds_only_the_statements_beside_the_answer(ex):
     j = ex.reply_6_7()
-    assert including(j, "sql") == default(j)
+    assert BESIDE not in default(j)
+    beside = [line for s in j["sql_also"] for line in (f"SQL ({s['for']}):", s["sql"])]
+    lines = lines_of(default(j))
+    assert beside and lines_of(including(j, "sql")) == [*lines[:-1], *beside, lines[-1]]
 
 
-def test_physical_lineage_and_sql_also_are_printed_by_no_include(ex):
-    # "`physical_lineage` is not printed, and neither is `sql_also`"
+def test_including_sql_prints_each_statement_beside_the_answer_headed_by_its_purpose(ex):
+    j = ex.reply_paging()
+    j["sql_also"] = [
+        {"for": "unmatched", "sql": "SELECT 'first count'\nFROM pigeon.users"},
+        {"for": "unmatched", "sql": "SELECT 'second count'"},
+        {"for": "total", "sql": "SELECT 'total'"},
+    ]
+    assert BESIDE not in default(j)
+    assert BESIDE not in including(j, "definitions", "lineage")
+    for text in (including(j, "sql"), verbose(j)):
+        # after the next page, whose "the SQL above" is the answer's
+        assert text.index(SQL_) < text.index(WHOLE) < text.index(BESIDE)
+        assert (
+            "SQL (unmatched):\nSELECT 'first count'\nFROM pigeon.users\n\n"
+            "SQL (unmatched):\nSELECT 'second count'\n\nSQL (total):\nSELECT 'total'"
+        ) in text
+    assert lines_of(including(j, "sql"))[-1] == package_line(j)
+
+
+def test_a_control_character_in_a_statement_beside_the_answer_is_escaped(ex):
     j = ex.reply_6_1()
-    j["sql_also"] = [{"for": "total", "sql": "SELECT 'sql_also_total_statement'"}]
+    j["sql_also"] = [{"for": "total", "sql": "SELECT 'a\x1b[31m\nb'\nFROM t"}]
+    assert "SQL (total):\nSELECT 'a\\x1b[31m\\nb'\nFROM t" in including(j, "sql")
+
+
+def test_physical_lineage_is_printed_by_no_include(ex):
+    j = ex.reply_6_1()
     j["tables_read"] = None  # so a table name can only come from the lineage
     for text in (default(j), verbose(j), including(j, *WORDS)):
-        assert "sql_also_total_statement" not in text
         for table in ex.TABLE_KEYS_6_1:
             assert table not in text
 

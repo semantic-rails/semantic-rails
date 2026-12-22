@@ -71,6 +71,29 @@ class PreparedQuery:
         object.__setattr__(self, "parameters", tuple(self.parameters))
 
 
+# What a statement is for, as its mark says it: `answer`, a word of the reply's `sql_also`, or the
+# function that sent it.
+Purpose = Literal[
+    "answer",
+    "rows_total",
+    "total",
+    "data_through",
+    "unmatched",
+    "column_summaries",
+    "comparison_types",
+    "values",
+    "export",
+    "profile",
+]
+
+
+def marked(sql: str, purpose: Purpose) -> str:
+    """The statement as the engine sends it on a connection of its own, so the warehouse's query
+    history says what each one is for. The mark ends the text, since Snowflake removes a comment
+    that begins it, and is constant, since a result cache compares the whole text."""
+    return f"{sql}\n/* semantic-rails: {purpose} */"
+
+
 def parameters_denied(reason: str, **details: str) -> SemanticLayerError:
     # Names the reason and attribute only; bound values never enter errors.
     return SemanticLayerError(

@@ -241,7 +241,7 @@ class OtherStatement(Shape):  # one sql_also entry
     for_: Literal[
         "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
     ] = Field(alias="for")
-    sql: str  # its text, bound values kept as parameters, no query_tag comment
+    sql: str  # its text, bound values kept as parameters, no comment
 
 
 class QueryResult(Shape):

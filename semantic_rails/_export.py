@@ -119,7 +119,10 @@ def export(
                 if type_check is not None:
                     params = values_for(caller_view, type_check.parameters) if caller_view else ()
                     problem = probe_problem(
-                        conn.run(type_check, params, columns=type_columns).rows, type_columns
+                        conn.run(
+                            type_check, params, purpose="comparison_types", columns=type_columns
+                        ).rows,
+                        type_columns,
                     )
                     if problem:
                         return report.model_copy(
@@ -132,7 +135,7 @@ def export(
                             )
                         )
                 bound = values_for(caller_view, statement.parameters) if caller_view else ()
-                conn.run(statement, bound, export_sink=sink)
+                conn.run(statement, bound, purpose="export", export_sink=sink)
             sink.finish()
             with sink.temp.open("rb") as source:
                 digest = hashlib.sha256()

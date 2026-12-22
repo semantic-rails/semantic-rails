@@ -21,7 +21,7 @@ presence and order, a value as printed, a name sent back), never a sentence's wo
 - rows 14 to 16: "Read from the warehouse:", "SQL:" and "Next page:" exactly when tables_read,
   sql and next_offset are not null, in that order; the next page names the offset to send.
 - the table-name rule: with the six table-naming fields null, no table name is in the text;
-  physical_lineage and sql_also are never printed."""
+  physical_lineage is never printed, and sql_also only when the SQL is asked for."""
 
 from __future__ import annotations
 
@@ -519,15 +519,16 @@ def test_physical_lineage_is_never_printed(ex):
         assert table not in text
 
 
-def test_sql_also_is_never_printed(ex):
+def test_sql_also_is_printed_only_with_the_answers_own_sql(ex):
     j = ex.reply_6_1()
     j["sql_also"] = [
         {"for": "total", "sql": "SELECT 'sql_also_total_statement'"},
         {"for": "data_through", "sql": "SELECT 'sql_also_data_through_statement'"},
     ]
     text = text_of(j)
-    assert "sql_also_total_statement" not in text
-    assert "sql_also_data_through_statement" not in text
+    assert "sql_also_total_statement" in text and "sql_also_data_through_statement" in text
+    j["sql"] = None  # withheld: the others name the same tables
+    assert "sql_also" not in text_of(j)
 
 
 def test_a_row_limit_warning_appears_only_when_another_page_exists(ex):

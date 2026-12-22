@@ -36,7 +36,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -78,6 +78,7 @@ from semantic_rails.sql_ast import (
     build_negation,
     sql_nodes,
 )
+from semantic_rails.sql_preparation import marked
 
 if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
@@ -282,6 +283,8 @@ class _Session:
             rendered = render_select_for_profile(query, dialect=self.dialect)
         prepared = self.dialect.prepare_query(rendered)
         self.sql.append(prepared.sql)
+        if not isinstance(self.adapter, ExecutorAdapter):
+            prepared = replace(prepared, sql=marked(prepared.sql, "profile"))
         # rounded up, so the adapter stops a statement no earlier than the budget ends; at most
         # what every adapter takes, so a larger (or infinite) bound runs unbounded
         limits: dict[str, Any] = {
