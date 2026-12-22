@@ -49,6 +49,7 @@ from semantic_rails.routing import (
     column_readers,
     counted_entities,
     drop_unreached,
+    members_read,
     route_call_ranked,
     route_listing,
     unlisted_column_message,
@@ -65,9 +66,12 @@ def _detail_rows(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refus
     return route_listing(package, replace(call, metrics=(), order_metrics=(), having=(), time=None))
 
 
-def order_inputs(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
+def order_inputs(
+    package: LoadedPackage, call: ParsedCall, hidden: Collection[str] = ()
+) -> ParsedCall:
     """Resolve additional sort inputs and the detail rows once, before authorization and
-    routing."""
+    routing. `hidden` holds the names the caller's view hides, which no date is chosen from."""
+    call = replace(call, hidden=frozenset(hidden))
     columns = _result_columns(call)
     metrics = []
     attributes = []
@@ -270,7 +274,7 @@ def _answers(package: Package, data: dict[str, Any], hidden: Collection[str]) ->
         if package_faults(package, changed, hidden):
             return False
         loaded: LoadedPackage = package._loaded
-        parsed = order_inputs(loaded, parse_call(changed))
+        parsed = order_inputs(loaded, parse_call(changed), () if loaded.whole else hidden)
         whole = loaded.whole or loaded
         if _hidden.written_hidden(whole, parsed, hidden):
             return False
@@ -281,7 +285,7 @@ def _answers(package: Package, data: dict[str, Any], hidden: Collection[str]) ->
             from semantic_rails._undefined import built_from_whole
 
             routed = built_from_whole(routed)
-        built = build_statements(whole, routed, now=now_of(parsed))
+        built = build_statements(members_read(whole, routed, hidden), routed, now=now_of(parsed))
     except Exception:  # noqa: BLE001 - an offer that cannot be checked is not made
         return False
     return not isinstance(built, Refusal)
@@ -357,7 +361,7 @@ def decide(
     refusal is returned as the reply; a call the router accepts is returned routed, for the
     statement builder."""
     loaded: LoadedPackage = package._loaded
-    parsed = order_inputs(loaded, parse_call(call))
+    parsed = order_inputs(loaded, parse_call(call), hidden)
     routed = _route(loaded, parsed, hidden)
     if isinstance(routed, RoutedCall):
         return routed

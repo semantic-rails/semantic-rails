@@ -29,6 +29,7 @@ from semantic_rails.package_model import EntityDef, LoadedPackage
 from semantic_rails.refusal import Instead, Option, Refusal, RoutingEntry, Way
 
 from .call_inputs import _call_counts, _formula_names, _swap, _written
+from .clocks import clocks_for, member_clocks_for
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments, _row_moments
 from .references import (
     _NOTHING_REACHES,
@@ -614,12 +615,10 @@ class _CallRouter:
         readings = self.read_asks(use, entries, "")
         if self.fails:
             return None
-        clocks = [c.name for c in self.package.models[model].clocks]
+        clocks = clocks_for(self.package.models[model], self.call.hidden)
         clock = clocks[0] if len(clocks) == 1 else None
         set_by: Literal["only_clock"] | None = None if clock is None else "only_clock"
-        moments = _row_moments(
-            _moments(self.package, model, readings, clock, self.call.time), clock
-        )
+        moments = _row_moments(_moments(self.package, model, readings, clock, self.call), clock)
         listed = RoutedMeasure("", model, clock, set_by, None, tuple(_unique(readings)), moments)
         return RoutedCall(self.call, tuple(measures), tuple(entries), listed)
 
@@ -666,10 +665,10 @@ class _CallRouter:
         says a definition the call uses, and an internal measure beside another table's has no
         call of its own, so nothing is offered."""
         chosen, _ = self.chosen_clock(use)
-        clocks: list[str | None] = [c.name for c in self.package.models[use.model].clocks]
+        clocks: list[str | None] = [*clocks_for(self.package.models[use.model], self.call.hidden)]
         if chosen is not None or not clocks:
             clocks = [chosen]
-        moment = _moment_words(self.package, use.model, reading, clocks, self.call.time)
+        moment = _moment_words(self.package, use.model, reading, clocks, self.call)
         held = _as_the_rows_hold(reading)
         said = (
             f"{reading.reference} would be read from each counted row's own version, not {moment}; "
@@ -737,9 +736,11 @@ class _CallRouter:
             after_any = [h for h in hops if h.kind == "any"]
             if not (dated and after_any):
                 continue
-            # every clock the table has: a clock left out of an edition still dates its rows
-            member = (package.whole or package).models[after_any[-1].model]
-            own = [c.name for c in member.clocks if c.borrowed is None]
+            # a clock an edition leaves out still dates its table's rows
+            hidden = self.call.hidden | package.unknown
+            own = member_clocks_for(
+                package.whole or package, after_any[-1].model, self.uses, hidden
+            )
             if len(own) > 1:
                 key = ("by", 0)
                 for place, written in (("by", self.call.by), ("where", self.call.where)):
@@ -754,7 +755,7 @@ class _CallRouter:
                         f"{reading.reference} reads a dated table past any(); the members' "
                         f"table has the clocks {', '.join(own)}, and nothing in a call says "
                         "which one dates the lookup."
-                        if package.unknown.isdisjoint(own)
+                        if hidden.isdisjoint(own)
                         else UNANSWERED,
                     ),
                     key,
@@ -843,7 +844,7 @@ class _CallRouter:
         window = None if time is None or time.start is None else chosen is not None
         if not self.member_clocks(use, readings):
             return None
-        moments = _moments(package, use.model, readings, chosen, time)
+        moments = _moments(package, use.model, readings, chosen, self.call)
         return RoutedMeasure(
             use.name, use.model, chosen, set_by, window, tuple(_unique(readings)), moments
         )
@@ -925,7 +926,7 @@ class _CallRouter:
     ) -> tuple[str | None, Literal["only_clock", "measure_pin", "call"] | None] | None:
         """Which clock dates the measure."""
         package = self.package
-        clocks = [c.name for c in package.models[use.model].clocks]
+        clocks = clocks_for(package.models[use.model], self.call.hidden)
         time = self.call.time
         asked = None if time is None or time.clock is None else print_tree(time.clock)
         chosen, set_by = self.chosen_clock(use)
@@ -962,9 +963,10 @@ class _CallRouter:
         a composed count is anchored by (it counts among that measure's rows, dated as that
         measure dates them), the measure's own pin, its table's only clock, the clock the call
         names among its table's. (None, None) when the table has no clock, or several and the
-        call names none of them. Nothing is refused here."""
+        call names none of them. Its table's are those the caller may use (`clocks_for`).
+        Nothing is refused here."""
         package = self.package
-        clocks = [c.name for c in package.models[use.model].clocks]
+        clocks = clocks_for(package.models[use.model], self.call.hidden)
         time = self.call.time
         asked = None if time is None or time.clock is None else print_tree(time.clock)
         anchor = self.anchor_of.get(use.name)
@@ -992,7 +994,7 @@ class _CallRouter:
                 self.package.measures.get(other.name) is None
                 or self.package.measures[other.name].pinned_clock is None
             )
-            and len(self.package.models[other.model].clocks) > 1
+            and len(clocks_for(self.package.models[other.model], self.call.hidden)) > 1
         ]
         if needs:
             sends = [

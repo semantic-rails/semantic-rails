@@ -26,6 +26,7 @@ from semantic_rails._routing.calls import (
     route_call_ranked,
     route_listing,
 )
+from semantic_rails._routing.clocks import members_read
 from semantic_rails._routing.moments import (
     moment_text,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "UNANSWERED",
     "UnmatchedCheck",
     "VERDICT_RANK",
+    "members_read",
     "WayChoice",
     "_disallowed",
     "answer_measures",

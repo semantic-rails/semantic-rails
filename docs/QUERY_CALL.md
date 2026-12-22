@@ -443,11 +443,16 @@ print(result.verdict, result.rows_total)
   as a step, the last step too (`customer.store` reads the key of `store`); hiding a clock hides
   it as another table borrows it (`order.ordered_at`), and hiding an entity hides a clock
   borrowed through it. A `derived:` column that reads a hidden column of its own table is hidden
-  with it. A call by time (a window, a grain, a `for` entry over a period) whose measure is
-  dated by a hidden clock is `not_permitted` even when it names no clock; with no time the
-  measure answers, and the reply names no clock. A measure of a `snapshot:` table is read at a
-  day of its clock whatever the call asks, so with that clock hidden it is `not_permitted` with
-  no time too. A call that names nothing hidden is answered even where a statement reads a
+  with it. The rows of a table with several clocks are dated by those the caller may use, as if
+  the table listed no other: with one, a measure answers by it without asking, and
+  `time.measures` names it with `clock_set_by` `only_clock`; with two or more, the reply is
+  `more_than_one_meaning` and offers those. A clock the package names itself is not replaced by
+  another: a measure's own (`by closed_at`), or the `every` of a `snapshot:` table. A call by
+  time (a window, a grain, a `for` entry over a period) whose measure is dated by a hidden clock
+  is `not_permitted` even when it names no clock; with no time the measure answers, and the reply
+  names no clock. A measure of a `snapshot:` table is read at a day of its clock whatever the call
+  asks, so with that clock hidden it is `not_permitted` with no time too. A call that names
+  nothing hidden is answered even where a statement reads a
   column a hidden name stands for (the key of a hidden entity on the way): `sql`, `sql_also`,
   `tables_read` and `physical_lineage` are then null with `withheld_from_caller`, as they are
   with `sees_sql: false`. Hiding is per table and column: a column of another table spelled like
@@ -465,12 +470,11 @@ print(result.verdict, result.rows_total)
   and the text are those an unused name gets, also where a table or a column of the warehouse is
   spelled the same. Any other value is refused when the view is built. With it:
 
-  - The numbers of an answer are the same with either value. What is left also answers: a measure
-    with two clocks, one of them hidden, is dated by the other, and an entity with two ways, one
-    of them through a hidden name, is reached by the other.
+  - The numbers of an answer are the same with either value. What is left also answers: an entity
+    with two ways, one of them through a hidden name, is reached by the other.
   - A call by time that only a hidden clock could date stays `not_permitted`, as does a measure of
-    a `snapshot:` table whose clock is hidden: a measure with no clock counts all its rows
-    whatever window is asked, so it is not answered as one. No reply names the clock.
+    a `snapshot:` table whose `every` names a hidden clock: a measure with no clock counts all
+    its rows whatever window is asked, so it is not answered as one. No reply names the clock.
   - A call the row conditions stop stays `not_permitted`.
 
   Row conditions rely on the following key and validity guarantees:

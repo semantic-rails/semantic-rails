@@ -728,6 +728,8 @@ class ParsedCall:
     order_attributes: tuple[Reference, ...] = ()
     show: tuple[str, ...] | None = None
     detail_model: str | None = None  # the table whose rows form a parent-only call's groups
+    # the names the caller's view hides: a date is chosen among the others (`_routing.clocks`)
+    hidden: frozenset[str] = frozenset()
 
     @property
     def needs_detail_model(self) -> bool:

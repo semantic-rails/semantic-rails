@@ -506,6 +506,14 @@ def permit_clocks(
     if not hidden:
         return None
     dated = {m.model for m in _routed_reads(routed) if m.clock is not None and m.clock in hidden}
+    # A snapshot whose day is a hidden clock's, dated by the one clock an edition leaves
+    dated |= {
+        m.model
+        for m in _routed_reads(routed)
+        if m.clock_set_by == "only_clock"
+        and (snapshot := package.models[m.model].snapshot) is not None
+        and snapshot.every in hidden
+    }
     if view.hidden_as == "not_defined":  # several clocks, each hidden: none was chosen
         dated |= {
             m.model

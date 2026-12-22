@@ -192,7 +192,7 @@ def decide_seen(
     except RecursionError:  # what a hidden metric nests is not this caller's to be told
         routed = None
     if isinstance(routed, RoutedCall) and not _spells(routed, hidden):
-        return _dated_as_seen(loaded, routed, hidden)
+        return routed
     return _permitted(seen._loaded, call, view, hidden)
 
 
@@ -201,7 +201,7 @@ def _permitted(
 ) -> RoutedCall | Refusal:
     """What the view lets a call read of a package, or of an edition of it, routed."""
     whole = package.whole or package
-    parsed: ParsedCall = order_inputs(package, parse_call(call))
+    parsed = order_inputs(package, parse_call(call), () if package.whole else hidden)
     found = permit(package, parsed, view)
     if found is not None:
         return _refused(found)
@@ -237,21 +237,6 @@ def _spells(routed: RoutedCall, hidden: Collection[str]) -> bool:
         for reading in measure.readings
         if reading.place != "measure" and reading.name != reading.reference
     )
-
-
-def _dated_as_seen(
-    package: LoadedPackage, routed: RoutedCall, hidden: frozenset[str]
-) -> RoutedCall:
-    """A measure dated by the only clock the caller may use is said to be, whether or not the call
-    named it."""
-
-    def seen(measure: RoutedMeasure) -> RoutedMeasure:
-        shown = [c.name for c in package.models[measure.model].clocks if c.name not in hidden]
-        if measure.clock_set_by == "call" and shown == [measure.clock]:
-            return replace(measure, clock_set_by="only_clock")
-        return measure
-
-    return replace(routed, measures=tuple(seen(measure) for measure in routed.measures))
 
 
 def answered_as_seen(result: QueryResult, call: ParsedCall) -> QueryResult:

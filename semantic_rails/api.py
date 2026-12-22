@@ -811,6 +811,7 @@ def _query(
         without_hidden,
     )
     from semantic_rails._undefined import answered_as_seen, decide_seen, edition, route_names
+    from semantic_rails.routing import members_read
 
     _require_package(package)
     _require_type(dry_run, bool, "dry_run is true or false")
@@ -854,7 +855,7 @@ def _query(
             ]
         return _could_not_read(package, data, errors, asked_dry_run, view_echo)
     if caller_view is not None and said_of is package:  # step 2: what the call may see
-        sorted_call = order_inputs(loaded, parse_call(read))
+        sorted_call = order_inputs(loaded, parse_call(read), hidden)
         found = permit(loaded, sorted_call, caller_view)
         if found is not None:
             stopped = Refusal(
@@ -927,8 +928,12 @@ def _query(
                 "row_conditions_applied": [e for e in bound.applied if e not in hidden],
                 "sees_sql": caller_view.sees_sql,
             }
+        read_from, members = package, members_read(loaded, decided, hidden)
+        if members is not loaded:
+            read_from = package.model_copy()
+            read_from._loaded = members
         replied = answer(
-            package,
+            read_from,
             read,
             decided,
             dry_run=asked_dry_run,
