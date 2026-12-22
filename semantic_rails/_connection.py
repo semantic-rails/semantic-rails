@@ -325,6 +325,12 @@ class WarehouseConnection:
         return getattr(self.adapter, "supports_parameters", False) is True
 
     @property
+    def is_executor(self) -> bool:
+        """Whether the connection is an embedder's executor, whose rows are its own reading of
+        what the warehouse returned."""
+        return isinstance(self.adapter, ExecutorAdapter)
+
+    @property
     def seconds(self) -> float:
         """The warehouse time the call's statements have taken so far."""
         return round(self._spent, 3)

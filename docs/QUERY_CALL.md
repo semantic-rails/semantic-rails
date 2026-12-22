@@ -593,6 +593,11 @@ need the data's last day when periods are filled or the call has no window.
 | `out_of_time` | the checks' own time ran out |
 | `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL and Snowflake's ADBC driver close it after any error, and a call never opens a second |
 
+The column summaries of a grouped call or a listing with no grain are read from the rows, and
+their statement is not sent (nor listed in `sql_also`), when the page holds every row of the
+answer and the rows are sure to give the warehouse's own values. That is so on DuckDB, DuckLake,
+PostgreSQL and ClickHouse; elsewhere, and through an executor, the statement always runs.
+
 The checks of a call share 10 seconds, or as long as the rows took when that was longer, and never
 more than `timeout_s` leaves them. The unmatched rows run first. A check is stopped by the
 warehouse's own statement timeout. Athena, MotherDuck and DuckLake have none, so there the reply
@@ -614,7 +619,7 @@ its purpose. On a run, `sql_also` lists those that ran.
 | `total` | each column over all rows, since a ratio or a distinct count is no sum of its groups | the call is a listing, or no column has a total |
 | `data_through` | the last day with data, one statement per table and clock: which periods are partial | the call has no window and no grain |
 | `unmatched` | the rows that a lookup could not match, a filter could not test or a clock does not date; the days a snapshot lacks; and, in a statement of its own, how many entities pass each `for` entry | the call reads only the measure's own table, with no window, grain, snapshot or `for` entry, or is a listing with no `for` entry |
-| `column_summaries` | what each column holds over every row (distinct values, least, greatest, median), and the periods with no rows | never |
+| `column_summaries` | what each column holds over every row (distinct values, least, greatest, median), and the periods with no rows | the page holds every row and gives the same values ([above](#a-check-that-was-not-measured)) |
 
 No option turns them off: a row that a filter could not test is missing from the answer, and only
 `unmatched` says so. To see what they cost, read the warehouse's query history. On a connection

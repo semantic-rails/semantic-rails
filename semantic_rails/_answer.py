@@ -21,6 +21,7 @@ from functools import cached_property, wraps
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, get_args
 from zoneinfo import ZoneInfo
 
+from semantic_rails._local_summaries import local_summaries
 from semantic_rails._statements._counts import coverage_sources
 from semantic_rails._statements._for_counts import (
     FAILING,
@@ -303,13 +304,14 @@ def refusal_time(loaded: LoadedPackage, call: ParsedCall) -> ResultTime:
 
 
 # ---------------------------------------------------------------- the run
+_Rows = tuple[tuple[str, ...], tuple[tuple[Any, ...], ...]]  # a statement's columns and rows
+
+
 @dataclass
 class _Ran:
     """What the warehouse returned, statement by statement, and the statements that ran."""
 
-    rows: dict[int, tuple[tuple[str, ...], tuple[tuple[Any, ...], ...]]] = field(
-        default_factory=dict
-    )
+    rows: dict[int, _Rows] = field(default_factory=dict)
     sent: set[int] = field(default_factory=set)
     ended: bool = False  # every statement was run or listed in `missed`
     # the checks with a statement that gave nothing, and why the first of them did not
@@ -378,6 +380,11 @@ def _run(
                 check = _check(statement)
                 if check == "rows_total" and not _needs_count(call, page_rows):
                     continue
+                if check == "column_summaries" and (
+                    read := None if conn.is_executor else _read_summaries(loaded, call, built, ran)
+                ):
+                    ran.rows[index] = read
+                    continue
                 if check and (reason := _not_sent(conn, until)):
                     ran.missed.setdefault(check, reason)
                     continue
@@ -431,6 +438,24 @@ def _run(
             return ran
         raise _Failed(fault.error) from None
     return ran
+
+
+def _read_summaries(
+    loaded: LoadedPackage, call: ParsedCall, built: StatementSet, ran: _Ran
+) -> _Rows | None:
+    """The one row of ``column_summaries`` read from the page, when the page holds every row of
+    the answer and the statement would say nothing more: with a grain it counts the periods with
+    no rows, for a total it asks whether the source has any, and under ``show`` it reads columns
+    the page leaves out. None when the statement has to run."""
+    keys = len(built.governed_names) - len(call.metrics)
+    if not keys or call.show is not None or (call.time and call.time.grain):
+        return None
+    page = next(i for i, s in enumerate(built.statements) if "page" in s.purposes)
+    rows = ran.rows[page][1]
+    if call.offset or len(rows) >= call.limit:
+        return None
+    row = local_summaries(loaded.warehouse, rows, keys, len(built.governed_names))
+    return None if row is None else (tuple(row), (tuple(row.values()),))
 
 
 def _not_sent(conn: WarehouseConnection, until: float) -> NotMeasuredReason | None:
