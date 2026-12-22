@@ -564,6 +564,17 @@ class _Run:
                 "reached are shown, the rest are null.",
                 fix=f"pass a larger timeout_s, or run this check alone with only: [{check}]",
             )
+        message = (
+            "The warehouse refused a statement of this check; nothing is claimed. Its "
+            "own error is in warehouse_error."
+        )
+        fix = "read warehouse_error, correct what it names, and run check again"
+        if run.warehouse_error and run.warehouse_error.kind == "memory_limit_exceeded":
+            message = "DuckDB ran out of memory in this check; nothing is claimed."
+            fix = (
+                "raise memory_limit in connection:, and an MCP server's own ceiling with its "
+                "--duckdb-memory-limit, then run check again"
+            )
         return self.item(
             check,
             subject,
@@ -573,9 +584,8 @@ class _Run:
             scope=scope,
             tables_read=tables_read,
             error=run.warehouse_error,
-            message="The warehouse refused a statement of this check; nothing is claimed. Its "
-            "own error is in warehouse_error.",
-            fix="read warehouse_error, correct what it names, and run check again",
+            message=message,
+            fix=fix,
         )
 
     # ------------------------------------------------------------ columns_exist

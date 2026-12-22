@@ -53,7 +53,6 @@ from semantic_rails import (
 )
 from semantic_rails._connection_adapters import SharedFiles
 from semantic_rails._connection_deadline import Managed, connection_deadline, deadline_scope
-from semantic_rails._connection_deadline import memory_bytes as memory_bytes
 
 from ._serve import Refused, Repeats, Reply, Tool, text_of
 

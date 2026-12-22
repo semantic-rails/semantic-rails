@@ -19,6 +19,10 @@ semantic-rails-architect-mcp --workspace-root ./workspace --counts-only --timeou
   decides this, not the agent.
 - `--timeout-s`: bounds each profile, each check item and each query (default 30 seconds for
   profiles and checks; no bound for a query without it).
+- `--duckdb-memory-limit`: the most buffer memory of a DuckDB connection, for every tool (default
+  1 GB). It works as [the Query server's](QUERY_CALL.md#catalog-and-values) does: a smaller `memory_limit`
+  in `package.yml` still applies, and larger work goes to a private folder on disk. A check that
+  runs out of memory is `failed` and says so; the others keep their results.
 - `--query-tag`: tags every warehouse statement of a query.
 
 It serves over stdio; an MCP client starts it from its own configuration file, in the common

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from semantic_rails._connection_executor import UNREADABLE_ROWS, ExecutorAdapter
+from semantic_rails._warehouse_errors import driver_kind
 from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
 from semantic_rails.renderer import names_as_written, render_select_for_profile
 from semantic_rails.reports import (
@@ -298,7 +299,7 @@ class _Session:
         except Exception as fault:
             if time.monotonic() >= self.started + self.timeout_s:
                 raise _Stopped from fault
-            raise _Failed(warehouse_error_of(fault)) from fault
+            raise _Failed(warehouse_error_of(fault, self.dialect.name)) from fault
         if time.monotonic() > self.started + self.timeout_s:
             # The statement outran the budget: a warehouse whose own timeout is counted in whole
             # seconds (ClickHouse) let it finish late. A call past timeout_s is STOPPED,
@@ -342,13 +343,15 @@ class _Session:
         }
 
 
-def warehouse_error_of(fault: BaseException) -> WarehouseError:
-    """The warehouse's own error, unchanged: the innermost cause the adapter wrapped."""
+def warehouse_error_of(fault: BaseException, warehouse: str) -> WarehouseError:
+    """The warehouse's own error, unchanged: the innermost cause the adapter wrapped. Its kind
+    says when DuckDB ran out of memory, as a query's does."""
     root = fault
     while root.__cause__ is not None:
         root = root.__cause__
     message = str(root).strip() or type(root).__name__
-    return WarehouseError(kind="warehouse_error", message=message, code=None)
+    kind = driver_kind(fault, warehouse, "warehouse_error")
+    return WarehouseError(kind=kind, message=message, code=None)
 
 
 # ---------------------------------------------------------------- list_tables
@@ -2667,7 +2670,7 @@ def profile_of(
     }
     if adapter is None:
         error = (
-            warehouse_error_of(unreachable)
+            warehouse_error_of(unreachable, facts.warehouse)
             if unreachable is not None
             else WarehouseError(kind="warehouse_error", message=NO_CONNECTION, code=None)
         )

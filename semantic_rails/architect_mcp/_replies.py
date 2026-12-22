@@ -187,8 +187,11 @@ def item_lines(item: CheckItem) -> list[str]:
     words = {"not_measured": "not measured", "stopped": "stopped", "failed": "failed"}
     reason = f" ({item.reason.replace('_', ' ')})" if item.reason is not None else ""
     line = f"  {words.get(item.status, item.status)}  {item.check}: {_subject(item)}{reason}"
-    if item.warehouse_error is not None:
-        line += f". {_warehouse_said(item.warehouse_error)}"
+    if item.warehouse_error is None:
+        return [line]
+    if item.warehouse_error.kind == "memory_limit_exceeded":  # DuckDB's advice is SET statements
+        return [f"{line}. DuckDB ran out of memory. Fix: {item.fix}"]
+    line += f". {_warehouse_said(item.warehouse_error)}"
     return [line]
 
 
