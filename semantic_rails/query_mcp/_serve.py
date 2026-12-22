@@ -19,8 +19,12 @@ For the Query MCP and the Architect MCP alike:
   value.
 - Clients send calls in parallel. The Query MCP runs up to `CALLS_AT_ONCE` of them together and
   the Architect MCP, which writes files, one at a time; a call waits for its turn before its
-  timeout starts, and one cancelled while it waits is never run. Two calls give the same result
-  in any order, and each reply is written whole, by one task, under its own request id.
+  timeout starts. Two calls give the same result in any order, and each reply is written whole, by
+  one task, under its own request id.
+- A client may cancel a call at any moment. One that waits for its turn is never run, and one that
+  runs ends without its reply: both are answered as cancelled. A cancellation changes nothing for
+  a call that the server has read and not begun, which the SDK does not know yet, nor for one that
+  has its reply (`_Outbox`): both are answered as usual.
 - A line that cannot be read as a JSON-RPC message, but whose request id can, is answered with a
   JSON-RPC error for that id, so the call does not wait for ever.
 
@@ -38,13 +42,14 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from io import TextIOWrapper
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, cast
 
 import anyio
 import anyio.lowlevel
 import anyio.to_thread
 import jsonschema
 import mcp.types as types
+from anyio.abc import ObjectSendStream
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from mcp.server.lowlevel import Server
 from mcp.shared.message import SessionMessage
@@ -281,13 +286,33 @@ def unreadable_reply(line: str) -> types.JSONRPCMessage | None:
     return types.JSONRPCMessage(types.JSONRPCError(jsonrpc="2.0", id=request_id, error=error))
 
 
+@dataclass(eq=False)
+class _Outbox(ObjectSendStream[SessionMessage]):
+    """The messages on their way to the client, as the SDK's session sends them, without waiting.
+
+    The SDK ends its server, and every other call, when a cancellation reaches a call that waits in
+    `send`; anyio's own stream waits there for a moment even when it has room. Here a call is
+    finished, and out of a cancellation's reach, in the step in which it hands over its reply.
+
+    Nothing limits how many wait here for a client that does not read: one for each message it
+    sent that has an answer. A call that waited in `send` would hold its reply just the same."""
+
+    queue: MemoryObjectSendStream[SessionMessage]  # without a limit, so it always has room
+
+    async def send(self, item: SessionMessage) -> None:
+        self.queue.send_nowait(item)
+
+    async def aclose(self) -> None:
+        self.queue.close()
+
+
 @asynccontextmanager
 async def _stdio(
     stash: _Stash,
 ) -> AsyncIterator[
     tuple[
         MemoryObjectReceiveStream[SessionMessage | Exception],
-        MemoryObjectSendStream[SessionMessage],
+        _Outbox,
     ]
 ]:
     """The SDK's stdio transport (`mcp.server.stdio`), with the repeat check before each message is
@@ -299,10 +324,10 @@ async def _stdio(
     write_stream: MemoryObjectSendStream[SessionMessage]
     write_reader: MemoryObjectReceiveStream[SessionMessage]
     read_writer, read_stream = anyio.create_memory_object_stream(0)
-    write_stream, write_reader = anyio.create_memory_object_stream(0)
+    write_stream, write_reader = anyio.create_memory_object_stream(math.inf)
 
     async def read_lines() -> None:
-        async with read_writer, write_stream.clone() as answer_writer:
+        async with read_writer, _Outbox(write_stream.clone()) as answer_writer:
             async for line in stdin:
                 note_repeats(line, stash)
                 note_non_finite(line, stash)
@@ -329,7 +354,7 @@ async def _stdio(
     async with anyio.create_task_group() as group:
         group.start_soon(read_lines)
         group.start_soon(write_lines)
-        yield read_stream, write_stream
+        yield read_stream, _Outbox(write_stream)
 
 
 def _written(message: types.JSONRPCMessage) -> str | None:
@@ -423,7 +448,9 @@ async def _serve(
             isError=reply.is_error,
         )
 
-    async with _stdio(stash) as (read_stream, write_stream):
+    async with _stdio(stash) as (read_stream, outbox):
+        # The SDK names anyio's own stream, and uses what every send stream has.
+        write_stream = cast(MemoryObjectSendStream[SessionMessage], outbox)
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
