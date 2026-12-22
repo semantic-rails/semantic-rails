@@ -84,11 +84,13 @@ jobs:
           cache-dependency-glob: uv.lock
       - if: matrix.python-version != '3.12'
         run: uv sync --group dev --locked
-      - name: Install with the ADBC and Snowflake extras
+      # A test that reads what an installed driver sends is not collected without that driver. The
+      # import fails here if one of them is missing, since the tests would only be fewer.
+      - name: Install with the ADBC, Snowflake, Databricks and BigQuery extras
         if: matrix.python-version == '3.12'
         run: |
-          uv sync --group dev --extra snowflake --extra snowflake-adbc --extra postgres --locked
-          uv run --no-sync python -c "import pyarrow, adbc_driver_manager.dbapi, adbc_driver_postgresql.dbapi, snowflake.connector"
+          uv sync --group dev --extra snowflake --extra snowflake-adbc --extra postgres --extra databricks --extra bigquery --locked
+          uv run --no-sync python -c "import pyarrow, adbc_driver_manager.dbapi, adbc_driver_postgresql.dbapi, snowflake.connector, databricks.sql, google.cloud.bigquery"
       # Tier 1: the unit tests. Pure and in memory; tests/conftest.py fails one that opens a
       # warehouse, writes a file, opens a socket or sleeps, and fails the run over its time budget.
       - name: Tier 1, the unit tests
