@@ -170,6 +170,12 @@ TYPE_NAMES = {
     "bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME", "TIMESTAMPTZ": "TIMESTAMP"},
     "databricks": {"DATE": "date", "TIMESTAMP": "timestamp_ntz", "TIMESTAMPTZ": "timestamp"},
 }
+# DuckDB's names, to the names BigQuery gives the types.
+BIGQUERY_NAMES = {
+    "DATE": "DATE",
+    "TIMESTAMP": "DATETIME",
+    "TIMESTAMP WITH TIME ZONE": "TIMESTAMP",
+}
 AS_DUCKDB = [
     ("`", '"'),
     (" AS TIMESTAMP)", " AS TIMESTAMPTZ)"),
@@ -243,6 +249,59 @@ def test_bigquery_reads_a_plain_timestamp_in_utc_and_not_in_the_package_zone(sta
     package = bills_in("bigquery", "America/Denver")
     found = _billed(stand_in, package, "bigquery", "TIMESTAMP", "America/Denver")
     assert found == ON_OWN_DAY != IN_DENVER
+
+
+# A bill and a payment of 1 to 8, of clocks of two types, and what each month counts of both.
+TWO_CLOCKS = [
+    ("UTC", "DATE", "TIMESTAMPTZ", ON_OWN_DAY, ON_OWN_DAY),
+    ("UTC", "TIMESTAMP", "TIMESTAMPTZ", ON_OWN_DAY, ON_OWN_DAY),
+    ("America/Denver", "DATE", "TIMESTAMPTZ", ON_OWN_DAY, IN_DENVER),
+    ("America/Denver", "TIMESTAMP", "TIMESTAMPTZ", IN_DENVER, IN_DENVER),
+]
+
+
+@pytest.mark.parametrize(("zone", "billed_on", "paid_at", "billed", "paid"), TWO_CLOCKS)
+@pytest.mark.parametrize("fill", [None, "zero"])
+def test_bigquery_counts_two_types_of_clock_in_one_type_of_month(
+    package_writer, tmp_path, zone, billed_on, paid_at, billed, paid, fill
+):
+    """BigQuery refuses a DATETIME and a TIMESTAMP in one column of a UNION ALL and in one
+    comparison, which DuckDB takes: so every period is asked to be a time with no zone."""
+    models = {
+        "bills": "table: bills\nclocks: [billed_on]\nmeasures: {billed: sum(amount)}\n",
+        "payments": "table: payments\nclocks: [paid_at]\nmeasures: {paid: sum(amount)}\n",
+    }
+    package = package_writer(
+        tmp_path / "days", "bigquery", "main", graph="entities: []\n", models=models, timezone=zone
+    )
+    time = {"grain": "month", "now": "2026-03-20T12:00:00Z"}
+    time |= {"from": "2026-01", "to": "2026-02"} if fill is None else {"fill": fill}
+    sql = query(package, {"metrics": ["billed", "paid"], "time": time}, dry_run=True).sql
+    names = " ".join(f"WHEN '{d}' THEN '{b}'" for d, b in BIGQUERY_NAMES.items())
+    with duckdb.connect() as db:
+        db.execute("SET TimeZone = 'UTC'")
+        for macro in (
+            *MACROS["bigquery"],
+            f"typeof(x) AS CASE system.main.typeof(x) {names} END",
+            "datetime_trunc(x, part) AS date_trunc(part, x)",
+            "datetime_diff(b, a, part) AS date_diff(part, a, b)",
+            "datetime_add(x, by_this) AS x + by_this",
+        ):
+            db.execute(f"CREATE MACRO {macro}")
+        for table, clock, kind in (
+            ("bills", "billed_on", billed_on),
+            ("payments", "paid_at", paid_at),
+        ):
+            db.execute(f"CREATE TABLE {table} ({clock} {kind}, amount INTEGER)")
+            db.execute(
+                f"INSERT INTO {table} SELECT CAST(moment AS TIMESTAMPTZ), amount FROM (VALUES "
+                "('2026-02-01 03:00+00', 1), ('2026-02-28 23:00+00', 2), "
+                "('2026-01-01 04:00+00', 4), ('2026-03-01 01:00+00', 8)) AS stored(moment, amount)"
+            )
+        rows = db.execute(_as_duckdb(sql)).fetchall()
+    assert all(month.tzinfo is None for month, *_ in rows)
+    inside = {m.month: (b, p) for m, b, p in rows if (m.year, m.month) in {(2026, 1), (2026, 2)}}
+    assert inside == {month: (billed[month], paid[month]) for month in (1, 2)}
 
 
 @pytest.mark.parametrize(("session", "day"), [("UTC", 7), ("America/St_Johns", 8)])

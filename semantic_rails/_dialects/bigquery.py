@@ -77,7 +77,7 @@ class BigQueryDialect(SqlDialect):
         # standard-sql/conversion_rules, .../utility-functions for TYPEOF).
         is_date = SqlBinary(SqlCall("TYPEOF", [clock]), "=", SqlLiteral("DATE"))
         own_day = SqlCaseWhen(is_date, SqlCast(clock, self.timestamp_type_name()))
-        return SqlCase([own_day], super().wall_time(clock, zone))
+        return SqlCase([own_day], self.convert_timezone("UTC", zone, clock))
 
     def shown_in(self, value: Any, zone: str) -> Any:
         instant = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
@@ -199,10 +199,10 @@ class BigQueryDialect(SqlDialect):
         return "DATETIME"
 
     def timestamp_cast(self, expr: Any) -> Any:
-        # No cast: BigQuery's implicit coercions suffice here. DATE ->
-        # DATETIME and string literal -> DATETIME both coerce wherever
-        # the DATETIME_* functions and comparisons expect a DATETIME.
-        return expr
+        # DATETIME_TRUNC keeps a TIMESTAMP a TIMESTAMP and DATETIME_ADD takes none, so every
+        # moment is read as the one type (.../datetime_functions).
+        already = isinstance(expr, SqlCast) and expr.type_name == self.timestamp_type_name()
+        return expr if already else super().timestamp_cast(expr)
 
     def date_trunc(self, grain: str, ts_expr: Any) -> Any:
         # BigQuery reverses the portable order: DATETIME_TRUNC(ts, unit)
@@ -227,7 +227,8 @@ class BigQueryDialect(SqlDialect):
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         # DATETIME_ADD(dt, INTERVAL (n) UNIT); BigQuery accepts the
         # parenthesized interval value the SqlInterval node renders.
-        return SqlCall("DATETIME_ADD", [date_expr, SqlInterval(value_expr, unit)])
+        moment = self.timestamp_cast(date_expr)
+        return SqlCall("DATETIME_ADD", [moment, SqlInterval(value_expr, unit)])
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on BigQuery.

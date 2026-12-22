@@ -2,7 +2,7 @@
 
 The statement reads the clock's type where it runs: a date is its own day, a plain timestamp is
 stored in UTC, and an instant (a timestamp with a zone) is shown in the package's zone. In UTC a
-clock is read as it is, and on Snowflake in the session's zone.
+clock is read as it is, and on Snowflake and BigQuery in the session's zone.
 `tests/query/test_hosted_clock_types.py` runs these expressions.
 """
 
@@ -95,6 +95,10 @@ CALLS = {
         "time": {"now": MONTHS["now"]},
     },
     "snapshot": {"metrics": ["held"], "time": MONTHS},
+    "two clocks, filled up to the data": {
+        "metrics": ["billed", "held"],
+        "time": {"grain": "month", "fill": "zero", "now": MONTHS["now"]},
+    },
 }
 
 
@@ -139,29 +143,47 @@ def test_in_utc_a_clock_is_read_with_no_test_of_its_type(warehouse, call):
         assert warehouse == "snowflake" or "TIMESTAMP_LTZ" not in sql
 
 
+# `{at}` as its wall time in the session's zone.
+IN_SESSION = {
+    "snowflake": "CAST(CAST({at} AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)",
+    "bigquery": "CAST({at} AS DATETIME)",
+}
+
+
 @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
-def test_in_utc_snowflake_reads_a_clock_in_the_session_and_its_window_on_the_column(call):
-    """A day compares with the bare column, so Snowflake can still skip partitions. Every other
-    read goes through TIMESTAMP_LTZ, or a TIMESTAMP_TZ would give the day of its own offset."""
+@pytest.mark.parametrize("warehouse", IN_SESSION)
+def test_in_utc_a_clock_is_read_in_the_session_and_its_window_on_the_column(warehouse, call):
+    """A day compares with the bare column, so the warehouse can still skip partitions. Every other
+    read is cast: on Snowflake a TIMESTAMP_TZ would give the day of its own offset, and BigQuery
+    refuses a DATETIME beside a TIMESTAMP, or a time of day beside a DATE."""
     days = 0
-    for sql in _statements("snowflake", "UTC", call):
+    for sql in _statements(warehouse, "UTC", call):
         for clock in CLOCKS:
             table, column = clock.split(".")
             for at in set(re.findall(rf"\b{table}_\d+\.{column}\b", sql)):
-                sql = sql.replace(f"CAST(CAST({at} AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)", "")
+                sql = sql.replace(IN_SESSION[warehouse].format(at=at), "")
                 sql, bare = re.subn(rf"(MIN\()?{at}\)? (>=|<) '\d{{4}}-\d\d-\d\d'", "", sql)
                 days += bare
                 assert at not in sql
     assert days or "from" not in call["time"]
 
 
-def test_in_utc_snowflake_compares_a_condition_on_the_clock_with_the_column():
+@pytest.mark.parametrize("warehouse", IN_SESSION)
+def test_in_utc_a_condition_on_the_clock_compares_with_the_column(warehouse):
     call = {"metrics": ["billed"], "where": ["billed_on >= '2026-01-05'"], "time": MONTHS}
-    page = _statements("snowflake", "UTC", call)[0]
+    page = _statements(warehouse, "UTC", call)[0]
     assert "AND bills_1.billed_on >= '2026-01-05'" in page
 
 
-def test_in_utc_snowflake_compares_a_dated_table_read_at_now_with_its_columns():
+@pytest.mark.parametrize(
+    ("warehouse", "starts", "ends"),
+    [
+        ("snowflake", "plans_1.starts_on", "plans_1.ends_on"),
+        # a DATE is not compared with a text that holds a time of day
+        ("bigquery", "CAST(plans_1.starts_on AS DATETIME)", "CAST(plans_1.ends_on AS DATETIME)"),
+    ],
+)
+def test_in_utc_a_dated_table_read_at_now_compares_its_columns(warehouse, starts, ends):
     visits = """\
 table: visits
 keys:
@@ -170,7 +192,7 @@ keys:
 measures:
   visits: count()
 """
-    package = "package: days\nwarehouse: snowflake\nschema: main\n"
+    package = f"package: days\nwarehouse: {warehouse}\nschema: main\n"
     models = {
         "graph.yml": "entities: [visit, shop]\nlinks:\n  visit -> shop: visits\n",
         "models/visits.yml": visits,
@@ -181,8 +203,55 @@ measures:
     call = {"metrics": ["visits"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
     page = query(loaded.package, call, dry_run=True).sql
     assert page is not None and "TIMESTAMP_LTZ" not in page
-    assert "plans_1.starts_on <= '2026-03-01 12:00:00'" in page
-    assert "plans_1.ends_on > '2026-03-01 12:00:00'" in page
+    assert f" {starts} <= '2026-03-01 12:00:00'" in page
+    assert f" {ends} > '2026-03-01 12:00:00'" in page
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/Denver"])
+def test_bigquery_compares_and_moves_every_moment_as_a_datetime(zone):
+    """BigQuery compares no DATETIME with a TIMESTAMP, and its DATETIME_ADD takes no TIMESTAMP: not
+    in a conversion between two tables, a filter between two columns, or a column moved in time."""
+    signups = """\
+table: signups
+keys:
+  signup_id: primary signup
+  visitor: foreign visitor
+clocks: [signed_up_at]
+dimensions: [invited_at]
+derived:
+  trial_ends: date_add('day', 14, signed_up_at)
+measures:
+  signups: count()
+  last_trial: max(trial_ends)
+"""
+    purchases = """\
+table: purchases
+keys:
+  purchase_id: primary purchase
+  visitor: foreign visitor
+clocks: [bought_at]
+measures:
+  purchases: count()
+"""
+    models = {
+        "graph.yml": "entities: [signup, purchase, visitor]\n",
+        "models/signups.yml": signups,
+        "models/purchases.yml": purchases,
+    }
+    package = f"package: days\nwarehouse: bigquery\nschema: main\ntimezone: {zone}\n"
+    loaded = load_package_texts({"package.yml": package, **models})
+    assert loaded.package is not None, loaded.findings
+    bought = {"bought": "conversion(signups, purchases per visitor, within 7 days)"}
+    call = {"metrics": [bought, "last_trial"], "where": ["signed_up_at > invited_at"]}
+    out = query(loaded.package, call, dry_run=True)
+    page = out.sql
+    assert page is not None, (out.message, out.errors)
+    signed_up = "CAST(signups_1.signed_up_at AS DATETIME)"
+    assert "CAST(purchases_1.bought_at AS DATETIME) AS t" in page
+    assert f"converted.t >= {signed_up} " in page
+    assert f"converted.t < DATETIME_ADD({signed_up}, INTERVAL (7) DAY)" in page
+    assert f"MAX(DATETIME_ADD({signed_up.replace('_1', '_2')}, INTERVAL (14) DAY))" in page
+    assert f"{signed_up} > CAST(signups_1.invited_at AS DATETIME)" in page
 
 
 SHOWN_IN_DENVER = (
