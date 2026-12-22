@@ -11,7 +11,9 @@ Rules held:
 - The time that fixture takes to stop is no unit test's: it is not in the unit budget.
 - The guard still covers a unit test's own work: a unit test that sleeps in its own call fails, even when
   it catches the guard's exception; so does one whose own fixture opens a file for writing; and a unit test
-  that does neither, in the same run, passes."""
+  that does neither, in the same run, passes.
+- A unit test that imports duckdb, or a part of it, fails also when a test before it has loaded duckdb. The
+  tests after it have the duckdb that was loaded."""
 
 from __future__ import annotations
 
@@ -82,6 +84,36 @@ def test_its_own_fixture_writes_a_file(scratch_file):
 
 def test_a_pure_unit_test_in_the_same_run():
     assert 1 + 1 == 2
+"""
+
+
+LOADS_DUCKDB = """
+import sys
+
+import duckdb.sqltypes
+
+
+def _loaded():
+    return {name: module for name, module in sys.modules.items() if name.split(".")[0] == "duckdb"}
+
+
+LOADED = _loaded()
+"""
+
+IMPORTS_DUCKDB = """
+def test_it_imports_duckdb():
+    import duckdb
+
+
+def test_it_imports_a_part_of_duckdb():
+    try:
+        from duckdb.sqltypes import BIGINT
+    except AssertionError:
+        pass
+
+
+def test_it_imports_nothing():
+    pass
 """
 
 
@@ -192,3 +224,32 @@ def test_a_pure_unit_test_beside_them_passes(impure_unit_tests):
         impure_unit_tests.out
     )
     assert impure_unit_tests.code == 1  # tests failed; nothing else went wrong with the run
+
+
+@pytest.mark.parametrize("taken_out", [[], ["duckdb"]], ids=["whole", "its parts alone"])
+def test_a_unit_test_may_not_import_duckdb_that_another_test_has_loaded(tmp_path, taken_out):
+    before = f"def test_before():\n    for name in {taken_out}:\n        del sys.modules[name]\n"
+    after = (
+        "def test_after():\n"
+        f"    left = {{k: v for k, v in LOADED.items() if k not in {taken_out}}}\n"
+        '    assert "duckdb.sqltypes" in left and _loaded() == left\n'
+    )
+    ran = _run(
+        tmp_path / "loaded",
+        {
+            "tests/smoke/test_a.py": LOADS_DUCKDB + before,
+            "tests/unit/test_b.py": IMPORTS_DUCKDB,
+            "tests/zone/test_c.py": LOADS_DUCKDB + after,
+        },
+    )
+    assert list(ran.outcomes) == [
+        "test_before",
+        "test_it_imports_duckdb",
+        "test_it_imports_a_part_of_duckdb",
+        "test_it_imports_nothing",
+        "test_after",
+    ], ran.out
+    for name, outcome in ran.outcomes.items():
+        fails = name in ("test_it_imports_duckdb", "test_it_imports_a_part_of_duckdb")
+        assert [kind for kind, _ in outcome] == ["failure"] * fails, (name, ran.out)
+        assert all("unit guard: imported duckdb" in text for _, text in outcome), outcome

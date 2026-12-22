@@ -146,9 +146,13 @@ def _uninstall_guard() -> None:
 
 
 def _activate(violations: list[str]) -> None:
-    saved = {k: v for k, v in sys.modules.items() if k == "duckdb" or k.startswith("duckdb.")}
-    for k in saved:
-        del sys.modules[k]
+    saved = {}
+    # Twice for each unit test, among over a thousand modules: one search of all their names first,
+    # since most runs have not loaded duckdb. A part of it can be there without `duckdb` itself.
+    if "\nduckdb" in "\n".join(("", *sys.modules)):
+        saved = {k: v for k, v in sys.modules.items() if k == "duckdb" or k.startswith("duckdb.")}
+        for k in saved:
+            del sys.modules[k]
     _guard.update(active=True, violations=violations, saved_duckdb=saved)
 
 
