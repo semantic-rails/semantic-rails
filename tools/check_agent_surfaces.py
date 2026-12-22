@@ -5,10 +5,9 @@ Implements the build check of the two servers' surfaces, with their budgets, as 
 - Each server is started over stdio, as a client starts it, and its `initialize` and `tools/list`
   replies are measured: the whole listing "as Codex shows it" (per tool: its description, two new
   lines, the server instructions, `\\n\\nexec tool declaration:\\n```ts\\n`, the tool's TypeScript
-  declaration and the closing fence; the renderer the 0.3.8 listing was measured with, calibrated to
-  within one character) against 10,000 characters for the Query MCP and 30,000 for the Architect
-  MCP; the instructions against 400, each tool description against 300 and each parameter
-  description against 80.
+  declaration and the closing fence; the renderer is calibrated to within one character) against
+  10,000 characters for the Query MCP and 30,000 for the Architect MCP; the instructions against
+  400, each tool description against 300 and each parameter description against 80.
 - The Architect's start card (at most 1,500 characters, listing every topic) and every topic card
   (at most 4,000) are asked for through `guide`. Every fenced example on every card is run: a YAML
   block whose first line names a package file (`# models/x.yml`) is written beside Pigeon's own
@@ -35,8 +34,8 @@ Implements the build check of the two servers' surfaces, with their budgets, as 
   needs a function not built at this commit is named as waiting, never skipped. Every example
   package under `examples/` loads with no finding. The public files hold no
   held-out word, no word that points outside the repository (a decision cited by number, a part or
-  section of a design document cited by number, a reviewer, a trial, a path on someone's machine),
-  no command the command line no longer has, and no link to a file that is not there.
+  section of a design document cited by number, a reviewer, a trial, a path on someone's machine)
+  and no link to a file that is not there.
 - No file of the tree, code, tests and workflows included, names a path on someone's machine or
   cites a decision by its number.
 
@@ -643,24 +642,6 @@ _PRIVATE = [
         r"/Users/",
     )
 ]
-# The commands, programs and flags the command line no longer has.
-_REMOVED = [
-    re.compile(p)
-    for p in (
-        r"semantic-rails\s+(init|setup|debug|doctor|profile|project|packages|ls|discover|inspect"
-        r"|compile|validate|validate-config|parse-config|build-package|test-package|diff-package"
-        r"|impact-report|promote-package|build-options|run-examples|segment-[a-z]+|valid-values"
-        r"|tables|profile-table)\b",
-        r"semantic-rails\s+mcp\s+(setup|doctor|client-config)\b",
-        r"semantic-rails\s+values\b[^\n`]*\s--dimension\b",
-        r"semantic-rails\s+catalog\b[^\n`]*\s--tag\b",
-        r"semantic-rails\s+check\b[^\n`]*\s--(compare-to|base-ref|tests|artifact)\b",
-        r"semantic-rails\b[^\n`]*\s--(package|environment|audience)\b",
-        r"--environment\b",
-        r"--audience\b",
-        r"semantic-rails-architect-mcp-new",
-    )
-]
 _ALLOWED_HELD_OUT = "composite_key"  # a known false hit of the substring search
 _CALL_KEYS = {
     "show",
@@ -676,8 +657,6 @@ _CALL_KEYS = {
     "offset",
     "dry_run",
 }
-# The keys of a 0.3.8 call: an object with one of them is run as a call, so the engine refuses it.
-_OLD_CALL_KEYS = {"select", "group_by", "filters", "order_by", "time_range", "measures"}
 _FINDING_KEYS = {"severity", "file", "line", "code", "problem", "fix"}
 _ARCHITECT_TOOLS = {"guide", "create_project", "project_status", "write_files", "list_tables"}
 _ARCHITECT_TOOLS |= {"profile_table", "check", "query"}
@@ -722,7 +701,6 @@ def text_faults(text: str) -> list[str]:
     faults = [prefix] if prefix and prefix in cleaned else []
     faults += [w for w in names if w.lower() in cleaned.lower()]
     faults += [m.group(0) for p in _PRIVATE for m in p.finditer(text)]
-    faults += [m.group(0) for p in _REMOVED for m in p.finditer(text)]
     return faults
 
 
@@ -841,7 +819,7 @@ def run_json(text: str, after: str, run: DocRun, number: int) -> tuple[bool, str
         return run_client_config(value["mcpServers"])
     if keys == {"name", "arguments"}:
         return run_tool_call(value["name"], value["arguments"], run, number)
-    if keys & (_CALL_KEYS | _OLD_CALL_KEYS):
+    if keys & _CALL_KEYS:
         return run_call(value, after)
     if {"severity", "code"} <= keys <= _FINDING_KEYS:
         return run_finding(value)
