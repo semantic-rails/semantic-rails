@@ -392,6 +392,23 @@ def pigeon_load(_pigeon_texts_once):
     return load_package_texts(dict(_pigeon_texts_once), root="pigeon")
 
 
+@pytest.fixture(scope="session")
+def package_lineage():
+    """A function that gives every column of each table that a package can read: the union of
+    `physical_lineage` over the statements that the contract walks, with no warehouse."""
+    from semantic_rails.contracts._walk import walk_package
+    from semantic_rails.lineage import physical_lineage
+
+    def lineage(package) -> dict[str, frozenset[str]]:
+        reads: dict[str, set[str]] = {}
+        for walked in walk_package(package):
+            for table, columns in physical_lineage(walked.tree).items():
+                reads.setdefault(table, set()).update(columns)
+        return {table: frozenset(reads[table]) for table in sorted(reads)}
+
+    return lineage
+
+
 @pytest.fixture(scope="module")
 def files_kept_open():
     """Each DuckDB file the module's calls read is opened once and stays open to the module's end,

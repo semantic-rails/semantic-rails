@@ -47,19 +47,6 @@ def semantic_hash(package: LoadedPackage) -> str:
 ColumnCatalog = Mapping[str, Mapping[str, str]]
 
 
-def package_lineage(package: LoadedPackage) -> dict[str, frozenset[str]]:
-    """The package's lineage: the union of ``physical_lineage`` over one statement per definition
-    and per way, with no warehouse and no caller. Tables come in name order."""
-    from semantic_rails.contracts._walk import walk_package
-    from semantic_rails.lineage import physical_lineage
-
-    reads: dict[str, set[str]] = {}
-    for walked in walk_package(package):
-        for table, columns in physical_lineage(walked.tree).items():
-            reads.setdefault(table, set()).update(columns)
-    return {table: frozenset(reads[table]) for table in sorted(reads)}
-
-
 def package_contract(package: LoadedPackage, catalog: ColumnCatalog | None) -> Contract:
     """The v1 contract of a loaded package: the package's lineage written into the v1 shape.
 

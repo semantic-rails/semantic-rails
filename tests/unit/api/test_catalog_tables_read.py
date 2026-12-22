@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from semantic_rails import CallerView, Package, catalog, load_package, query
-from semantic_rails.contracts.producer import package_lineage
 
 ROOT = Path(__file__).resolve().parents[3]
 FOLDERS = sorted(
@@ -47,7 +46,7 @@ def _by_dry_runs(package: Package, entry, view: CallerView | None = None) -> dic
 
 
 @pytest.mark.parametrize("folder", FOLDERS, ids=lambda folder: folder.name)
-def test_every_entry_reads_what_its_own_dry_run_reads(folder):
+def test_every_entry_reads_what_its_own_dry_run_reads(folder, package_lineage):
     package = load_package(folder)
     whole = package_lineage(package._loaded)
     entries = catalog(package, tables_read=True).entries
