@@ -276,6 +276,15 @@ def _snowflake_temporal_batch(batch: Any) -> Any:
     return batch
 
 
+def _record_batches(cursor: Any) -> Any:
+    """The cursor's batches, from the driver's reader rather than the pyarrow one inside it that
+    ``fetch_record_batch`` gives: only the driver's raises an error met between rows with the
+    warehouse's code. Where a driver holds none, pyarrow's, whose errors have no code."""
+    reader = cursor.fetch_record_batch()
+    own = getattr(getattr(cursor, "_results", None), "reader", None)
+    return own if getattr(own, "_reader", None) is reader else reader
+
+
 # How far above a statement's own time PostgreSQL's `statement_timeout` may stay. The server's
 # timeout stops a statement only when the watchdog's cancel does not reach it; half a second is
 # within the second the engine then still waits.
@@ -517,6 +526,11 @@ class AdbcAdapter(WarehouseAdapter):
             self._own_zone = self._session_settings(cursor)[0]
         return zone or self._own_zone
 
+    def _recovered(self, fault: Exception) -> bool:
+        """Whether the session is as it was before the statement that raised ``fault``, so the
+        next one may use it. Here never: the statement's settings are still in it."""
+        return False
+
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         return self.query_prepared(
             dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
@@ -535,6 +549,7 @@ class AdbcAdapter(WarehouseAdapter):
             check_snowflake_parameters(prepared)
         else:
             check_postgres_parameters(prepared)
+        stopped = threading.Event()  # the watchdog asked the server to end the statement
         with self._lock:
             try:
                 conn = self._connection()
@@ -559,6 +574,7 @@ class AdbcAdapter(WarehouseAdapter):
 
                     def cancel() -> None:
                         if not finished.is_set():
+                            stopped.set()
                             try:
                                 cursor.adbc_cancel()
                             except Exception as exc:
@@ -596,9 +612,11 @@ class AdbcAdapter(WarehouseAdapter):
                             self._set_zone(cursor, original_zone)
                 return restore_column_names(rows, prepared)
             except Exception as exc:
-                # A cancelled COPY or failed reset must never leave a session reusable.
-                with suppress(Exception):
-                    self.close()
+                # A cancelled COPY or failed reset must never leave a session reusable, and a
+                # cancel can still reach the server after the statement it was meant for.
+                if stopped.is_set() or not self._recovered(exc):
+                    with suppress(Exception):
+                        self.close()
                 if isinstance(exc, SemanticLayerError):
                     raise
                 if getattr(exc, "sqlstate", None) == "42883" and _JSON_OPERATOR.search(str(exc)):
@@ -623,7 +641,7 @@ class AdbcAdapter(WarehouseAdapter):
         except (ZoneInfoNotFoundError, ValueError):
             result_zone = UTC
         rows: list[dict[str, Any]] = []
-        with cursor.fetch_record_batch() as reader:
+        with _record_batches(cursor) as reader:
             if profile == POSTGRES_PROFILE:
                 _check_postgres_result_types(reader.schema, names)
             data_types = {field.name: field.type for field in reader.schema}

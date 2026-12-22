@@ -7,13 +7,14 @@ timeout is given the same limit and ignores it: the engine stops waiting for its
 from __future__ import annotations
 
 import sys
+import threading
 from types import SimpleNamespace
 from typing import NamedTuple
 from unittest.mock import Mock
 
 import pytest
 
-from semantic_rails import query
+from semantic_rails import _answer, query
 from semantic_rails.db_parts.adbc import AdbcAdapter
 from semantic_rails.db_parts.clickhouse import ClickHouseAdapter
 from semantic_rails.loader import load_package_texts
@@ -114,14 +115,25 @@ def test_clickhouse_checks_run_under_max_execution_time(package_on, monkeypatch)
     assert all(settings == {"max_execution_time": 10} for settings in checks)
 
 
-class Postgres:
-    """A PostgreSQL session behind the ADBC driver: it fails the statement `fails` matches, and from
-    then on refuses everything, as an aborted transaction does."""
+class Refused(Exception):
+    """The driver's error for a statement the server refused."""
 
-    def __init__(self, fails: str) -> None:
-        self.fails, self.aborted, self.closed = fails, False, 0
+    def __init__(self, code):
+        super().__init__("division by zero of a secret")
+        self.sqlstate = code
+
+
+class Postgres:
+    """A PostgreSQL session behind the ADBC driver. It fails the statement `fails` matches, after
+    `meanwhile`, and refuses everything from then on, as an aborted transaction does, until it is
+    rolled back to the savepoint; `rolls_back` false refuses that too."""
+
+    def __init__(self, fails, code="22012", rolls_back=True, meanwhile=lambda: None):
+        self.fails, self.code, self.rolls_back = fails, code, rolls_back
+        self.meanwhile, self.aborted, self.closed = meanwhile, False, 0
         self.sent: list[tuple[str, object]] = []
         self.adbc_statement = Mock()
+        self.stopped = threading.Event()
 
     def cursor(self):
         return self
@@ -132,13 +144,19 @@ class Postgres:
     def __exit__(self, *_):
         return None
 
+    def adbc_cancel(self):
+        self.stopped.set()
+
     def execute(self, sql, parameters=None):
-        if self.aborted:
+        if sql.startswith("ROLLBACK") and self.rolls_back:
+            self.aborted = False
+        elif self.aborted:
             raise RuntimeError("current transaction is aborted, commands ignored")
         self.sent.append((sql, parameters))
         if self.fails in sql:
+            self.meanwhile()
             self.aborted = True
-            raise RuntimeError("division by zero of a secret")
+            raise Refused(self.code)
 
     executescript = execute
 
@@ -153,29 +171,60 @@ def zeros(self, cursor, *_, **__):
     return [dict.fromkeys(names, 0)]
 
 
-def test_a_failed_check_on_postgres_ends_the_transaction_and_no_second_one_is_opened(
-    package_on, monkeypatch
-):
-    session = Postgres(fails="_min")  # the column summaries: a check with checks before it
-    driver = SimpleNamespace(connect=Mock(return_value=session))
-    monkeypatch.setattr("semantic_rails.db_parts.adbc.import_driver", lambda *a, **k: driver)
-    monkeypatch.setattr(AdbcAdapter, "_rows", zeros)
-    package = package_on("postgres")
-    out = query(package, CALL, connection={"host": "h", "user": "u"})
-    assert out.rows == [[0]] and out.warehouse_error is None
-    assert [(e.check, e.reason) for e in out.not_measured] == [
-        ("column_summaries", "warehouse_error")
-    ]
-    timeouts = [p for sql, p in session.sent if "'statement_timeout', $1" in sql]
-    assert timeouts == [("10000",)]  # set for the first check, never for the page
+@pytest.fixture
+def asked(package_on, monkeypatch):
+    """The reply of a call of a page and its checks on a session, and how often it was dialed."""
 
-    session = Postgres(fails="WITH answer AS")  # the row count: the first check of this call
-    driver.connect = Mock(return_value=session)
-    call = {**CALL, "by": ["account.plan"], "limit": 1}
-    out = query(package, call, connection={"host": "h", "user": "u"})
-    assert out.rows == [[0, 0]] and out.verdict == "defined"
-    reasons = {e.check: e.reason for e in out.not_measured}
+    def ask(session):
+        driver = SimpleNamespace(connect=Mock(return_value=session))
+        monkeypatch.setattr("semantic_rails.db_parts.adbc.import_driver", lambda *a, **k: driver)
+        monkeypatch.setattr(AdbcAdapter, "_rows", zeros)
+        call = {**CALL, "by": ["account.plan"], "limit": 1}
+        out = query(package_on("postgres"), call, connection={"host": "h", "user": "u"})
+        assert out.rows == [[0, 0]] and out.verdict == "defined" and out.warehouse_error is None
+        assert "secret" not in out.model_dump_json()
+        assert driver.connect.call_count == session.closed == 1
+        return {entry.check: entry.reason for entry in out.not_measured}
+
+    return ask
+
+
+ROW_COUNT = "semantic-rails: rows_total"  # the first check of the call, by its mark
+
+
+def test_the_checks_after_one_postgres_refuses_run_with_their_settings_sent_again(asked):
+    session = Postgres(fails=ROW_COUNT)
+    assert asked(session) == {"rows_total": "warehouse_error"}
+    texts = [sql for sql, _ in session.sent]
+    undone = texts.index("ROLLBACK TO SAVEPOINT call_start")
+    assert ROW_COUNT in texts[undone - 1] and texts.count(texts[undone]) == 1
+    # what the rollback took back: the search path, the zone and the checks' time
+    settings, (path, zone, milliseconds) = session.sent[undone + 1]
+    assert settings.count("set_config(") == 3 and (path, zone) == ('"pigeon"', "UTC")
+    assert 0 < int(milliseconds) <= 10_000  # what is left of it
+    assert not any("search_path" in text for text in texts[undone + 2 :])
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        Postgres(fails=ROW_COUNT, code=None),
+        Postgres(fails=ROW_COUNT, code="57014"),  # cancelled
+        Postgres(fails=ROW_COUNT, code="57P01"),  # the server is going away
+        Postgres(fails=ROW_COUNT, code="XX000"),
+        Postgres(fails=ROW_COUNT, rolls_back=False),
+    ],
+    ids=["no code", "cancelled", "shutdown", "internal", "not undone"],
+)
+def test_a_postgres_session_in_any_doubt_is_closed_and_never_dialed_again(asked, session):
+    reasons = asked(session)
     assert reasons.pop("rows_total") == "warehouse_error"
     assert reasons and set(reasons.values()) == {"connection_failed"}
-    assert driver.connect.call_count == 1 and session.closed == 1
-    assert "secret" not in out.model_dump_json()
+
+
+def test_a_postgres_session_a_cancel_may_still_reach_is_closed(asked, monkeypatch):
+    """The server refused the statement just as its time ran out and the cancel went out."""
+    monkeypatch.setattr(_answer, "_CHECKS_S", 0.05)
+    session = Postgres(fails=ROW_COUNT, meanwhile=lambda: session.stopped.wait(5))
+    assert set(asked(session).values()) == {"out_of_time"}
+    assert "ROLLBACK TO SAVEPOINT call_start" not in [sql for sql, _ in session.sent]

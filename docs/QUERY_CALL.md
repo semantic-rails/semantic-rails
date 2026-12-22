@@ -591,7 +591,7 @@ need the data's last day when periods are filled or the call has no window.
 | `memory_limit_exceeded` | DuckDB could not allocate memory |
 | `timeout` | the call reached its `timeout_s`, or an executor raised `TimeoutError` |
 | `out_of_time` | the checks' own time ran out |
-| `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL and Snowflake's ADBC driver close it after any error, and a call never opens a second |
+| `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL's closes after a check that was stopped or lost its server, not after one the server refused; Snowflake's ADBC driver closes it after any error. A call never opens a second |
 
 The column summaries of a grouped call or a listing with no grain are read from the rows, and
 their statement is not sent (nor listed in `sql_also`), when the page holds every row of the

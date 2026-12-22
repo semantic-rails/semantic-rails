@@ -287,6 +287,10 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     `schema` names is set inside that transaction, so no statement of the call runs
     before it.
 
+    A statement the server refuses is undone to a savepoint at the transaction's start, so the
+    call's later statements run, on the same snapshot. After any other error (a timeout, a
+    cancel, a lost connection, one with no SQLSTATE) the connection is closed.
+
     The connection is the map's alone: the map names its host and its user, and every other
     value libpq would take from its own `PG*` variables or password file (host address,
     database, password) is pinned before the map's own values, which libpq reads last and so
@@ -316,7 +320,7 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     schema = options.pop("schema", "")
 
     class ReadOnlyPostgres(AdbcAdapter):
-        one_call = True  # closed after any error, and never dialed again
+        one_call = True  # and never dialed again
         _dialed = False
 
         def _connect_uri(self) -> str:
@@ -346,7 +350,8 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
                         "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"
                     )
                     cursor.executescript(
-                        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+                        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; "
+                        "SAVEPOINT call_start"
                     )
                 if schema:  # sent with the first statement's time zone and timeout
                     self._always["search_path"] = '"' + schema.replace('"', '""') + '"'
@@ -355,7 +360,24 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
                 raise
             return conn
 
+        def _recovered(self, fault: Exception) -> bool:
+            code = getattr(fault, "sqlstate", None)
+            if self._conn is None or str(code or "")[:2] not in _REFUSED_STATEMENT:
+                return False
+            try:
+                with self._conn.cursor() as cursor:
+                    cursor.executescript("ROLLBACK TO SAVEPOINT call_start")
+            except Exception:  # noqa: BLE001 - the server does not say the session is sound
+                return False
+            self._sent = {}  # the rollback took back what `_settle` had set
+            return True
+
     return ReadOnlyPostgres(options, profile=POSTGRES_PROFILE)
+
+
+# The SQLSTATE classes that are about the statement alone: not supported, cardinality, data, the
+# syntax and names of the statement, a program limit, an error a function raised.
+_REFUSED_STATEMENT = frozenset({"0A", "21", "22", "42", "54", "P0"})
 
 
 def _socket_folder(options: Mapping[str, str]) -> bool:
@@ -699,9 +721,9 @@ def _connect_now(adapter: WarehouseAdapter) -> None:
 
 
 def holds_connection(adapter: WarehouseAdapter) -> bool:
-    """Whether the adapter still holds the connection the call opened. The ADBC adapter drops
-    its own after any error (PostgreSQL aborts the call's transaction with it), and Snowflake's
-    drops a session it could not reset; a call never opens a second."""
+    """Whether the adapter still holds the connection the call opened. PostgreSQL's drops its own
+    unless the server only refused the statement, Snowflake's through ADBC after any error, and
+    Snowflake's own driver a session it could not reset; a call never opens a second."""
     return getattr(adapter, "_conn", adapter) is not None
 
 

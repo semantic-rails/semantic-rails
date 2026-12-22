@@ -8,7 +8,8 @@ count, the data's last day, the total and the column summaries. Rules held here:
   (never an empty list, never 0) with their reason in `null_reasons`, and `not_measured` lists the
   check and why. Every field another statement fills is the one the whole reply holds.
 - The checks share a time of their own, never past the call's; those it does not reach are listed.
-- A connection a failed check closed (PostgreSQL aborts the transaction) is not dialed again.
+- The checks after a failed one still run, on every warehouse. A connection a failed check closed
+  is not dialed again.
 - The text says so straight after the rows. Neither form holds the warehouse's own words.
 """
 
@@ -509,20 +510,23 @@ def live_shop(live_warehouse, shop_tables, shop_for, tmp_path_factory):
     return package, live_warehouse, whole
 
 
-def test_a_live_warehouse_keeps_the_rows_when_a_check_fails(live_shop, replaced):
-    """PostgreSQL aborts the call's transaction with the error, so nothing after it is sent, and
-    the call opens no second connection; ClickHouse goes on."""
+@pytest.mark.parametrize("failed", [["unmatched"], ["for", "total"], CHECKS], ids=len)
+def test_a_live_warehouse_keeps_the_rows_and_the_checks_after_one_that_fails(
+    live_shop, replaced, failed
+):
+    """PostgreSQL aborts the call's transaction with the error: the engine undoes the statement,
+    and the next check runs in the same transaction."""
     package, live, whole = live_shop
-    sent = replaced({"unmatched": ERROR[live.name]}, package, CALL)
+    sent = replaced(dict.fromkeys(failed, ERROR[live.name]), package, CALL)
     result = query(package, CALL, connection=live.connection)
-    assert (result.verdict, result.rows, result.unmatched) == ("defined", whole.rows, None)
-    if live.name == "postgres":
-        rest = dict.fromkeys(CHECKS[1:], "connection_failed")
-        assert unmeasured(result) == {"unmatched": "warehouse_error", **rest}
-        assert sent == ["page", "unmatched"]
-    else:
-        assert unmeasured(result) == {"unmatched": "warehouse_error"}
-        assert sent == ["page", *CHECKS]
+    assert (result.verdict, result.rows) == ("defined", whole.rows)
+    assert unmeasured(result) == dict.fromkeys(failed, "warehouse_error")
+    assert sent == ["page", *CHECKS]
+    for name, held in fields(typed(result)).items():
+        if name in failed:
+            assert set(held.values()) == {None}, held
+        else:
+            assert held == fields(typed(whole))[name]
 
 
 def test_a_live_warehouse_stops_a_check_at_the_checks_time(live_shop, monkeypatch, replaced):
