@@ -59,7 +59,14 @@ MACROS = {
     ],
     "athena": [
         "with_timezone(x, zone) AS timezone(zone, x)",
-        "at_timezone(x, zone) AS timezone(zone, x)",
+        # An instant shown in UTC is its time there. One shown in another zone is read for that
+        # zone's offset alone, which stands here as a time that long after 1970: Athena casts such
+        # an instant to its time in UTC, so a statement that casts one gives a wrong wall time.
+        "at_timezone(x, zone) AS CASE WHEN zone = 'UTC' THEN timezone('UTC', x) "
+        "ELSE TIMESTAMP '1970-01-01' + (timezone(zone, x) - timezone('UTC', x)) END",
+        "timezone_hour(x) AS epoch(x)::BIGINT // 3600",
+        "timezone_minute(x) AS (epoch(x)::BIGINT % 3600) // 60",
+        "date_add(unit, n, x) AS x + to_minutes(n)",
     ],
 }
 # A zone that is neither UTC nor the package's, where a warehouse's session can have one.

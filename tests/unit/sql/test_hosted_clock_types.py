@@ -18,6 +18,17 @@ from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.loader import load_package_texts
 from semantic_rails.sql_ast import SqlIdentifier
 
+
+def _athena_wall_time(instant: str) -> str:
+    """An instant's time in UTC and Denver's offset at that moment: a cast of an instant shown in
+    Denver gives its time in UTC on Athena."""
+    shown = f"AT_TIMEZONE({instant}, 'America/Denver')"
+    return (
+        f"DATE_ADD('minute', TIMEZONE_HOUR({shown}) * 60 + TIMEZONE_MINUTE({shown}), "
+        f"CAST(AT_TIMEZONE({instant}, 'UTC') AS TIMESTAMP))"
+    )
+
+
 # `{at}` as its wall time in Denver.
 WALL_TIME = {
     "snowflake": (
@@ -42,9 +53,10 @@ WALL_TIME = {
     "athena": (
         "CASE WHEN LOWER(TYPEOF({at})) = 'date' THEN CAST({at} AS TIMESTAMP) "
         "WHEN LOWER(TYPEOF({at})) LIKE '%with time zone' THEN "
-        "CAST(AT_TIMEZONE(CAST({at} AS TIMESTAMP WITH TIME ZONE), 'America/Denver') AS TIMESTAMP) "
-        "ELSE CAST(AT_TIMEZONE(WITH_TIMEZONE(CAST({at} AS TIMESTAMP), 'UTC'), 'America/Denver') "
-        "AS TIMESTAMP) END"
+        + _athena_wall_time("CAST({at} AS TIMESTAMP WITH TIME ZONE)")
+        + " ELSE "
+        + _athena_wall_time("WITH_TIMEZONE(CAST({at} AS TIMESTAMP), 'UTC')")
+        + " END"
     ),
 }
 CLOCKS = ("bills.billed_on", "stock.stock_day", "plans.starts_on", "plans.ends_on")
@@ -300,7 +312,7 @@ measures:
 IN_DENVER = {
     "bigquery": "WHEN TYPEOF({at}) = 'TIMESTAMP' THEN DATETIME(CAST({at} AS TIMESTAMP), '{zone}')",
     "databricks": "IN ('timestamp', 'timestamp_ltz')) THEN CONVERT_TIMEZONE('UTC', '{zone}', ",
-    "athena": "LIKE '%with time zone' THEN CAST(AT_TIMEZONE(CAST({at} AS TIMESTAMP WITH TIME ZONE)",
+    "athena": "LIKE '%with time zone' THEN DATE_ADD('minute', TIMEZONE_HOUR(AT_TIMEZONE(CAST({at} AS TIMESTAMP WITH TIME ZONE)",
     "clickhouse": (
         "CASE WHEN POSITION(toTypeName({at}), '''') > 0 "
         "THEN toString(toDateTime64({at}, 6, '{zone}')) "

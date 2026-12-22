@@ -115,6 +115,8 @@ SQL_FUNCTION_NAMES = frozenset(
         "COUNTIF",
         # Numbers the keys of several columns met by an unmatched count.
         "DENSE_RANK",
+        # MotherDuck: the database the connection names (_profiler). Engine-only.
+        "CURRENT_DATABASE",
         "DATE_ADD",
         "DATEADD",
         "DATEDIFF",
@@ -204,11 +206,13 @@ SQL_FUNCTION_NAMES = frozenset(
         "TIMESTAMPDIFF",
         # Timezone conversion, one spelling per dialect family:
         # DuckDB/Postgres `timezone(tz, ts)`, Trino/Athena
-        # `at_timezone(with_timezone(ts, src), tgt)`, ClickHouse
+        # `at_timezone(with_timezone(ts, src), tgt)` and that zone's offset, ClickHouse
         # `toTimeZone(toDateTime(ts, src), tgt)` (case-sensitive — see
         # the canonical map below).
         "AT_TIMEZONE",
         "TIMEZONE",
+        "TIMEZONE_HOUR",
+        "TIMEZONE_MINUTE",
         "TO_DATE_TIME",
         # ClickHouse: a clock read as its wall time in the package's zone
         # (dialects.ClickHouseDialect.wall_time).

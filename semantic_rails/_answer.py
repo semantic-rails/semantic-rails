@@ -117,6 +117,7 @@ _ALSO: tuple[
 # The most warehouse time a call's checks take together, in seconds, when the page took less: they
 # get as long as the page took when that was longer, and never more than the call has left.
 _CHECKS_S = 10.0
+_ATHENA_CHECKS = 2  # times as long there: Athena takes a second or two to start each statement
 _TO_DATE_FUNCTIONS = {"ytd", "qtd", "mtd", "running", "rolling"}
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
 _CANNOT = "This call cannot be built on this warehouse."
@@ -358,6 +359,10 @@ def _names(tree: Any) -> tuple[str, ...]:
     return ()
 
 
+def _checks_s(warehouse: str) -> float:
+    return _CHECKS_S * _ATHENA_CHECKS if warehouse == "athena" else _CHECKS_S
+
+
 def _run(
     ran: _Ran,
     package: Package,
@@ -459,7 +464,7 @@ def _run(
                 ran.rows[index] = (names, got.rows)
                 if "page" in statement.purposes:
                     page_rows = len(got.rows)
-                    until = conn.seconds + max(_CHECKS_S, got.seconds)
+                    until = conn.seconds + max(_checks_s(loaded.warehouse), got.seconds)
             ran.ended = True
     except (ConnectionFailed, StatementFailed) as fault:
         if not ran.ended:  # else the close outlasted the call's deadline: the rows are read

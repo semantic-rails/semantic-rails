@@ -92,3 +92,26 @@ def configure_duckdb_connection(connection: Any) -> Any:
         with contextlib.suppress(Exception):
             connection.close()
         raise
+
+
+class NamespacedConnection:
+    """A DuckDB connection whose every cursor starts in the catalog, or the schema, that `use_sql`
+    names (`USE "a_database"`). A cursor of DuckDB is a connection of its own and does not carry
+    `USE` over: without this it would read the default catalog, an in-memory one or a MotherDuck
+    account's default database, where a table of the same name may stand."""
+
+    def __init__(self, conn: Any, use_sql: str) -> None:
+        self._conn = conn
+        self._use_sql = use_sql
+
+    def cursor(self) -> Any:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(self._use_sql)
+        except BaseException:
+            cursor.close()
+            raise
+        return cursor
+
+    def close(self) -> None:
+        self._conn.close()

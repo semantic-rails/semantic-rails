@@ -632,8 +632,9 @@ their statement is not sent (nor listed in `sql_also`), when the page holds ever
 answer and the rows are sure to give the warehouse's own values. That is so on DuckDB, DuckLake,
 PostgreSQL and ClickHouse; elsewhere, and through an executor, the statement always runs.
 
-The checks of a call share 10 seconds, or as long as the rows took when that was longer, and never
-more than `timeout_s` leaves them. The unmatched rows run first. A check is stopped by the
+The checks of a call share 10 seconds (20 on Athena, which takes a second or two to start each
+statement), or as long as the rows took when that was longer, and never more than `timeout_s`
+leaves them. The unmatched rows run first. A check is stopped by the
 warehouse's own statement timeout. Athena, MotherDuck and DuckLake have none, so there the reply
 stops waiting for the statement, and the warehouse may still finish it. Nothing stops a statement
 inside an executor: its result is used, and the checks after it are not sent.

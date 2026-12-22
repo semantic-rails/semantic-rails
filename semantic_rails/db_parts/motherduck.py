@@ -14,6 +14,7 @@ with the same guarded pattern as :mod:`semantic_rails.db`.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
 
@@ -31,7 +32,7 @@ from .common import (
     require_missing_env,
     secret_value,
 )
-from .duckdb_setup import connect_duckdb
+from .duckdb_setup import NamespacedConnection, connect_duckdb
 
 # Database/schema names are interpolated into CREATE DATABASE / USE
 # statements, so they must be plain identifiers. The check never echoes
@@ -135,25 +136,29 @@ class MotherDuckAdapter(DuckDbApiAdapter):
                     "option_keys": sorted(self.options),
                 },
             )
-        database = _require_identifier("database", self.options.get("database", ""))
-        schema = self.options.get("schema", "")
+        return open_motherduck(self.options, token)
+
+
+def open_motherduck(options: Mapping[str, str], token: str) -> NamespacedConnection:
+    """The `md:` workspace, with the connection's database, and its schema when it names one, made
+    where they are missing and used by every cursor."""
+    database = _require_identifier("database", options.get("database", ""))
+    schema = options.get("schema", "")
+    if schema:
+        _require_identifier("schema", schema)
+    conn = connect_duckdb("md:", config={"motherduck_token": token})
+    use = f'USE "{database}"'
+    try:
+        conn.execute(f'CREATE DATABASE IF NOT EXISTS "{database}"')
         if schema:
-            _require_identifier("schema", schema)
-        # Connect to the bare `md:` workspace first so the configured
-        # database can be created lazily, then make it (and the optional
-        # schema) the session default — unqualified table names resolve.
-        conn = connect_duckdb("md:", config={"motherduck_token": token})
-        try:
-            conn.execute(f'CREATE DATABASE IF NOT EXISTS "{database}"')
-            conn.execute(f'USE "{database}"')
-            if schema:
-                conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-                conn.execute(f'USE "{database}"."{schema}"')
-        except Exception:
-            with suppress(Exception):
-                conn.close()
-            raise
-        return conn
+            conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{database}"."{schema}"')
+            use += f'."{schema}"'
+        conn.execute(use)
+    except Exception:
+        with suppress(Exception):
+            conn.close()
+        raise
+    return NamespacedConnection(conn, use)
 
 
 def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:

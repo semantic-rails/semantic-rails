@@ -343,15 +343,15 @@ def _times(call: str, rows_s: float, checks: list[tuple[str, float]], shared_s: 
 def timed_checks(hosted_or_duckdb, print_at_the_end):
     """Times the checks of each call on a hosted warehouse, and gives them longer on Athena.
 
-    The checks of a call share 10 seconds (`_CHECKS_S`), and one that is not done by then is not
-    measured. The calls here have up to seven, and Athena may take a second or more for each. This
+    The checks of a call share 10 seconds, 20 on Athena (`_checks_s`), and one that is not done by
+    then is not measured. The calls here have up to seven, and Athena takes a second or more for each. This
     module tests what a warehouse makes of each statement, so on Athena every one gets its time. What
     a caller would have missed is in the times that the run prints (`_times`)."""
     if hosted_or_duckdb.name == "duckdb":
         yield
         return
     calls: dict[WarehouseConnection, tuple[str, list[tuple[str, float]], list[float]]] = {}
-    run, shared_s = WarehouseConnection.run, _answer._CHECKS_S
+    run, shared_s = WarehouseConnection.run, _answer._checks_s(hosted_or_duckdb.name)
 
     def timed(self, *args, purpose, limit_s=None, **options):
         test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]

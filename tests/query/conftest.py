@@ -353,7 +353,10 @@ def _stored(warehouse: str, kind: str, value: Any) -> str:
     """A value as an INSERT writes it into a column of `kind`."""
     kind = kind.removesuffix("?")
     if warehouse in CASTS and isinstance(value, str) and kind != "text":
-        return f"CAST({_literal(value)} AS {TYPES[warehouse][kind]})"
+        base = TYPES[warehouse][kind]
+        if warehouse == "bigquery":  # whose CAST takes no precision
+            base = base.partition("(")[0]
+        return f"CAST({_literal(value)} AS {base})"
     return _literal(value)
 
 

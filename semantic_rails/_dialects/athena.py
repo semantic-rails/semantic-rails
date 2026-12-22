@@ -78,36 +78,42 @@ class AthenaDialect(SqlDialect):
         return f"TIMESTAMP {self.quote_string_literal(value.replace('T', ' '))}"
 
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
-        # Trino: with_timezone(naive_ts, tz) attaches a zone;
-        # at_timezone(instant, tz) re-renders it in the target zone.
-        return SqlCall(
-            "at_timezone",
-            [SqlCall("with_timezone", [ts_expr, SqlLiteral(source_tz)]), SqlLiteral(target_tz)],
+        return self._wall_time_of(
+            SqlCall("with_timezone", [ts_expr, SqlLiteral(source_tz)]), target_tz
         )
 
-    # at_timezone gives an instant shown in the zone (docs.aws.amazon.com/athena/latest/ug/
-    # athena-supported-time-zones.html), and the cast to TIMESTAMP keeps that wall time (Trino's
-    # TimestampWithTimeZoneToTimestampCast). Without the cast a window would start and end at
-    # UTC's midnight: Trino compares an instant with a plain timestamp by reading the plain one in
-    # the session's zone, UTC on Athena (its TimestampToTimestampWithTimeZoneCast).
+    # An instant's wall time in a zone, a time with no zone. Open-source Trino casts an instant that
+    # at_timezone shows in a zone to its wall time there. On Athena such a cast counted live rows by
+    # their time in UTC, and its documentation does not say what it gives. So only an instant shown
+    # in UTC is cast, which is the same time either way, and the zone's offset at that moment is
+    # added (docs.aws.amazon.com/athena/latest/ug/athena-supported-time-zones.html). An instant is
+    # never compared with a plain timestamp as it is: Trino reads that one in the session's zone.
+    def _wall_time_of(self, instant: Any, zone: str) -> Any:
+        in_utc = self.timestamp_cast(SqlCall("at_timezone", [instant, SqlLiteral("UTC")]))
+        if zone == "UTC":
+            return in_utc
+        shown = SqlCall("at_timezone", [instant, SqlLiteral(zone)])
+        hours = SqlBinary(SqlCall("timezone_hour", [shown]), "*", SqlLiteral(60))
+        offset = SqlBinary(hours, "+", SqlCall("timezone_minute", [shown]))
+        return self.date_add("minute", offset, in_utc)
+
     def wall_time(self, clock: Any, zone: str) -> Any:
         kind = SqlCall("LOWER", [SqlCall("TYPEOF", [clock])])
         aware = SqlBinary(kind, "LIKE", SqlLiteral("%with time zone"))
         instant = SqlCast(clock, "TIMESTAMP WITH TIME ZONE")
-        shown = SqlCall("at_timezone", [instant, SqlLiteral(zone)])
         return SqlCase(
             [
                 SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("date")), self.timestamp_cast(clock)),
-                SqlCaseWhen(aware, self.timestamp_cast(shown)),
+                SqlCaseWhen(aware, self._wall_time_of(instant, zone)),
             ],
-            self.timestamp_cast(super().wall_time(clock, zone)),
+            super().wall_time(clock, zone),
         )
 
     def shown_in(self, value: Any, zone: str) -> Any:
         kind = SqlCall("LOWER", [SqlCall("TYPEOF", [value])])
         aware = SqlBinary(kind, "LIKE", SqlLiteral("%with time zone"))
         instant = SqlCast(value, "TIMESTAMP WITH TIME ZONE")
-        shown = self.timestamp_cast(SqlCall("at_timezone", [instant, SqlLiteral(zone)]))
+        shown = self._wall_time_of(instant, zone)
         return SqlCase([SqlCaseWhen(aware, shown)], self.timestamp_cast(value))
 
     def percentile_cont(self, expr: Any, percentile: float) -> Any:
