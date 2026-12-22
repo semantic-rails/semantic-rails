@@ -98,14 +98,13 @@ def secret_value(
     missing_env: list[str] | None = None,
     *,
     engine: str = "",
-    connection_kind: str = "",
     label: str = "",
     strip_file_whitespace: bool = True,
 ) -> str:
     """Resolve a secret from env-var indirection, falling back to a file.
 
     The error path never includes the secret itself — only the option
-    name and engine metadata. With ``strip_file_whitespace=False``, only
+    name. With ``strip_file_whitespace=False``, only
     one trailing LF or CRLF is removed; all other whitespace is preserved.
     """
     value = env_value(env_name, missing_env)
@@ -126,11 +125,6 @@ def secret_value(
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 f"Could not read {label or engine or 'warehouse'} secret file for option '{option_name}'",
-                details={
-                    "engine": engine,
-                    "connection_kind": connection_kind,
-                    "option": option_name,
-                },
             ) from exc
     return ""
 
@@ -174,20 +168,14 @@ def normalize_connection_options(
     return normalized
 
 
-def require_missing_env(
-    missing_env: list[str], *, engine: str, connection_kind: str, label: str = ""
-) -> None:
+def require_missing_env(missing_env: list[str], *, engine: str, label: str = "") -> None:
     """Raise the canonical "missing env vars" error when any were recorded."""
     if not missing_env:
         return
     raise SemanticLayerError(
         "INVALID_CONFIG",
         f"{label or engine} connection is missing required environment values",
-        details={
-            "engine": engine,
-            "connection_kind": connection_kind,
-            "missing_env": sorted(set(missing_env)),
-        },
+        details={"missing_env": sorted(set(missing_env))},
     )
 
 
@@ -197,7 +185,6 @@ def int_option(
     default: int,
     *,
     engine: str,
-    connection_kind: str,
     label: str = "",
 ) -> int:
     """Parse an integer connection option, defaulting when unset.
@@ -214,11 +201,6 @@ def int_option(
         raise SemanticLayerError(
             "INVALID_CONFIG",
             f"{label or engine} package.connection option '{name}' must be an integer",
-            details={
-                "engine": engine,
-                "connection_kind": connection_kind,
-                "option": name,
-            },
         ) from exc
 
 
@@ -228,39 +210,19 @@ def timeout_option(
     default: int,
     *,
     engine: str,
-    connection_kind: str,
     label: str = "",
 ) -> int:
     """Return a positive timeout in seconds without exposing option values in errors."""
-    value = int_option(
-        options, name, default, engine=engine, connection_kind=connection_kind, label=label
-    )
+    value = int_option(options, name, default, engine=engine, label=label)
     if value <= 0:
         raise SemanticLayerError(
             "INVALID_CONFIG",
             f"{label or engine} package.connection option '{name}' must be positive",
-            details={"engine": engine, "connection_kind": connection_kind, "option": name},
         )
     return value
 
 
-def redacted_error_details(
-    engine: str, connection_kind: str, options: dict[str, str]
-) -> dict[str, Any]:
-    """The canonical redacted QUERY_EXECUTION_ERROR details payload.
-
-    Engine, connection kind, option KEYS, and the ``sql_redacted``
-    marker only — never option values, raw SQL, or result rows.
-    """
-    return {
-        "engine": engine,
-        "connection_kind": connection_kind,
-        "option_keys": sorted(options),
-        "sql_redacted": True,
-    }
-
-
-def import_driver(module_name: str, *, extra: str, engine: str, connection_kind: str) -> Any:
+def import_driver(module_name: str, *, extra: str, connection_kind: str) -> Any:
     """Import an optional warehouse driver, mapping ImportError to the
     canonical MISSING_DEPENDENCY envelope naming the pip extra."""
     try:
@@ -269,7 +231,6 @@ def import_driver(module_name: str, *, extra: str, engine: str, connection_kind:
         raise SemanticLayerError(
             "MISSING_DEPENDENCY",
             f"Install semantic-rails[{extra}] to use package.connection.kind {connection_kind}.",
-            details={"engine": engine, "connection_kind": connection_kind},
         ) from exc
 
 
@@ -431,9 +392,6 @@ class DbApiAdapter(WarehouseAdapter):
         """
         return nullcontext()
 
-    def _error_details(self) -> dict[str, Any]:
-        return redacted_error_details(self.engine, self.connection_kind, self.options)
-
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         return self.query_prepared(
             dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
@@ -478,7 +436,7 @@ class DbApiAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error(self._error_details()) from exc
+            raise query_execution_error() from exc
 
     def close(self) -> None:
         if self._conn is not None:

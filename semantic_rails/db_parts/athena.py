@@ -65,7 +65,6 @@ class AthenaAdapter(DbApiAdapter):
             "read_timeout_seconds",
             DEFAULT_READ_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label=_LABEL,
         )
         deadline = time.monotonic() + client_wait_timeout(read_timeout, timeout_seconds)
@@ -91,15 +90,12 @@ class AthenaAdapter(DbApiAdapter):
         driver = import_driver(
             "pyathena",
             extra="athena",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         missing_env: list[str] = []
         region = option_or_env(self.options, "region", missing_env)
         s3_staging_dir = option_or_env(self.options, "s3_staging_dir", missing_env)
-        require_missing_env(
-            missing_env, engine=self.engine, connection_kind=self.connection_kind, label=_LABEL
-        )
+        require_missing_env(missing_env, engine=self.engine, label=_LABEL)
         missing_options = [
             name
             for name, value in (("region", region), ("s3_staging_dir", s3_staging_dir))
@@ -110,16 +106,10 @@ class AthenaAdapter(DbApiAdapter):
                 "INVALID_CONFIG",
                 "Athena connection requires region and s3_staging_dir "
                 "(literal or *_env indirection)",
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "missing_options": missing_options,
-                },
             )
         botocore_config = import_driver(
             "botocore.config",
             extra="athena",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         # Default the namespace from connection options so UNQUALIFIED
@@ -136,7 +126,6 @@ class AthenaAdapter(DbApiAdapter):
                     "connect_timeout_seconds",
                     DEFAULT_CONNECT_TIMEOUT_SECONDS,
                     engine=self.engine,
-                    connection_kind=self.connection_kind,
                     label=_LABEL,
                 ),
                 read_timeout=timeout_option(
@@ -144,7 +133,6 @@ class AthenaAdapter(DbApiAdapter):
                     "read_timeout_seconds",
                     DEFAULT_READ_TIMEOUT_SECONDS,
                     engine=self.engine,
-                    connection_kind=self.connection_kind,
                     label=_LABEL,
                 ),
             ),

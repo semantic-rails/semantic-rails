@@ -86,17 +86,10 @@ class DuckLakeAdapter(DuckDbApiAdapter):
         missing_env: list[str] = []
         catalog_path = self._resolve_path("catalog_path", missing_env)
         data_path = self._resolve_path("data_path", missing_env)
-        require_missing_env(
-            missing_env,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="DuckLake",
-        )
+        require_missing_env(missing_env, engine=self.engine, label="DuckLake")
         if not catalog_path:
             raise SemanticLayerError(
-                "INVALID_CONFIG",
-                "DuckLake connection requires catalog_path or catalog_path_env",
-                details={"engine": self.engine, "connection_kind": self.connection_kind},
+                "INVALID_CONFIG", "DuckLake connection requires catalog_path or catalog_path_env"
             )
         return catalog_path, data_path
 

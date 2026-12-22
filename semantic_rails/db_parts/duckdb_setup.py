@@ -22,7 +22,6 @@ def require_duckdb() -> Any:
             "MISSING_DEPENDENCY",
             "DuckDB isn't installed. Install the duckdb package (pip install duckdb), which "
             "semantic-rails installs by default, to open a DuckDB database.",
-            details={"engine": "duckdb", "reason": "duckdb_not_installed"},
         ) from exc
     return duckdb
 
@@ -58,7 +57,6 @@ def configure_duckdb_connection(connection: Any) -> Any:
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "DuckDB macros override built-in functions: " + ", ".join(collisions),
-                details={"reason": "duckdb_builtin_macro_collision", "macros": collisions},
             )
         disabled = connection.execute(
             "SELECT system.main.current_setting('disabled_optimizers')"

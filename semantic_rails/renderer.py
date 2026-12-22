@@ -692,7 +692,6 @@ class _Slots:
                 "POLICY_DENIED",
                 "A bound parameter's placeholder was lost or repeated while rendering, so the "
                 "statement can't be run.",
-                details={"reason": "row_filter_unsupported_query"},
             )
         text = _MARKER.sub(lambda m: "?" if m[1] == self.hex else m[0], sql)
         return text, tuple(self.emitted[index] for index in order)

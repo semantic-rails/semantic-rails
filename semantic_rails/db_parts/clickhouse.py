@@ -36,7 +36,6 @@ from .common import (
     int_option,
     normalize_connection_options,
     option_or_env,
-    redacted_error_details,
     require_missing_env,
     secret_value,
     timeout_option,
@@ -141,20 +140,10 @@ class ClickHouseAdapter(WarehouseAdapter):
             self.options.get("password_file", ""),
             missing,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="ClickHouse",
         )
-        require_missing_env(
-            missing, engine=self.engine, connection_kind=self.connection_kind, label="ClickHouse"
-        )
-        port = int_option(
-            self.options,
-            "port",
-            8123,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="ClickHouse",
-        )
+        require_missing_env(missing, engine=self.engine, label="ClickHouse")
+        port = int_option(self.options, "port", 8123, engine=self.engine, label="ClickHouse")
         kwargs: dict[str, Any] = {
             "host": host or "localhost",
             "port": port,
@@ -169,7 +158,6 @@ class ClickHouseAdapter(WarehouseAdapter):
                 "connect_timeout_seconds",
                 DEFAULT_CONNECT_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label="ClickHouse",
             ),
             "send_receive_timeout": timeout_option(
@@ -177,7 +165,6 @@ class ClickHouseAdapter(WarehouseAdapter):
                 "read_timeout_seconds",
                 DEFAULT_READ_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label="ClickHouse",
             ),
         }
@@ -192,7 +179,6 @@ class ClickHouseAdapter(WarehouseAdapter):
             driver = import_driver(
                 "clickhouse_connect",
                 extra="clickhouse",
-                engine=self.engine,
                 connection_kind=self.connection_kind,
             )
             from clickhouse_connect.driver import _parse_connection_params, httputil
@@ -278,9 +264,7 @@ class ClickHouseAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            error = query_execution_error(
-                redacted_error_details(self.engine, self.connection_kind, self.options)
-            )
+            error = query_execution_error()
             if not bound:
                 raise error from exc
             if isinstance(code := getattr(exc, "code", None), int):

@@ -49,7 +49,6 @@ from .common import (
     int_option,
     normalize_connection_options,
     option_or_env,
-    redacted_error_details,
     require_missing_env,
     secret_value,
     session_time_zone,
@@ -127,9 +126,7 @@ def _export_type(data_type: Any) -> Any:
     """The Arrow type an exported file gives a column: text for one ``_postgres_value`` reads as
     its text, else the driver's own type."""
     if _is_json(data_type) or getattr(data_type, "type_name", "") in _NETWORK_TYPES:
-        pa = import_driver(
-            "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-        )
+        pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
         return pa.string()
     return data_type
 
@@ -159,9 +156,7 @@ def _check_postgres_result_types(schema: Any, names: Mapping[str, str] | None = 
     maps a column's name in the statement to the one the call wrote, where they differ."""
     if not len(schema):
         return
-    pa = import_driver(
-        "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-    )
+    pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
     for field in schema:
         data_type = field.type
         numeric = (
@@ -200,7 +195,6 @@ def _check_postgres_result_types(schema: Any, names: Mapping[str, str] | None = 
             "RESULT_TYPE_UNSUPPORTED",
             f"Column {column!r} has {_postgres_type_name(data_type)}, which a result cannot "
             f"hold. {_READ_AS_TEXT}",
-            details={"column": column, "type": str(data_type)},
         )
 
 
@@ -208,9 +202,7 @@ def _check_postgres_result_values(batch: Any, schema: Any) -> None:
     """Refuse clocks that Arrow would wrap during Python conversion."""
     if not len(schema):
         return
-    pa = import_driver(
-        "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-    )
+    pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
     for index, field in enumerate(schema):
         if field.type == pa.time64("us"):
             # Inspect the raw microseconds before to_pylist loses 24:00:00.
@@ -219,7 +211,6 @@ def _check_postgres_result_values(batch: Any, schema: Any) -> None:
                     raise SemanticLayerError(
                         "RESULT_TYPE_UNSUPPORTED",
                         "A Postgres result time cannot be represented as an exact Python time.",
-                        details={"column": field.name, "type": str(field.type)},
                     )
 
 
@@ -301,9 +292,7 @@ def _integer_value(value: int | None, read_as: Any) -> Any:
 
 def _snowflake_temporal_batch(batch: Any) -> Any:
     """Convert nanosecond temporals exactly, or refuse before Python conversion."""
-    pa = import_driver(
-        "pyarrow", extra="snowflake-adbc", engine="snowflake", connection_kind="snowflake_adbc"
-    )
+    pa = import_driver("pyarrow", extra="snowflake-adbc", connection_kind="snowflake_adbc")
     for index, field in enumerate(batch.schema):
         data_type = field.type
         if pa.types.is_timestamp(data_type) and data_type.unit == "ns":
@@ -318,7 +307,6 @@ def _snowflake_temporal_batch(batch: Any) -> Any:
             raise SemanticLayerError(
                 "RESULT_VALUE_UNSUPPORTED",
                 "A Snowflake result timestamp or time cannot be represented at exact microsecond precision.",
-                details={"column": field.name, "type": str(data_type)},
             ) from exc
         batch = batch.set_column(index, field.with_type(target), column)
     return batch
@@ -364,9 +352,7 @@ class AdbcAdapter(WarehouseAdapter):
         self._integer_tables: re.Pattern[str] | None = None  # PostgreSQL's, once it was asked
 
     def _int_option(self, name: str, default: int) -> int:
-        return int_option(
-            self.options, name, default, engine=self.engine, connection_kind=self.connection_kind
-        )
+        return int_option(self.options, name, default, engine=self.engine)
 
     def _connect_uri(self) -> str:
         missing: list[str] = []
@@ -377,22 +363,16 @@ class AdbcAdapter(WarehouseAdapter):
             self.options.get("password_file", ""),
             missing,
             engine=self.engine,
-            connection_kind=self.connection_kind,
         )
-        require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+        require_missing_env(missing, engine=self.engine)
         connect_timeout = timeout_option(
             self.options,
             "connect_timeout_seconds",
             DEFAULT_CONNECT_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
         )
         read_timeout = timeout_option(
-            self.options,
-            "read_timeout_seconds",
-            DEFAULT_READ_TIMEOUT_SECONDS,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
+            self.options, "read_timeout_seconds", DEFAULT_READ_TIMEOUT_SECONDS, engine=self.engine
         )
         # libpq has no socket read deadline. Keepalives detect lost peers;
         # only a statement's own timeout bounds healthy queries.
@@ -444,12 +424,11 @@ class AdbcAdapter(WarehouseAdapter):
                 self.options.get(f"{name}_file", ""),
                 missing,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 strip_file_whitespace=name != "private_key_passphrase",
             )
             if value:
                 options[key] = value
-        require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+        require_missing_env(missing, engine=self.engine)
         has_key = "adbc.snowflake.sql.client_option.jwt_private_key_pkcs8_value" in options
         if (
             not options["adbc.snowflake.sql.account"]
@@ -487,7 +466,6 @@ class AdbcAdapter(WarehouseAdapter):
         driver = import_driver(
             self.profile.driver,
             extra="snowflake-adbc" if snowflake else "postgres",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         conn = (
@@ -577,9 +555,7 @@ class AdbcAdapter(WarehouseAdapter):
         names of those tables, once: a call's transaction holds one snapshot."""
         if self._integer_tables is None or not self._integer_tables.search(sql):
             return {}
-        pa = import_driver(
-            "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-        )
+        pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
         fields = cursor.adbc_execute_schema(sql, values or None)
         names = [f.name for f in fields if f.type in (pa.int64(), pa.int32())]
         if not names:
@@ -687,9 +663,7 @@ class AdbcAdapter(WarehouseAdapter):
                     str(exc)
                 ):
                     raise SemanticLayerError("RESULT_TYPE_UNSUPPORTED", _MONEY_REFUSED) from None
-                raise query_execution_error(
-                    redacted_error_details(self.engine, self.connection_kind, self.options)
-                ) from exc
+                raise query_execution_error() from exc
 
     @staticmethod
     def _rows(

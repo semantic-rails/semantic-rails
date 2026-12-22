@@ -272,13 +272,8 @@ def _compact_token(value: str) -> str:
     return " ".join(str(value).strip().split())
 
 
-def _invalid_sql_token(kind: str, value: object, allowed: frozenset[str] | None = None) -> None:
-    details: dict[str, Any] = {"token_kind": kind, "token": str(value)}
-    if allowed is not None:
-        details["allowed"] = sorted(allowed)
-    raise SemanticLayerError(
-        "INVALID_EXPRESSION_AST", f"Unsafe SQL {kind} token: {value!r}", details=details
-    )
+def _invalid_sql_token(kind: str, value: object) -> None:
+    raise SemanticLayerError("INVALID_EXPRESSION_AST", f"Unsafe SQL {kind} token: {value!r}")
 
 
 def _normalize_keyword_token(kind: str, value: str, allowed: frozenset[str]) -> str:
@@ -286,7 +281,7 @@ def _normalize_keyword_token(kind: str, value: str, allowed: frozenset[str]) -> 
         return value
     normalized = _compact_token(value).upper()
     if normalized not in allowed:
-        _invalid_sql_token(kind, value, allowed)
+        _invalid_sql_token(kind, value)
     return normalized
 
 
@@ -334,7 +329,7 @@ def normalize_sql_cast_type_name(type_name: str) -> str:
     normalized = re.sub(r"\s*\)\s*", ")", normalized)
     match = _CAST_TYPE_RE.fullmatch(normalized)
     if match is None or match.group("base") not in SQL_CAST_TYPE_NAMES:
-        _invalid_sql_token("cast", type_name, SQL_CAST_TYPE_NAMES)
+        _invalid_sql_token("cast", type_name)
     return normalized
 
 
@@ -391,9 +386,7 @@ class SqlBinary:
             and not (self.right.value is None or isinstance(self.right.value, bool))
         ):
             raise SemanticLayerError(
-                "INVALID_QUERY",
-                f"expression: op '{self.op}' accepts only NULL, TRUE or FALSE",
-                details={"path": "expression", "op": self.op},
+                "INVALID_QUERY", f"expression: op '{self.op}' accepts only NULL, TRUE or FALSE"
             )
         if self.op in _NULL_LITERAL_GUARDED_OPS and (
             is_null_literal(self.left) or is_null_literal(self.right)
@@ -589,7 +582,7 @@ class SqlIndexAccess:
     def __post_init__(self) -> None:
         normalized = _compact_token(self.wrapper).upper()
         if normalized not in _INDEX_WRAPPERS:
-            _invalid_sql_token("index wrapper", self.wrapper, _INDEX_WRAPPERS)
+            _invalid_sql_token("index wrapper", self.wrapper)
         object.__setattr__(self, "wrapper", normalized)
 
 
@@ -756,15 +749,8 @@ def like_pattern(word: str, text: str) -> str:
     return f"{'' if shape == 'starts_with' else '%'}{escaped}{'' if shape == 'ends_with' else '%'}"
 
 
-def _invalid_value(path: str, message: str, hint: str) -> SemanticLayerError:
-    return SemanticLayerError(
-        "INVALID_QUERY",
-        f"{path}: {message}",
-        details={
-            "path": path,
-            "recovery_hints": [{"code": "USE_FILTER_VALUE_SHAPE", "message": hint}],
-        },
-    )
+def _invalid_value(path: str, message: str) -> SemanticLayerError:
+    return SemanticLayerError("INVALID_QUERY", f"{path}: {message}")
 
 
 def _check_strings(value: Any, path: str) -> None:
@@ -780,11 +766,6 @@ def _check_strings(value: Any, path: str) -> None:
                 raise SemanticLayerError(
                     "INVALID_QUERY",
                     f"{at}: holds U+{ord(bad):04X}, which no warehouse reads as text",
-                    details={
-                        "path": at,
-                        "code_point": f"U+{ord(bad):04X}",
-                        "recovery_hints": [{"code": "FIX_QUERY_CALL", "message": "Remove it."}],
-                    },
                 )
         elif isinstance(item, Mapping):
             pairs: list[tuple[Any, str]] = []
@@ -811,46 +792,26 @@ def _filter_value(word: str, value: Any) -> Any:
     shape = _VALUE_SHAPES[word]
     if shape == "boolean":
         if not isinstance(value, bool):
-            raise _invalid_value(
-                path,
-                "'missing' takes true or false",
-                "missing: true keeps rows with no value; missing: false keeps rows with one.",
-            )
+            raise _invalid_value(path, "'missing' takes true or false")
         return value
     if value is None:
-        raise _invalid_value(
-            path,
-            f"'{word}' cannot compare against null",
-            'To keep rows with no value write {"op": "missing", "value": true}.',
-        )
+        raise _invalid_value(path, f"'{word}' cannot compare against null")
     if isinstance(value, (list, tuple)):
         if shape != "scalar_or_list":
-            raise _invalid_value(
-                path,
-                f"'{word}' compares against one value, got a list",
-                "Pass one value, or use 'is' / 'not' with a list.",
-            )
+            raise _invalid_value(path, f"'{word}' compares against one value, got a list")
         items = list(value)
         for index, item in enumerate(items):
             if item is None:
-                raise _invalid_value(
-                    f"{path}[{index}]",
-                    "a list holds no null",
-                    'For rows with no value add {"op": "missing", "value": true}.',
-                )
+                raise _invalid_value(f"{path}[{index}]", "a list holds no null")
             if not _is_scalar(item):
                 raise _invalid_value(
-                    f"{path}[{index}]", "list items are strings, numbers or booleans", ""
+                    f"{path}[{index}]", "list items are strings, numbers or booleans"
                 )
         return items[0] if len(items) == 1 else items
     if not _is_scalar(value):
-        raise _invalid_value(
-            path,
-            "a filter value is a string, number or boolean",
-            "Compute a threshold in its own query and pass the number here.",
-        )
+        raise _invalid_value(path, "a filter value is a string, number or boolean")
     if shape == "text" and not isinstance(value, str):
-        raise _invalid_value(path, f"'{word}' takes text", "Pass the text to look for.")
+        raise _invalid_value(path, f"'{word}' takes text")
     if shape == "text":
         from .grammar import _UNSTABLE_CASE_LETTERS
 
@@ -860,7 +821,6 @@ def _filter_value(word: str, value: Any) -> Any:
                 path,
                 f"{' '.join(found)} folds to lower case differently on different warehouses (by "
                 "the next letter, or into a letter of another length), so no text word reads it",
-                'Match the exact values with {"op": "is", "value": [...]}, which values lists.',
             )
     return value
 

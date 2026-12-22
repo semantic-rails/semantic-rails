@@ -88,15 +88,9 @@ class DatabricksNativeAdapter(DbApiAdapter):
             token_file,
             missing_env if not token_file else None,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="Databricks",
         )
-        require_missing_env(
-            missing_env,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="Databricks",
-        )
+        require_missing_env(missing_env, engine=self.engine, label="Databricks")
         # Option KEYS only in errors — never resolved values.
         missing_options = [
             name
@@ -111,11 +105,6 @@ class DatabricksNativeAdapter(DbApiAdapter):
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "Databricks connection is missing required options: " + ", ".join(missing_options),
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "option_keys": sorted(self.options),
-                },
             )
         kwargs: dict[str, Any] = {
             "server_hostname": _server_hostname(host),
@@ -136,7 +125,6 @@ class DatabricksNativeAdapter(DbApiAdapter):
             "read_timeout_seconds",
             DEFAULT_READ_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="Databricks",
         )
         wait = client_wait_timeout(read_timeout, timeout_seconds)
@@ -153,7 +141,6 @@ class DatabricksNativeAdapter(DbApiAdapter):
         driver = import_driver(
             "databricks.sql",
             extra="databricks",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         connect_timeout = timeout_option(
@@ -161,7 +148,6 @@ class DatabricksNativeAdapter(DbApiAdapter):
             "connect_timeout_seconds",
             DEFAULT_CONNECT_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="Databricks",
         )
         read_timeout = read_timeout or timeout_option(
@@ -169,7 +155,6 @@ class DatabricksNativeAdapter(DbApiAdapter):
             "read_timeout_seconds",
             DEFAULT_READ_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="Databricks",
         )
         # The connector exposes one socket deadline for connect/send/receive.

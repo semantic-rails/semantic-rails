@@ -45,11 +45,6 @@ def _require_identifier(option_name: str, value: str) -> str:
             "INVALID_CONFIG",
             f"MotherDuck connection option '{option_name}' must be a simple identifier "
             "(letters, digits, underscores; starting with a letter or underscore)",
-            details={
-                "engine": "motherduck",
-                "connection_kind": "motherduck_native",
-                "option": option_name,
-            },
         )
     return value
 
@@ -92,11 +87,6 @@ class MotherDuckAdapter(DuckDbApiAdapter):
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "MotherDuck connection is incomplete: requires " + ", ".join(missing_options),
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "option_keys": sorted(self.options),
-                },
             )
 
     def _create_connection(self) -> Any:
@@ -105,7 +95,6 @@ class MotherDuckAdapter(DuckDbApiAdapter):
                 "MISSING_DEPENDENCY",
                 "duckdb is not installed. Add it to your environment dependencies "
                 f"to use package.connection.kind {self.connection_kind}.",
-                details={"engine": self.engine, "connection_kind": self.connection_kind},
             )
         missing_env: list[str] = []
         token_file = self.options.get("token_file", "")
@@ -115,25 +104,14 @@ class MotherDuckAdapter(DuckDbApiAdapter):
             token_file,
             missing_env if not token_file else None,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="MotherDuck",
         )
-        require_missing_env(
-            missing_env,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="MotherDuck",
-        )
+        require_missing_env(missing_env, engine=self.engine, label="MotherDuck")
         if not token:
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "MotherDuck connection token resolved empty; "
                 "set the token_env variable or provide a non-empty token_file",
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "option_keys": sorted(self.options),
-                },
             )
         return open_motherduck(self.options, token)
 

@@ -593,12 +593,11 @@ def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> Ware
                     self.options.get(f"{name}_file", ""),
                     missing,
                     engine=self.engine,
-                    connection_kind=self.connection_kind,
                     strip_file_whitespace=name != "private_key_passphrase",
                 )
                 if value:
                     connect[key] = value
-            require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+            require_missing_env(missing, engine=self.engine)
             key_option = _SNOWFLAKE_ADBC_SECRETS["private_key"]
             has_key = key_option in connect
             if (
@@ -665,12 +664,7 @@ def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
             missing: list[str] = []
             host = option_or_env(self.options, "host", missing)
             http_path = option_or_env(self.options, "http_path", missing)
-            require_missing_env(
-                missing,
-                engine=self.engine,
-                connection_kind=self.connection_kind,
-                label="Databricks",
-            )
+            require_missing_env(missing, engine=self.engine, label="Databricks")
             unnamed = [
                 name
                 for name, value in (

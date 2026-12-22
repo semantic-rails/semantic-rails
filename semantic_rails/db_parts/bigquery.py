@@ -50,7 +50,6 @@ from .common import (
     import_driver,
     normalize_connection_options,
     option_or_env,
-    redacted_error_details,
     require_missing_env,
     timeout_option,
 )
@@ -106,7 +105,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         return import_driver(
             "google.cloud.bigquery",
             extra="bigquery",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
 
@@ -127,12 +125,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
             missing_env: list[str] = []
             project = self._resolve_project(missing_env)
             credentials_path = self._resolve_credentials_file(missing_env)
-            require_missing_env(
-                missing_env,
-                engine=self.engine,
-                connection_kind=self.connection_kind,
-                label=_LABEL,
-            )
+            require_missing_env(missing_env, engine=self.engine, label=_LABEL)
             kwargs: dict[str, Any] = {}
             if project:
                 kwargs["project"] = project
@@ -142,7 +135,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 service_account = import_driver(
                     "google.oauth2.service_account",
                     extra="bigquery",
-                    engine=self.engine,
                     connection_kind=self.connection_kind,
                 )
                 kwargs["credentials"] = service_account.Credentials.from_service_account_file(
@@ -192,7 +184,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 "connect_timeout_seconds",
                 DEFAULT_CONNECT_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label=_LABEL,
             )
             read_timeout = timeout_option(
@@ -200,7 +191,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 "read_timeout_seconds",
                 DEFAULT_READ_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label=_LABEL,
             )
             read_timeout = client_wait_timeout(read_timeout, timeout_s)
@@ -223,9 +213,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error(
-                redacted_error_details(self.engine, self.connection_kind, self.options)
-            ) from exc
+            raise query_execution_error() from exc
 
     def close(self) -> None:
         if self._client is not None:

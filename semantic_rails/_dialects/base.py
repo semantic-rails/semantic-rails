@@ -225,17 +225,9 @@ class SqlDialect:
         """
         raise SemanticLayerError(
             "REWRITE_NOT_SUPPORTED",
-            (
-                f"Warehouse '{self.name}' has no timezone-conversion rewrite, so "
-                f"`column_timezone` cannot be honored. Store the column in the "
-                f"target timezone, or drop `column_timezone` from the time binding."
-            ),
-            details={
-                "warehouse": self.name,
-                "rewrite": "convert_timezone",
-                "source_timezone": source_tz,
-                "target_timezone": target_tz,
-            },
+            f"Warehouse '{self.name}' has no timezone-conversion rewrite, so "
+            f"`column_timezone` cannot be honored. Store the column in the "
+            f"target timezone, or drop `column_timezone` from the time binding.",
         )
 
     def wall_time(self, clock: Any, zone: str) -> Any:

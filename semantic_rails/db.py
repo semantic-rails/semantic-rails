@@ -135,7 +135,7 @@ class DuckDBAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error({"engine": self.engine, "sql_redacted": True}) from exc
+            raise query_execution_error() from exc
         finally:
             finished.set()
             if watchdog is not None:

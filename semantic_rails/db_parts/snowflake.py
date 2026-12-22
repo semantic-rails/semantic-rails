@@ -131,12 +131,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             if "private_key_file_pwd" not in kwargs
             else ""
         )
-        require_missing_env(
-            missing_env,
-            engine="snowflake",
-            connection_kind="snowflake_native",
-            label="Snowflake native",
-        )
+        require_missing_env(missing_env, engine="snowflake", label="Snowflake native")
         if account:
             kwargs["account"] = account
         if user:
@@ -163,7 +158,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             "connect_timeout_seconds",
             DEFAULT_CONNECT_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind="snowflake_native",
             label="Snowflake native",
         )
         read_timeout = timeout_option(
@@ -171,7 +165,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             "read_timeout_seconds",
             DEFAULT_READ_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind="snowflake_native",
             label="Snowflake native",
         )
         kwargs["network_timeout"] = read_timeout
@@ -190,7 +183,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 raise SemanticLayerError(
                     "MISSING_DEPENDENCY",
                     "Install semantic-rails[snowflake] to use package.connection.kind snowflake_native.",
-                    details={"engine": "snowflake", "connection_kind": "snowflake_native"},
                 ) from exc
             self._conn = snowflake.connector.connect(**self._connect_kwargs())
         return self._conn
@@ -225,7 +217,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                         "read_timeout_seconds",
                         DEFAULT_READ_TIMEOUT_SECONDS,
                         engine=self.engine,
-                        connection_kind="snowflake_native",
                         label="Snowflake native",
                     )
                     for key, value in original_waits.items():
@@ -258,14 +249,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error(
-                {
-                    "engine": self.engine,
-                    "connection_kind": "snowflake_native",
-                    "option_keys": sorted(self.options),
-                    "sql_redacted": True,
-                },
-            ) from exc
+            raise query_execution_error() from exc
 
     def _keep_timeout(self, cursor: Any, timeout_s: int) -> None:
         """Give the session this statement's timeout, if the statement before left another. With
@@ -325,11 +309,5 @@ def _secret_value(
     option_name: str, env_name: str, file_name: str, missing_env: list[str] | None = None
 ) -> str:
     return secret_value(
-        option_name,
-        env_name,
-        file_name,
-        missing_env,
-        engine="snowflake",
-        connection_kind="snowflake_native",
-        label="Snowflake native",
+        option_name, env_name, file_name, missing_env, engine="snowflake", label="Snowflake native"
     )
