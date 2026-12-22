@@ -2,7 +2,8 @@ name: Release Readiness
 
 # Run by hand on any branch: the test tiers, then the build and the checks of the
 # built distribution that the publish workflow runs (`scripts/release_checks.py
-# dist`). Nothing is published.
+# dist`). Nothing is published. It warns when the commit has no live run on every
+# warehouse, which publishing refuses.
 on:
   workflow_dispatch:
 
@@ -19,6 +20,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      actions: read # the runs of `Warehouse live tests`
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -37,6 +41,10 @@ jobs:
       - run: SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) uv build --out-dir dist
       - name: Check the distribution, then install and use the wheel alone
         run: uv run --no-sync python scripts/release_checks.py dist --dist-dir dist
+      - name: Warn if the live tests have not passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-sync python scripts/release_checks.py live --ref "${GITHUB_SHA}" --warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifacts

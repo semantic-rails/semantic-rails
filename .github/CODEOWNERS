@@ -14,4 +14,6 @@
 /.github/workflows/dependency-audit.yml @semantic-rails/maintainers
 /.github/workflows/publish.yml @semantic-rails/maintainers
 /.github/workflows/release-readiness.yml @semantic-rails/maintainers
+/.github/workflows/warehouse-live.yml @semantic-rails/maintainers
+/scripts/release_checks.py @semantic-rails/maintainers
 /scripts/changelog_fragments.py @semantic-rails/maintainers
