@@ -1914,6 +1914,130 @@ def check_snapshot_grain(
     return _table_counts(session, names, {table: [*key, date]}, run)
 
 
+def _missing_pairs(ctes: list[SqlCte], width: int) -> SqlSelect:
+    """`EXAMPLES` missing pairs of a snapshot, from the dates with the most missing, over the
+    `check_held` and `check_spans` of `ctes`. How many are missing on a date is counted without
+    them: the entities whose span has begun by then, less those whose span ended before it, less
+    those with a row on it. Each date with a missing pair gives one at least, so only the first
+    `EXAMPLES` of those dates are compared with the entities."""
+
+    def rows_on(name: str, source: str, date: str) -> SqlCte:
+        day = _col(source, date)
+        fields = [_field(day, "d"), _field(_count_all(), "n")]
+        return SqlCte(name, SqlSelect(fields, SqlTableRef(source), group_by=[day]))
+
+    held = rows_on("check_held_on", "check_held", "d")
+    begun = rows_on("check_begun_on", "check_spans", "lo")
+    ended = rows_on("check_ended_on", "check_spans", "hi")
+    day = _col(held.name, "d")
+
+    def on_day(name: str) -> SqlExpr:
+        return SqlCall("COALESCE", [_col(name, "n"), SqlLiteral(0)])
+
+    def up_to_day(name: str) -> SqlExpr:
+        return SqlWindow(
+            SqlCall("SUM", [on_day(name)]),
+            order_by=[SqlOrderTerm(day)],
+            frame="ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+        )
+
+    dated = SqlCte(
+        "check_dated_spans",
+        SqlSelect(
+            select=[
+                _field(day, "d"),
+                _field(_col(held.name, "n"), "held_n"),
+                _field(up_to_day(begun.name), "begun_n"),
+                _field(up_to_day(ended.name), "ended_n"),
+                _field(on_day(ended.name), "ending_n"),
+            ],
+            from_table=SqlTableRef(held.name),
+            joins=[
+                SqlJoin("LEFT", SqlTableRef(name), _eq(_col(name, "d"), day))
+                for name in (begun.name, ended.name)
+            ],
+        ),
+    )
+    open_n: SqlExpr = _col(dated.name, "begun_n")
+    for operator, name in (("-", "ended_n"), ("+", "ending_n"), ("-", "held_n")):
+        open_n = SqlBinary(open_n, operator, _col(dated.name, name))
+    gap_dates = SqlCte(
+        "check_gap_dates",
+        SqlSelect(
+            select=[_field(_col(dated.name, "d"), "d"), _field(open_n, "missing_n")],
+            from_table=SqlTableRef(dated.name),
+        ),
+    )
+    gap_day, missing_n = _col(gap_dates.name, "d"), _col(gap_dates.name, "missing_n")
+    worst = SqlCte(
+        "check_worst_dates",
+        SqlSelect(
+            select=[_field(gap_day, "d"), _field(missing_n, "missing_n")],
+            from_table=SqlTableRef(gap_dates.name),
+            where=[_greater(missing_n, SqlLiteral(0))],
+            order_by=[SqlOrder(missing_n, "DESC"), SqlOrder(gap_day, "ASC")],
+            limit=EXAMPLES,
+        ),
+    )
+    worst_day = _col(worst.name, "d")
+    due = SqlCte(
+        "check_due",
+        SqlSelect(
+            select=[
+                *[_field(e, f"k{i}") for i, e in enumerate(_keys("check_spans", width))],
+                _field(worst_day, "d"),
+                _field(_col(worst.name, "missing_n"), "missing_n"),
+            ],
+            from_table=SqlTableRef("check_spans"),
+            joins=[SqlJoin("CROSS", SqlTableRef(worst.name))],
+            where=[
+                SqlBinary(worst_day, ">=", _col("check_spans", "lo")),
+                SqlBinary(worst_day, "<=", _col("check_spans", "hi")),
+            ],
+        ),
+    )
+    present = SqlCte(
+        "check_present",
+        SqlSelect(
+            select=[
+                *[_field(e, f"k{i}") for i, e in enumerate(_keys("check_held", width))],
+                _field(_col("check_held", "d"), "d"),
+                _field(SqlLiteral(1), "hit"),
+            ],
+            from_table=SqlTableRef("check_held"),
+            joins=[
+                SqlJoin("INNER", SqlTableRef(worst.name), _eq(_col("check_held", "d"), worst_day))
+            ],
+        ),
+    )
+    due_keys, due_day = _keys(due.name, width), _col(due.name, "d")
+    same_pair = [
+        _eq(a, b)
+        for a, b in zip(
+            [*due_keys, due_day],
+            [*_keys(present.name, width), _col(present.name, "d")],
+            strict=True,
+        )
+    ]
+    hit = SqlCall("COALESCE", [_col(present.name, "hit"), SqlLiteral(0)])
+    return SqlSelect(
+        select=[
+            *[_field(e, f"k{i}") for i, e in enumerate(due_keys)],
+            _field(due_day, "d"),
+        ],
+        from_table=SqlTableRef(due.name),
+        joins=[SqlJoin("LEFT", SqlTableRef(present.name), boolean_chain("AND", same_pair))],
+        where=[_eq(hit, SqlLiteral(0))],
+        order_by=[
+            SqlOrder(_col(due.name, "missing_n"), "DESC"),
+            SqlOrder(due_day, "ASC"),
+            *[SqlOrder(e, "ASC") for e in due_keys],
+        ],
+        limit=EXAMPLES,
+        ctes=[*ctes, held, begun, ended, dated, gap_dates, worst, due, present],
+    )
+
+
 def check_snapshot_gaps(
     adapter: WarehouseAdapter,
     warehouse: str,
@@ -1966,39 +2090,45 @@ def check_snapshot_gaps(
                 group_by=held_keys,
             ),
         )
-        span_keys = _keys("check_spans", width)
-        grid = SqlCte(
-            "check_grid",
+        # The dates in order, numbered: an entity is expected on every date from the number of its
+        # first to the number of its last, so no entity is ever paired with every date.
+        numbered = SqlCte(
+            "check_numbered",
             SqlSelect(
                 select=[
-                    *[_field(e, f"k{i}") for i, e in enumerate(span_keys)],
                     _field(_col("check_dates", "d"), "d"),
+                    _field(
+                        SqlWindow(
+                            SqlCall("ROW_NUMBER", []),
+                            order_by=[SqlOrderTerm(_col("check_dates", "d"))],
+                        ),
+                        "date_n",
+                    ),
                 ],
-                from_table=SqlTableRef("check_spans"),
-                joins=[SqlJoin("CROSS", SqlTableRef("check_dates"))],
-                where=[
-                    SqlBinary(_col("check_dates", "d"), ">=", _col("check_spans", "lo")),
-                    SqlBinary(_col("check_dates", "d"), "<=", _col("check_spans", "hi")),
-                ],
+                from_table=SqlTableRef("check_dates"),
             ),
         )
+        date_span = SqlBinary(_col("check_last", "date_n"), "-", _col("check_first", "date_n"))
         expected = SqlCte(
             "check_expected",
             SqlSelect(
                 select=[
-                    *[_field(e, f"k{i}") for i, e in enumerate(_keys("check_grid", width))],
-                    _field(_count_all(), "expected_n"),
+                    _field(SqlBinary(date_span, "+", SqlLiteral(1)), "expected_n"),
+                    _field(_col("check_spans", "present_n"), "present_n"),
                 ],
-                from_table=SqlTableRef("check_grid"),
-                group_by=_keys("check_grid", width),
+                from_table=SqlTableRef("check_spans"),
+                joins=[
+                    SqlJoin(
+                        "INNER",
+                        SqlTableRef("check_numbered", alias),
+                        _eq(_col(alias, "d"), _col("check_spans", end)),
+                    )
+                    for alias, end in (("check_first", "lo"), ("check_last", "hi"))
+                ],
             ),
         )
-        same_key = boolean_chain(
-            "AND",
-            [_eq(a, b) for a, b in zip(_keys("check_expected", width), span_keys, strict=True)],
-        )
         expected_n = _col("check_expected", "expected_n")
-        present_n = _col("check_spans", "present_n")
+        present_n = _col("check_expected", "present_n")
         totals = SqlCte(
             "check_gap_totals",
             SqlSelect(
@@ -2008,7 +2138,6 @@ def check_snapshot_gaps(
                     _field(_sum_when(_greater(expected_n, present_n), SqlLiteral(1)), "gap_total"),
                 ],
                 from_table=SqlTableRef("check_expected"),
-                joins=[SqlJoin("INNER", SqlTableRef("check_spans"), same_key)],
             ),
         )
         rows_total = SqlCte(
@@ -2018,7 +2147,7 @@ def check_snapshot_gaps(
                 from_table=SqlTableRef("check_pairs"),
             ),
         )
-        ctes = [*pairs, spans, grid, expected, totals, rows_total]
+        ctes = [*pairs, spans, numbered, expected, totals, rows_total]
         source, joins = _cross("check_gap_totals", "check_date_counts", "check_row_counts")
         row = session.one(
             SqlSelect(
@@ -2049,35 +2178,30 @@ def check_snapshot_gaps(
                 (last - first).days if first is not None and last is not None else None
             ),
         )
-        # each month's closing day, and the entities seen earlier in the month but not on it
-        month = dialect.date_trunc("month", _col("check_dates", "d"))
-        dated = SqlCte(
-            "check_dated",
+        # each month's closing day, and the entities seen earlier in the month but not on it; read
+        # from the rows themselves, since a repeated pair changes neither
+        keyed_keys, day = _keys("check_keyed", width), _col("check_keyed", "d")
+        held_months = SqlCte(
+            "check_held_months",
             SqlSelect(
-                select=[_field(_col("check_dates", "d"), "d"), _field(month, "month_start")],
-                from_table=SqlTableRef("check_dates"),
+                select=[
+                    *[_field(e, f"k{i}") for i, e in enumerate(keyed_keys)],
+                    _field(day, "d"),
+                    _field(dialect.date_trunc("month", day), "month_start"),
+                ],
+                from_table=SqlTableRef("check_keyed"),
+                where=[_valued("check_keyed", width, "d")],
             ),
         )
         months = SqlCte(
             "check_months",
             SqlSelect(
                 select=[
-                    _field(_col("check_dated", "month_start"), "month_start"),
-                    _field(SqlCall("MAX", [_col("check_dated", "d")]), "closing"),
+                    _field(_col("check_held_months", "month_start"), "month_start"),
+                    _field(SqlCall("MAX", [_col("check_held_months", "d")]), "closing"),
                 ],
-                from_table=SqlTableRef("check_dated"),
-                group_by=[_col("check_dated", "month_start")],
-            ),
-        )
-        held_months = SqlCte(
-            "check_held_months",
-            SqlSelect(
-                select=[
-                    *[_field(e, f"k{i}") for i, e in enumerate(held_keys)],
-                    _field(_col("check_held", "d"), "d"),
-                    _field(dialect.date_trunc("month", _col("check_held", "d")), "month_start"),
-                ],
-                from_table=SqlTableRef("check_held"),
+                from_table=SqlTableRef("check_held_months"),
+                group_by=[_col("check_held_months", "month_start")],
             ),
         )
         on_close = SqlCase(
@@ -2127,7 +2251,7 @@ def check_snapshot_gaps(
                 group_by=[closing],
                 order_by=[SqlOrder(closing, "ASC")],
                 limit=MAX_MONTHS,
-                ctes=[*pairs, dated, months, held_months, per_entity],
+                ctes=[_keyed(table, key, [(date, "d")]), held_months, months, per_entity],
             ),
             rows=MAX_MONTHS,
         )
@@ -2135,88 +2259,7 @@ def check_snapshot_gaps(
             {"date": _day(r["closing"]), "missing": _int(r["missing_n"])} for r in months_found
         ]
         if not counts_only and missing:
-            grid_keys = _keys("check_grid", width)
-            present = SqlCte(
-                "check_present",
-                SqlSelect(
-                    select=[
-                        *[_field(e, f"k{i}") for i, e in enumerate(held_keys)],
-                        _field(_col("check_held", "d"), "d"),
-                        _field(SqlLiteral(1), "hit"),
-                    ],
-                    from_table=SqlTableRef("check_held"),
-                ),
-            )
-            gaps = SqlCte(
-                "check_gaps",
-                SqlSelect(
-                    select=[
-                        *[_field(e, f"k{i}") for i, e in enumerate(grid_keys)],
-                        _field(_col("check_grid", "d"), "d"),
-                    ],
-                    from_table=SqlTableRef("check_grid"),
-                    joins=[
-                        SqlJoin(
-                            "LEFT",
-                            SqlTableRef("check_present"),
-                            boolean_chain(
-                                "AND",
-                                [
-                                    *[
-                                        _eq(a, b)
-                                        for a, b in zip(
-                                            grid_keys, _keys("check_present", width), strict=True
-                                        )
-                                    ],
-                                    _eq(_col("check_grid", "d"), _col("check_present", "d")),
-                                ],
-                            ),
-                        )
-                    ],
-                    where=[
-                        _eq(
-                            SqlCall("COALESCE", [_col("check_present", "hit"), SqlLiteral(0)]),
-                            SqlLiteral(0),
-                        )
-                    ],
-                ),
-            )
-            per_date = SqlCte(
-                "check_gap_dates",
-                SqlSelect(
-                    select=[
-                        _field(_col("check_gaps", "d"), "d"),
-                        _field(_count_all(), "missing_n"),
-                    ],
-                    from_table=SqlTableRef("check_gaps"),
-                    group_by=[_col("check_gaps", "d")],
-                ),
-            )
-            gap_keys = _keys("check_gaps", width)
-            found = session.run(
-                SqlSelect(
-                    select=[
-                        *[_field(e, f"k{i}") for i, e in enumerate(gap_keys)],
-                        _field(_col("check_gaps", "d"), "d"),
-                    ],
-                    from_table=SqlTableRef("check_gaps"),
-                    joins=[
-                        SqlJoin(
-                            "INNER",
-                            SqlTableRef("check_gap_dates"),
-                            _eq(_col("check_gaps", "d"), _col("check_gap_dates", "d")),
-                        )
-                    ],
-                    order_by=[
-                        SqlOrder(_col("check_gap_dates", "missing_n"), "DESC"),
-                        SqlOrder(_col("check_gaps", "d"), "ASC"),
-                        *[SqlOrder(e, "ASC") for e in gap_keys],
-                    ],
-                    limit=EXAMPLES,
-                    ctes=[*pairs, spans, grid, present, gaps, per_date],
-                ),
-                rows=EXAMPLES,
-            )
+            found = session.run(_missing_pairs([*pairs, spans], width), rows=EXAMPLES)
             examples.extend({"key": _key_value(r, "k", width), "date": _day(r["d"])} for r in found)
         return _int(row["row_total"])
 
