@@ -78,13 +78,19 @@ class BigQueryDialect(SqlDialect):
         own_day = SqlCaseWhen(is_date, SqlCast(clock, self.timestamp_type_name()))
         return SqlCase([own_day], super().wall_time(clock, zone))
 
+    def shown_in(self, value: Any, zone: str) -> Any:
+        instant = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
+        shown = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral(zone)])
+        return SqlCase([SqlCaseWhen(instant, shown)], SqlCast(value, "DATETIME"))
+
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql, alias_map = bigquery_compat_sql(sql)
         return PreparedQuery(sql, tuple(alias_map.items()))
 
     def call_date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
-        # Force calendar boundaries in UTC, including TIMESTAMP endpoints; unwrapped
-        # TIMESTAMPs select BigQuery's elapsed-duration overload.
+        # Force calendar boundaries, including TIMESTAMP endpoints: in UTC here, unless
+        # ``shown_in`` gave the wall times of another zone. Unwrapped TIMESTAMPs select BigQuery's
+        # elapsed-duration overload.
         return self.date_diff(unit, SqlCast(start_expr, "DATETIME"), SqlCast(end_expr, "DATETIME"))
 
     def cast_type_name(self, logical_type: str) -> str:

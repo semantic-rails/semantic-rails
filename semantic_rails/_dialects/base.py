@@ -254,6 +254,13 @@ class SqlDialect:
         known takes the form here."""
         return self.convert_timezone("UTC", zone, self.timestamp_cast(clock))
 
+    def shown_in(self, value: Any, zone: str) -> Any:
+        """An operand of an authored ``DATE_DIFF`` in a package whose ``zone`` is not UTC: an
+        instant as its wall time in ``zone``, and a plain timestamp or a date as stored. Here the
+        session is in ``zone`` and shows an instant so; a warehouse whose session is not, or whose
+        instants keep an offset of their own, tests the type where the statement runs."""
+        return value
+
     def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         return SqlCall(
             "DATE_DIFF",

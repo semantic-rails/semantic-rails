@@ -257,6 +257,66 @@ def test_databricks_in_the_package_zone_would_move_an_hour_of_plain_timestamps(
     assert found == {day: 1}
 
 
+# Two columns of a type, and the midnights of the package's zone between them: 06:00 UTC is midnight
+# in Denver, and 15:00 UTC in Tokyo. A plain timestamp and a date count as stored.
+BETWEEN = [
+    ("America/Denver", "TIMESTAMPTZ", "2026-07-01 05:00+00", "2026-07-01 07:00+00", 1),
+    ("Asia/Tokyo", "TIMESTAMPTZ", "2026-07-01 14:00+00", "2026-07-01 16:00+00", 1),
+    ("America/Denver", "TIMESTAMPTZ", "2026-07-01 23:00+00", "2026-07-02 01:00+00", 0),
+    ("America/Denver", "TIMESTAMP", "2026-07-01 23:00", "2026-07-02 01:00", 1),
+    ("America/Denver", "DATE", "2026-07-01", "2026-07-02", 1),
+]
+# Each warehouse's names for the types, and the zone of its session. Snowflake's is one that has
+# none of these midnights, as an executor's might be; the others run in UTC.
+DATE_DIFF_ON = {
+    "snowflake": (
+        {"TIMESTAMPTZ": "TIMESTAMP_TZ", "TIMESTAMP": "TIMESTAMP_NTZ", "DATE": "DATE"},
+        "Pacific/Auckland",
+    ),
+    "bigquery": (TYPE_NAMES["bigquery"], "UTC"),
+    "databricks": (TYPE_NAMES["databricks"], "UTC"),
+    "athena": (
+        {
+            "TIMESTAMPTZ": "timestamp(6) with time zone",
+            "TIMESTAMP": "timestamp(6)",
+            "DATE": "date",
+        },
+        "UTC",
+    ),
+}
+
+
+@pytest.mark.parametrize(("zone", "column_type", "start", "end", "days"), BETWEEN)
+@pytest.mark.parametrize("warehouse", DATE_DIFF_ON)
+def test_date_diff_counts_the_midnights_of_the_package_zone(
+    stand_in, package_writer, tmp_path, warehouse, zone, column_type, start, end, days
+):
+    package = package_writer(
+        tmp_path / "days",
+        warehouse,
+        "main",
+        graph="entities: []\n",
+        models={
+            "bills": (
+                "table: bills\nclocks: [opened_at]\ndimensions: [days]\n"
+                "derived:\n  days: date_diff('day', opened_at, paid_at)\n"
+                "measures: {bills: count()}\n"
+            )
+        },
+        timezone=zone,
+    )
+    sql = query(package, {"metrics": ["bills"], "by": ["days"]}, dry_run=True).sql
+    if warehouse in TYPE_NAMES:
+        sql = _as_duckdb(sql)
+    names, session = DATE_DIFF_ON[warehouse]
+    db = stand_in(warehouse, names[column_type], session)
+    db.execute("CREATE MACRO datetime_diff(b, a, part) AS date_diff(part, a, b)")
+    db.execute("CREATE MACRO unix_date(x) AS date_diff('day', DATE '1970-01-01', x)")
+    db.execute(f"CREATE TABLE bills (opened_at {column_type}, paid_at {column_type})")
+    db.execute(f"INSERT INTO bills VALUES ('{start}', '{end}')")
+    assert db.execute(sql).fetchall() == [(days, 1)]
+
+
 @pytest.mark.parametrize("warehouse", ["snowflake", "athena"])
 def test_a_date_on_the_first_of_a_month_is_in_that_month(
     stand_in, package_writer, tmp_path, warehouse

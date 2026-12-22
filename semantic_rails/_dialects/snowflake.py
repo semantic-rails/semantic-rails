@@ -76,12 +76,13 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
             super().wall_time(clock, zone),
         )
 
-    def replay_peer(self, value: Any) -> Any:
+    def replay_peer(self, value: Any, zone: str = "UTC") -> Any:
+        """An instant as its wall time in ``zone``, and a plain timestamp or a date as stored."""
         kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [value])])
         aware = SqlIn(kind, [SqlLiteral("TIMESTAMP_LTZ"), SqlLiteral("TIMESTAMP_TZ")])
-        utc = SqlCall("CONVERT_TIMEZONE", [SqlLiteral("UTC"), value])
+        shown = SqlCall("CONVERT_TIMEZONE", [SqlLiteral(zone), value])
         return SqlCase(
-            [SqlCaseWhen(aware, SqlCast(utc, "TIMESTAMP_NTZ"))], SqlCast(value, "TIMESTAMP_NTZ")
+            [SqlCaseWhen(aware, SqlCast(shown, "TIMESTAMP_NTZ"))], SqlCast(value, "TIMESTAMP_NTZ")
         )
 
     def number_or_blank(self, value: Any) -> Any:
@@ -103,6 +104,9 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
 
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         return SqlCall("DATEADD", [SqlDatePart(unit), value_expr, date_expr])
+
+    def shown_in(self, value: Any, zone: str) -> Any:
+        return self.replay_peer(value, zone)
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlCall("EQUAL_NULL", [left, right])

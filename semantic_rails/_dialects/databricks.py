@@ -94,6 +94,11 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
             super().wall_time(clock, zone),
         )
 
+    def shown_in(self, value: Any, zone: str) -> Any:
+        shown = self.convert_timezone("UTC", zone, self._utc_instant(value))
+        wall = SqlCase([SqlCaseWhen(self._aware(value), shown)], SqlCast(value, "TIMESTAMP_NTZ"))
+        return SqlCast(wall, "TIMESTAMP_NTZ")  # the type call_date_diff counts with no session
+
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)
 

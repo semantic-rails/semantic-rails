@@ -126,6 +126,28 @@ def _word(value: Any) -> str:
     return str(value.value)
 
 
+def _carries_now(value: Any) -> bool:
+    """Whether a row value gives ``now()`` or a moment made from it, which is a UTC time: what is
+    counted from it is read in UTC too (``ReplayTimestamp``)."""
+    if isinstance(value, If):
+        return _carries_now(value.then) or _carries_now(value.otherwise)
+    if isinstance(value, CallNode):
+        if value.name in {"coalesce", "nullif"}:
+            return any(map(_carries_now, value.args))
+        return value.name == "now" or (value.name == "date_add" and _carries_now(value.args[2]))
+    return False
+
+
+def _shown(ctx: Ctx, value: SqlExpr) -> SqlExpr:
+    """An operand of ``date_diff``: an instant on its day in the package's zone, never on that of
+    the session or of its own offset, and a plain timestamp or a date as stored."""
+    if ctx.zone == "UTC":
+        return ctx.local(value) if isinstance(ctx.dialect, SnowflakeDialect) else value
+    # a cast or a text says its own type, and neither is a zoned one
+    known = isinstance(value, SqlCast | SqlLiteral)
+    return value if known else ctx.dialect.shown_in(value, ctx.zone)
+
+
 def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     dialect = ctx.dialect
     name = node.name
@@ -141,9 +163,10 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     if name == "date_diff":
         start = row_value(ctx, node.args[1], column)
         end = row_value(ctx, node.args[2], column)
-        ends = ReplayTimestamp.together(dialect, [start, end])
-        if ends == [start, end] and ctx.zone == "UTC" and isinstance(dialect, SnowflakeDialect):
-            ends = [ctx.local(value) for value in ends]  # a TIMESTAMP_TZ on its day in UTC
+        if any(map(_carries_now, node.args[1:])):
+            ends = ReplayTimestamp.together(dialect, [start, end])
+        else:
+            ends = [_shown(ctx, start), _shown(ctx, end)]
         return dialect.scalar_call("DATE_DIFF", [SqlLiteral(_word(node.args[0])), *ends])
     if name == "cast":
         value = row_value(ctx, node.args[0], column)

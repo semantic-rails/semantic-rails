@@ -325,6 +325,23 @@ class ClickHouseDialect(SqlDialect):
         outside = SqlBinary(before_1900, "OR", after_2299)
         return SqlBinary(wall, "+", self.refused_if(outside))
 
+    def shown_in(self, value: Any, zone: str) -> Any:
+        # Every DateTime is an instant here. One whose type names a zone (DateTime('UTC')) is the
+        # timestamp with a zone of the other warehouses; one with none is a plain timestamp, stored
+        # in UTC, and a date is its own day in every zone. The text is read back as wall_time's is.
+        named = SqlBinary(
+            SqlCall("POSITION", [SqlCall("TO_TYPE_NAME", [value]), SqlLiteral("'")]),
+            ">",
+            SqlLiteral(0),
+        )
+
+        def text(shown: str) -> Any:
+            at = SqlCall("TO_DATE_TIME64", [value, SqlLiteral(6), SqlLiteral(shown)])
+            return SqlCall("TO_STRING", [at])
+
+        wall = SqlCase([SqlCaseWhen(named, text(zone))], text("UTC"))
+        return SqlCall("TO_DATE_TIME64", [wall, SqlLiteral(6)])
+
     @staticmethod
     def held_wall_time(local: Any) -> tuple[Any, Any] | None:
         """A wall time ``wall_time`` wrote with its guard, as the wall time without the guard and

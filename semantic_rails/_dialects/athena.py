@@ -91,6 +91,13 @@ class AthenaDialect(SqlDialect):
             self.timestamp_cast(super().wall_time(clock, zone)),
         )
 
+    def shown_in(self, value: Any, zone: str) -> Any:
+        kind = SqlCall("LOWER", [SqlCall("TYPEOF", [value])])
+        aware = SqlBinary(kind, "LIKE", SqlLiteral("%with time zone"))
+        instant = SqlCast(value, "TIMESTAMP WITH TIME ZONE")
+        shown = self.timestamp_cast(SqlCall("at_timezone", [instant, SqlLiteral(zone)]))
+        return SqlCase([SqlCaseWhen(aware, shown)], self.timestamp_cast(value))
+
     def percentile_cont(self, expr: Any, percentile: float) -> Any:
         # Trino has no exact percentile aggregate (APPROX_PERCENTILE is
         # a t-digest sketch that deviates from PERCENTILE_CONT's linear

@@ -184,7 +184,22 @@ measures:
     assert "plans_1.ends_on > '2026-03-01 12:00:00'" in page
 
 
-def test_in_utc_snowflake_counts_days_between_two_columns_in_the_session():
+SHOWN_IN_DENVER = (
+    "CAST(CASE WHEN (TYPEOF(TO_VARIANT({at})) IN ('TIMESTAMP_LTZ', 'TIMESTAMP_TZ')) "
+    "THEN CAST(CONVERT_TIMEZONE('America/Denver', {at}) AS TIMESTAMP_NTZ) "
+    "ELSE CAST({at} AS TIMESTAMP_NTZ) END AS TIMESTAMP_NTZ)"
+)
+
+
+@pytest.mark.parametrize(
+    ("zone", "shown"),
+    [
+        ("UTC", "CAST(CAST({at} AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)"),
+        ("America/Denver", SHOWN_IN_DENVER),
+    ],
+)
+def test_snowflake_counts_days_between_two_columns_in_the_package_zone(zone, shown):
+    """An instant is on its day in the package's zone, never on that of its own offset."""
     models = {
         "graph.yml": "entities: []\n",
         "models/bills.yml": """\
@@ -192,19 +207,71 @@ table: bills
 clocks: [billed_on]
 derived:
   days_to_pay: date_diff('day', billed_on, paid_at)
-dimensions: [days_to_pay]
+  days_from_start: date_diff('day', '2026-01-01', date_trunc('day', paid_at))
+dimensions: [days_to_pay, days_from_start]
 measures:
   bills: count()
 """,
     }
-    package = "package: days\nwarehouse: snowflake\nschema: main\n"
+    package = f"package: days\nwarehouse: snowflake\nschema: main\ntimezone: {zone}\n"
     loaded = load_package_texts({"package.yml": package, **models})
     assert loaded.package is not None, loaded.findings
     call = {"metrics": ["bills"], "by": ["days_to_pay"]}
-    assert (
-        "DATEDIFF('day', CAST(CAST(bills_1.billed_on AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ), "
-        "CAST(CAST(bills_1.paid_at AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ))"
-    ) in query(loaded.package, call, dry_run=True).sql
+    start, end = (shown.format(at=f"bills_1.{column}") for column in ("billed_on", "paid_at"))
+    assert f"DATEDIFF('day', {start}, {end})" in query(loaded.package, call, dry_run=True).sql
+    if zone != "UTC":  # a text and a date are no instant, so neither is tested for one
+        call = {"metrics": ["bills"], "by": ["days_from_start"]}
+        sql = query(loaded.package, call, dry_run=True).sql
+        assert "DATEDIFF('day', CAST('2026-01-01' AS TIMESTAMP_NTZ), CAST(CAST(DATE_TRUNC(" in sql
+
+
+# How each warehouse's date_diff reads an instant in Denver, by its type; ClickHouse reads one with
+# no zone in its type as stored in UTC.
+IN_DENVER = {
+    "bigquery": "WHEN TYPEOF({at}) = 'TIMESTAMP' THEN DATETIME(CAST({at} AS TIMESTAMP), '{zone}')",
+    "databricks": "IN ('timestamp', 'timestamp_ltz')) THEN CONVERT_TIMEZONE('UTC', '{zone}', ",
+    "athena": "LIKE '%with time zone' THEN CAST(AT_TIMEZONE(CAST({at} AS TIMESTAMP WITH TIME ZONE)",
+    "clickhouse": (
+        "CASE WHEN POSITION(toTypeName({at}), '''') > 0 "
+        "THEN toString(toDateTime64({at}, 6, '{zone}')) "
+        "ELSE toString(toDateTime64({at}, 6, 'UTC')) END"
+    ),
+}
+
+
+def _date_diff(warehouse, zone, end):
+    model = f"""\
+table: bills
+clocks: [billed_on]
+derived:
+  days: date_diff('day', opened_at, {end})
+dimensions: [days]
+measures:
+  bills: count()
+"""
+    package = f"package: days\nwarehouse: {warehouse}\nschema: main\ntimezone: {zone}\n"
+    texts = {"package.yml": package, "graph.yml": "entities: []\n", "models/bills.yml": model}
+    loaded = load_package_texts(texts)
+    assert loaded.package is not None, loaded.findings
+    call = {"metrics": ["bills"], "by": ["days"], "time": {"now": MONTHS["now"]}}
+    return query(loaded.package, call, dry_run=True).sql
+
+
+@pytest.mark.parametrize("warehouse", IN_DENVER)
+def test_date_diff_reads_an_instant_in_the_package_zone_by_its_type(warehouse):
+    sql = _date_diff(warehouse, "America/Denver", "paid_at")
+    for column in ("opened_at", "paid_at"):
+        shown = IN_DENVER[warehouse].format(at=f"bills_1.{column}", zone="America/Denver")
+        assert shown in sql
+    in_utc = _date_diff(warehouse, "UTC", "paid_at").upper()
+    assert "TYPEOF" not in in_utc and "TOTYPENAME" not in in_utc
+
+
+@pytest.mark.parametrize("end", ["now()", "coalesce(paid_at, now())", "date_add('day', 1, now())"])
+@pytest.mark.parametrize("warehouse", ["duckdb", "snowflake", *IN_DENVER])
+def test_date_diff_beside_now_counts_in_utc_in_every_package(warehouse, end):
+    """now() is a UTC time, and what is counted from it is read in UTC too."""
+    assert "America/Denver" not in _date_diff(warehouse, "America/Denver", end)
 
 
 @pytest.mark.parametrize("warehouse", WALL_TIME)
