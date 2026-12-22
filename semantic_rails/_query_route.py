@@ -103,10 +103,11 @@ def package_faults(
     the names the caller's view hides."""
     loaded: LoadedPackage = package._loaded
     parsed = parse_call(call)
-    errors = list(call_faults(loaded, parsed))
+    sorts = order_inputs(loaded, parsed)
+    asked = replace(parsed, order_metrics=sorts.order_metrics)
+    errors = list(call_faults(loaded, asked, hidden))
     errors += _composed_name_faults(loaded, parsed, hidden)
     errors += _repeated_columns(parsed)
-    sorts = order_inputs(loaded, parsed)
     columns = _result_columns(parsed)
     available = [
         *columns,
@@ -271,7 +272,7 @@ def _answers(package: Package, data: dict[str, Any], hidden: Collection[str]) ->
         parsed = order_inputs(loaded, parse_call(changed))
         if _hidden.written_hidden(loaded, parsed, hidden):
             return False
-        routed = _route(loaded, parsed)
+        routed = _route(loaded, parsed, hidden)
         if isinstance(routed, Refusal):
             return False
         built = build_statements(loaded, routed, now=now_of(parsed))
@@ -361,7 +362,7 @@ def decide(
 
 
 def _route(
-    package: LoadedPackage, call: ParsedCall, hidden: frozenset[str] = frozenset()
+    package: LoadedPackage, call: ParsedCall, hidden: Collection[str]
 ) -> RoutedCall | Refusal:
     if not call.distinct and call.read_metrics:
         return Refusal(
@@ -382,7 +383,10 @@ def _route(
         fault = listing_fault(call)
         if fault is not None:
             return fault
-        if call.for_ and (fault := _formula_refusal(package, call, hidden)[0]) is not None:
+        if (
+            call.for_
+            and (fault := _formula_refusal(package, call, frozenset(hidden))[0]) is not None
+        ):
             return fault
         listing = route_listing(package, call)
         if isinstance(listing, Refusal):
@@ -398,7 +402,7 @@ def _route(
         order_metrics=(),
         order_attributes=() if listed else call.order_attributes,
     )
-    fault, at = _formula_refusal(package, planned, hidden)
+    fault, at = _formula_refusal(package, planned, frozenset(hidden))
     if fault is None and call.metrics and not any(names_in(m.formula) for m in call.metrics):
         # numbers alone are read from no table; beside a measure they stand in its rows
         name = call.metrics[0].name
@@ -413,7 +417,7 @@ def _route(
         unlisted = _detail_rows(package, call)  # no one table lists the groups: its refusal
         if isinstance(unlisted, Refusal):
             return fault or unlisted
-    routed, rank = route_call_ranked(package, planned)
+    routed, rank = route_call_ranked(package, planned, hidden)
     if isinstance(routed, Refusal):
         if fault is not None and rank is not None and rank >= (VERDICT_RANK[fault.verdict], 0, at):
             return fault

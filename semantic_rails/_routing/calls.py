@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from semantic_rails.call import ParsedCall
@@ -38,11 +38,12 @@ def route_call(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal
 
 
 def route_call_ranked(
-    package: LoadedPackage, call: ParsedCall
+    package: LoadedPackage, call: ParsedCall, hidden: Collection[str] = ()
 ) -> tuple[RoutedCall | Refusal, tuple[int, int, int] | None]:
     """`route_call`, with the rank of the refusal that won: (verdict, call key, index), so
-    `query` can weigh it against `check_formula`'s. The rank is None when the call is routed."""
-    errors = call_faults(package, call)
+    `query` can weigh it against `check_formula`'s. The rank is None when the call is routed.
+    No fault offers a name in `hidden`, those the caller's view hides."""
+    errors = call_faults(package, call, hidden)
     if errors:
         refusal = Refusal(
             "invalid_request", None, None, "the call could not be read", errors=errors

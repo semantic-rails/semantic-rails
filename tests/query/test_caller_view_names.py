@@ -20,6 +20,8 @@ Three rules, on the shop package and on a small package of its own:
   entity on the way), the answer is given and its SQL and lineage are withheld.
 - A new name in `metrics` is compared with the definitions the caller may use. Any other name is
   free: the reply is the one an unused name gets, and its column is `composed`.
+- A hidden name in a call is refused before any check of the rest that turns on what it is. The
+  dates an error lists are those the caller may use, of the measures the caller may use.
 - A row condition tested through a dated table (`valid:`) is tested at the row's own moment in
   the package's time zone, as the version's dates are read: the same rows are shown whatever
   zone the package names.
@@ -463,6 +465,169 @@ def test_sql_that_reads_a_hidden_column_is_withheld_when_a_new_name_is_that_colu
     result = query(shop.package, call, caller_view=_hides("customer"), dry_run=True)
     assert result.verdict == "composed", result.message
     assert result.sql is None and result.null_reasons["sql"] == "withheld_from_caller"
+
+
+# ---------------------------------------------------------------- the dates an error lists
+DATED_GRAPH = """\
+entities: [order, return, customer]
+"""
+DATED_METRICS = """\
+returns_per_order: returns / orders
+"""
+
+DATED_MODELS = {
+    "orders": """\
+table: orders
+keys:
+  order_id: primary order
+  customer_id: foreign customer
+clocks: [ordered_at]
+measures:
+  orders: count()
+""",
+    "returns": """\
+table: returns
+keys:
+  return_id: primary return
+  customer_id: foreign customer
+clocks: [requested_at, closed_at]
+measures:
+  returns: count()
+""",
+}
+
+DATED_TABLES: dict[str, Any] = {
+    "orders": (
+        [("order_id", "int"), ("customer_id", "int"), ("ordered_at", "timestamp")],
+        [(1, 1, "2026-01-05 10:00:00")],
+    ),
+    "returns": (
+        [
+            ("return_id", "int"),
+            ("customer_id", "int"),
+            ("requested_at", "timestamp"),
+            ("closed_at", "timestamp"),
+        ],
+        [(1, 1, "2026-01-06 10:00:00", "2026-02-07 10:00:00")],
+    ),
+}
+DATES = ("ordered_at", "requested_at", "closed_at")
+NO_SUCH_DATE = {"clock": "shipped_at", "now": NOW}
+
+
+@pytest.fixture(scope="module")
+def dated(tmp_path_factory, duckdb_built):
+    """`returns` has two dates and `orders` one; `returns_per_order` reads both measures."""
+    root = tmp_path_factory.mktemp("dated")
+    return duckdb_built(
+        root,
+        graph=DATED_GRAPH,
+        models=DATED_MODELS,
+        tables=DATED_TABLES,
+        metrics=DATED_METRICS,
+        name="dated",
+    )
+
+
+def _date_errors(result) -> list[tuple[str, str]]:
+    return [(e.problem, e.fix) for e in result.errors if e.at == "time.clock"]
+
+
+ASKS_FOR_RETURNS: dict[str, dict[str, Any]] = {
+    "alone": {"metrics": ["returns"]},
+    "beside_a_measure": {"metrics": ["orders", "returns"]},
+    "a_metric_that_reads_it": {"metrics": ["returns_per_order"]},
+    "in_a_formula": {"metrics": [{"x": "returns * 2"}]},
+    "in_a_for_entry": {"metrics": ["orders"], "for": ["customer with returns > 0"]},
+    "in_order": {"metrics": ["orders"], "by": ["customer"], "order": ["returns desc"]},
+}
+
+
+@pytest.mark.parametrize("call", ASKS_FOR_RETURNS.values(), ids=ASKS_FOR_RETURNS)
+def test_a_hidden_measure_is_refused_the_same_with_any_date_beside_it(dated, call):
+    view = _hides("returns")
+    alone = query(dated.package, {**call, "time": {"now": NOW}}, caller_view=view, dry_run=True)
+    beside = query(dated.package, {**call, "time": NO_SUCH_DATE}, caller_view=view, dry_run=True)
+    assert (beside.verdict, beside.reason) == ("not_available", "not_permitted")
+    assert beside.errors == [] and beside.message == alone.message
+    assert beside.not_permitted == alone.not_permitted
+    assert not any(date in beside.model_dump_json() for date in DATES)
+
+
+def test_another_fault_of_the_call_is_still_told_beside_a_hidden_measure(dated):
+    call = {"metrics": ["returns"], "time": NO_SUCH_DATE, "limit": 0}
+    result = query(dated.package, call, caller_view=_hides("returns"), dry_run=True)
+    assert result.verdict == "invalid_request"
+    assert [error.at for error in result.errors] == ["limit"]
+
+
+# (what is hidden, the metrics of the call, the fix)
+LISTED = {
+    "no_view": ((), ["returns"], "requested_at, closed_at"),
+    "one_of_two": (("closed_at",), ["returns"], "requested_at"),
+    "the_other": (("requested_at",), ["returns"], "closed_at"),
+    "of_two_measures": (("closed_at",), ["orders", "returns"], "ordered_at, requested_at"),
+    "through_a_metric": (("closed_at",), ["returns_per_order"], "requested_at, ordered_at"),
+    "both": (
+        ("requested_at", "closed_at"),
+        ["returns"],
+        "leave out clock: these measures have none",
+    ),
+}
+
+
+@pytest.mark.parametrize(("hidden", "metrics", "fix"), LISTED.values(), ids=LISTED)
+def test_an_unknown_date_lists_the_dates_the_caller_may_use(dated, hidden, metrics, fix):
+    call = {"metrics": metrics, "time": NO_SUCH_DATE}
+    result = query(dated.package, call, caller_view=_hides(*hidden), dry_run=True)
+    assert result.verdict == "invalid_request"
+    assert _date_errors(result) == [("No measure of the call is dated by shipped_at.", fix)]
+
+
+@pytest.mark.parametrize("hidden", ["closed_at", "returns", "returns_per_order"])
+@pytest.mark.parametrize(
+    "metrics",
+    [["orders", {"NEW": "orders * 2"}], [{"NEW": "NEW + orders"}], [{"NEW": "orders"}, "NEW"]],
+    ids=["a_new_name", "naming_itself", "given_twice"],
+)
+def test_the_name_of_a_new_column_adds_no_date_to_the_list(dated, hidden, metrics):
+    call = {"metrics": metrics, "time": NO_SUCH_DATE}
+    replies = [
+        query(dated.package, _named(call, name), caller_view=_hides(hidden), dry_run=True)
+        for name in (hidden, UNUSED)
+    ]
+    assert [fix for _, fix in _date_errors(replies[0])] == ["ordered_at"]
+    assert replies[0].model_dump_json() == replies[1].model_dump_json().replace(UNUSED, hidden)
+
+
+def test_a_new_column_named_like_a_date_leaves_it_out_of_the_list(dated):
+    call = {"metrics": ["returns", {"closed_at": "returns * 2"}], "time": NO_SUCH_DATE}
+    result = query(dated.package, call, caller_view=_hides("closed_at"), dry_run=True)
+    assert [fix for _, fix in _date_errors(result)] == ["requested_at"]
+
+
+def test_a_hidden_date_the_call_names_is_refused_as_not_permitted(dated):
+    call = {"metrics": ["returns"], "time": {"clock": "closed_at"}}
+    result = query(dated.package, call, caller_view=_hides("closed_at"), dry_run=True)
+    assert result.not_permitted is not None and result.not_permitted.names == ["closed_at"]
+
+
+HIDDEN_IN_A_CONDITION = {
+    "where": {"metrics": ["orders"], "where": ["returns > 1"]},
+    "the_where_of_a_for_entry": {
+        "metrics": ["orders"],
+        "for": ["customer with (orders where returns > 1) > 0"],
+    },
+}
+
+
+@pytest.mark.parametrize("call", HIDDEN_IN_A_CONDITION.values(), ids=HIDDEN_IN_A_CONDITION)
+def test_a_hidden_measure_in_a_condition_is_refused_as_not_permitted(dated, call):
+    open_reply = query(dated.package, call, dry_run=True)
+    assert [e.problem for e in open_reply.errors] == ["returns is a measure or a metric."]
+    result = query(dated.package, call, caller_view=_hides("returns"), dry_run=True)
+    assert result.errors == []
+    assert result.not_permitted is not None and result.not_permitted.names == ["returns"]
 
 
 # ---------------------------------------------------------------- a derived column
