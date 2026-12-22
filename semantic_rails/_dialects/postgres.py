@@ -123,14 +123,17 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     def number_or_blank(self, value: Any) -> Any:
         # A number's text read as FLOAT8 is the value FLOAT8 gives it (a float's text is its
         # shortest exact form, a NUMERIC is cast through its text); any other type is blank.
-        # A REAL is read back as a REAL first, so it widens to the FLOAT8 DuckDB gives it.
+        # A REAL is read back as a REAL first, so it widens to the FLOAT8 DuckDB gives it, and a
+        # MONEY as a MONEY, whose text is its currency's; an answer holds an OID as an integer.
         kind = _pg_type_name(value)
         text = SqlCast(value, "VARCHAR")
         single = SqlBinary(kind, "=", SqlLiteral("real"))
-        numeric = SqlIn(kind, [SqlLiteral(n) for n in _PG_NUMBER_TYPES])
+        money = SqlBinary(kind, "=", SqlLiteral("money"))
+        numeric = SqlIn(kind, [SqlLiteral(n) for n in (*_PG_NUMBER_TYPES, "oid")])
         return SqlCase(
             [
                 SqlCaseWhen(single, SqlCast(SqlCast(text, "FLOAT4"), "FLOAT8")),
+                SqlCaseWhen(money, SqlCast(SqlCast(SqlCast(text, "MONEY"), "NUMERIC"), "FLOAT8")),
                 SqlCaseWhen(numeric, SqlCast(text, "FLOAT8")),
             ]
         )

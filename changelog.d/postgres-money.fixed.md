@@ -7,5 +7,7 @@
 - On PostgreSQL, an `oid` of 2147483648 or more no longer comes back as a negative number, a
   `regproc` column is refused with the derived column to write, where its number came back, and an
   empty `"char"` is an empty text.
+- On PostgreSQL, `column_summaries` now holds the median of a `money` or an `oid` value column. It
+  was null.
 - A PostgreSQL statement over a table with a `money`, `oid` or `regproc` column first asks the
   server for the types of its result, without running it. No other statement costs more.
