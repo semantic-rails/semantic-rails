@@ -429,6 +429,11 @@ values carry a prefix the member table lacks is cleaned, then keyed by its deriv
   included. A column whose name is a word of the grammar (`month`, `day`, `by`) or holds other
   characters is written in double quotes inside the YAML string and renamed (`ticket_month` above);
   listing it directly is `reserved_word`.
+- On PostgreSQL a `jsonb` column is listed as its JSON text, and an `inet`, `cidr` or `macaddr`
+  column as the text PostgreSQL casts it to, such as `10.0.0.1/32`, which a filter takes too.
+  Cast a column of another such type to text and list the derived name: an array, a range, or
+  `json`, which PostgreSQL cannot group or sort. `ports_text: cast(ports, 'varchar')` lists an
+  array as `{80,443}`.
 
 ## The one-line grammar
 

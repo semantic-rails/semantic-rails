@@ -7,12 +7,14 @@ Credentials stay in memory and are never interpolated into query SQL.
 from __future__ import annotations
 
 import os
+import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -70,8 +72,54 @@ SNOWFLAKE_PROFILE = AdbcProfile(
 )
 
 
-def _check_postgres_result_types(schema: Any) -> None:
-    """Allow only exact scalar mappings, before reading even null or empty results."""
+# Types the driver hands over as the bytes PostgreSQL sends, each with one exact text.
+_NETWORK_TYPES = frozenset({"inet", "cidr", "macaddr", "macaddr8"})
+_READ_AS_TEXT = (
+    "Read it as text: in the column's model, add a derived column such as "
+    "derived: {<name>: \"cast(<column>, 'varchar')\"}, and use that name."
+)
+# PostgreSQL's words for DISTINCT, GROUP BY or ORDER BY on a json column, SQLSTATE 42883.
+_JSON_OPERATOR = re.compile(r"operator for type json\b")
+_JSON_REFUSED = (
+    "PostgreSQL cannot group, list or sort a column of its type json, which has no equality; "
+    f"jsonb has one. {_READ_AS_TEXT}"
+)
+
+
+def _is_json(data_type: Any) -> bool:
+    """The driver's mapping of json and jsonb: Arrow's JSON type over the value's own text."""
+    return getattr(data_type, "extension_name", "") == "arrow.json" and (
+        str(data_type.storage_type) == "string"
+    )
+
+
+def _export_type(data_type: Any) -> Any:
+    """The Arrow type an exported file gives a column: text for one ``_postgres_value`` reads as
+    its text, else the driver's own type."""
+    if _is_json(data_type) or getattr(data_type, "type_name", "") in _NETWORK_TYPES:
+        pa = import_driver(
+            "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
+        )
+        return pa.string()
+    return data_type
+
+
+def _postgres_type_name(data_type: Any) -> str:
+    """How a refusal names a type: PostgreSQL's own name where the driver passes it on."""
+    if getattr(data_type, "vendor_name", "") == "PostgreSQL":
+        if data_type.type_name.startswith("unnamed<"):  # with its number, as a range's is
+            return "a PostgreSQL type the driver has no name for"
+        return f"the PostgreSQL type {data_type.type_name}"
+    if str(data_type).startswith(("list<", "large_list<", "fixed_size_list<")):
+        return "a PostgreSQL array type"
+    if str(data_type).startswith("struct<"):
+        return "a PostgreSQL composite type"
+    return f"a PostgreSQL type the driver maps to Arrow {data_type}"
+
+
+def _check_postgres_result_types(schema: Any, names: Mapping[str, str] | None = None) -> None:
+    """Allow only exact scalar mappings, before reading even null or empty results. `names`
+    maps a column's name in the statement to the one the call wrote, where they differ."""
     if not len(schema):
         return
     pa = import_driver(
@@ -85,16 +133,17 @@ def _check_postgres_result_types(schema: Any) -> None:
             and data_type.vendor_name == "PostgreSQL"
             and data_type.storage_type == pa.string()
         )
-        # The driver hands a uuid over as its 16 bytes (``_postgres_value`` reads them back).
-        uuid = (
+        # The driver hands these over as raw bytes (``_postgres_value`` reads them back).
+        raw = (
             isinstance(data_type, pa.OpaqueType)
-            and data_type.type_name == "uuid"
+            and (data_type.type_name == "uuid" or data_type.type_name in _NETWORK_TYPES)
             and data_type.vendor_name == "PostgreSQL"
             and data_type.storage_type == pa.binary()
         )
         if (
             numeric
-            or uuid
+            or raw
+            or _is_json(data_type)
             or pa.types.is_integer(data_type)
             or pa.types.is_decimal(data_type)
             or pa.types.is_float32(data_type)
@@ -109,10 +158,12 @@ def _check_postgres_result_types(schema: Any) -> None:
             or pa.types.is_null(data_type)
         ):
             continue
+        column = (names or {}).get(field.name, field.name)
         raise SemanticLayerError(
             "RESULT_TYPE_UNSUPPORTED",
-            f"Postgres result column {field.name!r} has unsupported Arrow type {data_type}.",
-            details={"column": field.name, "type": str(data_type)},
+            f"Column {column!r} has {_postgres_type_name(data_type)}, which a result cannot "
+            f"hold. {_READ_AS_TEXT}",
+            details={"column": column, "type": str(data_type)},
         )
 
 
@@ -135,6 +186,33 @@ def _check_postgres_result_values(batch: Any, schema: Any) -> None:
                     )
 
 
+def _network_text(value: bytes, type_name: str) -> str:
+    """The text PostgreSQL casts an inet, cidr, macaddr or macaddr8 to, from the bytes it sends: a
+    MAC address as it is; an address as family, prefix length, whether a cidr, size, address.
+
+    The cast writes the prefix length of a single address too (`10.0.0.1/32`), where psql leaves
+    it out of an inet. A search and a column cast to text read the cast, and `=` takes either."""
+    if type_name == "macaddr" and len(value) == 6 or type_name == "macaddr8" and len(value) == 8:
+        return value.hex(":")
+    if type_name in ("inet", "cidr") and len(value) > 4:
+        (family, bits, _, size), address = value[:4], value[4:]
+        if len(address) == size and (family, size) in ((2, 4), (3, 16)) and bits <= size * 8:
+            if size == 4:
+                text = str(IPv4Address(address))
+            # PostgreSQL writes an IPv4 address held in an IPv6 one with dots; Python may not.
+            elif address[:12] == bytes(10) + b"\xff\xff":
+                text = f"::ffff:{IPv4Address(address[12:])}"
+            elif not any(address[:12]) and any(address[12:14]):
+                text = f"::{IPv4Address(address[12:])}"
+            else:
+                text = str(IPv6Address(address))
+            return f"{text}/{bits}"
+    raise SemanticLayerError(
+        "RESULT_VALUE_UNSUPPORTED",
+        f"A Postgres result {type_name} is not in the form PostgreSQL sends one.",
+    )
+
+
 def _postgres_value(value: Any, data_type: Any, result_zone: tzinfo) -> Any:
     """Convert a driver value by its Arrow type, never by the text's appearance."""
     vendor_type = (
@@ -153,6 +231,8 @@ def _postgres_value(value: Any, data_type: Any, result_zone: tzinfo) -> Any:
                 "A Postgres result uuid is not the 16 bytes of a UUID.",
             )
         return UUID(bytes=bytes(value))
+    if value is not None and vendor_type in _NETWORK_TYPES:
+        return _network_text(bytes(value), vendor_type)
     if value is not None and str(data_type) == "month_day_nano_interval":
         if value.nanoseconds % 1000 == 0:
             try:
@@ -495,7 +575,13 @@ class AdbcAdapter(WarehouseAdapter):
                             )
                         # Prepared SQL is immutable here. Values go only to Arrow binding.
                         cursor.execute(prepared.sql, values or None)
-                        rows = self._rows(cursor, limits, zone, profile=self.profile)
+                        rows = self._rows(
+                            cursor,
+                            limits,
+                            zone,
+                            profile=self.profile,
+                            names=dict(prepared.column_mapping),
+                        )
                     finally:
                         finished.set()
                         if watchdog:
@@ -515,6 +601,8 @@ class AdbcAdapter(WarehouseAdapter):
                     self.close()
                 if isinstance(exc, SemanticLayerError):
                     raise
+                if getattr(exc, "sqlstate", None) == "42883" and _JSON_OPERATOR.search(str(exc)):
+                    raise SemanticLayerError("RESULT_TYPE_UNSUPPORTED", _JSON_REFUSED) from None
                 raise query_execution_error(
                     redacted_error_details(self.engine, self.connection_kind, self.options)
                 ) from exc
@@ -526,6 +614,7 @@ class AdbcAdapter(WarehouseAdapter):
         zone: str,
         *,
         profile: AdbcProfile = POSTGRES_PROFILE,
+        names: Mapping[str, str] | None = None,
     ) -> QueryRows:
         cap = _limit_max_rows(limits)
         result_zone: tzinfo
@@ -536,11 +625,11 @@ class AdbcAdapter(WarehouseAdapter):
         rows: list[dict[str, Any]] = []
         with cursor.fetch_record_batch() as reader:
             if profile == POSTGRES_PROFILE:
-                _check_postgres_result_types(reader.schema)
+                _check_postgres_result_types(reader.schema, names)
             data_types = {field.name: field.type for field in reader.schema}
             sink = (limits or {}).get("export_sink")
             if sink:
-                sink.describe((field.name, field.type) for field in reader.schema)
+                sink.describe((field.name, _export_type(field.type)) for field in reader.schema)
             for batch in reader:
                 if cap is not None:
                     batch = batch.slice(0, max(0, cap + 1 - len(rows)))
