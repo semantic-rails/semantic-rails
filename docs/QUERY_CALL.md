@@ -37,7 +37,7 @@ The engine accepts the following call keys and the six keys of `time`.
 | `by` | how to split it |
 | `where` | which rows count, before counting; entries joined by `and` |
 | `for` | which entities count, by a measure; each entry tested apart |
-| `having` | which result rows show, by result column names; joined by `and`; an operation there (`avg(sms_cost) > 5`) is refused: compose it in `metrics` |
+| `having` | which result rows show, by result column names; joined by `and`; an operation there (`avg(sms_cost) > 5`) is refused: compose it in `metrics`; the period's column (set `time`) and a column made by `any()` are not compared |
 | `time` | an object: the window, the grain, the clock, empty periods, now |
 | `order` | a result column, a reachable attribute or a governed measure or metric, followed by `asc` or `desc` (`asc` if left out); with none, the grouping columns' order, the period first; text sorts by code point everywhere |
 | `limit`, `offset` | rows in this page (at least 1; default 50), rows skipped before it (default 0) |
@@ -677,7 +677,7 @@ every one.
 | a `now` that is not an ISO date-time or date | `2026-07-01T00:00:00Z`, `2026-07-01` |
 | `fill` other than `"none"` or `"zero"`, or `fill` with no `grain` | the two values; add a grain, or leave out fill |
 | a wrong type (a bare string for a list, a `limit` below 1, a negative `offset`) | the accepted type; "wrap it in a list" |
-| a `grain`, `clock`, `order` or `having` entry that names nothing of its kind | the grain words, the clocks of the call's tables, the result columns |
+| a `grain`, `clock`, `order` or `having` entry that names nothing of its kind | the grain words, the clocks of the call's tables, the result columns (for `having`, those it compares) |
 | a formula with no name (`"emails_sent / sending_accounts"`), or a name a definition has | give it a new name: `{"emails_per_account": "..."}` |
 | a composed column that names itself or one given later; a filter on one that holds `count_distinct` or `conversion`, or no measure or metric; compositions past 2,000 terms in all | give it before; write the condition inside it, or on a measure or a metric; name fewer composed columns, or write shorter formulas ([above](#compositions-that-build-on-each-other)) |
 | neither a metric nor a `by` entry | name a measure or metric, or list with `by` alone |

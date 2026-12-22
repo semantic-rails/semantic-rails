@@ -172,7 +172,7 @@ def _unknown_key_fix(place: Place) -> str:
         near = _nearest(key, TIME_KEYS)
         return f'write "{near}"' if near else "the keys of time: " + ", ".join(TIME_KEYS)
     if key == "routes":
-        return "write the prefix in by or where: campaign.account.plan"
+        return "write the prefix in by or where, such as campaign.account.plan"
     if key == "totals":
         return "leave it out: each value column of the reply carries its own total"
     if key in _ARGUMENTS:

@@ -175,9 +175,9 @@ def _model_name_fault(
     return False
 
 
-_MODEL_NAME_FIX = "write the entity or role: account.plan, owner.country"
-_ANY_IN_WHERE_FIX = "filter entities in for: account with users > 0 where country = 'US'"
-_MEASURE_IN_WHERE_FIX = "filter entities by it in for: account with sms_sent > 1"
+_MODEL_NAME_FIX = "write the entity or role, such as account.plan or owner.country"
+_ANY_IN_WHERE_FIX = "filter entities in for, such as account with (users where country = 'US') > 0"
+_MEASURE_IN_WHERE_FIX = "filter entities by it in for, such as account with sms_sent > 1"
 
 
 def _disallowed(package: LoadedPackage, name: str) -> str | None:
