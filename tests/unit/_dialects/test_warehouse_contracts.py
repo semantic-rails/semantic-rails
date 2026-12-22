@@ -715,6 +715,33 @@ def test_a_word_the_warehouse_reserves_is_quoted_as_a_name(warehouse):
         assert written == [name] * 4
 
 
+@pytest.mark.parametrize("warehouse", RESERVED)
+def test_a_table_and_a_column_with_a_reserved_name_are_read(warehouse):
+    """Quoted, and in the letters the package gives. Databricks and Athena ignore the case of a name,
+    and BigQuery that of a column. A table's counts on BigQuery, so its letters may not change."""
+    quote, (table, column, group) = RESERVED[warehouse]
+    table, column = table.title(), column.title()
+    loaded = load_package_texts(
+        {
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": (
+                f"table: {table}\ndimensions: [{group}]\nmeasures:\n  total: sum({column})\n"
+            ),
+        }
+    )
+    assert loaded.package, loaded.findings
+    out = query(loaded.package, {"metrics": ["total"], "by": [group]}, dry_run=True)
+    assert out.verdict == "defined" and out.sql_also, out.message
+    assert f"FROM shop.{quote}{table}{quote} AS" in out.sql
+    for sql in (out.sql, *(also.sql for also in out.sql_also)):
+        code = re.sub(r"'[^']*'", "", sql)
+        for name in (table, column, group):
+            assert not re.search(rf"(?<![`\"\w]){name}(?![`\"\w])", code, re.IGNORECASE), sql
+    for name in (column, group):
+        assert f"{quote}{name}{quote}" in out.sql
+
+
 def test_bigquery_quotes_the_groups_a_call_fills(package_on):
     """The periods with no rows are filled in for each group, listed in a CTE named `groups`."""
     months = {"grain": "month", "fill": "zero", "now": "2026-04-01T12:00:00Z"}
