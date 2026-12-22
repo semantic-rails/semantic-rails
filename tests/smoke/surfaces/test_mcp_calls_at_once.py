@@ -4,7 +4,8 @@ Rules held:
 - Calls of every kind sent in one write, the first calls of the process included, each get the reply
   the same call gets alone: whole, once, under its own id.
 - The Query MCP runs `CALLS_AT_ONCE` calls together and never more; the Architect MCP runs one.
-- A call that times out disturbs no other.
+- A cancelled call is answered as cancelled at once and disturbs no other; one cancelled while it
+  waits for its turn is never run. A call that times out disturbs no other.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import json
 import random
 import sys
+import time
 
 import pytest
 
@@ -152,6 +154,32 @@ def held(sql):
     for reply in _replies(client, ids).values():
         page = reply["result"]["structuredContent"]
         assert page["warehouse_error"] is None and page["total"] > 0
+
+
+def test_a_cancelled_call_disturbs_no_other_and_is_not_run_if_it_waits(held_server, tmp_path):
+    client = held_server("""
+def held(sql):
+    with lock, (folder / "ran").open("a") as log:
+        log.write("x")
+    wait()
+""")
+    running = _send(client, [PLANS] * CALLS_AT_ONCE)
+    waiting = _send(client, [PLANS, ("catalog", {"name": "emails_sent"})])
+    ran = tmp_path / "ran"
+    while not ran.exists() or len(ran.read_text()) < CALLS_AT_ONCE:
+        assert client.proc.poll() is None
+        time.sleep(0.02)
+    cancelled = [running[0], waiting[0]]
+    for request in cancelled:
+        client.notify("notifications/cancelled", {"requestId": request})
+    for reply in _replies(client, cancelled).values():
+        assert reply["error"]["message"] == "Request cancelled"
+    (tmp_path / "go").touch()
+    kept = [*running[1:], waiting[1]]
+    replies = _replies(client, kept)
+    assert all(not replies[i]["result"]["isError"] for i in kept)
+    assert _alone(client, PLANS)["result"]["structuredContent"]["total"] > 0
+    assert len(ran.read_text()) == CALLS_AT_ONCE + 1  # the one that waited never ran
 
 
 def test_a_call_that_times_out_disturbs_no_other(held_server, tmp_path):

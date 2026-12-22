@@ -41,6 +41,7 @@ from io import TextIOWrapper
 from typing import Any, TypeGuard
 
 import anyio
+import anyio.lowlevel
 import anyio.to_thread
 import jsonschema
 import mcp.types as types
@@ -413,6 +414,9 @@ async def _serve(
                 lambda: answer(tool, arguments, repeats, typed=typed, author=author),
                 limiter=turns,
             )
+            # A call cancelled while it ran has had its reply (the SDK's "Request cancelled"): end
+            # here, since a second reply to it stops the SDK's server, and every other call's.
+            await anyio.lowlevel.checkpoint_if_cancelled()
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=safe_text(reply.text))],
             structuredContent=safe(reply.structured),
