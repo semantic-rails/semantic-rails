@@ -372,9 +372,10 @@ def test_every_column_a_having_fix_names_can_be_compared(pkg, entry, by, compare
         assert (sent.verdict, sent.errors) == ("defined", [])
 
 
-def test_a_having_with_no_column_to_compare_asks_for_a_metric(pkg):
-    call = {"by": ["account.any(user).country"], "having": ["nope > 1"]}
-    result = query(pkg, call, dry_run=True)
+@pytest.mark.parametrize("by", ["account.any(user).country", "account.plan"])
+def test_a_having_with_no_column_to_compare_asks_for_a_metric(pkg, by):
+    """A listing has none, whatever it lists: with no metric, a condition belongs in `where`."""
+    result = query(pkg, {"by": [by], "having": ["nope > 1"]}, dry_run=True)
     assert _invalid(result) == ["having[0]"]
     assert result.errors[0].fix == "name a metric in metrics, and compare it by name"
 

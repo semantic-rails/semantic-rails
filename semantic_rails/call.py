@@ -313,7 +313,8 @@ class Call(StrictShape):
         names = [
             m if isinstance(m, str) else next(iter(m), "") for m in info.data.get("metrics", [])
         ]
-        fix = having_fix([*info.data.get("by", []), *names])
+        # a listing, which has no metric, has no value to compare
+        fix = having_fix([*info.data.get("by", []), *names] if names else [])
 
         def check(text: str, at: str) -> object:
             try:

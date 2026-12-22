@@ -149,7 +149,8 @@ def package_faults(
             if not _names_a_column(loaded, print_tree(r), columns)
         ]
         if unknown:
-            fix = having_fix(columns) or "name a metric in metrics, and compare it by name"
+            offered = columns if parsed.metrics else []  # a listing has no value to compare
+            fix = having_fix(offered) or "name a metric in metrics, and compare it by name"
             if any(right is unknown[0] for _, right in column_pairs(condition)):
                 fix += ", or use single quotes for a text literal"
             errors.append(
