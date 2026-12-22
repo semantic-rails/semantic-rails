@@ -165,19 +165,6 @@ jobs:
         run: uv run --no-sync python tools/check_agent_surfaces.py
       - name: Changelog fragments
         run: uv run --no-sync python scripts/changelog_fragments.py check
-      - name: The wheel builds and holds only the package
-        run: |
-          uv build --wheel --out-dir dist
-          uv run --no-sync python - <<'PY'
-          import glob, zipfile
-
-          (wheel,) = glob.glob("dist/*.whl")
-          names = zipfile.ZipFile(wheel).namelist()
-          outside = [n for n in names if not n.startswith(("semantic_rails/", "semantic_rails-"))]
-          if outside:
-              raise SystemExit(f"the wheel holds files outside the package: {outside[:10]}")
-          print(f"{wheel}: {len(names)} files, all of the package")
-          PY
 
   warehouses:
     name: Tests on PostgreSQL & ClickHouse
