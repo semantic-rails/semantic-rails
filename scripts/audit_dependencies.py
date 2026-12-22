@@ -3,6 +3,39 @@
 With --base REV, fail only on findings absent at that revision (diff mode), so an advisory
 published against an existing dependency fails main and the nightly audit, not every open
 pull request. Findings the base already has are printed as PRE-EXISTING.
+
+Exceptions. Only `snowflake`, `postgres`, `bigquery`, `databricks`, `athena` and `clickhouse` can
+receive exceptions; core-reachable packages can never receive one. When an upstream connector
+caps a dependency below its patched version, add one `[[exceptions]]` entry per advisory to
+`security/audit-exceptions.toml`, with `id`, `package`, the affected connector `extras`,
+`blocked_by` (`capping-package: specifier`), `fixed_in`, an HTTPS tracking `issue`, `review_by`
+(a TOML date no more than 30 days away) and `reason`. Every finding needs an entry for its own
+extra. Expired or unused entries and core-reachable packages are rejected.
+
+What an entry must prove:
+
+- The normalized `blocked_by` package appears in the extra's audit report and is named by an
+  active direct requirement in `project.dependencies` or that extra's `optional-dependencies`. A
+  blocker reached only transitively cannot authorize an exception.
+- The blocker's latest release declares an active dependency requirement in PyPI's JSON
+  `requires_dist` metadata with an upper bound admitting no version at or above the lowest patched
+  version reported by the advisory, including backports. `<V` qualifies when `V` is at most that
+  patched version; `<=V`, `==V` and `===V` only when `V` is lower. For `~=V` and `==V.*`, the
+  implied exclusive upper bound must be at most the patched version. Lower bounds (`>=`, `>`) and
+  exclusions (`!=`) never establish a cap; unknown operators or unparseable versions fail the check.
+- The combined active requirements exclude every reported patched version under packaging
+  specifier rules, including versions with local labels.
+- `fixed_in` is among the reported patched versions.
+
+Markers are evaluated for the current interpreter and platform; only active direct edges select the
+blocker's requested extras. A lifted cap fails with "cap lifted: upgrade now"; missing
+requirements, metadata fetch or parse failures, and audit errors fail the check. Resolver
+explanations cannot authorize an exception. Once the cap lifts, upgrade the lockfile and remove the
+exception; if the advisory disappears, remove the unused entry. Review the tracking issue before
+renewing a blocked exception.
+
+The `all` extra must equal the union of the other extras, with normalized package names and
+specifiers. It inherits their findings and cannot have a separate exception.
 """
 
 from __future__ import annotations
