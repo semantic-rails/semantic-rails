@@ -105,6 +105,53 @@ def test_a_clock_of_each_type_gives_its_wall_time(stand_in, warehouse, type_name
     assert found == [*(dt.datetime(2026, *at) for at in expected), None]
 
 
+# What a UTC package counts of bills of 1, 2, 4 and 8 in January and February: a clock of each
+# type, and the zone of the session. The engine's own session is in UTC. In another zone, which
+# only a host's executor can have, a plain timestamp and a date give the same answer, and an
+# instant is counted on its day in that zone.
+IN_UTC = [
+    ("DATE", "UTC", {1: 4, 2: 3}),
+    ("DATE", "America/Los_Angeles", {1: 4, 2: 3}),
+    ("TIMESTAMP", "UTC", {1: 4, 2: 3}),
+    ("TIMESTAMP", "America/Los_Angeles", {1: 4, 2: 3}),
+    ("TIMESTAMPTZ", "UTC", {1: 4, 2: 3}),
+    ("TIMESTAMPTZ", "America/Los_Angeles", {1: 1, 2: 10}),
+]
+
+
+@pytest.mark.parametrize(("column_type", "session", "expected"), IN_UTC)
+def test_in_utc_snowflake_counts_a_row_in_the_window_that_holds_its_month(
+    package_writer, tmp_path, column_type, session, expected
+):
+    package = package_writer(
+        tmp_path / "days",
+        "snowflake",
+        "main",
+        graph="entities: []\n",
+        models={"bills": "table: bills\nclocks: [billed_on]\nmeasures: {billed: sum(amount)}\n"},
+    )
+    time = {"from": "2026-01", "to": "2026-02", "grain": "month", "now": "2026-03-05T12:00:00Z"}
+    result = query(package, {"metrics": ["billed"], "time": time}, dry_run=True)
+    (latest,) = (s.sql for s in result.sql_also if s.for_ == "data_through")
+    with duckdb.connect() as db:
+        db.execute("CREATE TYPE TIMESTAMP_NTZ AS TIMESTAMP")
+        db.execute("CREATE TYPE TIMESTAMP_LTZ AS TIMESTAMPTZ")
+        db.execute("SET TimeZone = 'UTC'")
+        db.execute(f"CREATE TABLE bills (billed_on {column_type}, amount INTEGER)")
+        db.execute(
+            "INSERT INTO bills SELECT CAST(moment AS TIMESTAMPTZ), amount FROM (VALUES "
+            "('2026-02-01 03:00+00', 1), ('2026-02-28 23:00+00', 2), "
+            "('2026-01-01 04:00+00', 4), ('2026-03-01 01:00+00', 8)) AS stored(moment, amount)"
+        )
+        db.execute(f"SET TimeZone = '{session}'")
+        assert {month.month: billed for month, billed in db.execute(result.sql).fetchall()} == (
+            expected
+        )
+        ((last,),) = db.execute(latest).fetchall()
+    in_march = column_type != "TIMESTAMPTZ" or session == "UTC"
+    assert last.date() == (dt.date(2026, 3, 1) if in_march else dt.date(2026, 2, 28))
+
+
 @pytest.mark.parametrize("warehouse", ["snowflake", "athena"])
 def test_a_date_on_the_first_of_a_month_is_in_that_month(
     stand_in, package_writer, tmp_path, warehouse

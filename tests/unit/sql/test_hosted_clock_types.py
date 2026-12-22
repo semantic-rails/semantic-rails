@@ -2,7 +2,8 @@
 
 The statement reads the clock's type where it runs: a date is its own day, a plain timestamp is
 stored in UTC, and an instant (a timestamp with a zone) is shown in the package's zone. In UTC a
-clock is read as it is. `tests/query/test_hosted_clock_types.py` runs these expressions.
+clock is read as it is, and on Snowflake in the session's zone.
+`tests/query/test_hosted_clock_types.py` runs these expressions.
 """
 
 from __future__ import annotations
@@ -131,9 +132,79 @@ def test_the_window_compares_the_wall_time(warehouse):
 
 @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
 @pytest.mark.parametrize("warehouse", WALL_TIME)
-def test_in_utc_a_clock_is_read_as_it_is(warehouse, call):
+def test_in_utc_a_clock_is_read_with_no_test_of_its_type(warehouse, call):
     for sql in _statements(warehouse, "UTC", call):
         assert "TYPEOF" not in sql and "TIMEZONE" not in sql.upper()
+        assert warehouse == "snowflake" or "TIMESTAMP_LTZ" not in sql
+
+
+@pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
+def test_in_utc_snowflake_reads_a_clock_in_the_session_and_its_window_on_the_column(call):
+    """A day compares with the bare column, so Snowflake can still skip partitions. Every other
+    read goes through TIMESTAMP_LTZ, or a TIMESTAMP_TZ would give the day of its own offset."""
+    days = 0
+    for sql in _statements("snowflake", "UTC", call):
+        for clock in CLOCKS:
+            table, column = clock.split(".")
+            for at in set(re.findall(rf"\b{table}_\d+\.{column}\b", sql)):
+                sql = sql.replace(f"CAST(CAST({at} AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)", "")
+                sql, bare = re.subn(rf"(MIN\()?{at}\)? (>=|<) '\d{{4}}-\d\d-\d\d'", "", sql)
+                days += bare
+                assert at not in sql
+    assert days or "from" not in call["time"]
+
+
+def test_in_utc_snowflake_compares_a_condition_on_the_clock_with_the_column():
+    call = {"metrics": ["billed"], "where": ["billed_on >= '2026-01-05'"], "time": MONTHS}
+    page = _statements("snowflake", "UTC", call)[0]
+    assert "AND bills_1.billed_on >= '2026-01-05'" in page
+
+
+def test_in_utc_snowflake_compares_a_dated_table_read_at_now_with_its_columns():
+    visits = """\
+table: visits
+keys:
+  visit_id: primary visit
+  shop_id: foreign shop
+measures:
+  visits: count()
+"""
+    package = "package: days\nwarehouse: snowflake\nschema: main\n"
+    models = {
+        "graph.yml": "entities: [visit, shop]\nlinks:\n  visit -> shop: visits\n",
+        "models/visits.yml": visits,
+        "models/plans.yml": MODELS["models/plans.yml"],
+    }
+    loaded = load_package_texts({"package.yml": package, **models})
+    assert loaded.package is not None, loaded.findings
+    call = {"metrics": ["visits"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
+    page = query(loaded.package, call, dry_run=True).sql
+    assert page is not None and "TIMESTAMP_LTZ" not in page
+    assert "plans_1.starts_on <= '2026-03-01 12:00:00'" in page
+    assert "plans_1.ends_on > '2026-03-01 12:00:00'" in page
+
+
+def test_in_utc_snowflake_counts_days_between_two_columns_in_the_session():
+    models = {
+        "graph.yml": "entities: []\n",
+        "models/bills.yml": """\
+table: bills
+clocks: [billed_on]
+derived:
+  days_to_pay: date_diff('day', billed_on, paid_at)
+dimensions: [days_to_pay]
+measures:
+  bills: count()
+""",
+    }
+    package = "package: days\nwarehouse: snowflake\nschema: main\n"
+    loaded = load_package_texts({"package.yml": package, **models})
+    assert loaded.package is not None, loaded.findings
+    call = {"metrics": ["bills"], "by": ["days_to_pay"]}
+    assert (
+        "DATEDIFF('day', CAST(CAST(bills_1.billed_on AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ), "
+        "CAST(CAST(bills_1.paid_at AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ))"
+    ) in query(loaded.package, call, dry_run=True).sql
 
 
 @pytest.mark.parametrize("warehouse", WALL_TIME)
@@ -156,4 +227,7 @@ def test_a_live_check_compares_an_instant_in_utc_not_in_session_time(warehouse, 
     kind = _clock_kind(catalog_type, warehouse)
     assert kind == "instant"
     assert _utc_time(at, kind, "America/Denver", dialect) == dialect.replay_peer(at)
-    assert _utc_time(at, kind, "UTC", dialect) is at
+    in_utc = dialect.replay_peer(at) if warehouse == "snowflake" else at
+    assert _utc_time(at, kind, "UTC", dialect) == in_utc
+    # a day of the clock: Snowflake would cut a TIMESTAMP_TZ by its own offset
+    assert _wall_time(at, kind, "UTC", dialect) == in_utc

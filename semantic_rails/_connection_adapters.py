@@ -80,10 +80,13 @@ def open_adapter(
     base: Path | None,
     query_tag: str | None,
     catalog: str | None = None,
+    time_zone: str | None = None,
 ) -> WarehouseAdapter:
     """The adapter for one call, connected. `options` are the map's options as text, without
     the literal secrets, which are in `secrets`. `catalog` is the one a dotted `schema:` names,
-    which a DuckDB file is attached under. Raises what the adapter or its driver raises."""
+    which a DuckDB file is attached under. `time_zone` is the zone the call's statements name:
+    Snowflake's native session opens in it, so no statement has to set it; the other adapters
+    read it from each statement. Raises what the adapter or its driver raises."""
     if warehouse == "duckdb":
         return _duckdb(options, base, catalog)
     kind = connection_kind(warehouse, {**options, **secrets})
@@ -93,6 +96,10 @@ def open_adapter(
         adapter = _clickhouse(dict(options), secrets.get("password"), query_tag)
     elif warehouse == "snowflake":
         adapter = _snowflake(dict(options), secrets, kind, query_tag)
+        from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
+
+        if isinstance(adapter, SnowflakeNativeAdapter):
+            adapter.time_zone = time_zone or ""
     elif warehouse == "databricks" and secrets:
         adapter = _databricks(dict(options), secrets)
     elif warehouse == "motherduck" and secrets:

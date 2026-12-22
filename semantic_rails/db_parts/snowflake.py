@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from ..dialects import (
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
+    backslash_escaped_string_literal,
     dialect_for_warehouse,
     normalize_connection_option_name,
     snowflake_native_direct_connect_errors,
@@ -33,6 +34,7 @@ from .common import (
     require_missing_env,
     rows_from_cursor,
     secret_value,
+    session_time_zone,
     timeout_option,
 )
 from .common import (
@@ -66,6 +68,10 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     f"Snowflake native connection is incomplete: {'; '.join(direct_errors)}",
                 )
         self._conn: Any = None
+        # The zone the session is opened in; blank leaves the account's, the user's or the named
+        # profile's. A statement that names another runs in its own, and the session gets its
+        # zone back.
+        self.time_zone = ""
 
     def _uses_direct_connection(self) -> bool:
         return self.credential_provider is not None or not snowflake_native_direct_connect_errors(
@@ -270,6 +276,9 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         ):
             kwargs.update(_revocation_check_kwargs(self.options))
         kwargs.setdefault("application", "semantic-rails")
+        if self.time_zone:
+            # Sent at login with the session's parameters, those of a named profile kept.
+            kwargs["timezone"] = self.time_zone
         return kwargs
 
     def _connection(self) -> Any:
@@ -301,6 +310,10 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             self._conn = connection
         return self._conn
 
+    @staticmethod
+    def _set_zone(cursor: Any, zone: str) -> None:
+        cursor.execute("alter session set timezone = " + backslash_escaped_string_literal(zone))
+
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         return self.query_prepared(
             dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
@@ -319,6 +332,8 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 for key in ("_network_timeout", "_socket_timeout")
             }
             original_timeout: int | None = None
+            zone = session_time_zone(limits)
+            original_zone: str | None = None
             try:
                 if timeout_s > 0:
                     read_timeout = timeout_option(
@@ -338,21 +353,27 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     cursor.execute("show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session")
                     original_timeout = int(cursor.fetchone()[1])
                     cursor.execute(f"alter session set statement_timeout_in_seconds = {timeout_s}")
+                if zone and zone != self.time_zone:
+                    cursor.execute("show parameters like 'TIMEZONE' in session")
+                    original_zone = str(cursor.fetchone()[1])
+                    self._set_zone(cursor, zone)
                 cursor.execute(prepared.sql)
                 rows = rows_from_cursor(cursor, limits=limits)
                 return restore_column_names(_clip_rows(rows, limits), prepared)
             finally:
-                if original_timeout is not None:
-                    try:
+                try:
+                    if original_zone is not None:
+                        self._set_zone(cursor, original_zone)
+                    if original_timeout is not None:
                         cursor.execute(
                             f"alter session set statement_timeout_in_seconds = {original_timeout}"
                         )
-                    except Exception:
-                        # A session whose inherited deadline could not be restored
-                        # must never be reused by the next query.
-                        self._conn = None
-                        connection.close()
-                        raise
+                except Exception:
+                    # A session whose inherited zone or deadline could not be restored
+                    # must never be reused by the next query.
+                    self._conn = None
+                    connection.close()
+                    raise
                 for key, value in original_waits.items():
                     setattr(connection, key, value)
                 cursor.close()

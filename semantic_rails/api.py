@@ -292,7 +292,7 @@ def check_package(
     started = time.monotonic()
     stack = ExitStack()
     try:  # one connection for the call, read-only where the adapter can
-        adapter = stack.enter_context(opened_connection(pkg, connection))
+        adapter = stack.enter_context(opened_connection(pkg, connection, time_zone=loaded.timezone))
     except ConnectionFailed as fault:  # the warehouse could not be reached
         failed = CheckLive(
             ran=False,
@@ -312,7 +312,9 @@ def check_package(
             # a new read-only session with the same options, after an item on a connection that
             # did not survive it; closed with the first when the call ends
             try:
-                again = stack.enter_context(opened_connection(pkg, connection))
+                again = stack.enter_context(
+                    opened_connection(pkg, connection, time_zone=loaded.timezone)
+                )
             except ConnectionFailed:
                 return None
             if again is not None:

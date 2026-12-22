@@ -55,6 +55,10 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def timestamp_type_name(self) -> str:
         return "TIMESTAMP_NTZ"
 
+    def timestamp_cast(self, expr: Any) -> Any:
+        already = isinstance(expr, SqlCast) and expr.type_name == self.timestamp_type_name()
+        return expr if already else super().timestamp_cast(expr)
+
     # CONVERT_TIMEZONE(zone, x) shows a TIMESTAMP_TZ or a TIMESTAMP_LTZ in the zone by its own
     # offset or the session's, where a cast to TIMESTAMP_NTZ first would drop it, and the cast after
     # it keeps the zone's wall time (docs.snowflake.com/en/sql-reference/functions/

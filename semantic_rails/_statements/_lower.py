@@ -14,6 +14,7 @@ import datetime as dt
 from collections.abc import Callable
 from typing import Any
 
+from semantic_rails.dialects import SnowflakeDialect
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -46,7 +47,16 @@ from semantic_rails.sql_ast import (
     build_filter_condition,
 )
 
-from ._context import Ctx, ReplayTimestamp, Unsupported, divide, literal, period_of, written
+from ._context import (
+    Ctx,
+    ReplayTimestamp,
+    SessionTime,
+    Unsupported,
+    divide,
+    literal,
+    period_of,
+    written,
+)
 
 # The column a name of a row value reads, given the name.
 Column = Callable[[str], SqlExpr]
@@ -131,10 +141,10 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     if name == "date_diff":
         start = row_value(ctx, node.args[1], column)
         end = row_value(ctx, node.args[2], column)
-        return dialect.scalar_call(
-            "DATE_DIFF",
-            [SqlLiteral(_word(node.args[0])), *ReplayTimestamp.together(dialect, [start, end])],
-        )
+        ends = ReplayTimestamp.together(dialect, [start, end])
+        if ends == [start, end] and ctx.zone == "UTC" and isinstance(dialect, SnowflakeDialect):
+            ends = [ctx.local(value) for value in ends]  # a TIMESTAMP_TZ on its day in UTC
+        return dialect.scalar_call("DATE_DIFF", [SqlLiteral(_word(node.args[0])), *ends])
     if name == "cast":
         value = row_value(ctx, node.args[0], column)
         return dialect.scalar_call("CAST", [value, SqlLiteral(_word(node.args[1]))])
@@ -174,6 +184,7 @@ def _condition(
         if param is not None and not all(isinstance(v, Parameter) for v in node.values):
             raise _value_in_text()
         expr, temporal = resolve(node.name)
+        expr = SessionTime.stored(expr)
         keep = node.negated != negated
         if any(isinstance(v, Parameter) for v in node.values):
             values = [item for v in node.values for item in _values(v, param, temporal)]
@@ -258,6 +269,7 @@ def _values(value: Any, param: Param | None, temporal: bool) -> tuple[SqlExpr, .
 def _comparison(
     ctx: Ctx, expr: SqlExpr, op: str, value: Any, temporal: bool, param: Param | None
 ) -> SqlExpr:
+    expr = SessionTime.stored(expr)
     if isinstance(value, Parameter):
         places, listed = _parameter(value, param)
         if listed:  # a list is matched with in

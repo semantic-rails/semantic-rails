@@ -39,7 +39,7 @@ from semantic_rails.sql_ast import (
 )
 
 from ._comparison import check_pairs
-from ._context import Ctx, Unsupported, all_of, paired, written
+from ._context import Ctx, SessionTime, Unsupported, all_of, paired, written
 from ._lower import condition, row_value
 
 if TYPE_CHECKING:
@@ -176,6 +176,8 @@ class Source:
         assert valid is not None
         start = self.ctx.local(SqlIdentifier([alias, valid[0]]))
         end = self.ctx.local(SqlIdentifier([alias, valid[1]]))
+        if isinstance(moment, SqlLiteral):  # now
+            start, end = SessionTime.stored(start), SessionTime.stored(end)
         return [
             SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", moment)),
             SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", moment)),

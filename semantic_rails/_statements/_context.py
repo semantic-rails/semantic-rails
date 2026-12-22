@@ -99,6 +99,30 @@ class ReplayTimestamp(SqlCast):
         )
 
 
+class SessionTime(SqlCast):
+    """A Snowflake clock as its wall time in the session's zone, which in a UTC package is UTC.
+    Snowflake shows a TIMESTAMP_LTZ in the session's zone and reads a plain timestamp or a date in
+    it, so a TIMESTAMP_TZ gives the session's day and not that of its own offset, and a plain
+    timestamp or a date is itself (docs.snowflake.com/en/sql-reference/data-types-datetime,
+    docs.snowflake.com/en/user-guide/date-time-examples)."""
+
+    @classmethod
+    def of(cls, clock: SqlExpr) -> SessionTime:
+        return cls(SqlCast(clock, "TIMESTAMP_LTZ"), "TIMESTAMP_NTZ")
+
+    @staticmethod
+    def stored(expr: SqlExpr) -> SqlExpr:
+        """The clock (or the first one of a table) as the table holds it, to compare with a day or
+        a moment in quotes. Snowflake reads that text in the session's zone and compares a zoned
+        value by its instant, so the answer is the same, and the bare column still limits the
+        partitions read."""
+        if isinstance(expr, SessionTime) and isinstance(expr.expr, SqlCast):
+            return expr.expr.expr
+        if isinstance(expr, SqlCall) and expr.name == "MIN" and len(expr.args) == 1:
+            return SqlCall("MIN", [SessionTime.stored(expr.args[0])])
+        return expr
+
+
 class Unsupported(Exception):
     """A shape the builder cannot build: the call is refused ``not_available``, ``unsupported``."""
 
@@ -272,11 +296,15 @@ class Ctx:
         kind takes its own way (``SqlDialect.wall_time``). The
         ``valid_from`` and ``valid_to`` of a dated table, and every moment it is read at, are
         read by the same rule. On ClickHouse it is done in every zone, UTC too, so a ``Date``
-        column compares with a moment that has a time of day."""
+        column compares with a moment that has a time of day. On Snowflake a UTC package reads
+        its clocks in the session's zone (``SessionTime``), with no test of the type; elsewhere
+        a UTC package reads a clock as it is."""
         dialect = self.dialect
         if isinstance(dialect, ClickHouseDialect):
             return dialect.wall_time(clock, self.zone)
         if self.zone == "UTC":
+            if isinstance(dialect, SnowflakeDialect) and not isinstance(clock, ReplayTimestamp):
+                return SessionTime.of(clock)
             return clock
         is_now = isinstance(clock, ReplayTimestamp)  # a plain timestamp in UTC, whatever it reads
         stamped = clock if is_now else dialect.timestamp_cast(clock)
@@ -325,6 +353,7 @@ class Ctx:
         2300-01-01 as 2299-12-31, and holds no moment on or after it: there every known moment
         is before it."""
         after = last + dt.timedelta(days=1)
+        clock = SessionTime.stored(clock)
         if isinstance(self.dialect, ClickHouseDialect) and after == _CLICKHOUSE_DAY_AFTER_LAST:
             known = SqlBinary(clock, "IS NOT", SqlLiteral(None))
             return SqlCase([SqlCaseWhen(known, SqlLiteral(op == "<"))])
@@ -362,7 +391,8 @@ class Ctx:
             clock = held[0]
             conditions.append(held[1])
         if window.start is not None:
-            conditions.append(SqlBinary(clock, ">=", self.day_literal(window.start)))
+            start = self.day_literal(window.start)
+            conditions.append(SqlBinary(SessionTime.stored(clock), ">=", start))
         if window.end is not None and window.end < dt.date.max:  # no day follows 9999-12-31
             conditions.append(self.from_day_after(clock, "<", window.end))
         return conditions

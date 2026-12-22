@@ -419,6 +419,10 @@ print(result.verdict, result.rows_total)
   `execute(sql: str, params: Sequence[Any] = ()) -> Sequence[Mapping[str, Any]]` and an optional
   attribute `supports_parameters`, for a program that holds its own pooled connections, credentials
   and time limits; `timeout_s` and `query_tag` are then refused: set them in the executor.
+  Run its session in the package's `timezone` too. DuckDB, PostgreSQL, Snowflake and Databricks can
+  show a timestamp with a zone in the session's zone, and Snowflake's default is
+  `America/Los_Angeles`, not UTC: in another zone such a clock is counted on the wrong days. A date
+  or a plain timestamp does not depend on it.
 - **timeout_s**: bounds the call's whole warehouse time; reaching it is `failed` with
   `warehouse_error.kind` `timeout`, and nothing partial comes back.
 - On embedded DuckDB, `connection={"path": "shop.duckdb", "memory_limit": "512MB"}` limits

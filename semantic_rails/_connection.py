@@ -606,12 +606,13 @@ def opened(
 
 @contextmanager
 def opened_connection(
-    package: PackageConnection | Package, connection: object
+    package: PackageConnection | Package, connection: object, *, time_zone: str | None = None
 ) -> Iterator[WarehouseAdapter | None]:
     """The bare adapter of `opened`, for statements that call it themselves (the profiler's).
     Same rules: one per call, read-only where the adapter can, always closed; an executor is
-    handed to them as an adapter that sends each statement to `execute`."""
-    with opened(package, connection) as one:
+    handed to them as an adapter that sends each statement to `execute`. Each statement still
+    names its own zone in its limits; `time_zone` is the one most of them name."""
+    with opened(package, connection, time_zone=time_zone) as one:
         yield None if one is None else one.adapter
 
 
@@ -685,6 +686,7 @@ def _open(
             base=plan.base,
             query_tag=query_tag,
             catalog=plan.catalog,
+            time_zone=time_zone,
         )
     except Exception as fault:
         raise ConnectionFailed(

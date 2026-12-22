@@ -2019,7 +2019,9 @@ def _wall_time(expr: SqlExpr, kind: str | None, zone: str, dialect: SqlDialect) 
         return SqlCast(shown, "Nullable(DateTime64(6))")
     if dialect.name in _TIMEZONE_CALL and kind == "instant":
         return SqlCall("TIMEZONE", [SqlLiteral(zone), expr])
-    if zone == "UTC":
+    if zone == "UTC":  # a TIMESTAMP_TZ is cut into days by its own offset, so it is put in UTC
+        if kind == "instant" and isinstance(dialect, SnowflakeDialect):
+            return dialect.replay_peer(expr)
         return expr
     try:
         return dialect.wall_time(expr, zone)
@@ -2035,8 +2037,11 @@ def _utc_time(expr: SqlExpr, kind: str | None, zone: str, dialect: SqlDialect) -
             return SqlCall("TO_TIME_ZONE", [expr, SqlLiteral("UTC")])
         if dialect.name in _TIMEZONE_CALL:
             return SqlCall("TIMEZONE", [SqlLiteral("UTC"), expr])
-        if zone != "UTC" and isinstance(dialect, DatabricksDialect | SnowflakeDialect):
-            return dialect.replay_peer(expr)  # text is compared with an instant in session time
+        # text is compared with an instant in session time
+        if isinstance(dialect, SnowflakeDialect) or (
+            zone != "UTC" and isinstance(dialect, DatabricksDialect)
+        ):
+            return dialect.replay_peer(expr)
         return expr
     if kind == "date":
         midnight = dialect.timestamp_cast(expr)
