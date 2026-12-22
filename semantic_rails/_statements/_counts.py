@@ -557,7 +557,7 @@ def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
     """Each row the measure counts, with its clock, a mark for the window, a mark per filter and
     ``for`` entry, and the key of every step the counted row carries itself. A snapshot measure
     counts the rows it reads: each period's closing-day rows (its opening day for ``first()``),
-    or with ``carry_forward`` each member's last row in it."""
+    or with ``carry_forward`` the rows of each member's own last day in it."""
     measure = item.measure
     reader = Reader(ctx, Shape((), plan.window, ctx.grain, (), filters=False), measure)
     source = reader.source
@@ -674,8 +674,8 @@ def _read_on_day(
     """The rows a snapshot measure reads, marked in ``w``: those on each period's closing day
     (opening day for ``first()``), the last (first) day of the window's rows that the call's
     where on the snapshot's clock keeps, whatever its other filters keep;
-    or with ``carry_forward`` each member's last (first) row in the period among the
-    rows it would count."""
+    or with ``carry_forward`` every row of each member's own last (first) day in the period,
+    among the rows it would count."""
 
     def col(name: str) -> SqlExpr:
         return SqlIdentifier([rows, name])
@@ -696,8 +696,9 @@ def _read_on_day(
             SqlOrderTerm(SqlCase([SqlCaseWhen(counted, SqlLiteral(1))], SqlLiteral(0)), "DESC"),
             SqlOrderTerm(col("sd"), "ASC" if first else "DESC"),
         ]
-        number = SqlWindow(SqlCall("ROW_NUMBER", []), [col("sp"), col("sm")], order)
-        read = SqlBinary(number, "=", SqlLiteral(1))
+        # every row of the member's day, as the answer reads
+        rank = SqlWindow(SqlCall("RANK", []), [col("sp"), col("sm")], order)
+        read = SqlBinary(rank, "=", SqlLiteral(1))
     kept = [
         SqlField(SqlCase([SqlCaseWhen(read, col("w"))], SqlLiteral(0)), "w")
         if f.alias == "w"

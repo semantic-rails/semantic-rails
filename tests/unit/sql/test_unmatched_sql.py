@@ -114,6 +114,10 @@ CALLS = {
         "by": ["account.region.label"],
         "time": {"grain": "month"},
     },
+    "snapshot by any": {
+        "metrics": ["balance", "balance_carried", {"m": "avg(balance_carried per month)"}],
+        "by": ["account.any(user)"],
+    },
 }
 VIEW = CallerView(
     row_conditions={"account": RowCondition(where="title = :title", params={"title": "a"})}
@@ -128,15 +132,20 @@ def _package(warehouse: str):
     return found.loaded
 
 
-def _counts(name: str, warehouse: str, view: CallerView | None = None) -> list[SqlSelect]:
-    """The unmatched statements of a call, but the one that counts each `for` entry."""
+def _statements(name: str, warehouse: str, view: CallerView | None = None) -> StatementSet:
     package = _package(warehouse)
     routed = route_call(package, parse_call(Call.model_validate(CALLS[name])))
     bound = None if view is None else bind_view(package, routed, view)
     now = dt.datetime(2026, 7, 1, tzinfo=dt.UTC)
     built = build_statements(package, routed, now=now, view=bound)
     assert isinstance(built, StatementSet), built
-    trees = [s.tree for s in built.statements if "unmatched" in s.purposes and not s.parts]
+    return built
+
+
+def _counts(name: str, warehouse: str, view: CallerView | None = None) -> list[SqlSelect]:
+    """The unmatched statements of a call, but the one that counts each `for` entry."""
+    statements = _statements(name, warehouse, view).statements
+    trees = [s.tree for s in statements if "unmatched" in s.purposes and not s.parts]
     assert trees
     return trees
 
@@ -169,10 +178,14 @@ def test_the_same_holds_under_a_row_condition(name, warehouse):
         assert _refused_shapes(tree) == []
 
 
-@pytest.mark.parametrize("name", [n for n in CALLS if n != "snapshot"])
-def test_only_a_snapshot_that_carries_forward_numbers_rows(name):
-    for tree in _counts(name, "snowflake"):
-        assert "ROW_NUMBER" not in render_statement(tree, "snowflake").sql
+@pytest.mark.parametrize("warehouse", WAREHOUSES)
+@pytest.mark.parametrize("name", list(CALLS))
+def test_no_statement_numbers_rows(name, warehouse):
+    # A row numbered after a join that multiplies it, or beside a row of the same day, is picked
+    # by chance: a snapshot reads every row of the day it reads.
+    built = _statements(name, warehouse)
+    for tree in [built.answer, *(s.tree for s in built.statements)]:
+        assert "ROW_NUMBER" not in render_statement(tree, warehouse).sql
 
 
 def test_the_keys_of_a_looked_up_table_are_read_once_for_a_measure():

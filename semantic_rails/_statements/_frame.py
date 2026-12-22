@@ -8,7 +8,8 @@ measures, and a blank group meets the blank group of the other table. One SELECT
 alone is the answer's own SELECT, so a one-table call is one SELECT with no CTE.
 
 A snapshot measure reads each period's closing day (or, for ``first()``, its opening day): with
-``gaps: none`` the rows of that day, with ``carry_forward`` each member's last row inside the period.
+``gaps: none`` the rows of that day, with ``carry_forward`` those of each member's own last day inside
+the period.
 A ``per`` statistic groups once more by its member or period, leaves out the blank member, and takes
 the statistic over those values. A ``for`` entry is a grouped CTE of the entities that pass, read
 through a LEFT join on the counted row's key for that entity.
@@ -34,7 +35,6 @@ from semantic_rails.sql_ast import (
     SqlIsNull,
     SqlJoin,
     SqlLiteral,
-    SqlOrderTerm,
     SqlSelect,
     SqlSetQuery,
     SqlTableRef,
@@ -830,28 +830,25 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         )
         source = rows
     else:
-        ranked = ctx.name("snapshot_ranked")
+        # Each member's own closing day in the period, and every row of it, as ``gaps: none`` reads
+        # every row of the period's: the lookups have run, so one row of an ``any()`` call stands
+        # here once per group it reaches, and picking one of them would drop the other groups.
+        carried = ctx.name("snapshot_carried")
         partition = [col(rows, "mk")]
         if period_index is not None:
             partition.insert(0, col(rows, f"k{period_index}"))
-        rank = SqlWindow(
-            SqlCall("ROW_NUMBER", []),
-            partition,
-            [SqlOrderTerm(col(rows, "d"), "DESC" if pick == "last" else "ASC")],
+        closing = SqlWindow(
+            SqlCall("MAX" if pick == "last" else "MIN", [col(rows, "d")]), partition
         )
         kept = [SqlField(col(rows, f.alias), f.alias) for f in fields]
-        ctes.append(
-            SqlCte(
-                ranked,
-                SqlSelect(select=[*kept, SqlField(rank, "rn")], from_table=SqlTableRef(rows, rows)),
-            )
-        )
+        query = SqlSelect([*kept, SqlField(closing, "md")], SqlTableRef(rows, rows))
+        ctes.append(SqlCte(carried, query))
         base = SqlSelect(
             select=[],
-            from_table=SqlTableRef(ranked, ranked),
-            where=[SqlBinary(col(ranked, "rn"), "=", SqlLiteral(1))],
+            from_table=SqlTableRef(carried, carried),
+            where=[SqlBinary(col(carried, "d"), "=", col(carried, "md"))],
         )
-        source = ranked
+        source = carried
     atoms: dict[Atom, SqlExpr] = {}
     additive: dict[Atom, bool] = {}
     for j, (leaf, (_, function)) in enumerate(picks.items()):
