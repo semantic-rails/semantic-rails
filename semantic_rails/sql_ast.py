@@ -1060,3 +1060,5 @@ class RenderedStatement:
 
     sql: str
     parameters: tuple[Any, ...]  # one ParameterSlot per placeholder
+    # (the name in the text, the name written) where the warehouse cannot hold the written one
+    column_mapping: tuple[tuple[str, str], ...] = ()

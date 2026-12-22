@@ -174,6 +174,24 @@ def test_an_executor_is_sent_the_text_the_reply_holds(package_on, warehouse):
     assert sorted(sent) == sorted([out.sql, *(s.sql for s in out.sql_also)])
 
 
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_an_executors_rows_are_read_by_the_names_in_the_statement(package_on, warehouse):
+    """A name the warehouse cannot hold is written another way in the text, and the rows come
+    back under that one."""
+
+    class Executor:
+        supports_parameters = True
+
+        def execute(self, sql, params=()):
+            select = sql.rpartition("\nFROM")[0].rpartition("SELECT\n")[2]
+            return [dict.fromkeys(re.findall(r'AS ["`]([^"`]+)["`]', select), 1)]
+
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"], "limit": 1}
+    out = query(package_on(warehouse), call, connection=Executor())
+    assert out.verdict == "defined" and out.not_measured == [], out.warehouse_error
+    assert ([c.name for c in out.columns], out.rows) == (["account.plan", "emails_sent"], [[1, 1]])
+
+
 @pytest.fixture
 def snowflake_native(monkeypatch):
     """The connector's `connect`, and the cursor of the one connection it gives."""

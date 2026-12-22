@@ -151,6 +151,8 @@ class RenderedStatement(Protocol):
     def sql(self) -> str: ...
     @property
     def parameters(self) -> tuple[ParameterSlot, ...]: ...
+    @property
+    def column_mapping(self) -> tuple[tuple[str, str], ...]: ...
 
 
 def native_refuses_row_conditions(package: PackageConnection, connection: object) -> bool:
@@ -494,7 +496,7 @@ class WarehouseConnection:
         text = self._comment + statement.sql
         if not isinstance(self.adapter, ExecutorAdapter):
             text = marked(text, purpose)
-        prepared = PreparedQuery(text, parameters=statement.parameters)
+        prepared = PreparedQuery(text, statement.column_mapping, statement.parameters)
         if prepared.parameters and not self.binds_parameters:
             raise StatementFailed(
                 warehouse_error(

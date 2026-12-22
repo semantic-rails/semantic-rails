@@ -768,4 +768,5 @@ def render_statement(statement: SqlQuery, warehouse: str) -> RenderedStatement:
             with use_dialect(dialect):
                 sql = render_query(statement)
     text, parameters = slots.read(sql)
-    return RenderedStatement(sql=dialect.prepare_query(text).sql, parameters=parameters)
+    prepared = dialect.prepare_query(text)
+    return RenderedStatement(prepared.sql, parameters, prepared.column_mapping)
