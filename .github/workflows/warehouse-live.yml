@@ -96,7 +96,9 @@ name: Warehouse live tests
 #   in Glue           on the catalog, the databases sr_query_* and their tables and functions:
 #                     glue:CreateDatabase, GetDatabase, GetDatabases, DeleteDatabase, CreateTable,
 #                     GetTable, GetTables, UpdateTable and DeleteTable; and on the database
-#                     `default`, GetDatabase and GetDatabases, without which Athena runs nothing
+#                     `default`, GetDatabase, GetDatabases and CreateDatabase, which Athena needs in
+#                     every region
+#                     (docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html)
 #   on the bucket     s3:GetBucketLocation, ListBucket and ListBucketMultipartUploads
 #   in the folder     s3:GetObject, PutObject, AbortMultipartUpload and ListMultipartUploadParts,
 #                     and DeleteObject on sr_query_* alone
