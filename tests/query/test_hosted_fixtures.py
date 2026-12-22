@@ -202,8 +202,14 @@ def driver_of(monkeypatch, tmp_path):
         elif warehouse == "motherduck":
             monkeypatch.setattr(duckdb, "connect", driver.motherduck)
         elif warehouse == "athena":
-            monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=driver.aws))
-            monkeypatch.setitem(sys.modules, "pyathena", SimpleNamespace(connect=driver.athena))
+            config = SimpleNamespace(Config=lambda **options: options)
+            for name, module in {
+                "boto3": SimpleNamespace(client=driver.aws),
+                "botocore": SimpleNamespace(config=config),
+                "botocore.config": config,
+                "pyathena": SimpleNamespace(connect=driver.athena),
+            }.items():
+                monkeypatch.setitem(sys.modules, name, module)
         else:
             bigquery = SimpleNamespace(
                 Client=driver.bigquery,
