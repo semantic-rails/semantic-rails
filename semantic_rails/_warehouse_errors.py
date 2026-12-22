@@ -15,6 +15,7 @@ Nothing here logs.
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
 
 from pydantic import ValidationError
@@ -50,15 +51,15 @@ def driver_fault(fault: BaseException) -> BaseException:
 def driver_kind(
     fault: BaseException, warehouse: str, default: WarehouseErrorKind
 ) -> WarehouseErrorKind:
-    """Classify the native exception, never words from a driver message."""
-    if warehouse == "duckdb":
-        try:
-            import duckdb
-        except ImportError:  # the driver itself may be why opening the connection failed
-            return default
-
-        if isinstance(driver_fault(fault), duckdb.OutOfMemoryException):
-            return "memory_limit_exceeded"
+    """Classify the native exception, never words from a driver message. A driver is not loaded
+    for it: an exception of its own exists only where it was, and an executor may do without it."""
+    duckdb = sys.modules.get("duckdb")
+    if (
+        warehouse == "duckdb"
+        and duckdb is not None
+        and isinstance(driver_fault(fault), duckdb.OutOfMemoryException)
+    ):
+        return "memory_limit_exceeded"
     return default
 
 
