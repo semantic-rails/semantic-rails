@@ -49,6 +49,11 @@ orchestration outside this repository.
 ## Tests
 
 `uv run pytest` runs everything under `tests/`; each folder is a tier and can be run alone.
+CI runs `tests/unit/` first and then the other three at once, in the parts of
+`scripts/test_tiers.py`; `uv run python scripts/test_tiers.py run` does the same here. That file
+also holds how many tests CI expects, so a pull request that removes one lowers the number there.
+
+A test that fails when a call takes a second longer is marked `alone`, and runs after the others.
 A test takes PostgreSQL or ClickHouse from the fixture `live_warehouse` or `verifier_warehouse`, by
 which CI's job with the two servers finds it. A new fixture of that kind is added to
 `SERVER_FIXTURES` in `tests/conftest.py`.

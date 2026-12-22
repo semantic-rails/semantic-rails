@@ -259,6 +259,7 @@ print(json.dumps(out))
 """
 
 
+@pytest.mark.alone
 def test_a_graph_of_ten_nested_aliases_is_yaml_unreadable_at_its_first_anchor_within_one_second(
     pigeon_dir, tmp_path
 ):

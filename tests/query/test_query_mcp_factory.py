@@ -51,6 +51,7 @@ def test_operator_connection_factory(shop, monkeypatch, use_executor, flag, expe
     assert seen_timeout[-1] == expected_timeout
 
 
+@pytest.mark.alone
 @pytest.mark.parametrize(
     ("name", "phase"), [("query", "open"), ("values", "open"), ("query", "statement")]
 )

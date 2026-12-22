@@ -361,6 +361,7 @@ def replaced(monkeypatch):
     return replace
 
 
+@pytest.mark.alone
 def test_a_check_is_stopped_at_the_checks_time_and_the_rest_are_not_sent(
     shop, whole, monkeypatch, replaced
 ):
@@ -404,6 +405,7 @@ def test_running_out_of_memory_in_a_check_keeps_the_rows(shop, monkeypatch):
     )
 
 
+@pytest.mark.alone
 def test_the_checks_get_as_long_as_the_page_took(shop, monkeypatch):
     monkeypatch.setattr(_answer, "_CHECKS_S", 0.001)
 
@@ -415,6 +417,7 @@ def test_the_checks_get_as_long_as_the_page_took(shop, monkeypatch):
     assert query(shop.package, CALL, connection=executor).not_measured == []
 
 
+@pytest.mark.alone
 def test_an_executors_check_runs_to_its_end_and_the_next_are_not_sent(shop, monkeypatch):
     # nothing stops a statement inside an embedder's executor: what it returned is used
     monkeypatch.setattr(_answer, "_CHECKS_S", 0.2)
@@ -440,6 +443,7 @@ def test_an_executor_runs_every_statement_on_the_callers_thread(shop):
     assert threads == {threading.get_ident()}
 
 
+@pytest.mark.alone
 def test_the_calls_own_timeout_comes_first(shop, whole, replaced):
     sent = replaced({"unmatched": SLOW["duckdb"]}, shop.package, CALL)
     result = query(shop.package, CALL, connection=shop.connection, timeout_s=0.5)
@@ -448,6 +452,7 @@ def test_the_calls_own_timeout_comes_first(shop, whole, replaced):
     assert "(the call ran past its time limit)" in render_text(result)
 
 
+@pytest.mark.alone
 @pytest.mark.parametrize("managed", [False, True], ids=["connection", "managed connection"])
 @pytest.mark.parametrize("own_time", [0.2, 10.0], ids=["checks' time", "call's time"])
 def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
