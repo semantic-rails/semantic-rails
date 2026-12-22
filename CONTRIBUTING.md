@@ -51,7 +51,12 @@ orchestration outside this repository.
 `uv run pytest` runs everything under `tests/`; each folder is a tier and can be run alone.
 CI runs `tests/unit/` first and then the other three at once, in the parts of
 `scripts/test_tiers.py`; `uv run python scripts/test_tiers.py run` does the same here. That file
-also holds how many tests CI expects, so a pull request that removes one lowers the number there.
+also holds how many tests CI expects, with and without the two servers, so a pull request that
+removes one lowers the number there.
+
+A pull request that changes only documents (`docs/`, `changelog.d/`, the Markdown files at the top
+except `CHANGELOG.md`, and `LICENSE`) skips the tests; its examples are still run. The merge queue
+tests each commit before it becomes `main`, so CI doesn't run again on `main`.
 
 A test that fails when a call takes a second longer is marked `alone`, and runs after the others.
 A test takes PostgreSQL or ClickHouse from the fixture `live_warehouse` or `verifier_warehouse`, by
@@ -60,7 +65,7 @@ which CI's job with the two servers finds it. A new fixture of that kind is adde
 
 | Folder | What it holds | Needs |
 |---|---|---|
-| `tests/unit/` | One folder per part of the engine (grammar, loader, router, SQL tree, seam, result, API). Pure and in memory: `tests/conftest.py` fails a unit test that opens a warehouse, writes a file, opens a socket or sleeps, and fails the run when the unit tests together go over `unit_budget_seconds` (`pyproject.toml`) | nothing |
+| `tests/unit/` | One folder per part of the engine (grammar, loader, router, SQL tree, seam, result, API). Pure and in memory: `tests/conftest.py` fails a unit test that opens a warehouse, writes a file, opens a socket or sleeps, and warns when the unit tests together go over `unit_budget_seconds` (`pyproject.toml`) | nothing |
 | `tests/smoke/` | The public functions where they read the disk or a warehouse, the command line and the two MCP servers over stdio, on the example package and the data `examples/pigeon_data.py` writes; `embedding/` has a small shop of its own | DuckDB |
 | `tests/cases/` | Questions asked through the public functions, each scored against an answer worked out in plain SQL. `bank/` holds the cases, `packages/` the packages they load, `datasets/` one SQL seed per data set; a seed is run into a DuckDB file before the first case, and its tables are checked against the row digests in its `dataset.yml` | DuckDB |
 | `tests/query/` | The query call on small packages and tables of their own. They run on DuckDB, and also on PostgreSQL and ClickHouse when `SR_POSTGRES_HOST` or `SR_CLICKHOUSE_HOST` is set (`.env.example` names the variables; `make warehouses-up` starts both in Docker), and skip a warehouse whose host is unset | DuckDB |

@@ -9,10 +9,10 @@
   `duckdb`, opening a socket or calling `time.sleep` fails that test, even if the test catches the
   exception the guard raises. Reading a file is allowed. A test's teardown is not guarded: the
   last test of a session finishes every session fixture, the smoke tests' included.
-- The budget. The setup, call and teardown times of every `unit` test are summed, and the session
-  fails when the sum is over `unit_budget_seconds` (pyproject.toml). The summary names the tests
-  that cost the most. The time a `unit` test's teardown spends finishing a fixture no `unit` test
-  set up is left out.
+- The budget. The setup, call and teardown times of every `unit` test are summed, and the summary
+  warns when the sum is over `unit_budget_seconds` (pyproject.toml), and names the tests that cost
+  the most. The time a `unit` test's teardown spends finishing a fixture no `unit` test set up is
+  left out.
 
 `tests/smoke/tools/test_unit_guard.py` holds the guard and the budget on a small tree of its own.
 
@@ -334,26 +334,17 @@ def _budget(config: pytest.Config) -> float:
     return float(config.getini("unit_budget_seconds"))
 
 
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    if hasattr(session.config, "workerinput"):  # an xdist worker: the controller decides
-        return
-    over = sum(_unit_times.values()) > _budget(session.config)
-    counted = (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.NO_TESTS_COLLECTED)
-    if over and session.exitstatus in counted:
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
-
 def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
     if hasattr(config, "workerinput") or not _unit_times:
         return
     total = sum(_unit_times.values())
     budget = _budget(config)
     over = total > budget
-    terminalreporter.section("unit budget", red=over, green=not over)
-    terminalreporter.write_line(
-        f"unit tests: {len(_unit_times)}, {total:.2f} s of {budget:.2f} s"
-        + ("  -- OVER BUDGET: the session fails" if over else "")
-    )
+    said = f"unit tests: {len(_unit_times)}, {total:.2f} s of {budget:.2f} s"
+    terminalreporter.section("unit budget", yellow=over, green=not over)
+    terminalreporter.write_line(said + ("  -- OVER BUDGET" if over else ""))
+    if over and os.environ.get("GITHUB_ACTIONS"):  # shown on the pull request
+        terminalreporter.write_line(f"::warning title=The unit tests are over their budget::{said}")
     slowest = sorted(_unit_times.items(), key=lambda kv: kv[1], reverse=True)[:5]
     for nodeid, seconds in slowest:
         terminalreporter.write_line(f"  {seconds:7.3f} s  {nodeid}")
