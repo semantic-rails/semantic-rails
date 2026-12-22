@@ -10,6 +10,7 @@ warehouse operations that accept an executor. Export streams through a native wa
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable, Mapping, Sequence
 from importlib import import_module
@@ -543,9 +544,15 @@ def values(
     caller_view = _require_view(caller_view)
     _check_connection_argument(package, connection)
     _check_page(limit, offset)
+    named_in: LoadedPackage = package._loaded  # the package, or the edition, `name` is read in
     if caller_view is not None:  # before any connection
         _check_view_argument(package, caller_view)
-        stopped = _values_stopped(package, name, caller_view, connection)
+        hidden = hidden_names(package._loaded, caller_view)
+        if hidden and caller_view.hidden_as == "not_defined":
+            from semantic_rails._undefined import edition
+
+            named_in = edition(package, hidden)._loaded
+        stopped = _values_stopped(package, name, caller_view, connection, named_in)
         if stopped is not None:
             return Values(
                 name=name,
@@ -568,6 +575,7 @@ def values(
         offset=offset,
         view=caller_view,
         connection=connection,
+        named_in=named_in,
     )
 
 
@@ -623,7 +631,7 @@ def _check_view_argument(package: Package, view: CallerView) -> None:
 
 
 def _values_stopped(
-    package: Package, name: str, view: CallerView, connection: object
+    package: Package, name: str, view: CallerView, connection: object, named_in: LoadedPackage
 ) -> ListRefusal | None:
     """What the caller's view stops of a `values` call, in this order: a hidden attribute, then
     a table that cannot reach a filtered entity, both
@@ -632,7 +640,8 @@ def _values_stopped(
     that supplies the attribute, and the own table of each entity or role a chain passes (a
     role's attribute is its entity's). A name that is no
     attribute, key or dimension the package defines is the values piece's to answer, never
-    `unsupported`; nothing is sent."""
+    `unsupported`; nothing is sent. A name hidden as one nothing defines is no name of the
+    edition it is read in (`named_in`)."""
     from semantic_rails.grammar import GrammarError, parse
     from semantic_rails.reports import ListRefusal
     from semantic_rails.seam import not_permitted_fix
@@ -644,7 +653,7 @@ def _values_stopped(
         return None  # not an attribute: the values piece answers it
     assert isinstance(reference, Reference)
     hidden = hidden_names(loaded, view)
-    suppliers = _value_tables(loaded, reference)
+    suppliers = _value_tables(named_in, reference)
 
     def refused(cause: str, entity: str | None) -> ListRefusal:
         found = not_permitted_fix(cause, entity, [name])
@@ -655,7 +664,8 @@ def _values_stopped(
             not_permitted=found,
         )
 
-    if reference_hidden(loaded, reference, hidden, suppliers or ()) is not None:
+    spelled = named_in is loaded  # an edition defines no hidden name
+    if spelled and reference_hidden(loaded, reference, hidden, suppliers or ()) is not None:
         return refused("hidden_name", None)
     if suppliers is None:
         return None  # not a name the package defines: the values piece answers not_defined
@@ -692,6 +702,9 @@ def _value_tables(loaded: LoadedPackage, reference: Reference) -> list[str] | No
     entities = loaded.graph.entities
     by_role = roles(loaded)
     steps = [step.name for step in reference.steps]
+    pairs = {f"{one}.{two}" for one, two in itertools.pairwise(steps)}
+    if not loaded.unknown.isdisjoint({*steps, *pairs}):
+        return None  # an edition: no name of it
     if len(steps) == 1:
         if steps[0] in entities:
             found = own_table(loaded, steps[0])
@@ -795,7 +808,9 @@ def _query(
         package_faults,
         refusal_reply,
         too_deep,
+        without_hidden,
     )
+    from semantic_rails._undefined import answered_as_seen, decide_seen, edition, route_names
 
     _require_package(package)
     _require_type(dry_run, bool, "dry_run is true or false")
@@ -818,19 +833,27 @@ def _query(
             errors.extend(call_errors(error))
     errors.extend(_argument_errors(package, connection, timeout_s, query_tag))
     hidden = hidden_names(loaded, caller_view)
+    # The package a refusal speaks of: under a view that answers a hidden name as one nothing
+    # defines, the edition of it with those names left out
+    said_of = package
+    as_undefined = caller_view is not None and caller_view.hidden_as == "not_defined"
+    if as_undefined and hidden:
+        said_of = edition(package, hidden)
     if read is not None:
-        errors.extend(package_faults(package, read, hidden))
+        errors.extend(package_faults(said_of, read, frozenset() if as_undefined else hidden))
     if caller_view is not None:  # step 1: the view's own faults, in the same list
         errors.extend(check_view(loaded, caller_view))
     if errors or read is None:
         written = _written(data)
         # a fault of the view speaks to the embedder who built it; a fault of the call never
-        # offers a hidden name the call did not write
-        errors = [
-            e if e.at.startswith("caller_view") else _unhidden(e, hidden, written) for e in errors
-        ]
+        # offers a hidden name the call did not write (an edition has none to offer)
+        if not as_undefined:
+            errors = [
+                e if e.at.startswith("caller_view") else _unhidden(e, hidden, written)
+                for e in errors
+            ]
         return _could_not_read(package, data, errors, asked_dry_run, view_echo)
-    if caller_view is not None:  # step 2: what the call may see
+    if caller_view is not None and said_of is package:  # step 2: what the call may see
         sorted_call = order_inputs(loaded, parse_call(read))
         found = permit(loaded, sorted_call, caller_view)
         if found is not None:
@@ -850,7 +873,24 @@ def _query(
                 hidden=hidden,
             )
     try:  # a metric nested deeper than these walks read
-        decided = decide(package, read, dry_run=asked_dry_run, view_echo=view_echo, hidden=hidden)
+        decided: Any
+        if caller_view is None or said_of is package:
+            decided = decide(
+                package, read, dry_run=asked_dry_run, view_echo=view_echo, hidden=hidden
+            )
+        else:  # steps 2 and 3 in the whole package, then in its edition
+            decided = decide_seen(package, said_of, read, caller_view, hidden)
+            if isinstance(decided, Refusal):
+                if decided.not_permitted is None:
+                    decided = answerable_only(said_of, decided, read, hidden)
+                decided = refusal_reply(
+                    said_of,
+                    decided,
+                    parse_call(read),
+                    dry_run=asked_dry_run,
+                    view_echo=view_echo,
+                    hidden=hidden,
+                )
         if isinstance(decided, QueryResult):
             return decided
         bound: BoundView | None = None
@@ -875,7 +915,7 @@ def _query(
             binding = bind_view(loaded, decided, caller_view, connection=connection)
             if isinstance(binding, Refusal):
                 return refusal_reply(
-                    package,
+                    said_of,
                     binding,
                     decided.call,
                     dry_run=asked_dry_run,
@@ -901,21 +941,26 @@ def _query(
             prepare_export=prepare_export,
         )
     except RecursionError:  # the view's own checks and `permit` have passed: nothing hidden
-        return too_deep(package, read, dry_run=asked_dry_run, view_echo=view_echo)
+        return too_deep(said_of, read, dry_run=asked_dry_run, view_echo=view_echo)
     if isinstance(replied, QueryResult):
         if hidden:  # the package's route may pass a hidden name the call never wrote
             routing = hidden_routing(loaded, replied.routing, hidden)
             replied = answer_without_hidden(replied.model_copy(update={"routing": routing}), hidden)
+            if as_undefined:
+                replied = answered_as_seen(replied, decided.call)
             composed = {m.name for m in decided.call.metrics if m.composed}
             if shows_hidden_column(loaded, replied, hidden, composed):
                 # a statement reads a column the view hides, though the call named none: the
                 # SQL and what it read are withheld, as they are with `sees_sql` false
                 replied = withhold_from_caller(replied)
         return replied
+    if said_of is not package:  # a statement's own sentence may name a step on its way
+        own = {m.name for m in decided.call.metrics if m.composed}
+        replied = without_hidden(loaded, replied, route_names(loaded, hidden) - own, own)
     if replied.not_permitted is None:
-        replied = answerable_only(package, replied, read, hidden)
+        replied = answerable_only(said_of, replied, read, hidden)
     return refusal_reply(
-        package,
+        said_of,
         replied,
         decided.call,
         dry_run=asked_dry_run,
@@ -1107,6 +1152,7 @@ def _require_view(caller_view: object) -> CallerView | None:
                 },
                 "shared": caller_view.shared,
                 "sees_sql": caller_view.sees_sql,
+                "hidden_as": caller_view.hidden_as,
             },
             strict=True,
         )

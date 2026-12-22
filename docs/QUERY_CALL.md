@@ -450,13 +450,28 @@ print(result.verdict, result.rows_total)
   no time too. A call that names nothing hidden is answered even where a statement reads a
   column a hidden name stands for (the key of a hidden entity on the way): `sql`, `sql_also`,
   `tables_read` and `physical_lineage` are then null with `withheld_from_caller`, as they are
-  with `sees_sql: false`, so no reply names a hidden column. Under a row
+  with `sees_sql: false`. Hiding is per table and column: a column of another table spelled like
+  a hidden one is a different column, and a reply may show it. Under a row
   condition, each version of a dated table (`valid:`) the condition applies to is tested on its
   own: what a call reads from a looked-up version is shown only when that version passes the
   condition, not when another version of the same member does. A version the condition hides
   reads blank, as if it were not in the warehouse. A condition tested through a dated table is
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
+
+  `hidden_as` says how a hidden name is answered. `"not_permitted"`, the default, is described
+  above. With `"not_defined"`, `query`, `values`, `catalog` and `export` answer a hidden name as a
+  name the package does not define: the verdict, the reason, the message, the fixes, the options
+  and the text are those an unused name gets, also where a table or a column of the warehouse is
+  spelled the same. Any other value is refused when the view is built. With it:
+
+  - The numbers of an answer are the same with either value. What is left also answers: a measure
+    with two clocks, one of them hidden, is dated by the other, and an entity with two ways, one
+    of them through a hidden name, is reached by the other.
+  - A call by time that only a hidden clock could date stays `not_permitted`, as does a measure of
+    a `snapshot:` table whose clock is hidden: a measure with no clock counts all its rows
+    whatever window is asked, so it is not answered as one. No reply names the clock.
+  - A call the row conditions stop stays `not_permitted`.
 
   Row conditions rely on the following key and validity guarantees:
 

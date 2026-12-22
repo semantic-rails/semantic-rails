@@ -41,6 +41,7 @@ from semantic_rails.package_model import LoadedPackage, Package
 from semantic_rails.refusal import CallError, Closest, Instead, Refusal, RoutingEntry
 from semantic_rails.result import QueryResult, withhold_from_caller
 from semantic_rails.routing import (
+    UNANSWERED,
     VERDICT_RANK,
     RoutedCall,
     _disallowed,
@@ -263,19 +264,24 @@ def _metric_name(entry: Any) -> str | None:
 def _answers(package: Package, data: dict[str, Any], hidden: Collection[str]) -> bool:
     """Whether the call with `send` in place of its keys is answered: it reads, it names no
     fault and nothing hidden, check_formula and route_call accept it and its statements can be
-    built. Nothing is run."""
+    built. Nothing is run. An offer of an edition is routed in it and built from its whole."""
     try:
         changed = Call.model_validate(data)
         if package_faults(package, changed, hidden):
             return False
         loaded: LoadedPackage = package._loaded
         parsed = order_inputs(loaded, parse_call(changed))
-        if _hidden.written_hidden(loaded, parsed, hidden):
+        whole = loaded.whole or loaded
+        if _hidden.written_hidden(whole, parsed, hidden):
             return False
         routed = _route(loaded, parsed, hidden)
         if isinstance(routed, Refusal):
             return False
-        built = build_statements(loaded, routed, now=now_of(parsed))
+        if loaded.whole is not None:
+            from semantic_rails._undefined import built_from_whole
+
+            routed = built_from_whole(routed)
+        built = build_statements(whole, routed, now=now_of(parsed))
     except Exception:  # noqa: BLE001 - an offer that cannot be checked is not made
         return False
     return not isinstance(built, Refusal)
@@ -537,8 +543,14 @@ def refusal_reply(
     """The reply for a refusal, with the forms whose entity does not
     reach the measure dropped and `closest` filled. Under a caller's view the names it hides are
     left out of `closest`, of the readings `routing` lists by name and as ways, and of every
-    option and `instead` whose `send` writes one."""
+    option and `instead` whose `send` writes one. In an edition they are defined nowhere, so its
+    refusals stand as they are but for a hidden clock it keeps."""
     loaded: LoadedPackage = package._loaded
+    if loaded.whole is not None:
+        from semantic_rails._undefined import said
+
+        refusal = _with_closest(loaded, drop_unreached(loaded, refusal), loaded.unknown)
+        return _reply(package, said(refusal, loaded.unknown), call, dry_run, view_echo)
     if (
         hidden
         and refusal.reason == "raw_column"
@@ -598,7 +610,7 @@ def without_hidden(
     message = refusal.message
     subject = refusal.subject
     if refusal.not_permitted is None and _hidden.text_hidden(message, said):
-        message = "the call cannot be answered as written; catalog() lists the names you may use"
+        message = UNANSWERED
     # a subject read from a definition the call did not write can name a hidden name
     if refusal.not_permitted is None and subject is not None and _hidden.text_hidden(subject, said):
         subject = None
@@ -755,9 +767,11 @@ def _facts(package: LoadedPackage) -> dict[str, MeasureFacts]:
 
 def _columns(package: LoadedPackage, hidden: frozenset[str] = frozenset()) -> list[str]:
     """Every column a model file names: dimensions, derived columns, own clocks, key columns, and
-    the columns its measure lines read. Under a view, the ones that view shows."""
+    the columns its measure lines read. Under a view, the ones that view shows, in an edition of
+    the package too."""
     found: list[str] = []
-    withheld = _hidden.hidden_columns(package, hidden) if hidden else {}
+    hidden |= package.unknown
+    withheld = _hidden.hidden_columns(package.whole or package, hidden) if hidden else {}
     for defn in package.models.values():
         named = [*defn.dimensions, *defn.derived]
         named += [c.name for c in defn.clocks if c.borrowed is None]
@@ -792,8 +806,8 @@ def _with_closest(
     subject = refusal.subject or ""
     entries = {
         e.name: e
-        for e in catalog_entries(package, names_only=True)
-        if not _hidden.entry_hidden(package, e.name, e.kind, hidden)
+        for e in catalog_entries(package.whole or package, names_only=True)
+        if not _hidden.entry_hidden(package.whole or package, e.name, e.kind, hidden)
     }
     named: list[str] = []
     if refusal.reason == "unsupported":

@@ -426,9 +426,13 @@ def permit(package: LoadedPackage, call: ParsedCall, view: CallerView) -> NotPer
 
     A call with no metric is judged on its anchor. With no anchor, each possible candidate
     (`listing_possible`) is judged as an anchor would be; when every one is refused, the
-    refusal of the first by name is returned, so the call never offers a way the view refuses."""
-    hidden = _hidden.hidden_names(package, view)
-    filtered = sorted(e for e in view.row_conditions if e in package.graph.entities)
+    refusal of the first by name is returned, so the call never offers a way the view refuses.
+
+    An edition of a package (`_undefined.edition`) defines no hidden name, so a call writes none
+    of it; the row conditions are those of the whole package, whatever the edition leaves out."""
+    whole = package.whole or package
+    hidden = package.unknown if package.whole else _hidden.hidden_names(package, view)
+    filtered = sorted(e for e in view.row_conditions if e in whole.graph.entities)
     if not hidden and not filtered:
         return None
     anchor = call.detail_model if call.metrics else listing_anchor(package, call)
@@ -451,9 +455,10 @@ def _judged(
     anchor: str | None,
 ) -> NotPermitted | None:
     """`permit` for one reading of the call: a listing's rows read from ``anchor``."""
-    written = _hidden.written_hidden(package, call, hidden, () if anchor is None else (anchor,))
-    if written:
-        return _not_permitted("hidden_name", None, written)
+    if package.whole is None:
+        written = _hidden.written_hidden(package, call, hidden, () if anchor is None else (anchor,))
+        if written:
+            return _not_permitted("hidden_name", None, written)
     if not filtered:
         return None
     # The tables the call counts or lists first; then the member tables the call's `for`
@@ -467,7 +472,7 @@ def _judged(
                 names: list[str] = []
                 detail: Detail | None = None
                 for name, model in queried:
-                    cell, why = _reach(package, model, entity, view)
+                    cell, why = _reach(package.whole or package, model, entity, view)
                     if cell.cause == wanted and name not in names:
                         names.append(name)
                         detail = detail or why
@@ -501,6 +506,14 @@ def permit_clocks(
     if not hidden:
         return None
     dated = {m.model for m in _routed_reads(routed) if m.clock is not None and m.clock in hidden}
+    if view.hidden_as == "not_defined":  # several clocks, each hidden: none was chosen
+        dated |= {
+            m.model
+            for m in _routed_reads(routed)
+            if m.clock is None
+            and (clocks := package.models[m.model].clocks)
+            and all(clock.name in hidden for clock in clocks)
+        }
     if not by_time:
         dated = {model for model in dated if package.models[model].snapshot is not None}
     if not dated:

@@ -30,7 +30,7 @@ from semantic_rails.grammar import (
     print_tree,
 )
 from semantic_rails.package_files import references_in
-from semantic_rails.package_model import LoadedPackage
+from semantic_rails.package_model import UNNAMED, LoadedPackage
 from semantic_rails.refusal import CallError
 
 from .references import _ANY_IN_WHERE_FIX, _MEASURE_IN_WHERE_FIX, _MODEL_NAME_FIX, _model_name_fault
@@ -166,7 +166,8 @@ def _call_clocks(
     package: LoadedPackage, call: ParsedCall, hidden: Collection[str]
 ) -> list[str] | None:
     """Every clock the tables of the call's measures list; None when a name is unknown, so the
-    clock cannot be judged. A hidden name is read as unknown."""
+    clock cannot be judged. A hidden name is read as unknown; one left out of an edition is no
+    clock of it."""
     names: list[str] = []
     for metric in call.metrics:
         names += _formula_names(package, metric.formula, hidden=hidden)
@@ -183,6 +184,7 @@ def _call_clocks(
         for clock in package.models[measure.model].clocks:
             if clock.name not in clocks:
                 clocks.append(clock.name)
+    clocks = [name for name in clocks if not name.startswith(UNNAMED)]
     return clocks if names or anchor else None
 
 

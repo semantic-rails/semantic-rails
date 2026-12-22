@@ -30,6 +30,7 @@ from semantic_rails._routing.moments import (
     moment_text,
 )
 from semantic_rails._routing.references import (
+    UNANSWERED,
     _disallowed,
     column_readers,
     resolve_reference,
@@ -64,6 +65,7 @@ __all__ = [
     "Reading",
     "RoutedCall",
     "RoutedMeasure",
+    "UNANSWERED",
     "UnmatchedCheck",
     "VERDICT_RANK",
     "WayChoice",

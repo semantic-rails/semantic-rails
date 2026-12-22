@@ -32,6 +32,7 @@ from .call_inputs import _call_counts, _formula_names, _swap, _written
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments, _row_moments
 from .references import (
     _NOTHING_REACHES,
+    UNANSWERED,
     _call_key,
     _disallowed,
     _Fail,
@@ -348,7 +349,9 @@ class _CallRouter:
         if disallowed is not None:
             self.fail(_not_defined_disallowed(shown, disallowed), key, text, text)
             return None
-        if any(_is_key_column(d, name) for d in package.models.values()):
+        if name not in package.unknown and any(
+            _is_key_column(d, name) for d in package.models.values()
+        ):
             self.fail(
                 _refuse(
                     "raw_column", shown, f"{shown} is a key column; write its entity in a measure."
@@ -734,7 +737,8 @@ class _CallRouter:
             after_any = [h for h in hops if h.kind == "any"]
             if not (dated and after_any):
                 continue
-            member = package.models[after_any[-1].model]
+            # every clock the table has: a clock left out of an edition still dates its rows
+            member = (package.whole or package).models[after_any[-1].model]
             own = [c.name for c in member.clocks if c.borrowed is None]
             if len(own) > 1:
                 key = ("by", 0)
@@ -749,7 +753,9 @@ class _CallRouter:
                         reading.reference,
                         f"{reading.reference} reads a dated table past any(); the members' "
                         f"table has the clocks {', '.join(own)}, and nothing in a call says "
-                        "which one dates the lookup.",
+                        "which one dates the lookup."
+                        if package.unknown.isdisjoint(own)
+                        else UNANSWERED,
                     ),
                     key,
                     use.name,
@@ -807,7 +813,8 @@ class _CallRouter:
             and measure.tree.function == "count_distinct"
             and isinstance(measure.tree.argument, Reference)
         ):
-            got = _read(package, use.model, measure.tree.argument, "measure")
+            # its own line is read as the whole package reads it, whatever a call may name
+            got = _read(package.whole or package, use.model, measure.tree.argument, "measure")
             # the measure's own definition asks its argument
             self.note_definition(use.name, measure.tree.argument, (use.name,))
             asked = f"inside {use.name}"
