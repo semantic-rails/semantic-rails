@@ -89,6 +89,9 @@ SQL_FUNCTION_NAMES = frozenset(
         # A generated series of days, in Snowflake's, BigQuery's, Trino/Athena's and Databricks'
         # spellings. Engine-only: the dialects' call_names keep them out of `call` expressions.
         "ARRAY_GENERATE_RANGE",
+        # Snowflake: a VARIANT's number as a float, blank for any other type
+        # (dialects.SnowflakeDialect.number_or_blank).
+        "AS_DOUBLE",
         "AVG",
         # A boolean group's lowest and highest value (dialects.SqlDialect.boolean_bounds).
         "BOOL_AND",
@@ -525,7 +528,8 @@ class SqlCase:
 class SqlCast:
     expr: SqlExpr
     type_name: str
-    # TRY_CAST (DuckDB): blank where the value has no such reading, the type pair included.
+    # TRY_CAST: blank where the value has no such reading, the type pair included on DuckDB;
+    # Snowflake takes only a string.
     try_cast: bool = False
 
     def __post_init__(self) -> None:

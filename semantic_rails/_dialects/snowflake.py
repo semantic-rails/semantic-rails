@@ -54,6 +54,17 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
             [SqlCaseWhen(aware, SqlCast(utc, "TIMESTAMP_NTZ"))], SqlCast(value, "TIMESTAMP_NTZ")
         )
 
+    def number_or_blank(self, value: Any) -> Any:
+        # TRY_CAST takes only a string here
+        # (docs.snowflake.com/en/sql-reference/functions/try_cast). AS_DOUBLE gives a VARIANT's
+        # integer, decimal or float as a FLOAT and is NULL for any other type
+        # (docs.snowflake.com/en/sql-reference/functions/as), so a float keeps the digits its text
+        # drops. A value it leaves blank is read through its text: a DECFLOAT or a number's text
+        # has its value, and a date, a time, a boolean or any other text is blank.
+        number = SqlCall("AS_DOUBLE", [SqlCall("TO_VARIANT", [value])])
+        text = SqlCast(SqlCast(value, "VARCHAR"), "DOUBLE", try_cast=True)
+        return SqlCall("COALESCE", [number, text])
+
     def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         return SqlCall(
             "DATEDIFF",

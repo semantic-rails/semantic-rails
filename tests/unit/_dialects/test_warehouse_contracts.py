@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from semantic_rails import CallerView, RowCondition, export, query
+from semantic_rails._compatibility_data import _counts
 from semantic_rails._view_slots import values_for
 from semantic_rails.call import Call, parse_call
 from semantic_rails.compiler import build_statements
@@ -19,7 +20,7 @@ from semantic_rails.loader import load_package_texts
 from semantic_rails.renderer import render_statement
 from semantic_rails.routing import route_call
 from semantic_rails.seam import bind_view, verify_statement
-from semantic_rails.sql_ast import StatementSet
+from semantic_rails.sql_ast import SqlIdentifier, SqlLiteral, SqlTableRef, StatementSet
 
 WAREHOUSES = ("snowflake", "bigquery", "databricks")
 COUNT = {"metrics": ["accounts"]}
@@ -374,3 +375,52 @@ def test_only_recognized_numeric_types_pass_an_extremum_probe(warehouse_type, nu
     from semantic_rails._comparison_types import probe_problem
 
     assert (probe_problem(((warehouse_type,),), ("numeric0",)) is None) is numeric
+
+
+def test_snowflake_summaries_try_cast_only_text():
+    """Snowflake takes TRY_CAST from a string alone, and a value column may hold a number, a
+    ratio, a date or a text. Each median reads its column in one form that is legal for all."""
+    loaded = load_package_texts(
+        {
+            "package.yml": "package: shop\nwarehouse: snowflake\nschema: shop",
+            "graph.yml": "entities: []",
+            "models/orders.yml": (
+                "table: orders\nclocks: [ordered_at]\nmeasures:\n  orders: count()\n"
+                "  revenue: sum(amount) as usd\n  last_day: max(ordered_on)\n"
+                "  last_note: max(note)\n"
+            ),
+        }
+    )
+    assert loaded.package, loaded.findings
+    metrics = ["orders", "revenue", {"mean": "revenue / orders"}, "last_day", "last_note"]
+    out = query(loaded.package, {"metrics": metrics}, dry_run=True)
+    assert out.verdict == "composed" and out.sql_also is not None, out.message
+    summaries = next(s.sql for s in out.sql_also if s.for_ == "column_summaries")
+    for column in ("orders", "revenue", "mean", "last_day", "last_note"):
+        value = f"answer.{column}"
+        assert (
+            f"MEDIAN(COALESCE(AS_DOUBLE(TO_VARIANT({value})), "
+            f"TRY_CAST(CAST({value} AS VARCHAR) AS DOUBLE)))"
+        ) in summaries
+    statements = [out.sql, *(s.sql for s in out.sql_also)]
+    assert not any(re.search(r"TRY_CAST\((?!CAST\(\S+ AS VARCHAR\))", sql) for sql in statements)
+
+
+def test_compared_routes_number_their_rows_in_an_order():
+    """Snowflake refuses ROW_NUMBER() with no ORDER BY in its window."""
+    seen = []
+
+    def one(statement):
+        seen.append(render_statement(statement, "snowflake").sql)
+        return {field.alias: 0 for field in statement.select}
+
+    def side(name):
+        found = [SqlIdentifier([name])], SqlLiteral(1), SqlLiteral(False)
+        run = Mock(expr=lambda model, column: SqlIdentifier([column]))
+        run.endpoints.return_value = found
+        return name, run, SimpleNamespace(model="events", hops=[SimpleNamespace(columns=["user"])])
+
+    sides = [side("old"), side("new")]
+    assert set(_counts(SimpleNamespace(one=one), sides, SqlTableRef("events"), 3).values()) == {0}
+    assert "ROW_NUMBER() OVER (ORDER BY old0 ASC) AS source_id" in seen[0]
+    assert "OVER ()" not in seen[0]
