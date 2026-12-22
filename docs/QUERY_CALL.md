@@ -713,6 +713,9 @@ It returns one page: `name` as asked; `count_of`, the entity whose members each 
 word whose lower case differs from one warehouse to another (`Straße`) is refused, `unsupported`,
 and nothing is sent. `values` takes no `timeout_s`.
 
+The Query MCP runs up to four calls at once; a call's timeout starts when it runs. Overlapping calls
+on one DuckDB file share it, with up to the memory limit for each.
+
 The Query MCP gives engine-managed `query` and `values` calls 30 seconds to open the connection
 and run their statements. Set `--timeout-s 120` for a longer call or `--timeout-s 0` to disable
 the bound. After a timeout, the server waits for connection cleanup before starting another

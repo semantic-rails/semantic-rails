@@ -10,7 +10,8 @@ The connection rules:
   in `package.yml` above all, is refused the same way it is at load (`unknown_key`, whose fix names
   `<key>_env`). No message holds a value.
 - **One call, one connection**, opened read-only where the adapter can, every statement of the
-  call run on it, closed when the call ends, whatever happened (`opened`).
+  call run on it, closed when the call ends, whatever happened (`opened`). A server's calls that
+  overlap on one DuckDB file open it once and share it (`_connection_adapters.SharedFiles`).
 - **`timeout_s`** bounds the call's warehouse time, every statement together: each statement is
   given the time left through the adapter's own statement timeout, and when the bound is reached
   the statement fails with kind `timeout`. A statement may be given a lower limit of its own
@@ -46,7 +47,7 @@ import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -67,12 +68,11 @@ from semantic_rails._connection_adapters import (
     open_adapter,
 )
 from semantic_rails._connection_deadline import (
-    ConnectionDeadline,
     ConnectionWorker,
     DeadlineExpired,
     active_deadline,
     deadline_scope,
-    duckdb_ceiling,
+    managed_connections,
     memory_bytes,
 )
 from semantic_rails._connection_executor import ExecutorAdapter, ExecutorFailed, is_executor
@@ -90,6 +90,7 @@ from semantic_rails.package_model import Package
 from semantic_rails.result import WarehouseError
 
 if TYPE_CHECKING:
+    from semantic_rails._connection_adapters import SharedFiles
     from semantic_rails.db_parts.base import WarehouseAdapter
     from semantic_rails.sql_preparation import (
         ParameterSlot,
@@ -183,6 +184,8 @@ class ConnectionPlan:
     # The catalog a dotted `schema:` (catalog.schema) names, which a DuckDB file is attached
     # under so the statements' names read it; None otherwise.
     catalog: str | None = None
+    # A server's DuckDB files, each opened once for the calls that overlap; None: opened alone.
+    files: SharedFiles | None = field(default=None, repr=False)
 
     @property
     def binds_parameters(self) -> bool:
@@ -217,7 +220,9 @@ def resolve(
         return None
     literal = set(argument_keys(warehouse)) - set(package_keys(warehouse))
     options = {key: _text(value) for key, value in given.items() if key not in literal}
-    if warehouse == "duckdb" and (ceiling := duckdb_ceiling.get()) is not None:
+    managed = managed_connections.get()
+    if warehouse == "duckdb" and managed is not None:
+        ceiling = managed.duckdb_limit
         if "memory_limit" in options:
             ceiling = min(ceiling, memory_bytes(options["memory_limit"]))
         options["memory_limit"] = f"{ceiling}B"
@@ -234,6 +239,7 @@ def resolve(
         secrets=secrets,
         base=base,
         catalog=dotted[0] if len(dotted) == 2 and dotted[0] else None,
+        files=None if managed is None else managed.files,
     )
 
 
@@ -664,7 +670,7 @@ def opened(
             yield conn
         return
     if timeout_s is not None and timeout_s < deadline.remaining:
-        deadline = ConnectionDeadline(time.monotonic() + timeout_s, deadline.slot)
+        deadline = replace(deadline, end=time.monotonic() + timeout_s)
     with deadline.opened(dial, WarehouseConnection.close) as (conn, worker):
         conn._managed = worker
         conn._timeout_s = deadline.remaining
@@ -754,6 +760,7 @@ def _open(
             query_tag=query_tag,
             catalog=plan.catalog,
             time_zone=time_zone,
+            files=plan.files,
         )
     except Exception as fault:
         raise ConnectionFailed(

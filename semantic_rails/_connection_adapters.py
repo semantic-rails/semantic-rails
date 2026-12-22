@@ -29,8 +29,10 @@ Implements how the connection module opens a warehouse, on the adapters in `db.p
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
+import threading
 import weakref
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -81,14 +83,16 @@ def open_adapter(
     query_tag: str | None,
     catalog: str | None = None,
     time_zone: str | None = None,
+    files: SharedFiles | None = None,
 ) -> WarehouseAdapter:
     """The adapter for one call, connected. `options` are the map's options as text, without
     the literal secrets, which are in `secrets`. `catalog` is the one a dotted `schema:` names,
     which a DuckDB file is attached under. `time_zone` is the zone the call's statements name:
     Snowflake's native session opens in it, so no statement has to set it; the other adapters
-    read it from each statement. Raises what the adapter or its driver raises."""
+    read it from each statement. With `files`, a DuckDB file is read together with the calls that
+    overlap. Raises what the adapter or its driver raises."""
     if warehouse == "duckdb":
-        return _duckdb(options, base, catalog)
+        return _duckdb(options, base, catalog, files)
     kind = connection_kind(warehouse, {**options, **secrets})
     if warehouse == "postgres":
         adapter: WarehouseAdapter = _postgres(dict(options), secrets.get("password"))
@@ -121,7 +125,9 @@ def open_adapter(
 # ---------------------------------------------------------------- DuckDB
 
 
-def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) -> WarehouseAdapter:
+def _duckdb(
+    options: Mapping[str, str], base: Path | None, catalog: str | None, files: SharedFiles | None
+) -> WarehouseAdapter:
     """A DuckDB database file, read-only. `path_env` can override `path`. The variable is read
     here, when the call connects. A relative path in `package.yml` is relative to the package
     folder; one in the argument, to the working folder. Only a regular file that exists is
@@ -159,7 +165,8 @@ def _duckdb(options: Mapping[str, str], base: Path | None, catalog: str | None) 
             f"The DuckDB connection.{option} names no "
             "database file that exists: give the path of the .duckdb file.",
         )
-    return _attached_duckdb(str(file.absolute()), catalog, options.get("memory_limit"))
+    attach = _attached_duckdb if files is None else files.join
+    return attach(str(file.absolute()), catalog, options.get("memory_limit"))
 
 
 # The catalog name a DuckDB file is attached under when its own name cannot be used. Attached
@@ -239,6 +246,75 @@ def _attached_duckdb(
                 self._remove_spill()
 
     return AttachedDuckDB(path)
+
+
+@dataclass
+class _SharedFile:
+    """One DuckDB file open for the calls that read it now."""
+
+    file: tuple[int, int]  # the file itself: its device and inode
+    key: tuple[Any, ...]  # what a call must have in common with the others to read it with them
+    adapter: Any
+    readers: int = 0
+    most: int = 1  # the most readers at once so far
+
+
+class SharedFiles:
+    """The DuckDB files a server's calls read, each opened once for the calls that overlap.
+
+    Closing any handle of a file drops every lock this process holds on it (POSIX `fcntl`). With
+    a handle a call, the first call to end would let another process write the file while the
+    others still read it, and DuckDB then returns wrong rows, not an error. So calls that overlap
+    read through one database instance, each on cursors of its own (a DuckDB cursor is a
+    connection: its time zone, catalog and interrupt are its own), and no handle of a file is
+    closed while a call reads it. The last call to end closes the file, so a writer waits for the
+    running calls only, and the next call reads what it wrote."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()  # held while a file is opened or closed
+        self._open: list[_SharedFile] = []
+
+    def join(self, path: str, named: str | None, memory_limit: str | None) -> WarehouseAdapter:
+        """An adapter over the file for one call; its `close` leaves the file to the others."""
+        from semantic_rails.db import DuckDBAdapter
+
+        with self._lock:
+            found = os.stat(path)
+            file = (found.st_dev, found.st_ino)
+            # A file replaced or copied over is not the one the running calls read.
+            key = (*file, found.st_mtime_ns, found.st_size, named, memory_limit)
+            held = [one for one in self._open if one.key == key]
+            if not held:
+                held = [_SharedFile(file, key, _attached_duckdb(path, named, memory_limit))]
+                self._open += held
+            shared = held[0]
+            if memory_limit and shared.readers == shared.most:
+                # The limit is the instance's: raised, so each call has what it would have alone.
+                raised = (shared.most + 1) * int(memory_limit.removesuffix("B"))
+                shared.adapter._db.conn.execute(f"SET memory_limit = '{raised}B'")
+                shared.most += 1
+            shared.readers += 1
+        leave = self._leave
+
+        class Reader(DuckDBAdapter):
+            def __init__(self) -> None:
+                self._db = shared.adapter._db
+
+            def close(self) -> None:
+                leave(shared)
+
+        return Reader()
+
+    def _leave(self, shared: _SharedFile) -> None:
+        with self._lock:
+            shared.readers -= 1
+            same = [one for one in self._open if one.file == shared.file]
+            if any(one.readers for one in same):
+                return
+            self._open = [one for one in self._open if one.file != shared.file]
+            for one in same:
+                with suppress(Exception):
+                    one.adapter.close()
 
 
 def _attach_file(connection: Any, path: str, named: str | None) -> str:

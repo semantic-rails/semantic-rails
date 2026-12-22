@@ -79,8 +79,7 @@ def dataset_tool(loaded: Loaded, operator: Operator, directory: Path, stack: Exi
             _, workspace = _pin(Path(scratch), opened)
             staged = workspace / ("dataset" + Path(name).suffix)
             package = loaded.package()
-            opened.enter_context(operator.deadline())
-            connection = operator.connection()
+            connection = opened.enter_context(operator.connected(package))
             if connection is not None and not isinstance(connection, Mapping):
                 raise Refused(
                     "Dataset export requires a streaming connection map.", "invalid_connection"

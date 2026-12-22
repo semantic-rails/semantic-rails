@@ -148,6 +148,9 @@ connection:
   On Linux and macOS, `--export-dir <directory>` adds `export_dataset` for local files. It requires
   an existing directory that the filesystem can address through an open handle. The tool returns
   the file path, checksum, columns and up to five preview rows.
+  Up to four calls run together, each sending its warehouse statements one after another; more
+  wait their turn, and their timeout starts when they run. DuckLake and MotherDuck calls, and
+  those of an embedder's executor, run one at a time.
 - **The Architect server** (`semantic-rails-architect-mcp --workspace-root <folder>`) builds and
   checks packages: `guide`, `create_project`, `project_status`, `write_files`, `list_tables`,
   `profile_table`, `check` and `query`. See [the Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md).
