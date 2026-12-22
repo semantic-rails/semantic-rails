@@ -115,9 +115,14 @@ def test_a_check_names_the_saved_question_that_a_new_version_breaks(tmp_path):
     assert [change.selector for change in report.compare.changes] == ["call[1]"]
 
 
-def test_a_changed_meaning_shows_in_a_dry_run(tmp_path, shop):
-    folder = edited(tmp_path / "shop", "models/orders.yml", "= 'paid'", "!= 'paid'")
-    changed = engine.load_package(folder)
+@pytest.fixture
+def other_meaning(tmp_path) -> Path:
+    """The shop with another meaning of `revenue`, under the same name."""
+    return edited(tmp_path / "shop", "models/orders.yml", "= 'paid'", "!= 'paid'")
+
+
+def test_a_changed_meaning_shows_in_a_dry_run(other_meaning, shop):
+    changed = engine.load_package(other_meaning)
     old, new = (engine.query(p, {"metrics": ["revenue"]}, dry_run=True) for p in (shop, changed))
     assert old.definitions_used[0].expr != new.definitions_used[0].expr
     assert old.sql != new.sql
@@ -126,9 +131,8 @@ def test_a_changed_meaning_shows_in_a_dry_run(tmp_path, shop):
 @pytest.mark.xfail(
     strict=True, raises=AssertionError, reason="a check compares routes, and not what a name means"
 )
-def test_a_check_names_a_definition_whose_meaning_changed(tmp_path):
-    folder = edited(tmp_path / "shop", "models/orders.yml", "= 'paid'", "!= 'paid'")
-    report = engine.check_package(folder, against=HERE / "shop", live=False)
+def test_a_check_names_a_definition_whose_meaning_changed(other_meaning):
+    report = engine.check_package(other_meaning, against=HERE / "shop", live=False)
     assert "revenue" in report.compare.model_dump_json()
 
 
@@ -182,9 +186,10 @@ def test_a_hidden_name_reads_as_one_the_package_never_had(shop, function, asked)
         said(function(shop, **{key: name}, caller_view=person))
         for name in (asked, misspelled(asked))
     ]
-    for reply in replies:  # which names are closest turns on the spelling; the next test reads them
+    for reply in replies:  # which names are closest turns on the spelling, but none is hidden
+        close = str(reply.get("closest")), str((reply.get("refusal") or {}).pop("fix", None))
+        assert not [name for name in hidden if any(name in text for text in close)]
         reply["closest"] = bool(reply.get("closest"))
-        (reply.get("refusal") or {}).pop("fix", None)  # `catalog` and `values` name them here
     assert misspelled(replies[0]) == replies[1]
 
 
