@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
-from collections.abc import Callable, Sequence
+import itertools
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,7 @@ from semantic_rails.sql_ast import (
     SqlLiteral,
     SqlTableRef,
     boolean_chain,
+    relation_names,
 )
 
 if TYPE_CHECKING:
@@ -198,7 +200,8 @@ class Ctx:
     conditions: list[tuple[Any, Callable[[Reference], ComparisonOperand | None]]] = field(
         default_factory=list, init=False
     )
-    _used: dict[str, int] = field(default_factory=dict, init=False)
+    # Every name the statement being built has, in lower case.
+    _taken: set[str] = field(default_factory=set, init=False)
     # Schema, table and output names that a generated CTE or table alias must not shadow.
     _read_names: frozenset[str] = field(default=frozenset(), init=False)
 
@@ -231,32 +234,36 @@ class Ctx:
         self._read_names |= seen
 
     def fresh(self) -> Ctx:
-        """This build, with every name free again: each statement names its own."""
-        self._used.clear()
+        """This build, with every name free again: each statement names its own. A statement over
+        a finished query first holds that query's names (``hold``)."""
+        self._taken.clear()
         return self
 
+    def hold(self, query: Any) -> None:
+        """Keep the names a finished query has, for a statement built around it to give none of
+        them again: a warehouse refuses one statement with two CTEs of a name."""
+        self._taken |= relation_names(query)
+
     def name(self, stem: str) -> str:
-        """A name no other CTE or alias of this build has: ``stem``, then ``stem_2`` and on. The
-        builder's own stems are its own words, none a word of SQL, and never the name of a
+        """A name no other CTE or alias of this statement has: ``stem``, then ``stem_2`` and on.
+        The builder's own stems are its own words, none a word of SQL, and never the name of a
         schema, a database or a table the statement reads, which it would hide (ClickHouse
         reads ``periods.time_entries`` as the CTE ``periods``)."""
-        while True:
-            seen = self._used.get(stem, 0) + 1
-            self._used[stem] = seen
-            found = stem if seen == 1 else f"{stem}_{seen}"
-            if found.lower() not in self._read_names:
-                return found
+        return self._first_free(stem if n == 1 else f"{stem}_{n}" for n in itertools.count(1))
 
     def alias(self, model: str) -> str:
         """The alias of a model's table: its name and a number, ``accounts_1``, then
         ``accounts_2``; with the number it is never a word of SQL, whatever the model is named,
         nor a schema's or a table's name the statement reads."""
-        while True:
-            seen = self._used.get(model, 0) + 1
-            self._used[model] = seen
-            found = f"{model}_{seen}"
-            if found.lower() not in self._read_names:
-                return found
+        return self._first_free(f"{model}_{n}" for n in itertools.count(1))
+
+    def _first_free(self, names: Iterable[str]) -> str:
+        """Tested by the whole name and not counted by its stem: the second ``known_tags`` and the
+        first of a model named ``tags_2`` are one name."""
+        used = (self._taken, self._read_names)
+        found = next(name for name in names if not any(name.lower() in held for held in used))
+        self._taken.add(found.lower())
+        return found
 
     # ------------------------------------------------------------ the package
     def model(self, name: str) -> ModelDef:

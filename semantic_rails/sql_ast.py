@@ -926,6 +926,19 @@ def sql_nodes(node: Any, *, descend_into_queries: bool = True) -> Iterator[Any]:
                 stack.extend(getattr(node, name) for name in reversed(names))
 
 
+def relation_names(query: Any) -> set[str]:
+    """Every CTE, table and alias name in ``query``, at any depth, in lower case, so that a new
+    one is like none of them."""
+    found: set[str] = set()
+    for node in sql_nodes(query):
+        if isinstance(node, SqlTableRef):
+            # a table's schema or database too, which a CTE of that name would hide
+            found |= {node.name, node.alias, *node.name.split(".")}
+        elif isinstance(node, SqlCte):
+            found.add(node.name)
+    return {name.lower() for name in found}
+
+
 # ---------------------------------------------------------------- the statements of one call
 # What build_statements returns and render_statement gives back.
 Purpose = Literal[

@@ -35,6 +35,7 @@ from semantic_rails.sql_ast import (
     SqlTableRef,
     boolean_chain,
     field_names,
+    relation_names,
     sql_nodes,
 )
 
@@ -42,7 +43,7 @@ from semantic_rails.sql_ast import (
 def equal_joins(query: Any, dialect: SqlDialect, *, scoped: bool = False) -> Any:
     """``query`` with every left join that compares its sides other than by equality rewritten
     as one that compares them by equality alone (the module's docstring says how)."""
-    names = _names(query)
+    names = relation_names(query)
     return _rebuild(query, lambda select: _select(select, dialect, names, scoped))
 
 
@@ -63,18 +64,6 @@ def _rebuild(node: Any, on_select: Callable[[SqlSelect], SqlSelect]) -> Any:
             changes[name] = rebuilt
     built = replace(node, **changes) if changes else node
     return on_select(built) if isinstance(built, SqlSelect) else built
-
-
-def _names(query: Any) -> set[str]:
-    """Every alias and CTE name the statement uses, so a new one is like none of them."""
-    found: set[str] = set()
-    for node in sql_nodes(query):
-        if isinstance(node, SqlTableRef):
-            # a table's schema or database too, which a CTE of that name would hide
-            found |= {node.name, node.alias, *node.name.split(".")}
-        elif isinstance(node, SqlCte):
-            found.add(node.name)
-    return {name.lower() for name in found}
 
 
 def _fresh(names: set[str], stem: str) -> str:

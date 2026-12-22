@@ -517,6 +517,7 @@ def shown_names(ctx: Ctx, keys: tuple[Key, ...], names: tuple[str, ...]) -> tupl
 
 def project(ctx: Ctx, tree: SqlSelect, names: tuple[str, ...], filters: list[Any]) -> SqlSelect:
     """Project or filter a finished query, preserving its ordering through the outer SELECT."""
+    ctx.hold(tree)
     source = ctx.name("result")
     fields = list(tree.select)
     order = []
@@ -1017,6 +1018,7 @@ def page(ctx: Ctx, answer: SqlSelect) -> Statement:
 
 
 def _over(ctx: Ctx, answer: SqlSelect) -> tuple[str, SqlCte]:
+    ctx.hold(answer)
     name = ctx.name("answer")
     return name, SqlCte(name, replace(answer, order_by=[]))
 
@@ -1051,6 +1053,7 @@ def column_summaries(
     have rows. Its pairs counted per period (``e_period``, ``e_rows``) and its different groups
     (``e_groups``) are read beside the summaries, one row per period, so the reply can count the
     empty periods of exactly the range it counts over."""
+    ctx.hold(unfilled)
     name, cte = _over(ctx, answer)
     fields: list[SqlField] = []
     for i, column in enumerate(names):

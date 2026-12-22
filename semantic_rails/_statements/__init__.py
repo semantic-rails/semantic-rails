@@ -100,8 +100,9 @@ def build(
         if ctx.call.show is not None:
             names = shown_names(ctx, keys, names)
             before_show = answer_tree
-            answer_tree = project(ctx, before_show, names, [])
-            statements[0] = replace(statements[0], tree=project(ctx, statements[0].tree, names, []))
+            answer_tree = project(ctx.fresh(), before_show, names, [])
+            shown_page = project(ctx.fresh(), statements[0].tree, names, [])
+            statements[0] = replace(statements[0], tree=shown_page)
         types = _equal_types(ctx, comparison_types(ctx.fresh()))
         if types is not None:
             statements.insert(0, types)
