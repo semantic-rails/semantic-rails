@@ -1,0 +1,5 @@
+package: shop
+warehouse: duckdb
+schema: main
+timezone: UTC
+week_start: monday

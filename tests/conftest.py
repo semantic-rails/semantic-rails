@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import builtins
 import importlib.abc
+import importlib.metadata
 import io
 import os
 import pathlib
@@ -47,6 +48,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini(
         "unit_budget_seconds", "the most the unit tests may take together", default="30.0"
     )
+
+
+def pytest_report_header() -> str:
+    return f"duckdb: {importlib.metadata.version('duckdb')}"
 
 
 # ---------------------------------------------------------------- markers by folder and fixture

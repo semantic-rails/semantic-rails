@@ -1,0 +1,301 @@
+# Questions about the shop, and the facts of the reply that each got. Write a question by hand, with
+# its `call`; the head of test_embedding.py says how to write the replies.
+revenue and orders by country:
+  call:
+    metrics: [revenue, orders]
+    by: [customer.country]
+    time: {from: 2026-01, to: 2026-02, now: '2026-02-20T00:00:00Z'}
+  reply:
+    verdict: defined
+    columns:
+    - {name: customer.country, kind: group, type: string}
+    - name: revenue
+      kind: value
+      basis: defined
+      definition: revenue
+      type: decimal
+      unit: usd
+      clock: ordered_on
+      computed_over: window
+      may_be_added_up: {across_groups: true}
+      total: '420.00'
+    - name: orders
+      kind: value
+      basis: defined
+      definition: orders
+      type: integer
+      clock: ordered_on
+      computed_over: window
+      may_be_added_up: {across_groups: true}
+      total: 6
+    rows:
+    - [France, '350.00', 4]
+    - [Japan, '30.00', 1]
+    - [null, '40.00', 1]
+    rows_total: 3
+    time:
+      from: 2026-01
+      to: 2026-02
+      first_day: '2026-01-01'
+      last_day: '2026-02-28'
+      timezone: UTC
+      data_through: '2026-02-14'
+      partial_periods:
+      - period: '2026-01-01'
+        why: data_not_through
+        measures: [revenue, orders]
+      empty_periods: {fill: none, set_by: default}
+      measures:
+      - {measure: revenue, clock: ordered_on, clock_set_by: measure_pin, window_applied: true, data_through: '2026-02-14',
+        data_through_from: last_row}
+      - {measure: orders, clock: ordered_on, clock_set_by: measure_pin, window_applied: true, data_through: '2026-02-14',
+        data_through_from: last_row}
+    unmatched:
+    - {measure: revenue, step: customer, case: blank_key, rows: 0}
+    - {measure: revenue, step: customer, case: no_member, rows: 1, keys: 1}
+    - {measure: revenue, step: ordered_on, case: blank_clock, rows: 0}
+    - {measure: orders, step: customer, case: blank_key, rows: 0}
+    - {measure: orders, step: customer, case: no_member, rows: 1, keys: 1}
+    - {measure: orders, step: ordered_on, case: blank_clock, rows: 0}
+    definitions_used:
+    - {name: revenue, kind: measure, expr: sum(amount) where status = 'paid' by ordered_on as usd, internal: false}
+    - {name: orders, kind: measure, expr: count() by ordered_on, internal: false}
+    tables_read: ['main.src_customers: country, customer_id', 'main.src_orders: amount, customer_id, ordered_on,
+        status']
+a metric by month:
+  call:
+    metrics: [average_order]
+    time: {from: 2026-01, to: 2026-02, grain: month, now: '2026-02-20T00:00:00Z'}
+  reply:
+    verdict: defined
+    columns:
+    - {name: month, kind: time, type: date, grain: month}
+    - name: average_order
+      kind: value
+      basis: defined
+      definition: average_order
+      type: float
+      unit: usd
+      clock: ordered_on
+      computed_over: period
+      may_be_added_up: {across_periods: false}
+      total: 70.0
+    rows:
+    - ['2026-01-01', 50.0]
+    - ['2026-02-01', 90.0]
+    rows_total: 2
+    time:
+      from: 2026-01
+      to: 2026-02
+      grain: month
+      first_day: '2026-01-01'
+      last_day: '2026-02-28'
+      timezone: UTC
+      data_through: '2026-02-14'
+      partial_periods:
+      - {period: '2026-02-01', why: data_not_through}
+      empty_periods: {fill: none, set_by: default, omitted: 0, filled: 0}
+      measures:
+      - {measure: revenue, clock: ordered_on, clock_set_by: measure_pin, window_applied: true, data_through: '2026-02-14',
+        data_through_from: last_row}
+      - {measure: orders, clock: ordered_on, clock_set_by: measure_pin, window_applied: true, data_through: '2026-02-14',
+        data_through_from: last_row}
+    unmatched:
+    - {measure: revenue, step: ordered_on, case: blank_clock, rows: 0}
+    - {measure: orders, step: ordered_on, case: blank_clock, rows: 0}
+    definitions_used:
+    - {name: average_order, kind: metric, expr: revenue / orders as usd, internal: false}
+    - {name: revenue, kind: measure, expr: sum(amount) where status = 'paid' by ordered_on as usd, internal: false}
+    - {name: orders, kind: measure, expr: count() by ordered_on, internal: false}
+    tables_read: ['main.src_orders: amount, ordered_on, status']
+a formula written in the call, first page:
+  call:
+    metrics:
+    - {margin_rate: margin / revenue}
+    by: [customer.segment]
+    order: [margin_rate desc]
+    limit: 1
+  reply:
+    verdict: composed
+    columns:
+    - {name: customer.segment, kind: group, type: string}
+    - name: margin_rate
+      kind: value
+      basis: composed
+      type: float
+      clock: ordered_on
+      computed_over: window
+      may_be_added_up: {across_groups: false}
+      total: 0.5119047619047619
+    rows:
+    - [trade, 0.55]
+    rows_total: 3
+    next_offset: 1
+    time:
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+      measures:
+      - {measure: margin, clock: ordered_on, clock_set_by: measure_pin}
+      - {measure: revenue, clock: ordered_on, clock_set_by: measure_pin}
+    unmatched:
+    - {measure: margin, step: customer, case: blank_key, rows: 0}
+    - {measure: margin, step: customer, case: no_member, rows: 1, keys: 1}
+    - {measure: revenue, step: customer, case: blank_key, rows: 0}
+    - {measure: revenue, step: customer, case: no_member, rows: 1, keys: 1}
+    definitions_used:
+    - {name: margin, kind: measure, expr: sum(amount - cost) where status = 'paid' by ordered_on as usd,
+      internal: false}
+    - {name: revenue, kind: measure, expr: sum(amount) where status = 'paid' by ordered_on as usd, internal: false}
+    tables_read: ['main.src_customers: customer_id, segment', 'main.src_orders: amount, cost, customer_id,
+        status']
+a filter that can't be tested on every row:
+  call:
+    metrics: [orders]
+    where: [customer.country = 'Japan']
+  reply:
+    verdict: defined
+    columns:
+    - {name: orders, kind: value, basis: defined, definition: orders, type: integer, clock: ordered_on,
+      computed_over: window, total: 1}
+    rows:
+    - [1]
+    rows_total: 1
+    time:
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+      measures:
+      - {measure: orders, clock: ordered_on, clock_set_by: measure_pin}
+    unmatched:
+    - {measure: orders, step: customer, case: blank_key, rows: 0}
+    - {measure: orders, step: customer, case: no_member, rows: 0, keys: 0}
+    - {measure: orders, step: customer, case: filter_untested, rows: 1, filter: customer.country = 'Japan'}
+    definitions_used:
+    - {name: orders, kind: measure, expr: count() by ordered_on, internal: false}
+    tables_read: ['main.src_customers: country, customer_id', 'main.src_orders: customer_id']
+a stock level by month:
+  call:
+    metrics: [units_in_stock]
+    time: {from: 2026-01, to: 2026-02, grain: month, now: '2026-03-20T00:00:00Z'}
+  reply:
+    verdict: defined
+    columns:
+    - {name: month, kind: time, type: date, grain: month}
+    - name: units_in_stock
+      kind: value
+      basis: defined
+      definition: units_in_stock
+      type: integer
+      unit: count
+      clock: counted_on
+      computed_over: period
+      may_be_added_up: {across_periods: false}
+      total: 16
+      read_on:
+      - {period: '2026-01-01', day: '2026-01-31'}
+      - {period: '2026-02-01', day: '2026-02-28'}
+      marks: [snapshot]
+    rows:
+    - ['2026-01-01', 15]
+    - ['2026-02-01', 16]
+    rows_total: 2
+    time:
+      from: 2026-01
+      to: 2026-02
+      grain: month
+      first_day: '2026-01-01'
+      last_day: '2026-02-28'
+      timezone: UTC
+      data_through: '2026-02-28'
+      empty_periods: {fill: none, set_by: default, omitted: 0, filled: 0}
+      measures:
+      - {measure: units_in_stock, clock: counted_on, clock_set_by: only_clock, window_applied: true, data_through: '2026-02-28',
+        data_through_from: last_row}
+    unmatched:
+    - {measure: units_in_stock, step: counted_on, case: blank_clock, rows: 0}
+    - {measure: units_in_stock, step: product, case: snapshot_missing, keys: 0, period: '2026-01-01',
+      day: '2026-01-31', of: 2, gaps: none}
+    - {measure: units_in_stock, step: product, case: snapshot_missing, keys: 0, period: '2026-02-01',
+      day: '2026-02-28', of: 2, gaps: none}
+    definitions_used:
+    - {name: units_in_stock, kind: measure, expr: last(units) as count, internal: false}
+    tables_read: ['main.src_stock: counted_on, product_id, units']
+two dates to choose from:
+  call:
+    metrics: [parcels]
+    time: {from: 2026-01, to: 2026-02, grain: month}
+  reply:
+    verdict: more_than_one_meaning
+    time:
+      from: 2026-01
+      to: 2026-02
+      grain: month
+      first_day: '2026-01-01'
+      last_day: '2026-02-28'
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+    options:
+    - send:
+        time: {clock: ordered_on}
+      overlapping: false
+    - send:
+        time: {clock: shipped_on}
+      overlapping: false
+a name the package doesn't define:
+  call:
+    metrics: [revenu]
+  reply:
+    verdict: not_available
+    reason: not_defined
+    time:
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+a column instead of a definition:
+  call:
+    metrics:
+    - {average: avg(amount)}
+  reply:
+    verdict: not_available
+    reason: raw_column
+    time:
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+a stock level added up over days:
+  call:
+    metrics:
+    - {total: sum(units_in_stock per day)}
+    time: {from: 2026-01, to: 2026-02}
+  reply:
+    verdict: not_available
+    reason: forbidden_by_rule
+    time:
+      from: 2026-01
+      to: 2026-02
+      first_day: '2026-01-01'
+      last_day: '2026-02-28'
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+two tables with nothing between them:
+  call:
+    metrics: [units_in_stock]
+    by: [customer.country]
+  reply:
+    verdict: not_available
+    reason: no_route
+    time:
+      timezone: UTC
+      empty_periods: {fill: none, set_by: default}
+a call that can't be read:
+  call:
+    metric: [revenue]
+    limit: 0
+  reply:
+    verdict: invalid_request
+    errors:
+    - {at: limit}
+    - {at: metric}
+a call that is no JSON:
+  call: revenue by country
+  reply:
+    verdict: invalid_request
+    errors:
+    - {at: call}
