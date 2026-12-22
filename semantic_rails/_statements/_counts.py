@@ -208,6 +208,16 @@ def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
 
 # ---------------------------------------------------------------- unmatched
 @dataclass(frozen=True)
+class _Pick:
+    """How one column chooses the days a snapshot is read on: the grain of the periods it closes
+    (None: the whole window), and the flags of the conditions that hold before it chooses, the
+    call's filters and the ``for`` entries. Any other condition is tested on the rows read."""
+
+    grain: str | None
+    before: frozenset[str]
+
+
+@dataclass(frozen=True)
 class _Rows:
     """The rows a measure's counts read: the conditions beside its own, the ``for`` entries
     they pass, and the window."""
@@ -220,6 +230,8 @@ class _Rows:
     # ``where[j]``, ``g<j>`` for ``for_[j]``): a row is counted when one column counts it. None:
     # one column, every condition.
     columns: tuple[frozenset[str], ...] | None = None
+    # The different picks of those columns. None: one, by the call's grain, every condition before.
+    picks: tuple[_Pick, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -315,18 +327,28 @@ def _counts(ctx: Ctx, measures: list[_Measure]) -> Statement:
     return Statement(frozenset({"unmatched"}), query)
 
 
+# A measure a formula counts, and the grain it is read by.
+_Read = tuple[Leaf, str | None]
+
+
 def _leaves(
-    ctx: Ctx, formula: Any, where: tuple[Any, ...] = (), for_: tuple[ForEntry, ...] = ()
-) -> list[Leaf]:
-    """Every measure a formula counts over its own rows, a per statistic's inner ones too."""
-    found: list[Leaf] = []
+    ctx: Ctx,
+    formula: Any,
+    grain: str | None,
+    where: tuple[Any, ...] = (),
+    for_: tuple[ForEntry, ...] = (),
+) -> list[_Read]:
+    """Every measure a formula counts over its own rows, by ``grain``, and a per statistic's
+    inner ones, by the statistic's own grain when it has one."""
+    found: list[_Read] = []
     for atom in parts(ctx, formula, where, for_):
         if isinstance(atom, Leaf) and atom.distinct is None:
-            found.append(atom)
+            found.append((atom, grain))
         elif isinstance(atom, PerStat):
-            found += _leaves(ctx, atom.input, atom.where, atom.for_)
+            inner = atom.per if isinstance(atom.per, str) else grain
+            found += _leaves(ctx, atom.input, inner, atom.where, atom.for_)
         elif isinstance(atom, Converted):
-            found.append(Leaf(atom.node.base, atom.where, atom.for_))
+            found.append((Leaf(atom.node.base, atom.where, atom.for_), grain))
     return found
 
 
@@ -356,10 +378,10 @@ def _every(groups: list[tuple[Any, ...]]) -> tuple[Any, ...]:
     return tuple(found)
 
 
-def _by_measure(leaves: list[Leaf]) -> dict[str, list[Leaf]]:
-    out: dict[str, list[Leaf]] = {}
-    for leaf in leaves:
-        out.setdefault(leaf.measure, []).append(leaf)
+def _by_measure(leaves: list[_Read]) -> dict[str, list[_Read]]:
+    out: dict[str, list[_Read]] = {}
+    for leaf, grain in leaves:
+        out.setdefault(leaf.measure, []).append((leaf, grain))
     return out
 
 
@@ -370,34 +392,43 @@ def _plans(ctx: Ctx) -> dict[str, _Rows]:
     Where one measure is read under several conditions (a plain column beside one with a
     ``where``), each column's conditions are kept apart: a row is the measure's when one column
     counts it."""
-    counted = _by_measure([leaf for m in ctx.call.read_metrics for leaf in _leaves(ctx, m.formula)])
+    counted = _by_measure(
+        [leaf for m in ctx.call.read_metrics for leaf in _leaves(ctx, m.formula, ctx.grain)]
+    )
     plans: dict[str, _Rows] = {}
     for name, leaves in counted.items():
-        where = _every([(*ctx.call.where, *leaf.where) for leaf in leaves])
-        for_ = _every([(*ctx.call.for_, *leaf.for_) for leaf in leaves])
-        columns: list[frozenset[str]] = []
-        for leaf in leaves:
-            flags = frozenset(
-                [f"f{where.index(w)}" for w in (*ctx.call.where, *leaf.where)]
+        where = _every([(*ctx.call.where, *leaf.where) for leaf, _ in leaves])
+        for_ = _every([(*ctx.call.for_, *leaf.for_) for leaf, _ in leaves])
+        columns: dict[frozenset[str], None] = {}
+        picks: dict[_Pick, None] = {}
+        for leaf, grain in leaves:
+            before = frozenset(
+                [f"f{where.index(w)}" for w in ctx.call.where]
                 + [f"g{for_.index(e)}" for e in (*ctx.call.for_, *leaf.for_)]
             )
-            if flags not in columns:
-                columns.append(flags)
-        plans[name] = _Rows(where, for_, ctx.call_window(), columns=tuple(columns))
+            columns[before | {f"f{where.index(w)}" for w in leaf.where}] = None
+            picks[_Pick(grain, before)] = None
+        plans[name] = _Rows(
+            where, for_, ctx.call_window(), columns=tuple(columns), picks=tuple(picks)
+        )
     for name in _converted(ctx):
         plans.setdefault(name, _Rows((), (), Window(None, None)))
-    entries = [*ctx.call.for_, *(e for ls in counted.values() for leaf in ls for e in leaf.for_)]
+    entries = [*ctx.call.for_, *(e for ls in counted.values() for leaf, _ in ls for e in leaf.for_)]
     shape = Shape((), ctx.call_window(), ctx.grain, ())
     for entry in entries:
-        window, _ = for_scope(ctx, shape, entry.scope)
-        inner = _by_measure(_leaves(ctx, NameRef(entry.measure, entry.where)))
+        window, by_period = for_scope(ctx, shape, entry.scope)
+        read_by = ctx.grain if by_period else None
+        inner = _by_measure(_leaves(ctx, NameRef(entry.measure, entry.where), read_by))
         for name, leaves in inner.items():
             if name not in plans:
+                for_ = _common([leaf.for_ for leaf, _ in leaves])
+                before = frozenset(f"g{j}" for j in range(len(for_)))
                 plans[name] = _Rows(
-                    _common([leaf.where for leaf in leaves]),
-                    _common([leaf.for_ for leaf in leaves]),
+                    _common([leaf.where for leaf, _ in leaves]),
+                    for_,
                     window,
                     grouped=False,
+                    picks=tuple(dict.fromkeys(_Pick(grain, before) for _, grain in leaves)),
                 )
     return plans
 
@@ -544,28 +575,31 @@ def _grouped(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
     """Stage one: one row per different set of values the counted rows hold (``_inputs``), and
     its ``weight``, how many rows hold them. No later join or count can tell those rows apart,
     so each group is followed as one row and counted as many times as it weighs."""
-    ctes, name = _inputs(ctx, item, plan)
+    ctes, name, kept = _inputs(ctx, item, plan)
     keys: list[SqlExpr] = [SqlIdentifier([name, column]) for column in item.inputs]
     fields = [SqlField(key, column) for key, column in zip(keys, item.inputs, strict=True)]
     fields.append(SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "weight"))
     rows = ctx.name(f"unmatched_rows_{item.measure.model}")
-    query = SqlSelect(select=fields, from_table=SqlTableRef(name, name), group_by=keys)
+    query = SqlSelect(fields, SqlTableRef(name, name), where=kept, group_by=keys)
     return [*ctes, SqlCte(rows, query)], rows
 
 
-def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
+def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str, list[SqlExpr]]:
     """Each row the measure counts, with its clock, a mark for the window, a mark per filter and
     ``for`` entry, and the key of every step the counted row carries itself. A snapshot measure
-    counts the rows it reads: each period's closing-day rows (its opening day for ``first()``),
-    or with ``carry_forward`` the rows of each member's own last day in it."""
+    counts the rows it reads (``_read_on_day``), its own condition tested on them, as the answer
+    tests it: the condition is returned, to be applied after the days are chosen."""
     measure = item.measure
     reader = Reader(ctx, Shape((), plan.window, ctx.grain, (), filters=False), measure)
     source = reader.source
     definition = ctx.package.measures.get(measure.name)
+    snapshot = ctx.model(measure.model).snapshot if reader.local is not None else None
+    own_test = None
     if definition is not None and definition.tree.where is not None:
-        source.where.append(reader.own_condition(definition.tree.where))
+        own_test = reader.own_condition(definition.tree.where)
+        if snapshot is None:
+            source.where.append(own_test)
     source.apply_view(reader.local)
-    snapshot = ctx.model(measure.model).snapshot
     moment = reader.local
     held = None if moment is None else ctx.held_in(moment, plan.window)
     if held is not None and snapshot is None:
@@ -616,27 +650,31 @@ def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str]:
     item.inputs = [f.alias for f in fields]
     rows = ctx.name(f"unmatched_inputs_{measure.model}")
     if snapshot is None or reader.local is None:
-        return [SqlCte(rows, source.select(fields))], rows
-    member = source.snapshot_member(snapshot.of, measure.name)
-    period = ctx.bucket(ctx.grain, reader.local) if ctx.grain is not None else SqlLiteral(1)
-    # Only a where part that reads nothing but the snapshot's clock moves the closing day; the
-    # call's other filters choose among that day's rows.
+        return [SqlCte(rows, source.select(fields))], rows, []
+    picks = plan.picks or (_Pick(ctx.grain, frozenset(f.flag for f in item.filters)),)
+    # Only a part of the call's where that reads nothing but the snapshot's clock moves the
+    # closing day; its other filters choose among that day's rows.
     on_clock = [
         reader.condition(part, measure, ("where",))
-        for entry in plan.where
+        for j, entry in enumerate(plan.where)
+        if all(f"f{j}" in pick.before for pick in picks)
         for part in (entry.args if isinstance(entry, And) else (entry,))
         if (read := {written(r) for r in references_in(part)}) and read <= {measure.clock}
     ]
+    grains = list(dict.fromkeys(pick.grain for pick in picks))
+    periods = [SqlLiteral(1) if g is None else ctx.bucket(g, reader.local) for g in grains]
     fields += [
         SqlField(ctx.bucket("day", reader.local), "sd"),
-        SqlField(period, "sp"),
-        SqlField(member, "sm"),
+        *(SqlField(period, f"sp{i}") for i, period in enumerate(periods)),
+        SqlField(source.snapshot_member(snapshot.of, measure.name), "sm"),
         SqlField(_flag(all_of(on_clock)), "sc"),
+        SqlField(_flag(own_test), "so"),
     ]
     first = _pick_of(ctx, measure) == "first"
     gaps = (definition.gaps if definition is not None else None) or snapshot.gaps
     gaps = gaps or ctx.package.snapshot_gaps
-    return _read_on_day(ctx, rows, source.select(fields), fields, item, first, gaps == "none")
+    days = [(f"sp{grains.index(pick.grain)}", pick.before) for pick in picks]
+    return _read_on_day(ctx, rows, source.select(fields), item, days, first, gaps == "none")
 
 
 def _own_steps(
@@ -666,48 +704,49 @@ def _read_on_day(
     ctx: Ctx,
     rows: str,
     query: SqlSelect,
-    fields: list[SqlField],
     item: _Measure,
+    picks: list[tuple[str, frozenset[str]]],
     first: bool,
     on_day: bool,
-) -> tuple[list[SqlCte], str]:
-    """The rows a snapshot measure reads, marked in ``w``: those on each period's closing day
+) -> tuple[list[SqlCte], str, list[SqlExpr]]:
+    """The rows a snapshot measure reads, marked in ``w``: every row of each period's closing day
     (opening day for ``first()``), the last (first) day of the window's rows that the call's
-    where on the snapshot's clock keeps, whatever its other filters keep;
-    or with ``carry_forward`` every row of each member's own last (first) day in the period,
-    among the rows it would count."""
+    where on the snapshot's clock keeps, whatever its other filters keep; or with
+    ``carry_forward`` every row of each member's own last (first) day in the period, among the
+    rows that pass what is applied before the day is chosen. A member none of whose rows pass is
+    read on its last day in the window, where a filter that could not test it is counted. Each of
+    ``picks`` is a column's period and what it applies before; a row is read when one reads it.
+    The measure's own condition is returned, to keep the rows that pass it once the days are
+    chosen: it never moves a day, as in the answer."""
 
     def col(name: str) -> SqlExpr:
         return SqlIdentifier([rows, name])
 
-    window = SqlBinary(col("w"), "=", SqlLiteral(1))
-    counted = SqlBinary(
-        window,
-        "AND",
-        _any_column(item.columns, lambda flag: SqlBinary(col(flag), "=", SqlLiteral(1))),
-    )
-    if on_day:
-        on_clock = SqlBinary(col("sc"), "=", SqlLiteral(1))
-        day = SqlCase([SqlCaseWhen(SqlBinary(window, "AND", on_clock), col("sd"))])
-        edge = SqlWindow(SqlCall("MIN" if first else "MAX", [day]), [col("sp")])
-        read = SqlBinary(col("sd"), "=", edge)
-    else:
-        order = [
-            SqlOrderTerm(SqlCase([SqlCaseWhen(counted, SqlLiteral(1))], SqlLiteral(0)), "DESC"),
-            SqlOrderTerm(col("sd"), "ASC" if first else "DESC"),
-        ]
-        # every row of the member's day, as the answer reads
-        rank = SqlWindow(SqlCall("RANK", []), [col("sp"), col("sm")], order)
-        read = SqlBinary(rank, "=", SqlLiteral(1))
-    kept = [
-        SqlField(SqlCase([SqlCaseWhen(read, col("w"))], SqlLiteral(0)), "w")
-        if f.alias == "w"
-        else SqlField(col(f.alias), f.alias)
-        for f in fields
-    ]
+    def one(name: str) -> SqlExpr:
+        return SqlBinary(col(name), "=", SqlLiteral(1))
+
+    def edge(tests: list[str], *partition: str) -> SqlExpr:
+        passing = boolean_chain("AND", [one(name) for name in tests])
+        day = SqlCase([SqlCaseWhen(passing, col("sd"))])
+        return SqlWindow(SqlCall("MIN" if first else "MAX", [day]), [col(p) for p in partition])
+
+    chosen: list[SqlExpr] = []
+    for period, before in picks:
+        if on_day:
+            day = edge(["w", "sc"], period)
+        else:
+            day = edge(["w", *sorted(before)], period, "sm")
+            if before:
+                day = SqlCall("COALESCE", [day, edge(["w"], period, "sm")])
+        test = SqlBinary(col("sd"), "=", day)
+        if test not in chosen:
+            chosen.append(test)
+    read = SqlCase([SqlCaseWhen(boolean_chain("OR", chosen), col("w"))], SqlLiteral(0))
+    kept = [SqlField(read if c == "w" else col(c), c) for c in (*item.inputs, "so")]
     name = ctx.name(f"unmatched_read_{item.measure.model}")
     marked = SqlSelect(select=kept, from_table=SqlTableRef(rows, rows))
-    return [SqlCte(rows, query), SqlCte(name, marked)], name
+    own = SqlBinary(SqlIdentifier([name, "so"]), "=", SqlLiteral(1))
+    return [SqlCte(rows, query), SqlCte(name, marked)], name, [own]
 
 
 def _any_column(

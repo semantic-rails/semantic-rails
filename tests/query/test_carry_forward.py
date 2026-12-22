@@ -1,9 +1,9 @@
 """Balances read from each member's own last day (``gaps: carry_forward``), and the unmatched rows
 counted beside them, each number worked out by hand from the rows below.
 
-A balance read this way stands once in every group its row reaches, and reads every row of the
-member's last day as ``gaps: none`` reads every row of the closing day. The calls run on DuckDB,
-and on PostgreSQL and ClickHouse when their host is set.
+A balance read this way stands once in every group its row reaches, reads every row of the member's
+last day as ``gaps: none`` reads every row of the closing day, and its unmatched counts are of the
+rows it read. The calls run on DuckDB, and on PostgreSQL and ClickHouse when their host is set.
 """
 
 from __future__ import annotations
@@ -76,6 +76,7 @@ dimensions: [agent_name]
 """,
     "balances": _balances("balances"),
     "repeated_balances": _balances("repeated_balances", "repeated_"),
+    "unlisted_balances": _balances("unlisted_balances", "unlisted_"),
 }
 
 BALANCE_COLUMNS = [
@@ -127,6 +128,17 @@ TABLES: dict[str, Any] = {
             (3, 1, "2026-01-31", 1, "open"),
             (None, 1, "2026-01-31", 2, "open"),
             (None, 1, "2026-01-31", 3, "open"),
+        ],
+    ),
+    # Account 3, not listed, is open on 30 January and in February, closed on 31 January.
+    "unlisted_balances": (
+        BALANCE_COLUMNS,
+        [
+            (1, 1, "2026-01-31", 7, "closed"),
+            (2, 1, "2026-02-28", 9, "open"),
+            (3, 1, "2026-01-30", 5, "open"),
+            (3, 1, "2026-01-31", 6, "closed"),
+            (3, 1, "2026-02-28", 4, "open"),
         ],
     ),
 }
@@ -258,3 +270,103 @@ def test_every_row_of_a_repeated_day_is_read_whatever_the_gaps(held, plain, by, 
                 (measure, "account", "blank_key"): (2, None),
                 (measure, "account", "no_member"): (2, 1),
             }
+
+
+# ---------------------------------------------------------------- the unmatched counts
+JANUARY, WINTER = {"from": "2026-01", "to": "2026-01"}, {"from": "2026-01", "to": "2026-02"}
+TITLE = ["account.title"]
+NO_ROWS: dict[tuple[str, str, str], Any] = {}
+
+
+def _one(measure: str, rows: int = 1) -> dict[tuple[str, str, str], Any]:
+    return {(measure, "account", "no_member"): (rows, 1)}
+
+
+# id: (call, the counts that are not zero)
+COUNTS: dict[str, tuple[dict[str, Any], dict[tuple[str, str, str], Any]]] = {
+    # On 31 January account 3 is closed: the row its measure's own where drops is no row of it,
+    # and the open row of the day before is not read in its place.
+    "where_of_the_measure": (
+        {"metrics": ["unlisted_open_closing", "unlisted_closing"], "by": TITLE, "time": JANUARY},
+        _one("unlisted_closing"),
+    ),
+    "where_of_the_measure_on_the_day": (
+        {
+            "metrics": ["unlisted_open_on_the_day", "unlisted_on_the_day"],
+            "by": TITLE,
+            "time": JANUARY,
+        },
+        _one("unlisted_on_the_day"),
+    ),
+    # So does a where on one column of the call,
+    "where_of_a_column": (
+        {
+            "metrics": [{"n": "unlisted_closing where status = 'open'"}],
+            "by": TITLE,
+            "time": JANUARY,
+        },
+        NO_ROWS,
+    ),
+    # which never moves the closing day, though it reads the clock.
+    "where_of_a_column_on_the_clock": (
+        {
+            "metrics": [{"n": "unlisted_on_the_day where held_on <= '2026-01-30'"}],
+            "by": TITLE,
+            "time": JANUARY,
+        },
+        NO_ROWS,
+    ),
+    "where_of_the_call_on_the_clock": (
+        {
+            "metrics": ["unlisted_on_the_day", "unlisted_closing"],
+            "by": TITLE,
+            "where": ["held_on <= '2026-01-30'"],
+            "time": JANUARY,
+        },
+        {**_one("unlisted_on_the_day"), **_one("unlisted_closing")},
+    ),
+    # A statistic over months reads both months' days, not the last alone.
+    "per_month": (
+        {
+            "metrics": [
+                {"n": "avg(unlisted_closing per month)"},
+                {"m": "avg(unlisted_on_the_day per month)"},
+            ],
+            "by": TITLE,
+            "time": WINTER,
+        },
+        {**_one("unlisted_closing", 2), **_one("unlisted_on_the_day", 2)},
+    ),
+    "by_month": (
+        {"metrics": ["unlisted_closing"], "by": TITLE, "time": {**WINTER, "grain": "month"}},
+        _one("unlisted_closing", 2),
+    ),
+    # Account 3's row of 31 January could not be tested; its later one is outside the window.
+    "filter_untested": (
+        {
+            "metrics": ["unlisted_closing", "unlisted_on_the_day"],
+            "where": ["account.title = 'a'"],
+            "time": JANUARY,
+        },
+        {
+            ("unlisted_closing", "account", "filter_untested"): (1, None),
+            ("unlisted_on_the_day", "account", "filter_untested"): (1, None),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize(("call", "expected"), COUNTS.values(), ids=COUNTS)
+def test_the_unmatched_rows_are_rows_the_balance_was_read_from(held, plain, call, expected):
+    _, counts = _answer(plain, *held, call)
+    assert counts == expected
+
+
+def test_a_for_entry_over_the_window_counts_the_days_it_reads(held, plain):
+    """The entry reads each account's last day of the window, not of each month of the answer."""
+    call = {"metrics": ["holders"], "time": {**WINTER, "grain": "month"}}
+    for measure in ("unlisted_closing", "unlisted_on_the_day"):
+        for scope, read in ((" over window", 1), ("", 2)):
+            entry = [f"segment with {measure} > 1{scope}"]
+            _, counts = _answer(plain, *held, {**call, "for": entry})
+            assert counts[(measure, "account", "no_member")] == (read, 1)
