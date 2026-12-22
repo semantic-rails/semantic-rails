@@ -281,7 +281,7 @@ jobs:
                       raise SystemExit(f"Expected one passing warehouse case: {name}")
                   print(f"PASS {name} (0 skipped)")
           # a pull request that removes one of these tests lowers this number
-          if skipped or not all(ran.values()) or len(cases) < 391:
+          if skipped or not all(ran.values()) or len(cases) < 406:
               raise SystemExit(f"{len(cases)} live tests, by warehouse {ran}; skipped: {skipped}")
           print(f"live tests that ran, by warehouse: {ran}; 0 skipped")
           PY
