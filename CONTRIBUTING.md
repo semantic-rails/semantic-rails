@@ -61,11 +61,24 @@ A change to what a call answers or refuses comes with a test: a unit test where 
 it, a test in `tests/query/` where it takes a warehouse to show. A new case goes in `tests/cases/bank/`
 with its answer written from the data in plain SQL, never copied from what the engine returns.
 
-One module, `tests/query/test_every_statement.py`, also runs on a hosted Snowflake account, which
-costs money, so no pull request, merge or tag starts it. A maintainer starts the `Snowflake live
-tests` workflow by hand on the release commit before tagging it, and with a `select` expression for
-a targeted check of a change to Snowflake's SQL. To run it from a checkout, set the
-`SR_SNOWFLAKE_*` variables of `.env.example`; without them its Snowflake tests are not collected.
+One module, `tests/query/test_every_statement.py`, also runs on hosted accounts of Snowflake,
+Databricks, MotherDuck and BigQuery, which costs money, so no pull request, merge or tag starts it.
+A maintainer starts the `Warehouse live tests` workflow by hand and chooses the warehouse, or all of
+them: on the release commit before tagging it, and with a `select` expression for a targeted check
+of a change to one warehouse's SQL. To run it from a checkout, set that warehouse's variables of
+`.env.example`; without them its tests are not collected.
+
+Each run makes a schema of its own and drops it, and keeps its cost low where the warehouse allows:
+
+| Warehouse | Smallest size | Limit on a statement |
+|---|---|---|
+| Snowflake | any size but X-Small is refused | 60 seconds; 120 for all of one call's |
+| Databricks | any size but 2X-Small is refused | 60 seconds; 120 for all of one call's |
+| MotherDuck | any size but Pulse is refused when MotherDuck tells the size, which it may keep from the token's user; then the run only warns | none: MotherDuck has no such limit |
+| BigQuery | has no sizes | 100 MiB billed, and 60 seconds; 120 for all of one call's |
+
+A test added to the module raises `EVERY_TEST` in `scripts/verify_live_tests.py`, which checks after
+a live run that every test ran on the warehouse.
 
 ## Validation
 
