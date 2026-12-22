@@ -1,8 +1,9 @@
 """The shape of the statement that counts unmatched rows, on every warehouse.
 
-Snowflake and Databricks refuse a ROW_NUMBER whose window has no ORDER BY, and Snowflake may refuse
-a subquery inside an aggregate (#688). The counts write neither, whatever way they follow, and read
-the keys of a table looked up once for a measure, however many counts test them.
+Snowflake and Databricks refuse a ROW_NUMBER whose window has no ORDER BY (#688). A subquery inside
+an aggregate runs, but can read a table's keys again for every count. The counts write neither,
+whatever way they follow, and read the keys of a table looked up once for a measure, however many
+counts test them.
 """
 
 from __future__ import annotations
@@ -151,7 +152,7 @@ def _counts(name: str, warehouse: str, view: CallerView | None = None) -> list[S
 
 
 def _refused_shapes(tree: SqlSelect) -> list[str]:
-    """What Snowflake refuses, or may: a ROW_NUMBER in no order, a subquery in an aggregate."""
+    """What a count must not write: a ROW_NUMBER in no order, a subquery in an aggregate."""
     found = []
     for node in sql_nodes(tree):
         if isinstance(node, SqlWindow) and node.function.name == "ROW_NUMBER" and not node.order_by:
