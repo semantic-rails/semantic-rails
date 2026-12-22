@@ -14,8 +14,8 @@ name: Warehouse live tests
 # tests alone, and give it the rights below and no more: it owns the schema it makes, so it needs
 # none on tables.
 #
-# A job that is stopped at its time limit drops nothing. BigQuery's tables expire after a day; on the
-# other warehouses drop the schema by hand. Its name starts with `sr_query_`.
+# A job that is stopped at its time limit drops nothing: drop its schema by hand (on BigQuery an
+# empty dataset, whose tables expire after a day). Its name starts with `sr_query_`.
 #
 # snowflake-live holds these five secrets:
 #
