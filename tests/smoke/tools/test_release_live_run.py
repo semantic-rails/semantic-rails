@@ -31,7 +31,7 @@ def check(monkeypatch, capsys):
         asked = "actions/workflows/warehouse-live.yml/runs?event=workflow_dispatch"
         replies = {
             "commits/refs/tags/v1.2.3": {"sha": COMMIT},
-            f"compare/{COMMIT}...main?per_page=1": {"status": main},
+            f"compare/{COMMIT}...main?per_page=1&page=2": {"status": main},
             f"{asked}&head_sha={COMMIT}&per_page=100": {
                 "workflow_runs": [
                     {"id": n, "html_url": f"https://run/{n}", "status": "in_progress"}
@@ -59,8 +59,10 @@ def check(monkeypatch, capsys):
     return run
 
 
-def test_a_whole_run_that_passed_lets_the_release_go(check):
-    code, out, _ = check(("failure", "skipped"), ("success", "skipped"), ("success", "success"))
+@pytest.mark.parametrize("main", ["identical", "ahead"])  # the newest commit on main, or an older
+def test_a_whole_run_that_passed_lets_the_release_go(check, main):
+    runs = [("failure", "skipped"), ("success", "skipped"), ("success", "success")]
+    code, out, _ = check(*runs, main=main)
     assert code == 0
     assert out == f"{COMMIT}: every live test passed on every warehouse, https://run/2\n"
 
@@ -84,6 +86,7 @@ def test_any_other_run_does_not(check, run, told):
 
 
 START = "gh workflow run warehouse-live.yml --ref main -f warehouse=all"
+WAIT = "A run has not ended yet: wait for it"
 
 
 @pytest.mark.parametrize(
@@ -93,16 +96,18 @@ START = "gh workflow run warehouse-live.yml --ref main -f warehouse=all"
         ([("success", "skipped", "skipped")], START),  # on one warehouse
         ([("failure", "skipped", "skipped")], START),
         ([("failure", None)], START),  # its workflow has no last job to repeat
-        ([(None, None)], START),
+        ([(None, None)], WAIT),
+        ([("failure", "skipped"), (None, None)], WAIT),
         ([("success", "skipped"), ("failure", "skipped")], "gh run rerun 1 --failed`"),
         ([("failure", "failure"), ("failure", "skipped")], "gh run rerun 0 --failed`"),
         ([("cancelled", "skipped")], "gh run rerun 0`"),
+        ([("failure", "skipped", "cancelled")], "gh run rerun 0`"),  # `--failed` may leave it out
     ],
 )
-def test_the_advice_is_to_repeat_a_whole_run_or_else_to_start_one(check, runs, advice):
+def test_the_advice_is_to_wait_or_to_repeat_a_whole_run_or_else_to_start_one(check, runs, advice):
     out = check(*runs)[1]
     assert advice in out
-    assert ("gh run rerun" in out) != (START in out)
+    assert [WAIT in out, "gh run rerun" in out, START in out].count(True) == 1
 
 
 def test_a_commit_that_is_not_on_main_is_refused(check):
@@ -132,6 +137,14 @@ def test_the_live_workflow_ends_with_a_job_that_only_a_whole_run_completes():
     assert last["name"] == WHOLE_RUN
     assert last["if"] == "inputs.warehouse == 'all' && inputs.select == ''"
     assert sorted(last["needs"]) == sorted(live)
+
+
+def test_the_job_is_named_after_what_it_did():
+    name = " ".join(jobs("publish.yml")["live"]["name"].split())
+    assert name == (
+        "${{ vars.RELEASE_WITHOUT_LIVE_TESTS == (inputs.tag || github.ref_name) "
+        "&& 'NO LIVE TESTS for this release' || 'Live tests on every warehouse' }}"
+    )
 
 
 def test_publishing_waits_for_the_check_and_cannot_pass_over_it():

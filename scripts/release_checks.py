@@ -150,7 +150,9 @@ def github(path: str) -> Any:
 
 def check_live(ref: str) -> str:
     commit = github(f"commits/{ref}")["sha"]
-    if github(f"compare/{commit}...main?per_page=1")["status"] not in ("ahead", "identical"):
+    # page 2 of the comparison leaves out its files, which GitHub can take a minute to list
+    compared = github(f"compare/{commit}...main?per_page=1&page=2")
+    if compared["status"] not in ("ahead", "identical"):
         raise Fault(
             f"{commit} is not on main. The live tests run on main alone, so merge the release "
             "first, then test and tag the commit that lands there."
@@ -158,6 +160,7 @@ def check_live(ref: str) -> str:
     query = f"event=workflow_dispatch&head_sha={commit}&per_page=100"
     seen = []
     again = ""
+    going = False
     for run in github(f"actions/workflows/{LIVE_WORKFLOW}/runs?{query}")["workflow_runs"]:
         outcome = run["conclusion"] or run["status"]
         jobs = github(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
@@ -169,10 +172,13 @@ def check_live(ref: str) -> str:
             outcome = f"passed, without the job `{WHOLE_RUN}`"
         elif run["conclusion"] and last and "skipped" not in ended.values() and not again:
             # it was asked for every warehouse, and its last job can still run
-            failed = " --failed" if outcome == "failure" else ""
+            failed = " --failed" if set(ended.values()) <= {"success", "failure"} else ""
             again = f"`gh run rerun {run['id']}{failed}`"
+        going = going or not run["conclusion"]
         seen.append(f"  {run['html_url']}: {outcome}")
-    if again:
+    if going:
+        todo = "A run has not ended yet: wait for it, then run this check again."
+    elif again:
         todo = (
             f"If a warehouse was at fault, repeat the run: {again}. That tests this commit for 30 "
             "days, also when main has moved on. If the engine was at fault, release a newer commit "

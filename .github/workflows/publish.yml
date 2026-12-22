@@ -29,7 +29,8 @@ name: Publish to PyPI
 #
 # If a warehouse is down and a fix cannot wait, a maintainer names the one tag that may go without:
 # `gh variable set RELEASE_WITHOUT_LIVE_TESTS --body vX.Y.Z`. The run's job and summary then say
-# so to whoever approves the environment.
+# so to whoever approves the environment. A release from an older line needs the same, because the
+# live tests run on main alone.
 #
 # A run that follows an upload is safe. PyPI never replaces a file, and a second
 # build of the sdist is not byte-for-byte the first. So the build job first
