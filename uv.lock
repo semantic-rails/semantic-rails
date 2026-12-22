@@ -649,7 +649,7 @@ wheels = [
 
 [[package]]
 name = "databricks-sql-connector"
-version = "4.9.0"
+version = "4.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lz4" },
@@ -663,9 +663,9 @@ dependencies = [
     { name = "thrift" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/55/0b/300b03d183c458384ef890a86347626acc8621140d760848dd915f37c950/databricks_sql_connector-4.9.0.tar.gz", hash = "sha256:e440c671a9f27a72e13d2e1ad88d0c6a25d176aa4528b1b422753b065266a81c", size = 247223, upload-time = "2026-11-04T23:32:24.719Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/2f/dc17ed2da8832f3ab760b33e064f8e79ec325ce9f4890a0b7d031d8c3423/databricks_sql_connector-4.11.0.tar.gz", hash = "sha256:f5200ece6cf4132f97c2c93d6778aae44e4392ed5e6167f806ef7b95c4801ac9", size = 253983, upload-time = "2026-12-09T18:12:22.432Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/87/3df7d5b18600adfd331d308e69de8f9676039e618e2dfc8da715eaf08e24/databricks_sql_connector-4.9.0-py3-none-any.whl", hash = "sha256:3b96fe42a392150ef62e1c5b27c678a1f4c200a061f2cf7a13380b411a457425", size = 273228, upload-time = "2026-11-04T23:32:23.285Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/2c/55f4d7128ae01072a8c1eae8b6ef41b18e62e940a40fd0ca7456f55fcb5c/databricks_sql_connector-4.11.0-py3-none-any.whl", hash = "sha256:e7ca491a0329a456b0ed234eae54f00f11765fd7517b8957b052a7b6519961fe", size = 280624, upload-time = "2026-12-09T18:12:20.925Z" },
 ]
 
 [[package]]
