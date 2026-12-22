@@ -17,7 +17,7 @@ def scheduled():
             yield pytest.param(workflow["jobs"], id=file.stem)
 
 
-@pytest.mark.parametrize("jobs", scheduled())
+@pytest.mark.parametrize("jobs", list(scheduled()))
 def test_a_scheduled_workflow_tracks_each_of_its_jobs(jobs):
     track = jobs.pop("track")
     assert track["uses"] == "./.github/workflows/scheduled-run-issue.yml"
