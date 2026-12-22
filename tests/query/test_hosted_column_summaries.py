@@ -10,6 +10,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
+from semantic_rails import query
 from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.renderer import render_statement
 from semantic_rails.sql_ast import SqlField, SqlIdentifier, SqlSelect, SqlTableRef
@@ -62,3 +63,36 @@ def test_a_databricks_float_widens_to_the_double_it_holds():
         db.execute("CREATE TABLE answer AS SELECT CAST(0.1 AS FLOAT) AS best")
         found = db.execute(render_statement(read, "databricks").sql).fetchall()
     assert found == [(0.10000000149011612,)]
+
+
+SHIPS = """\
+table: ships
+clocks: [shipped_at]
+dimensions: [due_at]
+measures:
+  last_paid: max(paid_at)
+"""
+
+
+def test_bigquery_reads_the_types_of_two_columns_with_no_outer_join(package_writer, tmp_path):
+    """BigQuery refuses an outer join that has no equality between its sides, which is how the
+    other warehouses' probe reads the type of a blank. Both forms give one row of the types."""
+    call = {"metrics": ["last_paid"], "by": ["due_at"], "having": ["last_paid > due_at"]}
+    found = {}
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE ships (shipped_at DATE, due_at DATE, paid_at TIMESTAMP)")
+        for warehouse in ("bigquery", "athena"):
+            package = package_writer(
+                tmp_path / warehouse,
+                warehouse,
+                "main",
+                graph="entities: []\n",
+                models={"ships": SHIPS},
+            )
+            asked = query(package, call, dry_run=True).sql_also
+            (probe,) = (s.sql for s in asked if s.for_ == "comparison_types")
+            assert ("LEFT JOIN" in probe) is (warehouse == "athena")
+            for held in ("", "INSERT INTO ships VALUES ('2026-02-01', '2026-02-02', NULL)"):
+                db.execute(held or "DELETE FROM ships")
+                found[warehouse, held] = db.execute(probe.replace("`", '"')).fetchall()
+    assert set(map(tuple, found.values())) == {(("TIMESTAMP", "DATE"),)}

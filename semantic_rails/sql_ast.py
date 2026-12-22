@@ -77,6 +77,9 @@ SQL_CAST_TYPE_NAMES = frozenset(
 SQL_FUNCTION_NAMES = frozenset(
     {
         "ABS",
+        # BigQuery: a blank of a column's own type, over no rows (_statements._answer._with_types).
+        # Engine-only: the dialects' call_names keep it out of `call` expressions.
+        "ANY_VALUE",
         # Trino/Athena percentile aggregate.
         "APPROX_PERCENTILE",
         # BigQuery percentile path (PERCENTILE_CONT is window-only there).
