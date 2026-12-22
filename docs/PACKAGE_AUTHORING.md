@@ -57,7 +57,7 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 | `ducklake` | `catalog_path`, `catalog_path_env`, `data_path`, `data_path_env` |
 
 DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
-the adapter and its SQL dialect ship, and no test runs on a live one.
+the adapter and its SQL dialect ship, and CI runs no test on a live one.
 
 For embedded DuckDB, `connection: {path: shop.duckdb, memory_limit: 512MB}` limits buffer memory.
 Use a positive whole number with MB, GB, MiB or GiB. Omitting the limit keeps DuckDB's default

@@ -28,8 +28,9 @@ schema passed in.
 Any test module reaches the helpers through fixtures, with no import:
 
 - `table_sql(warehouse, schema, tables)`: the statements that create and fill `tables`, described
-  as `{name: ([(column, kind), ...], [row, ...])}`. A kind is `int`, `text`, `date`, `timestamp`
-  or `money`; a kind ending in `?` marks a column that holds blanks (Nullable on ClickHouse).
+  as `{name: ([(column, kind), ...], [row, ...])}`. A kind is `int`, `text`, `date`, `timestamp`,
+  `instant` (a timestamp with an offset), `local_instant` (one Snowflake shows in the session's
+  zone) or `money`; a kind ending in `?` marks a column that holds blanks (Nullable on ClickHouse).
 - `package_writer(folder, warehouse, schema, graph=..., models=..., metrics=..., name=...,
   timezone=...)`: writes a package and loads it.
 - `duckdb_built(root, graph=..., models=..., tables=..., metrics=..., name=..., timezone=...)`:
@@ -41,11 +42,17 @@ Any test module reaches the helpers through fixtures, with no import:
   writes tables and a package into that schema. The server is named by the SR_POSTGRES_* and
   SR_CLICKHOUSE_* variables (`.env.example`); with no host set, the warehouse's tests are skipped.
   No secret is printed or written into a test's name or message.
+- `snowflake_or_duckdb`: once per module, a `LiveWarehouse` on DuckDB and one on Snowflake. It is
+  not one of `live_warehouse`'s, so only a module that asks for it runs on Snowflake, which costs
+  money. The SR_SNOWFLAKE_* variables name the account; with no SR_SNOWFLAKE_ACCOUNT set, its
+  Snowflake tests are not collected, since CI allows a skip of no other warehouse than
+  `live_warehouse`'s.
 - `plain(rows)`: numbers as floats rounded to six places, so each warehouse's number types compare.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import uuid
@@ -246,6 +253,7 @@ TYPES = {
         "date": "DATE",
         "timestamp": "TIMESTAMP",
         "instant": "TIMESTAMPTZ",
+        "local_instant": "TIMESTAMPTZ",
         "money": "DECIMAL(10, 2)",
     },
     "postgres": {
@@ -258,6 +266,7 @@ TYPES = {
         "date": "DATE",
         "timestamp": "TIMESTAMP",
         "instant": "TIMESTAMPTZ",
+        "local_instant": "TIMESTAMPTZ",
         "money": "NUMERIC(10, 2)",
     },
     "clickhouse": {
@@ -270,7 +279,18 @@ TYPES = {
         "date": "Date",
         "timestamp": "DateTime",
         "instant": "DateTime64(6, 'UTC')",
+        "local_instant": "DateTime64(6, 'UTC')",
         "money": "Decimal(10, 2)",
+    },
+    "snowflake": {
+        "int": "INTEGER",
+        "text": "VARCHAR",
+        "bool": "BOOLEAN",
+        "date": "DATE",
+        "timestamp": "TIMESTAMP_NTZ",
+        "instant": "TIMESTAMP_TZ",
+        "local_instant": "TIMESTAMP_LTZ",
+        "money": "DECIMAL(10, 2)",
     },
 }
 
@@ -546,7 +566,7 @@ def _clickhouse(settings: dict[str, str]) -> tuple[Run, Callable[[], None]]:
 
 @dataclass(frozen=True)
 class LiveWarehouse:
-    """One live warehouse for one test module: `run(sql)` sends a statement (a SELECT gives its
+    """One warehouse for one test module: `run(sql)` sends a statement (a SELECT gives its
     rows), `schema` is made for the module (a database on ClickHouse), and `connection` is the
     mapping the engine is given; it names the variables that hold the host, the user and the
     password, never their values."""
@@ -610,8 +630,11 @@ def live_warehouse(
 def verifier_warehouse(request, tmp_path_factory):
     if request.param != "duckdb":
         yield from _live_warehouse(request.param, tmp_path_factory)
-        return
+    else:
+        yield _duckdb_warehouse(tmp_path_factory)
 
+
+def _duckdb_warehouse(tmp_path_factory: pytest.TempPathFactory) -> LiveWarehouse:
     import duckdb
 
     path = str(tmp_path_factory.mktemp("verifier") / "data.duckdb")
@@ -621,7 +644,7 @@ def verifier_warehouse(request, tmp_path_factory):
             return db.execute(statement).fetchall()
 
     run("CREATE SCHEMA shop")
-    yield LiveWarehouse("duckdb", run, "shop", {"path": path}, tmp_path_factory)
+    return LiveWarehouse("duckdb", run, "shop", {"path": path}, tmp_path_factory)
 
 
 def _live_warehouse(
@@ -645,3 +668,147 @@ def _live_warehouse(
             run(f"DROP {kind} IF EXISTS {name}" + (" CASCADE" if warehouse == "postgres" else ""))
     finally:
         close()
+
+
+# Snowflake: a hosted account, so only a module that asks for it runs there
+
+# What one statement may run for, and the first words of the schema's comment and the query tag.
+SNOWFLAKE_TIMEOUT_S = 60
+SNOWFLAKE_TAG = "semantic-rails live test"
+# The ways to log in, of which exactly one is set: a programmatic access token or a private key.
+SNOWFLAKE_TOKEN = "SR_SNOWFLAKE_TOKEN"
+SNOWFLAKE_KEY_FILE = "SR_SNOWFLAKE_PRIVATE_KEY_FILE"
+SNOWFLAKE_LOGINS = (SNOWFLAKE_TOKEN, SNOWFLAKE_KEY_FILE)
+SNOWFLAKE_PASSPHRASE = "SR_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"
+
+
+def _snowflake_settings() -> dict[str, str]:
+    """The SR_SNOWFLAKE_ variables, by their names in lower case, and as `login` the name of the
+    one that holds the login. A missing variable is a failure and never a skip, so a run meant for
+    Snowflake cannot pass without it. The token and the passphrase are never kept here, since
+    pytest prints the arguments of a function that fails."""
+    prefix = "SR_SNOWFLAKE_"
+    keys = ("ACCOUNT", "USER", "ROLE", "WAREHOUSE", "DATABASE")
+    settings = {key.lower(): os.environ.get(prefix + key, "") for key in keys}
+    missing = [prefix + key.upper() for key, value in settings.items() if not value]
+    if missing:
+        pytest.fail(f"the Snowflake tests need {', '.join(missing)}", pytrace=False)
+    given = [name for name in SNOWFLAKE_LOGINS if os.environ.get(name)]
+    if len(given) != 1:
+        pytest.fail(
+            f"set exactly one of {' and '.join(SNOWFLAKE_LOGINS)}: "
+            f"{'both are' if given else 'neither is'} set",
+            pytrace=False,
+        )
+    return {**settings, "login": given[0]}
+
+
+def _snowflake_login(settings: dict[str, str]) -> dict[str, str]:
+    """The login as keys of the engine's `connection:` map, which names the variable of a secret
+    and never holds its value."""
+    if settings["login"] == SNOWFLAKE_TOKEN:
+        return {"token_env": SNOWFLAKE_TOKEN, "authenticator": "PROGRAMMATIC_ACCESS_TOKEN"}
+    login = {"private_key_file": os.environ[SNOWFLAKE_KEY_FILE]}
+    if os.environ.get(SNOWFLAKE_PASSPHRASE):
+        login["private_key_passphrase_env"] = SNOWFLAKE_PASSPHRASE
+    return login
+
+
+def _secrets_read(login: dict[str, str]) -> dict[str, str]:
+    """The same login as arguments of the connector, each secret read from its variable."""
+    arguments = {"token_env": "token", "private_key_passphrase_env": "private_key_file_pwd"}
+    return {
+        arguments.get(key, key): os.environ[value] if key in arguments else value
+        for key, value in login.items()
+    }
+
+
+def _snowflake(settings: dict[str, str], tag: str) -> tuple[Run, Callable[[], None]]:
+    import snowflake.connector
+
+    failed = ""
+    try:
+        connection = snowflake.connector.connect(
+            **{key: settings[key] for key in ("account", "user", "role", "warehouse", "database")},
+            **_secrets_read(_snowflake_login(settings)),
+            login_timeout=30,
+            session_parameters={
+                "QUERY_TAG": tag,
+                "STATEMENT_TIMEOUT_IN_SECONDS": SNOWFLAKE_TIMEOUT_S,
+                "STATEMENT_QUEUED_TIMEOUT_IN_SECONDS": SNOWFLAKE_TIMEOUT_S,
+            },
+        )
+    except Exception as fault:  # the driver's message may carry the settings it was given
+        failed = f"{type(fault).__name__} {getattr(fault, 'errno', None) or ''}".strip()
+    if failed:
+        pytest.fail(
+            f"could not connect to Snowflake with the SR_SNOWFLAKE_ settings ({failed})",
+            pytrace=False,
+        )
+
+    def run(sql: str) -> Any:
+        with connection.cursor() as cursor:
+            return cursor.execute(sql).fetchall()
+
+    return run, connection.close
+
+
+@contextlib.contextmanager
+def _snowflake_warehouse(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveWarehouse]:
+    """A new transient schema on Snowflake, dropped at the end also when a test fails. Every
+    statement names it, so no other schema is read or written."""
+    settings = _snowflake_settings()
+    name = f"sr_query_{uuid.uuid4().hex[:12]}"
+    tag = f"{SNOWFLAKE_TAG} {name}"
+    run, close = _snowflake(settings, tag)
+    try:
+        # SHOW needs no running warehouse. Its first columns are name, state, type and size.
+        warehouse = settings["warehouse"]
+        listed = run(f"SHOW WAREHOUSES LIKE {_literal(warehouse)}")
+        sizes = [row[3] for row in listed if row[0].upper() == warehouse.upper()]
+        if sizes != ["X-Small"]:
+            pytest.fail(
+                f"SR_SNOWFLAKE_WAREHOUSE must name one X-Small warehouse the role may use, "
+                f"and its size is {sizes or 'not listed'}",
+                pytrace=False,
+            )
+        try:
+            run(
+                f"CREATE TRANSIENT SCHEMA {name} DATA_RETENTION_TIME_IN_DAYS = 0 "
+                f"COMMENT = {_literal(SNOWFLAKE_TAG + ', safe to drop')}"
+            )
+            connection: dict[str, Any] = {
+                "account_env": "SR_SNOWFLAKE_ACCOUNT",
+                "user_env": "SR_SNOWFLAKE_USER",
+                "query_tag": tag,
+                **{key: settings[key] for key in ("role", "warehouse", "database")},
+                **_snowflake_login(settings),
+            }
+            yield LiveWarehouse("snowflake", run, name, connection, tmp_path_factory)
+        finally:
+            run(f"DROP SCHEMA IF EXISTS {name} CASCADE")
+    finally:
+        close()
+
+
+# The account alone turns the Snowflake tests on, when they are collected.
+SNOWFLAKE = ["snowflake"] if os.environ.get("SR_SNOWFLAKE_ACCOUNT") else []
+
+
+@pytest.fixture(scope="module", params=["duckdb", *SNOWFLAKE])
+def snowflake_or_duckdb(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveWarehouse]:
+    """DuckDB, which holds the module's expected answers to its data on every run, and Snowflake,
+    only when SR_SNOWFLAKE_ACCOUNT is set."""
+    if request.param == "duckdb":
+        yield _duckdb_warehouse(tmp_path_factory)
+        return
+    with _snowflake_warehouse(tmp_path_factory) as warehouse:
+        yield warehouse
+
+
+@pytest.fixture(scope="session")
+def open_snowflake() -> Callable[..., contextlib.AbstractContextManager[LiveWarehouse]]:
+    """What `snowflake_or_duckdb` opens, for the tests that open it on a stand-in connector."""
+    return _snowflake_warehouse

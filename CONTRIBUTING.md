@@ -61,6 +61,12 @@ A change to what a call answers or refuses comes with a test: a unit test where 
 it, a test in `tests/query/` where it takes a warehouse to show. A new case goes in `tests/cases/bank/`
 with its answer written from the data in plain SQL, never copied from what the engine returns.
 
+One module, `tests/query/test_every_statement.py`, also runs on a hosted Snowflake account, which
+costs money, so no pull request, merge or tag starts it. A maintainer starts the `Snowflake live
+tests` workflow by hand on the release commit before tagging it, and with a `select` expression for
+a targeted check of a change to Snowflake's SQL. To run it from a checkout, set the
+`SR_SNOWFLAKE_*` variables of `.env.example`; without them its Snowflake tests are not collected.
+
 ## Validation
 
 During development, run the checks and tests for the affected area.
