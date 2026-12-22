@@ -129,6 +129,25 @@ def test_a_dry_run_is_said_on_the_verdict_line_and_only_on_a_dry_run(query_reply
     assert ("dry run" in first) == j["dry_run"]
 
 
+@pytest.mark.parametrize(
+    ("reason", "why"),
+    [
+        ("warehouse_error", "the warehouse returned an error"),
+        ("timeout", "the call ran past its time limit"),
+        ("memory_limit_exceeded", "DuckDB ran out of memory"),
+        ("connection_failed", "the connection closed after an earlier check failed"),
+        ("out_of_time", "the time for checks ran out"),
+    ],
+)
+def test_a_check_not_measured_is_said_between_the_rows_and_the_totals(ex, reason, why):
+    j = ex.reply_6_1()
+    j.update(unmatched=None, not_measured=[{"check": "unmatched", "reason": reason}])
+    text = text_of(j)
+    line = f"Not measured: unmatched rows ({why}). Rows may be missing from this answer."
+    assert text.index("starter") < text.index(line) < text.index("may be added up")
+    assert text.startswith("DEFINED")
+
+
 def test_a_timeout_opens_with_another_verdict_line_than_a_warehouse_error(ex):
     """Row 1: kind timeout has its own FAILED line."""
     error = text_of(ex.reply_6_6("warehouse_error")).splitlines()[0]

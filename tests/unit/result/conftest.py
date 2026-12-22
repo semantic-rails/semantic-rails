@@ -51,6 +51,7 @@ REPLY_6_1 = r"""
     "filter": null, "period": null, "day": null, "of": null, "gaps": null},
    {"measure": "emails_sent", "step": "sent_at", "case": "blank_clock", "rows": 0, "keys": null,
     "filter": null, "period": null, "day": null, "of": null, "gaps": null}],
+ "not_measured": [],
  "routing": [{"measure": "emails_sent", "entity": "account", "asked_by": "account.plan",
               "used": "user.account", "chosen_by": "package_route",
               "ways": [{"send": "user.account.plan", "chain": ["user", "account"], "steps": ["own key", "many to one"]},
@@ -78,7 +79,7 @@ REPLY_6_1 = r"""
 
 SQL_ALSO_6_1 = [{"for": "total", "sql": "SELECT ..."}, {"for": "data_through", "sql": "SELECT ..."}]
 
-# The keys, in order: its 35 less `caveats`, so 34
+# The keys, in order: its 35 less `caveats`, so 34, and `not_measured`
 TOP_KEYS = [
     "verdict",
     "reason",
@@ -98,6 +99,7 @@ TOP_KEYS = [
     "time",
     "for",
     "unmatched",
+    "not_measured",
     "routing",
     "composed_columns",
     "options",

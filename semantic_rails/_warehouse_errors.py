@@ -172,3 +172,8 @@ class ConnectionFailed(WarehouseFailure):
 
 class StatementFailed(WarehouseFailure):
     """A statement of the call failed or the call's time ran out."""
+
+
+class StatementLimited(StatementFailed):
+    """A statement stopped at the limit it was given for itself (`limit_s`), with time left for
+    the call."""

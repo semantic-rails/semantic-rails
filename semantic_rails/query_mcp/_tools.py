@@ -404,11 +404,14 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
 
 def verdict_line(result: QueryResult) -> str:
     """The one line under `--typed`: the verdict and the
-    row count, or the reason when there are no rows, or that a dry run ran nothing."""
+    row count, or the reason when there are no rows, or that a dry run ran nothing; then the
+    checks the answer came back without."""
     verdict = result.verdict
-    if result.rows_total is not None:
-        count = result.rows_total
-        return f"{verdict}: {count} {'row' if count == 1 else 'rows'}"
+    if result.rows is not None:
+        count = "unknown" if result.rows_total is None else result.rows_total
+        line = f"{verdict}: {count} {'row' if count == 1 else 'rows'}"
+        checks = ", ".join(entry.check for entry in result.not_measured)
+        return f"{line}; not measured: {checks}" if checks else line
     if result.reason is not None:
         return f"{verdict}: {result.reason}"
     if result.errors:

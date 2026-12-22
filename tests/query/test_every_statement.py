@@ -22,11 +22,13 @@ account or a user may set it.
 from __future__ import annotations
 
 import datetime as dt
+import json
+from collections.abc import Callable
 from typing import Any, get_args
 
 import pytest
 
-from semantic_rails import query
+from semantic_rails import Package, query
 from semantic_rails.result import OtherStatement, QueryResult
 
 GRAPH = "entities: [site, tag]\nlinks:\n  site <-> tag: site_tags\n"
@@ -320,6 +322,32 @@ def package(snowflake_or_duckdb):
     )
 
 
+UTC_UNITS = ["day_units", "plain_units", "shown_units", "offset_units"]
+UTC_CALL = {"metrics": UTC_UNITS, "time": {**MONTHLY, "from": "2026-01", "to": "2026-02"}}
+
+
+@pytest.fixture(scope="module")
+def utc_package(snowflake_or_duckdb):
+    return snowflake_or_duckdb.build(
+        graph="entities: []\n", models=UTC_MODELS, tables=UTC_TABLES, name="utc_shop"
+    )
+
+
+@pytest.fixture(scope="module")
+def ask(snowflake_or_duckdb) -> Callable[[Package, dict[str, Any]], QueryResult]:
+    """The reply to a call, asked of the warehouse once in the module."""
+    replies: dict[tuple[str, str], QueryResult] = {}
+
+    def asked(package: Package, call: dict[str, Any]) -> QueryResult:
+        key = (package.name, json.dumps(call))
+        if key not in replies:
+            connection = snowflake_or_duckdb.connection
+            replies[key] = query(package, call, connection=connection, timeout_s=120)
+        return replies[key]
+
+    return asked
+
+
 def _plain(value: Any) -> Any:
     """A number, or a decimal's text, as a float of twelve places; anything else as it is."""
     if isinstance(value, bool):
@@ -353,33 +381,40 @@ def _seen(result: QueryResult) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(("call", "expected"), CASES.values(), ids=CASES)
-def test_every_statement_runs_and_answers(snowflake_or_duckdb, package, call, expected):
-    result = query(package, call, connection=snowflake_or_duckdb.connection, timeout_s=120)
+def test_every_statement_runs_and_answers(ask, package, call, expected):
+    result = ask(package, call)
     assert result.warehouse_error is None, result.warehouse_error
     assert result.rows is not None, result.message
     assert _seen(result) == expected
 
 
-def test_in_utc_every_type_of_clock_counts_a_moment_in_the_same_month(snowflake_or_duckdb):
+def test_no_reply_goes_without_a_check(ask, package, utc_package):
+    """A check the warehouse refuses costs its own field and no more, so an answer alone does not
+    show that every statement ran. The weekly call, whose session differs, says so itself."""
+    replies = {name: ask(package, call) for name, (call, _) in CASES.items()}
+    replies["utc"] = ask(utc_package, UTC_CALL)
+    assert all(reply.rows for reply in replies.values())
+    missed = {name: reply.not_measured for name, reply in replies.items() if reply.not_measured}
+    assert missed == {}
+
+
+def test_in_utc_every_type_of_clock_counts_a_moment_in_the_same_month(
+    snowflake_or_duckdb, ask, utc_package
+):
     """The engine opens its session in the package's zone, whatever the account's or the user's
     is. Where that is UTC already, this could not fail, so it says so."""
     if snowflake_or_duckdb.name == "snowflake":
         ((_, zone, *_),) = snowflake_or_duckdb.run("SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION")
         assert zone not in ("UTC", "Etc/UTC"), "run this as a user whose TIMEZONE is not UTC"
-    package = snowflake_or_duckdb.build(
-        graph="entities: []\n", models=UTC_MODELS, tables=UTC_TABLES, name="utc_shop"
-    )
-    units = ["day_units", "plain_units", "shown_units", "offset_units"]
-    call = {"metrics": units, "time": {**MONTHLY, "from": "2026-01", "to": "2026-02"}}
-    result = query(package, call, connection=snowflake_or_duckdb.connection, timeout_s=120)
+    result = ask(utc_package, UTC_CALL)
     assert result.warehouse_error is None, result.warehouse_error
     assert _seen(result) == {
         "rows": [["2026-01-01", 1, 1, 1, 1], ["2026-02-01", 10, 10, 10, 10]],
         "rows_total": 2,
-        "totals": dict.fromkeys(units, 11),
-        "data_through": dict.fromkeys(units, dt.date(2026, 3, 1)),
+        "totals": dict.fromkeys(UTC_UNITS, 11),
+        "data_through": dict.fromkeys(UTC_UNITS, dt.date(2026, 3, 1)),
         "unmatched": {},
-        "summaries": {"month": 2, **dict.fromkeys(units, (1, 10, 5.5))},
+        "summaries": {"month": 2, **dict.fromkeys(UTC_UNITS, (1, 10, 5.5))},
         "for": [],
     }
 
@@ -412,6 +447,7 @@ def test_a_week_starts_on_monday_where_a_session_begins_with_sunday(
     call = {"metrics": ["billed"], "time": {**MONTHLY, "grain": "week"}}
     result = query(package, call, connection=snowflake_or_duckdb.connection, timeout_s=120)
     assert result.warehouse_error is None, result.warehouse_error
+    assert result.not_measured == []
     assert set(first_days) <= {7}  # on Snowflake, the session did begin that way
     assert _seen(result)["rows"] == [["2025-12-29", 1], ["2026-01-26", 2], ["2026-02-23", 4]]
 

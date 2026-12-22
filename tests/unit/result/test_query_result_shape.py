@@ -73,7 +73,7 @@ def test_the_reply_of_6_1_dumps_back_equal_key_for_key_and_in_order(ex):
 def test_the_reply_has_the_keys_of_the_reference_in_order_less_caveats(ex):
     dump = QueryResult.model_validate(ex.reply_6_1()).model_dump(mode="json")
     assert list(dump) == ex.TOP_KEYS
-    assert len(ex.TOP_KEYS) == 34 and "caveats" not in ex.TOP_KEYS
+    assert len(ex.TOP_KEYS) == 35 and "caveats" not in ex.TOP_KEYS
 
 
 @pytest.mark.parametrize("name", REPLIES)
@@ -601,6 +601,36 @@ def test_a_null_reason_outside_the_three_is_refused(ex, why):
     j["null_reasons"] = {"rows": why}
     with pytest.raises(ValidationError):
         QueryResult.model_validate(j)
+
+
+# ---------------------------------------------------------------- a check not measured
+@pytest.mark.parametrize(
+    "check", ["unmatched", "rows_total", "data_through", "for", "total", "column_summaries"]
+)
+@pytest.mark.parametrize(
+    "reason",
+    ["warehouse_error", "timeout", "connection_failed", "memory_limit_exceeded", "out_of_time"],
+)
+def test_a_check_not_measured_is_one_of_six_with_one_of_five_reasons(ex, check, reason):
+    j = {**ex.reply_6_1(), "not_measured": [{"check": check, "reason": reason}]}
+    assert QueryResult.model_validate(j).model_dump(mode="json")["not_measured"] == [
+        {"check": check, "reason": reason}
+    ]
+
+
+@pytest.mark.parametrize("entry", [("page", "timeout"), ("comparison_types", "timeout"),
+                                   ("total", "skipped")])  # fmt: skip
+def test_no_other_check_or_reason_exists(ex, entry):
+    check, reason = entry
+    j = {**ex.reply_6_1(), "not_measured": [{"check": check, "reason": reason}]}
+    with pytest.raises(ValidationError):
+        QueryResult.model_validate(j)
+
+
+def test_a_reply_written_before_the_key_existed_reads_as_every_check_measured(ex):
+    j = ex.reply_6_1()
+    del j["not_measured"]
+    assert QueryResult.model_validate(j).not_measured == []
 
 
 def test_nested_models_are_frozen(ex):

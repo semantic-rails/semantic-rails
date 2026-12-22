@@ -1,9 +1,10 @@
 """semantic_rails.result: the typed query result.
 
-The result's class bodies, and three rules that shape a result whatever its rows, for the
+The result's class bodies, and four rules that shape a result whatever its rows, for the
 assembler in `api.py` to call (how a result is put together is private):
 
 - `run_null_reasons`: the paths a dry run or a failed run leaves null;
+- `unmeasured_null_reasons`: the paths an answer leaves null for the checks it could not measure;
 - `failed_result`: the reply of a run the warehouse refused or that ran past its time limit, from
   the reply a dry run of the same call gives;
 - `withhold_from_caller`: the six table-naming fields nulled for a caller whose view has
@@ -221,6 +222,21 @@ class WarehouseError(Shape):
     code: str | None
 
 
+# A statement run beside the answer, by the reply's field it fills; `for` is `for[].passing` and
+# `for[].of`.
+Check = Literal["unmatched", "rows_total", "data_through", "for", "total", "column_summaries"]
+
+
+# A kind of `warehouse_error` (`connection_failed`: the connection closed after an earlier check
+# failed, so this one was not sent), or `out_of_time`: the time the checks share ran out.
+NotMeasuredReason = WarehouseErrorKind | Literal["out_of_time"]
+
+
+class NotMeasured(Shape):  # a check that gave nothing: its field is null, never empty or 0
+    check: Check
+    reason: NotMeasuredReason
+
+
 class OtherStatement(Shape):  # one sql_also entry
     for_: Literal[
         "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
@@ -249,6 +265,9 @@ class QueryResult(Shape):
     time: ResultTime | None  # null when the call could not be read
     for_: list[ForResult] = Field(alias="for")
     unmatched: list[Unmatched] | None
+    # the checks an answer came back without; empty when all were measured, and on every reply
+    # that is no answer. A reply written before this key existed reads as [].
+    not_measured: list[NotMeasured] = Field(default_factory=list)
     routing: list[RoutingEntry]
     composed_columns: list[ComposedColumn]
 
@@ -322,6 +341,56 @@ def run_null_reasons(
     if values:
         paths.append("unmatched")
     return dict.fromkeys(paths, why)
+
+
+# The fields each check fills, by the path `null_reasons` names. `time.data_through` and the
+# summaries also decide what the reply says of its periods.
+_PERIODS = ("time.partial_periods", "time.empty_periods.omitted", "time.empty_periods.filled")
+_FILLED_BY: dict[Check, tuple[str, ...]] = {
+    "unmatched": ("unmatched", "columns[].read_on"),
+    "rows_total": ("rows_total", "next_offset"),
+    "data_through": (
+        "time.data_through",
+        "time.measures[].data_through",
+        "time.measures[].data_through_from",
+        *_PERIODS,
+        "for[].passing",
+    ),
+    "for": ("for[].passing", "for[].of"),
+    "total": ("columns[].total", "columns[].per.members"),
+    "column_summaries": ("column_summaries", "columns[].type", *_PERIODS, "for[].passing"),
+}
+
+
+def unmeasured_null_reasons(result: QueryResult, *, ungrouped_total: bool) -> QueryResult:
+    """An answer with each field an unmeasured check left null listed in `null_reasons` as
+    `failed`, the word for a field the warehouse did not fill."""
+    applicable = run_null_reasons(
+        result.columns, result.time, result.for_, "failed", ungrouped_total=ungrouped_total
+    )
+    values = [c for c in result.columns if isinstance(c, ValueColumn)]
+    if any("snapshot" in c.marks and c.read_on is None for c in values):
+        applicable["columns[].read_on"] = "failed"
+    filled = {path for entry in result.not_measured for path in _FILLED_BY[entry.check]}
+    data = result.model_dump(mode="json")
+    reasons = {
+        path: why
+        for path, why in applicable.items()
+        if path in filled and _holds_null(data, path.split("."))
+    }
+    return result.model_copy(update={"null_reasons": {**reasons, **result.null_reasons}})
+
+
+def _holds_null(value: Any, path: Sequence[str]) -> bool:
+    """Whether the field at a `null_reasons` path is null; under `[]`, in any entry with it."""
+    if not path:
+        return value is None
+    if value is None or path[0].removesuffix("[]") not in value:
+        return False
+    held = value[path[0].removesuffix("[]")]
+    if path[0].endswith("[]"):
+        return any(_holds_null(entry, path[1:]) for entry in held or ())
+    return _holds_null(held, path[1:])
 
 
 def failed_result(dry_run_reply: QueryResult, error: WarehouseError) -> QueryResult:

@@ -27,8 +27,12 @@ class ConnectionWorker:
     deadline: ConnectionDeadline
     pending: queue.SimpleQueue[Callable[[], None] | None] = field(default_factory=queue.SimpleQueue)
 
-    def call(self, execute: Callable[[], T], *, streaming: bool) -> T:
+    def call(self, execute: Callable[[], T], *, streaming: bool, seconds: float | None = None) -> T:
+        """Run ``execute`` on the worker, waiting for it until the deadline, or for ``seconds``
+        when that is sooner."""
         self.deadline.check()
+        left = self.deadline.remaining
+        limit = left if seconds is None else min(left, seconds)
         result: Future[T] = Future()
 
         def run() -> None:
@@ -40,7 +44,7 @@ class ConnectionWorker:
 
         self.pending.put(run)
         # A streaming sink belongs to the caller until its driver relinquishes it.
-        if not streaming and not wait([result], self.deadline.remaining)[0]:
+        if not streaming and not wait([result], limit)[0]:
             raise DeadlineExpired
         value = result.result()
         self.deadline.check()

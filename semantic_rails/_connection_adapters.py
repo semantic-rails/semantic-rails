@@ -692,6 +692,13 @@ def _connect_now(adapter: WarehouseAdapter) -> None:
             return
 
 
+def holds_connection(adapter: WarehouseAdapter) -> bool:
+    """Whether the adapter still holds the connection the call opened. The ADBC adapter drops
+    its own after any error (PostgreSQL aborts the call's transaction with it), and Snowflake's
+    drops a session it could not reset; a call never opens a second."""
+    return getattr(adapter, "_conn", adapter) is not None
+
+
 def _second_connection(warehouse: str) -> SemanticLayerError:
     return SemanticLayerError(
         "QUERY_EXECUTION_ERROR",

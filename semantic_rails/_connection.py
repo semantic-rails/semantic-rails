@@ -13,7 +13,9 @@ The connection rules:
   call run on it, closed when the call ends, whatever happened (`opened`).
 - **`timeout_s`** bounds the call's warehouse time, every statement together: each statement is
   given the time left through the adapter's own statement timeout, and when the bound is reached
-  the statement fails with kind `timeout`.
+  the statement fails with kind `timeout`. A statement may be given a lower limit of its own
+  (`limit_s` of `run`) through the same timeout; stopped there it is `StatementLimited`, and the
+  call goes on. Nothing stops a statement inside an executor, whose embedder holds its limit.
 - **`query_tag`** is the warehouse's own tag on ClickHouse and Snowflake and a leading comment
   `/* semantic-rails: <tag> */` on every statement elsewhere, never part of the reply's `sql`.
 - **Binding.** A statement's values are sent apart from its text, one per placeholder, on a
@@ -55,7 +57,12 @@ from semantic_rails._arguments import (
     query_tag_fault,
     timeout_fault,
 )
-from semantic_rails._connection_adapters import binds_parameters, connection_kind, open_adapter
+from semantic_rails._connection_adapters import (
+    binds_parameters,
+    connection_kind,
+    holds_connection,
+    open_adapter,
+)
 from semantic_rails._connection_deadline import (
     ConnectionDeadline,
     ConnectionWorker,
@@ -69,6 +76,7 @@ from semantic_rails._connection_executor import ExecutorAdapter, ExecutorFailed,
 from semantic_rails._warehouse_errors import (
     ConnectionFailed,
     StatementFailed,
+    StatementLimited,
     driver_kind,
     warehouse_code,
     warehouse_error,
@@ -87,6 +95,7 @@ __all__ = [
     "ConnectionFailed",
     "ConnectionPlan",
     "StatementFailed",
+    "StatementLimited",
     "StatementRows",
     "WarehouseConnection",
     "binds_parameters",
@@ -301,6 +310,7 @@ class WarehouseConnection:
         self._lock = threading.Lock()
         self._running: threading.Event | None = None
         self._managed: ConnectionWorker | None = None
+        self._left_running = False  # the call stopped waiting for a statement that did not stop
 
     @property
     def binds_parameters(self) -> bool:
@@ -311,6 +321,20 @@ class WarehouseConnection:
         """The warehouse time the call's statements have taken so far."""
         return round(self._spent, 3)
 
+    @property
+    def usable(self) -> bool:
+        """Whether another statement can be sent: not once a statement was left running, and not
+        once the adapter dropped its connection after an error."""
+        return not (self._closed or self._left_running) and holds_connection(self.adapter)
+
+    @property
+    def time_left(self) -> float:
+        """The warehouse time the call has left, in seconds; infinite with no bound."""
+        if self._timeout_s is None:
+            return math.inf
+        left = self._timeout_s - self._spent
+        return left if self._managed is None else min(left, self._managed.deadline.remaining)
+
     def run(
         self,
         statement: RenderedStatement,
@@ -320,6 +344,7 @@ class WarehouseConnection:
         column_count: int | None = None,
         columns: Sequence[str] | None = None,
         export_sink: object | None = None,
+        limit_s: float | None = None,
     ) -> StatementRows:
         """Send one rendered statement, its values apart from its text, one per placeholder in
         order, with the time the call has left; return its rows, or raise `StatementFailed`.
@@ -329,7 +354,8 @@ class WarehouseConnection:
         number fail, since the adapters key a row by column name and two columns of one
         name (on PostgreSQL, of one first 63 bytes) would come back as one. `columns`, when
         given, are those names in order: an executor's rows are read by them, and a row that
-        lacks one fails."""
+        lacks one fails. `limit_s`, when given, is the most time this statement may take, below
+        what the call has left; rows that come back after it all the same are returned."""
         if max_rows is not None and max_rows < 0:
             raise ValueError("max_rows is a number of rows, 0 or more")
         hidden = (*self._hidden, *_value_texts(values))
@@ -344,18 +370,19 @@ class WarehouseConnection:
             limits["max_rows"] = max(max_rows, 1)  # an adapter reads a cap of 0 as no cap
         if self._time_zone:
             limits["time_zone"] = self._time_zone  # the adapter's session time-zone step
-        if self._timeout_s is not None:
-            left = self._timeout_s - self._spent
-            if self._managed is not None:
-                left = min(left, self._managed.deadline.remaining)
-            if left <= 0:
-                raise StatementFailed(
-                    warehouse_error(
-                        "timeout",
-                        f"The call's warehouse time reached timeout_s ({self._timeout_s:g} s) "
-                        "before this statement was sent.",
-                    )
+        left = self.time_left
+        if left <= 0:
+            raise StatementFailed(
+                warehouse_error(
+                    "timeout",
+                    f"The call's warehouse time reached timeout_s ({self._timeout_s:g} s) "
+                    "before this statement was sent.",
                 )
+            )
+        if limit_s is not None and (limit_s >= left or isinstance(self.adapter, ExecutorAdapter)):
+            limit_s = None  # the call's own bound comes first, or nothing can stop the statement
+        if limit_s is not None or self._timeout_s is not None:
+            left = min(left, limit_s or left)
             # Rounded up, so the adapter never stops a statement before the time left ends;
             # at most what every adapter takes, so a bound beyond it (or infinite) runs.
             limits["statement_timeout_ms"] = max(1, math.ceil(min(left, _LONGEST_S) * 1000))
@@ -365,23 +392,34 @@ class WarehouseConnection:
             # adapter's native timeout and join before publishing or removing the file.
             if self._managed is not None:
                 found = self._managed.call(
-                    lambda: self._send(prepared, bound, limits), streaming=export_sink is not None
+                    lambda: self._send(prepared, bound, limits),
+                    streaming=export_sink is not None,
+                    seconds=None if limit_s is None else limit_s + _GRACE_S,
                 )
             else:
                 send = self._send_within if export_sink is None else self._send
                 found = send(prepared, bound, limits)
         except DeadlineExpired:
             self._spent += time.monotonic() - started
+            self._left_running = True
+            if limit_s is not None and self.time_left > 0:
+                raise StatementLimited(_limited(limit_s)) from None
             raise StatementFailed(
                 warehouse_error("timeout", "The warehouse call deadline expired.")
             ) from None
         except _Overran:
             self._spent += time.monotonic() - started
+            self._left_running = True
+            if limit_s is not None:
+                raise StatementLimited(_limited(limit_s)) from None
             raise StatementFailed(self._overran(hidden)) from None
         except Exception as fault:
             took = time.monotonic() - started
             self._spent += took
-            raise StatementFailed(self._failure(fault, hidden)) from None
+            error = self._failure(fault, hidden)
+            if limit_s is not None and took >= limit_s and error.kind == "warehouse_error":
+                raise StatementLimited(_limited(limit_s)) from None
+            raise StatementFailed(error) from None
         took = time.monotonic() - started
         self._spent += took
         if self._timeout_s is not None and self._spent > self._timeout_s:
@@ -727,10 +765,14 @@ _SECRET_NAMES = frozenset(
 
 
 class _Overran(Exception):
-    """A statement ran past the call's bound and its grace, and was not stopped."""
+    """A statement ran past its bound and its grace, and was not stopped."""
 
 
-# How long past the call's bound the engine waits for a statement the adapter was asked to stop.
+def _limited(limit_s: float) -> WarehouseError:
+    return warehouse_error("timeout", f"The statement reached its own limit ({limit_s:g} s).")
+
+
+# How long past a statement's bound the engine waits for a statement the adapter was asked to stop.
 _GRACE_S = 1.0
 
 

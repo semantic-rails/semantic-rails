@@ -166,7 +166,7 @@ def test_snowflake_native_opens_its_session_in_the_package_zone(
     pigeon_texts, snowflake_native, zone
 ):
     """The account's or the user's zone would cut a TIMESTAMP_LTZ into days. The zone is sent at
-    login, so the call sends its own statements and no other."""
+    login, so no statement sets it; the ones beside the call's own set the checks' time limit."""
     connect, cursor = snowflake_native
     pigeon_texts["package.yml"] = (
         f"package: pigeon\nwarehouse: snowflake\nschema: pigeon\ntimezone: {zone}\n"
@@ -175,7 +175,9 @@ def test_snowflake_native_opens_its_session_in_the_package_zone(
     out = query(package, COUNT, connection=SNOWFLAKE_CONNECTION)
     assert out.verdict == "defined", out.warehouse_error
     assert connect.call_count == 1 and connect.call_args.kwargs["timezone"] == zone
-    assert _sent(cursor) and all("SELECT" in sql for sql in _sent(cursor))
+    assert any("SELECT" in sql for sql in _sent(cursor))
+    beside = [sql for sql in _sent(cursor) if "SELECT" not in sql]
+    assert all("statement_timeout_in_seconds" in sql.lower() for sql in beside), beside
 
 
 def test_snowflake_native_opens_a_check_in_the_package_zone(package_on, snowflake_native):

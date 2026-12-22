@@ -47,9 +47,9 @@ if TYPE_CHECKING:
 def build(
     package: LoadedPackage, routed: RoutedCall, *, now: dt.datetime, view: BoundView | None
 ) -> StatementSet | Refusal:
-    """Every statement the call would run, in the order they run: the page,
-    ``rows_total``, the total, each ``data_through``, the unmatched counts, the counts of the
-    ``for`` entries, the column summaries. A call with no metric (a listing) has the page,
+    """Every statement the call would run, in the order they run (``_RUN_ORDER``): the page, the
+    unmatched counts, the counts of the ``for`` entries, ``rows_total``, each ``data_through``,
+    the total, the column summaries. A call with no metric (a listing) has the page,
     ``rows_total`` and the column summaries only.
     A dry run builds the same set."""
     try:
@@ -131,12 +131,29 @@ def build(
         # its own text is not passed on, so no value or table name can reach a reply. A call of
         # one metric names it, so the fault can be found.
         return Refusal("not_available", "unsupported", _one_metric(routed), _CANNOT)
-    return StatementSet(answer_tree, names, tuple(statements), before_show)
+    return StatementSet(answer_tree, names, tuple(sorted(statements, key=_turn)), before_show)
+
+
+# The type gate, the page, then the checks: the unmatched rows first, since they say what the rows
+# leave out, so they are the last to go without when the checks' time runs out.
+_RUN_ORDER = (
+    "comparison_types",
+    "page",
+    "unmatched",
+    "rows_total",
+    "data_through",
+    "total",
+    "column_summaries",
+)
+
+
+def _turn(statement: Statement) -> int:
+    return next(i for i, purpose in enumerate(_RUN_ORDER) if purpose in statement.purposes)
 
 
 def _counts(ctx: Ctx, columns: list[Column]) -> list[Statement]:
-    """The statements of a grouped call between ``rows_total`` and the column summaries: the
-    total, each ``data_through``, the unmatched counts, the counts of the ``for`` entries."""
+    """The checks of a grouped call but ``rows_total`` and the column summaries: the total, each
+    ``data_through``, the unmatched counts, the counts of the ``for`` entries."""
     statements: list[Statement] = []
     totals = total(ctx.fresh(), columns)
     if totals is not None:

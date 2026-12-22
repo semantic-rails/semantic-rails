@@ -420,11 +420,12 @@ print(result.verdict, result.rows_total)
   attribute `supports_parameters`, for a program that holds its own pooled connections, credentials
   and time limits; `timeout_s` and `query_tag` are then refused: set them in the executor.
   It also sets its session's time zone, [as each warehouse needs](#what-an-executor-sets).
-- **timeout_s**: bounds the call's whole warehouse time; reaching it is `failed` with
-  `warehouse_error.kind` `timeout`, and nothing partial comes back.
+- **timeout_s**: bounds the call's whole warehouse time. Reaching it before the rows are read is
+  `failed` with `warehouse_error.kind` `timeout`, and nothing partial comes back. Reaching it
+  after, in a check, keeps the rows ([below](#a-check-that-was-not-measured)).
 - On embedded DuckDB, `connection={"path": "shop.duckdb", "memory_limit": "512MB"}` limits
-  buffer memory. If DuckDB cannot allocate memory, the verdict is `failed` with
-  `warehouse_error.kind` `memory_limit_exceeded`. The reply contains no partial results.
+  buffer memory. If DuckDB cannot allocate memory for the rows, the verdict is `failed` with
+  `warehouse_error.kind` `memory_limit_exceeded`, and the reply contains no partial results.
 - **query_tag**: goes to the warehouse's own query tag, or a leading SQL comment; at most 200
   characters of ASCII letters, digits, space and `_ - . : = , /`.
 - **caller_view**: limits what one caller may see; a hidden name is `not_available`,
@@ -554,6 +555,48 @@ compact by default; `include` adds the definitions used, the tables read and the
 This one is refused: `forbidden_by_rule`, because `credit_balance` is a snapshot and adding it
 across days counts one balance once per day. `instead` offers `credit_balance`,
 `avg(credit_balance per day)` and `avg(credit_balance per account)`.
+
+### A check that was not measured
+
+After the rows, a call runs its checks: the unmatched rows, the row count, the data's last day, the
+total and the column summaries. When one of them fails, the rows still come back with their
+verdict, and `not_measured` lists the check. It is `[]` on every other reply.
+
+```text
+{"verdict": "defined", "rows": [["free", 149], ["pro", 19729]], "unmatched": null,
+ "not_measured": [{"check": "unmatched", "reason": "memory_limit_exceeded"}],
+ "null_reasons": {"unmatched": "failed"}}
+```
+
+The text says it straight after the rows: `Not measured: unmatched rows (DuckDB ran out of memory).
+Rows may be missing from this answer.`
+
+| `check` | Null in the reply |
+|---|---|
+| `unmatched` | `unmatched`, and a snapshot column's `read_on`. A row no filter could test is not in the answer, and nothing else in the reply says so |
+| `rows_total` | `rows_total`. A full page still gives `next_offset`, since more rows may follow it |
+| `data_through` | `time.data_through`, `time.partial_periods` and the missing `time.measures[].data_through`: the last period may be incomplete |
+| `for` | `for[].passing` and `for[].of` |
+| `total` | each column's `total`, and `per.members` |
+| `column_summaries` | `column_summaries`, the counts of `time.empty_periods`, `time.partial_periods` of a total with no grain, and a column's `type` when every value on the page is blank |
+
+Each of these fields is then null, never an empty list or 0, and `null_reasons` gives its path as
+`failed`. A field that rests on two checks is null without either: the counts of empty periods
+need the data's last day when periods are filled or the call has no window.
+
+| `reason` | Means |
+|---|---|
+| `warehouse_error` | the warehouse refused the statement, or returned a value that cannot be read; `sql_also` holds the statement, to run by hand |
+| `memory_limit_exceeded` | DuckDB could not allocate memory |
+| `timeout` | the call reached its `timeout_s`, or an executor raised `TimeoutError` |
+| `out_of_time` | the checks' own time ran out |
+| `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL and Snowflake's ADBC driver close it after any error, and a call never opens a second |
+
+The checks of a call share 10 seconds, or as long as the rows took when that was longer, and never
+more than `timeout_s` leaves them. The unmatched rows run first. A check is stopped by the
+warehouse's own statement timeout. Athena, MotherDuck and DuckLake have none, so there the reply
+stops waiting for the statement, and the warehouse may still finish it. Nothing stops a statement
+inside an executor: its result is used, and the checks after it are not sent.
 
 ## What is refused
 
