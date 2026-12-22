@@ -324,10 +324,11 @@ UTC_TABLES = {
 }
 
 
-def _times(call: str, rows_s: float, checks: list[tuple[str, float]]) -> str:
+def _times(call: str, rows_s: float, checks: list[tuple[str, float]], shared_s: float) -> str:
     """What the checks of one call took, each with the seconds since the rows came at which it ended.
-    They run one after another, and share what the engine gives them, which this reads."""
-    limit = max(_answer._CHECKS_S, rows_s)
+    They run one after another, and share `shared_s` seconds, or as long as the rows took when that
+    is longer."""
+    limit = max(shared_s, rows_s)
     ended, spent = [], 0.0
     for name, took in checks:
         spent += took
@@ -350,7 +351,7 @@ def timed_checks(hosted_or_duckdb, print_at_the_end):
         yield
         return
     calls: dict[WarehouseConnection, tuple[str, list[tuple[str, float]], list[float]]] = {}
-    run = WarehouseConnection.run
+    run, shared_s = WarehouseConnection.run, _answer._CHECKS_S
 
     def timed(self, *args, purpose, limit_s=None, **options):
         test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
@@ -370,8 +371,8 @@ def timed_checks(hosted_or_duckdb, print_at_the_end):
         if hosted_or_duckdb.name == "athena":
             patch.setattr(_answer, "_CHECKS_S", 100.0)
         yield
-    for test, checks, others in calls.values():  # `_CHECKS_S` is the engine's own again
-        print_at_the_end(_times(test, others[-1], checks))
+    for test, checks, others in calls.values():
+        print_at_the_end(_times(test, others[-1], checks, shared_s))
 
 
 @pytest.fixture(scope="module")
@@ -564,11 +565,9 @@ def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):
 
 
 def test_the_printed_times_name_a_check_that_a_caller_would_miss():
-    """They hold the time each check ended to the engine's own limit, or to the time the rows took
-    when that is longer."""
     checks = [("unmatched", 4.0), ("total", 5.5), ("column_summaries", 1.0)]
     ended = "checks ended at unmatched 4.0, total 9.5, column_summaries 10.5"
-    assert _times("a_call", 2.0, checks) == (
+    assert _times("a_call", 2.0, checks, 10) == (
         f"a_call: rows in 2.0 s; {ended}; PAST 10 s: column_summaries"
     )
-    assert _times("a_call", 12.0, checks) == f"a_call: rows in 12.0 s; {ended}; all within 12 s"
+    assert _times("a_call", 12.0, checks, 10) == f"a_call: rows in 12.0 s; {ended}; all within 12 s"
