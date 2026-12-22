@@ -20,6 +20,8 @@ begins in another zone, except on Athena, whose sessions are all in UTC.
 One call asks for weeks, on Snowflake in a session that begins with Sunday as the first day of a
 week, as an account or a user may set it. The other warehouses have no such setting.
 
+`check` and `profile` are run once each, on that table.
+
 A run on a hosted warehouse ends by printing how long the checks of each call took, and which of them
 ended past the time that a call gives them.
 """
@@ -34,8 +36,9 @@ from typing import Any, get_args
 
 import pytest
 
-from semantic_rails import _answer, query
+from semantic_rails import _answer, check_package, query
 from semantic_rails._connection import WarehouseConnection
+from semantic_rails.api import profile
 from semantic_rails.result import OtherStatement, QueryResult
 
 GRAPH = "entities: [site, tag]\nlinks:\n  site <-> tag: site_tags\n"
@@ -552,6 +555,22 @@ def test_a_week_starts_on_monday_where_a_session_begins_with_sunday(
     assert result.not_measured == []
     assert set(first_days) <= {7}  # on Snowflake, the session did begin that way
     assert _seen(result)["rows"] == [["2025-12-29", 1], ["2026-01-26", 2], ["2026-02-23", 4]]
+
+
+def test_check_and_profile_read_the_table_the_package_names(hosted_or_duckdb, utc_package):
+    """They find a table in the warehouse's own catalog, which no call reads."""
+    connection = hosted_or_duckdb.connection
+    checked = check_package(utc_package, live=True, connection=connection)
+    assert [(item.check, item.status) for item in checked.live.items] == [("columns_exist", "ok")]
+    seen = profile(utc_package, "moments", connection=connection)
+    assert seen.rows == 4, seen.message
+    assert [column.name.lower() for column in seen.columns] == [
+        "on_day",
+        "plain",
+        "shown",
+        "offset_at",
+        "units",
+    ]
 
 
 def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):

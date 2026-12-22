@@ -81,10 +81,10 @@ class AthenaDialect(SqlDialect):
         )
 
     # An instant's wall time in a zone, a time with no zone. Open-source Trino casts an instant that
-    # at_timezone shows in a zone to its wall time there. On Athena such a cast counted live rows by
-    # their time in UTC, and its documentation does not say what it gives. So only an instant shown
-    # in UTC is cast, which is the same time either way, and the zone's offset at that moment is
-    # added (docs.aws.amazon.com/athena/latest/ug/athena-supported-time-zones.html). An instant is
+    # at_timezone shows in a zone to its wall time there. Athena casts it to its time in UTC (seen
+    # there in December 2026; its documentation does not say). So only an instant shown in UTC is
+    # cast, which is the same time either way, and the zone's offset at that moment is added
+    # (docs.aws.amazon.com/athena/latest/ug/athena-supported-time-zones.html). An instant is
     # never compared with a plain timestamp as it is: Trino reads that one in the session's zone.
     def _wall_time_of(self, instant: Any, zone: str) -> Any:
         in_utc = self.timestamp_cast(SqlCall("at_timezone", [instant, SqlLiteral("UTC")]))

@@ -10,7 +10,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "verify_live_tests.py"
 WAREHOUSES = ["snowflake", "databricks", "motherduck", "bigquery", "athena"]
-WHOLE = [f"test_{n}" for n in range(10)]
+WHOLE = [f"test_{n}" for n in range(11)]
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def test_a_whole_run_and_a_targeted_one_pass(verify, warehouse):
 @pytest.mark.parametrize("select", ["", "test_0"])
 def test_a_run_with_nothing_on_the_warehouse_fails(verify, warehouse, select):
     code, said = verify(warehouse, WHOLE, {}, select)  # its tests were not collected
-    assert code == 1 and f"0 {warehouse} tests ran, of 10 expected" in said
+    assert code == 1 and f"0 {warehouse} tests ran, of 11 expected" in said
     code, said = verify(warehouse, [], {}, select)  # nothing was collected at all
     assert code == 1 and f"0 {warehouse} tests ran, of 0 expected" in said
 
@@ -54,10 +54,10 @@ def test_a_run_with_nothing_on_the_warehouse_fails(verify, warehouse, select):
 @pytest.mark.parametrize("outcome", ["skipped", "failure", "error"])
 def test_one_test_that_did_not_pass_fails_the_run(verify, outcome):
     code, said = verify("bigquery", WHOLE, {**dict.fromkeys(WHOLE), "test_3": outcome})
-    assert code == 1 and "9 bigquery tests ran, of 10 expected" in said
+    assert code == 1 and "10 bigquery tests ran, of 11 expected" in said
     assert "not run: ['test_3[bigquery]']" in said
 
 
 def test_a_whole_run_with_a_test_too_few_fails(verify):
     code, said = verify("databricks", WHOLE[1:], dict.fromkeys(WHOLE[1:]))
-    assert code == 1 and "9 databricks tests ran, of 9 expected and at least 10" in said
+    assert code == 1 and "10 databricks tests ran, of 10 expected and at least 11" in said
