@@ -6,6 +6,7 @@ from typing import NamedTuple
 import pytest
 
 from semantic_rails._connection_adapters import binds_parameters
+from semantic_rails._warehouse_errors import warehouse_code
 from semantic_rails.db_parts.clickhouse import ClickHouseAdapter
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.sql_preparation import ParameterSlot, PreparedQuery
@@ -111,6 +112,20 @@ def test_parameterized_driver_failures_keep_values_out_of_the_error(adapter):
         )
     assert caught.value.__cause__ is None and "bound region" not in str(caught.value)
     assert caught.value.__context__ is None  # the driver's error is not kept behind this one
+
+
+def test_a_parameterized_failure_keeps_the_servers_number_and_none_of_its_text(adapter):
+    adapter, client = adapter
+    client.failure = ValueError("Code: 386. No supertype for 'bound region' and 56")
+    client.failure.code = 386
+    with pytest.raises(SemanticLayerError) as caught:
+        adapter.query_prepared(
+            PreparedQuery("SELECT ?", parameters=(ParameterSlot("region", "string"),)),
+            parameters=("bound region",),
+        )
+    assert warehouse_code(caught.value, "clickhouse") == "386"
+    assert "bound region" not in f"{caught.value} {caught.value.details}"
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
 
 
 def test_a_driver_failure_with_no_bound_value_keeps_the_drivers_error_as_its_cause(adapter):
