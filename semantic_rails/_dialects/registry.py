@@ -15,25 +15,6 @@ from .duckdb import DuckDbDialect, DuckLakeDialect, MotherDuckDialect
 from .postgres import PostgresDialect
 from .snowflake import SnowflakeDialect
 
-# Redshift is intentionally NOT registered yet (account pending
-# verification). When it lands it is exactly one dialect class + one
-# adapter + one registry entry, for example:
-#
-#   @dataclass(frozen=True)
-#   class RedshiftDialect(SqlDialect):
-#       name: str = "redshift"
-#       # PG-flavored: PERCENTILE_CONT ... WITHIN GROUP, DATEDIFF/DATEADD,
-#       # no IS NOT DISTINCT FROM pre-2023 clusters (use the portable
-#       # CASE fallback when targeting those).
-#
-#   "redshift": WarehouseConnectorSpec(
-#       name="redshift",
-#       dialect=RedshiftDialect(),
-#       connection_kinds=("redshift_native",),
-#       connection_options=REDSHIFT_CONNECTION_OPTIONS,
-#       adapter="semantic_rails.db_parts.redshift:create_adapter",
-#   ),
-
 
 @dataclass(frozen=True)
 class WarehouseConnectorSpec:
@@ -41,12 +22,6 @@ class WarehouseConnectorSpec:
     dialect: SqlDialect
     connection_kinds: tuple[str, ...] = ()
     connection_options: tuple[str, ...] = ()
-    # "module:callable" entry point resolved lazily by
-    # semantic_rails.db.create_warehouse_adapter. The callable receives
-    # (package: PackageMeta, *, db_path: str) and returns a
-    # WarehouseAdapter. Empty means the warehouse is dialect-only (it
-    # can compile SQL but has no execution adapter).
-    adapter: str = ""
 
 
 SNOWFLAKE_NATIVE_CONNECTION_OPTIONS: tuple[str, ...] = (
@@ -194,7 +169,6 @@ _WAREHOUSE_CONNECTORS: dict[str, WarehouseConnectorSpec] = {
     "duckdb": WarehouseConnectorSpec(
         name="duckdb",
         dialect=DuckDbDialect(),
-        adapter="semantic_rails.db:create_duckdb_adapter",
     ),
     "snowflake": WarehouseConnectorSpec(
         name="snowflake",
@@ -210,56 +184,48 @@ _WAREHOUSE_CONNECTORS: dict[str, WarehouseConnectorSpec] = {
                 ]
             )
         ),
-        adapter="semantic_rails.db_parts.snowflake:create_adapter",
     ),
     "postgres": WarehouseConnectorSpec(
         name="postgres",
         dialect=PostgresDialect(),
         connection_kinds=("postgres_native",),
         connection_options=POSTGRES_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.postgres:create_adapter",
     ),
     "bigquery": WarehouseConnectorSpec(
         name="bigquery",
         dialect=BigQueryDialect(),
         connection_kinds=("bigquery_native",),
         connection_options=BIGQUERY_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.bigquery:create_adapter",
     ),
     "databricks": WarehouseConnectorSpec(
         name="databricks",
         dialect=DatabricksDialect(),
         connection_kinds=("databricks_native",),
         connection_options=DATABRICKS_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.databricks:create_adapter",
     ),
     "motherduck": WarehouseConnectorSpec(
         name="motherduck",
         dialect=MotherDuckDialect(),
         connection_kinds=("motherduck_native",),
         connection_options=MOTHERDUCK_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.motherduck:create_adapter",
     ),
     "ducklake": WarehouseConnectorSpec(
         name="ducklake",
         dialect=DuckLakeDialect(),
         connection_kinds=("ducklake_native",),
         connection_options=DUCKLAKE_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.ducklake:create_adapter",
     ),
     "athena": WarehouseConnectorSpec(
         name="athena",
         dialect=AthenaDialect(),
         connection_kinds=("athena_native",),
         connection_options=ATHENA_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.athena:create_adapter",
     ),
     "clickhouse": WarehouseConnectorSpec(
         name="clickhouse",
         dialect=ClickHouseDialect(),
         connection_kinds=("clickhouse_native",),
         connection_options=CLICKHOUSE_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.clickhouse:create_adapter",
     ),
 }
 

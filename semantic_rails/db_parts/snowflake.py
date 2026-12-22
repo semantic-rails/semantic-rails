@@ -1,6 +1,4 @@
-"""Snowflake's native-connector adapter, its connection options and the registry factory, which
-also opens the ADBC path.
-"""
+"""Snowflake's native-connector adapter and its connection options."""
 
 from __future__ import annotations
 
@@ -484,22 +482,3 @@ def _secret_value(
         connection_kind="snowflake_native",
         label="Snowflake native",
     )
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the snowflake warehouse (see dialects.py)."""
-    kind = package.connection.kind
-    if kind == "snowflake_adbc":
-        if package.connection.name:
-            raise SemanticLayerError(
-                "INVALID_CONFIG", "snowflake_adbc does not support package.connection.name"
-            )
-        from .adbc import SNOWFLAKE_PROFILE, AdbcAdapter
-
-        return AdbcAdapter(package.connection.options, profile=SNOWFLAKE_PROFILE)
-    if kind != "snowflake_native":
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported Snowflake connection kind '{kind}'",
-        )
-    return SnowflakeNativeAdapter(package.connection.name, options=package.connection.options)

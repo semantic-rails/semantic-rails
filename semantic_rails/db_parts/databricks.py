@@ -32,7 +32,6 @@ from typing import Any
 
 from ..dialects import DATABRICKS_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
-from .base import WarehouseAdapter
 from .common import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_READ_TIMEOUT_SECONDS,
@@ -186,15 +185,3 @@ class DatabricksNativeAdapter(DbApiAdapter):
 
     def _reset_statement_timeout(self, cursor: Any) -> None:
         cursor.execute("RESET STATEMENT_TIMEOUT")
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the databricks warehouse (see dialects.py)."""
-    kind = package.connection.kind
-    if kind != "databricks_native":
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported Databricks connection kind '{kind}'",
-            details={"engine": "databricks", "connection_kind": str(kind)},
-        )
-    return DatabricksNativeAdapter(package.connection.options)

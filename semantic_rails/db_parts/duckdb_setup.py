@@ -27,19 +27,12 @@ def require_duckdb() -> Any:
     return duckdb
 
 
-def connect_duckdb(
-    database: str = ":memory:",
-    *,
-    read_only: bool = False,
-    config: Mapping[str, Any] | None = None,
-) -> Any:
+def connect_duckdb(database: str = ":memory:", *, config: Mapping[str, Any] | None = None) -> Any:
     """Open a DuckDB connection with the engine's correctness settings. Every connection the
-    engine opens (local files, MotherDuck, DuckLake, introspection, seeds) comes from here, so
+    engine opens (the one a file is attached to, MotherDuck's, DuckLake's) comes from here, so
     none can miss a setting; a cursor of it shares them."""
     duckdb = require_duckdb()
-    return configure_duckdb_connection(
-        duckdb.connect(database, read_only=read_only, config=dict(config or {}))
-    )
+    return configure_duckdb_connection(duckdb.connect(database, config=dict(config or {})))
 
 
 def configure_duckdb_connection(connection: Any) -> Any:

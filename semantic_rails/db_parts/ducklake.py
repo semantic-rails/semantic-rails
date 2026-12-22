@@ -25,7 +25,6 @@ from typing import Any
 from ..dialects import DUCKLAKE_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
 from ..sql_identifiers import quote_identifier
-from .base import WarehouseAdapter
 from .common import (
     DuckDbApiAdapter,
     normalize_connection_options,
@@ -136,15 +135,3 @@ class DuckLakeAdapter(DuckDbApiAdapter):
         # … but pin it per-cursor: duckdb cursors are duplicates that
         # reset back to memory.main (see NamespacedConnection).
         return NamespacedConnection(conn, use_sql)
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the ducklake warehouse (see dialects.py)."""
-    kind = package.connection.kind
-    if kind != "ducklake_native":
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported DuckLake connection kind '{kind}'",
-            details={"engine": "ducklake", "connection_kind": str(kind)},
-        )
-    return DuckLakeAdapter(package.connection.options)

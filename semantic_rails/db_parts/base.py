@@ -3,11 +3,7 @@
 Defines :class:`WarehouseAdapter` — the abstract interface every
 warehouse adapter implements — and the helpers that translate the
 ``limits`` dict (``statement_timeout_ms``, ``max_rows``) into adapter
-actions. Lives under :mod:`semantic_rails.db_parts` so both
-:mod:`semantic_rails.db` (DuckDB) and
-:mod:`semantic_rails.db_parts.snowflake` (Snowflake) can implement
-the contract without a circular import. The public surface is
-re-exported through :mod:`semantic_rails.db`.
+actions.
 """
 
 from __future__ import annotations

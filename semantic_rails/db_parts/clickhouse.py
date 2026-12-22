@@ -311,10 +311,6 @@ class ClickHouseAdapter(WarehouseAdapter):
                 self._pool = None
 
 
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    return ClickHouseAdapter(dict(getattr(package.connection, "options", {}) or {}))
-
-
 def _no_redirect_pool(httputil: Any, parse_connection_params: Any, kwargs: dict[str, Any]) -> Any:
     """Use the driver's TLS/proxy pool options with redirects off from request one."""
     host, _, _, port, _, interface = parse_connection_params(

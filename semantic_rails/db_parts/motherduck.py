@@ -25,7 +25,6 @@ except ImportError:  # pragma: no cover - core dependency, mirrors semantic_rail
 
 from ..dialects import MOTHERDUCK_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
-from .base import WarehouseAdapter
 from .common import (
     DuckDbApiAdapter,
     normalize_connection_options,
@@ -159,15 +158,3 @@ def open_motherduck(options: Mapping[str, str], token: str) -> NamespacedConnect
             conn.close()
         raise
     return NamespacedConnection(conn, use)
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the motherduck warehouse (see dialects.py)."""
-    kind = str(getattr(package.connection, "kind", "") or "").strip()
-    if kind != "motherduck_native":
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported MotherDuck connection kind '{kind}'",
-            details={"engine": "motherduck"},
-        )
-    return MotherDuckAdapter(package.connection.options)

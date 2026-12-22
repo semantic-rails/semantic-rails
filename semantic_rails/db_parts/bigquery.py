@@ -233,15 +233,3 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 self._client.close()
             finally:
                 self._client = None
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the bigquery warehouse (see dialects.py)."""
-    kind = str(package.connection.kind or "").strip()
-    if kind != _KIND:
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported BigQuery connection kind '{kind}'",
-            details={"engine": _ENGINE, "connection_kind": kind},
-        )
-    return BigQueryNativeAdapter(package.connection.options)

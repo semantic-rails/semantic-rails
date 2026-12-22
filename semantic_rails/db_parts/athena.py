@@ -21,7 +21,6 @@ from typing import Any
 
 from ..dialects import ATHENA_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
-from .base import WarehouseAdapter
 from .common import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_READ_TIMEOUT_SECONDS,
@@ -150,8 +149,3 @@ class AthenaAdapter(DbApiAdapter):
                 ),
             ),
         )
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the athena warehouse (see dialects.py)."""
-    return AthenaAdapter(package.connection.options)
