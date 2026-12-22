@@ -7,9 +7,8 @@ For a caller's view whose `hidden_as` is `"not_defined"`. Private to the engine,
   definitions are not. The names left out mean nothing in it (`LoadedPackage.unknown`), also where
   a table or a column of the warehouse is spelled the same.
 - **What answers.** A call the whole package answers under the view is answered by it, so the
-  numbers of an answer never depend on the setting. Any other call, and one whose reply would name
-  a column by a name left out (`_spells`), is decided in the edition: it is
-  refused there, or answered by what is left (the one date, or the one way, the caller may use).
+  numbers of an answer never depend on the setting. Any other call is decided in the edition: it
+  is refused there, or answered by what is left (the one way the caller may use).
   Statements are always built from the whole package, and the row conditions are always its own.
 - **What stays as it is.** A definition the caller may use can rest on one the view hides. The
   edition keeps those: a table's only clock, the clock a measure pins, the clock a snapshot is
@@ -191,7 +190,7 @@ def decide_seen(
         routed = _permitted(loaded, call, view, hidden)
     except RecursionError:  # what a hidden metric nests is not this caller's to be told
         routed = None
-    if isinstance(routed, RoutedCall) and not _spells(routed, hidden):
+    if isinstance(routed, RoutedCall):
         return routed
     return _permitted(seen._loaded, call, view, hidden)
 
@@ -225,18 +224,6 @@ def _permitted(
 def _refused(found: NotPermitted) -> Refusal:
     message = not_permitted_message(found)
     return Refusal("not_available", "not_permitted", None, message, not_permitted=found)
-
-
-def _spells(routed: RoutedCall, hidden: Collection[str]) -> bool:
-    """Whether a column of the reply would be named by a hidden name the call did not write: the
-    long form of `any(user).country` names the entity the members hang off."""
-    reads = (*routed.measures, *(() if routed.listing is None else (routed.listing,)))
-    return any(
-        not set(reading.name.split(".")).isdisjoint(hidden)
-        for measure in reads
-        for reading in measure.readings
-        if reading.place != "measure" and reading.name != reading.reference
-    )
 
 
 def answered_as_seen(result: QueryResult, call: ParsedCall) -> QueryResult:

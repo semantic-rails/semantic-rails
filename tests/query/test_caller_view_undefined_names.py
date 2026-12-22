@@ -466,12 +466,15 @@ def test_an_entity_is_reached_by_the_one_way_left(shop):
 
 
 def test_a_column_is_not_named_by_a_hidden_entity(shop):
-    """The long form of a member's column names the entity the members hang off."""
+    """The long form of a member's column names the entity the members hang off; under the view
+    the column is named as the call wrote it."""
     call = {"metrics": ["stores"], "by": ["any(customer).country"]}
-    open_reply = query(shop.package, call, dry_run=True)
+    open_reply = query(shop.package, call, connection=shop.connection)
     assert open_reply.columns[0].name == "store.any(customer).country"
-    result = query(shop.package, call, caller_view=_undefined("store"), dry_run=True)
-    assert "store" not in {step for c in result.columns for step in c.name.split(".")}
+    result = query(shop.package, call, caller_view=_undefined("store"), connection=shop.connection)
+    assert result.verdict == "defined"
+    assert result.columns[0].name == "any(customer).country"
+    assert result.rows == open_reply.rows
 
 
 # ---------------------------------------------------------------- what only a hidden clock answers

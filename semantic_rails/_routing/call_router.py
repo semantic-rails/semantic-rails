@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from semantic_rails._comparison_types import column_pairs
+from semantic_rails._hidden import text_hidden
 from semantic_rails.call import ParsedCall, ParsedTime
 from semantic_rails.grammar import (
     Arithmetic,
@@ -871,6 +873,7 @@ class _CallRouter:
                     self.placed(got, place, key, reference, condition), key, use.name, asked_by
                 )
                 continue
+            got = _named_for(got, self.call.hidden)
             readings.append(got)
             if got.entity is not None:  # every entity the question reached
                 shown = f"per {asked_by}" if place == "per" else asked_by
@@ -1091,6 +1094,15 @@ def _step_word(hop: Hop) -> str:
     if hop.kind == "any":
         return "any()"
     return hop.kind.replace("_", " ")
+
+
+def _named_for(reading: Reading, hidden: Collection[str]) -> Reading:
+    """The reading as a reply names it to a caller: in its long form, or as the call wrote it when
+    the long form adds a name the caller's view hides."""
+    if reading.name == reading.reference:
+        return reading
+    added = reading.name.removesuffix(reading.reference)
+    return replace(reading, name=reading.reference) if text_hidden(added, hidden) else reading
 
 
 def _entry(measure: str, asked_by: str, reading: Reading, *, inside: bool) -> RoutingEntry:

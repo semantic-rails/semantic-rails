@@ -23,6 +23,7 @@ Used by the seam (`seam.permit`), the catalog (`_catalog`) and the closest names
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass
@@ -34,14 +35,16 @@ from semantic_rails.grammar import (
     ChainStep,
     Conversion,
     ForEntry,
+    GrammarError,
     NameRef,
     Reference,
     names_in,
+    parse,
     print_tree,
 )
 from semantic_rails.package_files import columns_read
 from semantic_rails.package_model import LoadedPackage
-from semantic_rails.result import QueryResult, ValueColumn
+from semantic_rails.result import ComposedColumn, QueryResult, ValueColumn
 
 
 # ---------------------------------------------------------------- what the package defines
@@ -397,6 +400,11 @@ def written_hidden(
     for shown in call.show or ():
         if shown in hidden and shown not in columns:
             found.setdefault(shown)
+    for column in (*(call.show or ()), *(entry.column for entry in call.order)):
+        # a group column made by `any()`, in the long form an open reply names it by
+        if "any(" in column:
+            with contextlib.suppress(GrammarError):
+                look(parse(column, "reference"))
     for reference in (*call.by, *call.order_attributes):
         look(reference)
     for condition in call.where:
@@ -456,13 +464,16 @@ def entry_hidden(package: LoadedPackage, name: str, kind: str, hidden: Collectio
 
 
 # ---------------------------------------------------------------- an answered reply
-def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> QueryResult:
+def answer_without_hidden(
+    package: LoadedPackage, result: QueryResult, hidden: Collection[str]
+) -> QueryResult:
     """An answer with every hidden name the engine wrote left out: hidden names are left
     out everywhere. The call wrote none,
     or `permit` would have refused it, so a hidden name in an answer is one the package's route,
     a definition's own line or a clock brought: a routing entry for a hidden entity, an
     unmatched count at a hidden step, a definition whose line names one, and a moment read at a
-    hidden clock are left out; a hidden clock's name is null where a field holds one."""
+    hidden clock are left out; a hidden clock's name is null where a field holds one. The metric
+    a composed column is the same as is the first the caller may use, or none."""
     if not hidden:
         return result
 
@@ -476,6 +487,13 @@ def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> Query
         c.model_copy(update={"clock": clock(c.clock)}) if isinstance(c, ValueColumn) else c
         for c in result.columns
     ]
+
+    def same_as(made: ComposedColumn) -> str | None:
+        if made.same_as_metric not in hidden:
+            return made.same_as_metric
+        same = (name for name, m in package.metrics.items() if m.text == made.expr)
+        return next((name for name in same if name not in hidden), None)
+
     time = result.time
     if time is not None:
         measures = [
@@ -501,6 +519,9 @@ def answer_without_hidden(result: QueryResult, hidden: Collection[str]) -> Query
             if result.unmatched is None
             else [u for u in result.unmatched if not named(u.step)],
             "routing": [r for r in result.routing if not named(r.entity)],
+            "composed_columns": [
+                c.model_copy(update={"same_as_metric": same_as(c)}) for c in result.composed_columns
+            ],
             "definitions_used": [
                 d for d in result.definitions_used if not (named(d.name) or named(d.expr))
             ],

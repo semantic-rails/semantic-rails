@@ -452,12 +452,14 @@ print(result.verdict, result.rows_total)
   is `not_permitted` even when it names no clock; with no time the measure answers, and the reply
   names no clock. A measure of a `snapshot:` table is read at a day of its clock whatever the call
   asks, so with that clock hidden it is `not_permitted` with no time too. A call that names
-  nothing hidden is answered even where a statement reads a
-  column a hidden name stands for (the key of a hidden entity on the way): `sql`, `sql_also`,
-  `tables_read` and `physical_lineage` are then null with `withheld_from_caller`, as they are
-  with `sees_sql: false`. Hiding is per table and column: a column of another table spelled like
-  a hidden one is a different column, and a reply may show it. Under a row
-  condition, each version of a dated table (`valid:`) the condition applies to is tested on its
+  nothing hidden is answered even where a statement reads a column a hidden name stands for (the
+  key of a hidden entity on the way): `sql`, `sql_also`, `tables_read` and `physical_lineage` are
+  then null with `withheld_from_caller`, as they are with `sees_sql: false`. An answer names
+  definitions the caller may use and those the call wrote: a column made by `any()` whose long
+  form passes a hidden name is named as the call wrote it, and `order` and `show` take that name;
+  `same_as_metric` is a metric the caller may use, or null. Hiding is per table and column: a
+  column of another table spelled like a hidden one is a different column, and a reply may show
+  it. Under a row condition, each version of a dated table (`valid:`) the condition applies to is tested on its
   own: what a call reads from a looked-up version is shown only when that version passes the
   condition, not when another version of the same member does. A version the condition hides
   reads blank, as if it were not in the warehouse. A condition tested through a dated table is

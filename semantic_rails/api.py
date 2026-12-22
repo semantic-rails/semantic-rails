@@ -950,7 +950,9 @@ def _query(
     if isinstance(replied, QueryResult):
         if hidden:  # the package's route may pass a hidden name the call never wrote
             routing = hidden_routing(loaded, replied.routing, hidden)
-            replied = answer_without_hidden(replied.model_copy(update={"routing": routing}), hidden)
+            replied = answer_without_hidden(
+                loaded, replied.model_copy(update={"routing": routing}), hidden
+            )
             if as_undefined:
                 replied = answered_as_seen(replied, decided.call)
             composed = {m.name for m in decided.call.metrics if m.composed}
