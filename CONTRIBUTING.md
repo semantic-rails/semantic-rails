@@ -49,6 +49,9 @@ orchestration outside this repository.
 ## Tests
 
 `uv run pytest` runs everything under `tests/`; each folder is a tier and can be run alone.
+A test takes PostgreSQL or ClickHouse from the fixture `live_warehouse` or `verifier_warehouse`, by
+which CI's job with the two servers finds it. A new fixture of that kind is added to
+`SERVER_FIXTURES` in `tests/conftest.py`.
 
 | Folder | What it holds | Needs |
 |---|---|---|

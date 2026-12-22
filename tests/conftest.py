@@ -1,7 +1,9 @@
 """What every test folder shares: the markers, the unit tests' guard and time budget, and Pigeon.
 
 - Markers. A test under `tests/unit/` is marked `unit`, one under `tests/smoke/` `smoke`, and one
-  under `tests/cases/` `cases`, without writing the marker.
+  under `tests/cases/` `cases`, without writing the marker. A test that a fixture gives a warehouse
+  that is a server (`SERVER_FIXTURES`) is marked `server`, also in its JUnit result. CI runs those
+  in a job that has the servers.
 - The guard. A `unit` test is pure: no warehouse, no DuckDB, no file written, no network, no
   sleeping. While a `unit` test's setup and call run, opening a file for writing, importing
   `duckdb`, opening a socket or calling `time.sleep` fails that test, even if the test catches the
@@ -37,6 +39,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
 PIGEON = ROOT / "examples" / "pigeon"
 FOLDER_MARKERS = ("unit", "smoke", "cases")
+# The fixtures whose parameter names the warehouse a test runs on; every one but DuckDB is a server.
+SERVER_FIXTURES = ("live_warehouse", "verifier_warehouse")
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -45,13 +49,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-# ---------------------------------------------------------------- markers by folder
+# ---------------------------------------------------------------- markers by folder and fixture
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     for item in items:
         path = pathlib.Path(str(item.path)).resolve()
         for name in FOLDER_MARKERS:
             if TESTS / name in path.parents and item.get_closest_marker(name) is None:
                 item.add_marker(getattr(pytest.mark, name))
+        given = item.callspec.params if hasattr(item, "callspec") else {}
+        if any(given.get(name, "duckdb") != "duckdb" for name in SERVER_FIXTURES):
+            item.add_marker(pytest.mark.server)
+            item.user_properties.append(("needs", "server"))
 
 
 def _is_unit(item: pytest.Item) -> bool:

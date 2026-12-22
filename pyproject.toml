@@ -129,6 +129,7 @@ markers = [
   "unit: pure and in memory: no warehouse, no file written, no network; guarded and timed",
   "smoke: the public functions where they read the disk or a warehouse, and the three programs",
   "cases: questions asked through the public functions and scored against plain SQL",
+  "server: runs on a PostgreSQL or ClickHouse server; set by the fixture that gives the warehouse",
 ]
 unit_budget_seconds = "30.0"
 tmp_path_retention_policy = "failed"

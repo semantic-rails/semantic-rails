@@ -202,9 +202,10 @@ jobs:
 
   warehouses:
     name: Tests on PostgreSQL & ClickHouse
-    # The same tests/query, with a PostgreSQL 16 and a ClickHouse 24.8 service container, and a
-    # check that no test of either warehouse was skipped. Part of the gate (`all-checks`) on pull
-    # requests and in the merge queue.
+    # The tests of tests/query that need a server, with a PostgreSQL 16 and a ClickHouse 24.8
+    # service container, and a check that none was skipped. The fixture that gives a test its
+    # warehouse marks it `server` (tests/conftest.py); the `tests` job runs every other one. Part of
+    # the gate (`all-checks`) on pull requests and in the merge queue.
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
@@ -259,8 +260,8 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --extra postgres --extra clickhouse --locked
-      - name: The query tests on DuckDB, PostgreSQL and ClickHouse
-        run: uv run --no-sync pytest tests/query -q -rfE --junitxml=warehouse-results.xml
+      - name: The query tests on PostgreSQL and ClickHouse
+        run: uv run --no-sync pytest tests/query -m server -q -rfE --junitxml=warehouse-results.xml
       - name: Verify the PostgreSQL and ClickHouse tests ran
         run: |
           uv run --no-sync python - <<'PY'
@@ -313,8 +314,9 @@ jobs:
                                               for o in ("skipped", "error", "failure")):
                       raise SystemExit(f"Expected one passing warehouse case: {name}")
                   print(f"PASS {name} (0 skipped)")
-          if skipped or not all(ran.values()):
-              raise SystemExit(f"live tests that ran: {ran}; skipped: {skipped}")
+          # a pull request that removes one of these tests lowers this number
+          if skipped or not all(ran.values()) or len(cases) < 393:
+              raise SystemExit(f"{len(cases)} live tests, by warehouse {ran}; skipped: {skipped}")
           print(f"live tests that ran, by warehouse: {ran}; 0 skipped")
           PY
 
