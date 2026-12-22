@@ -100,6 +100,8 @@ SQL_FUNCTION_NAMES = frozenset(
         "COUNT",
         # Numbers the keys of several columns met by an unmatched count.
         "DENSE_RANK",
+        # MotherDuck: the database the connection names (_profiler). Engine-only.
+        "CURRENT_DATABASE",
         "DATE_ADD",
         "DATEADD",
         "DATEDIFF",
