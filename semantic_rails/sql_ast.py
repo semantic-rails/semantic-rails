@@ -68,6 +68,7 @@ SQL_CAST_TYPE_NAMES = frozenset(
         "TEXT",
         "TIMESTAMP",
         "TIMESTAMPTZ",
+        "TIMESTAMP WITH TIME ZONE",
         "TIMESTAMP_NTZ",
         "TIMESTAMP_LTZ",
         "VARCHAR",
@@ -281,7 +282,9 @@ _FUNCTION_CANONICAL_NAMES = {
     "TO_TYPE_NAME": "toTypeName",
 }
 _FUNCTION_CANONICAL_VALUES = frozenset(_FUNCTION_CANONICAL_NAMES.values())
-_CAST_TYPE_RE = re.compile(r"^(?P<base>[A-Z_][A-Z0-9_]*)(?:\((?P<args>\d+(?:,\d+)?)\))?$")
+_CAST_TYPE_RE = re.compile(
+    r"^(?P<base>TIMESTAMP WITH TIME ZONE|[A-Z_][A-Z0-9_]*)(?:\((?P<args>\d+(?:,\d+)?)\))?$"
+)
 _WINDOW_FRAME_RE = re.compile(r"^ROWS BETWEEN (?:UNBOUNDED|\d+) PRECEDING AND CURRENT ROW$")
 
 

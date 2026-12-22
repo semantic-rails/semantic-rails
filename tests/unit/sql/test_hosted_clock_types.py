@@ -1,0 +1,159 @@
+"""The SQL of a clock on the hosted warehouses, in a package whose zone is not UTC.
+
+The statement reads the clock's type where it runs: a date is its own day, a plain timestamp is
+stored in UTC, and an instant (a timestamp with a zone) is shown in the package's zone. In UTC a
+clock is read as it is. `tests/query/test_hosted_clock_types.py` runs these expressions.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from semantic_rails import query
+from semantic_rails._live_checks import _clock_kind, _utc_time, _wall_time
+from semantic_rails.dialects import dialect_for_warehouse
+from semantic_rails.loader import load_package_texts
+from semantic_rails.sql_ast import SqlIdentifier
+
+# `{at}` as its wall time in Denver.
+WALL_TIME = {
+    "snowflake": (
+        "CASE WHEN TYPEOF(TO_VARIANT({at})) = 'DATE' THEN CAST({at} AS TIMESTAMP_NTZ) "
+        "WHEN (TYPEOF(TO_VARIANT({at})) IN ('TIMESTAMP_LTZ', 'TIMESTAMP_TZ')) "
+        "THEN CAST(CONVERT_TIMEZONE('America/Denver', {at}) AS TIMESTAMP_NTZ) "
+        "ELSE CONVERT_TIMEZONE('UTC', 'America/Denver', CAST({at} AS TIMESTAMP_NTZ)) END"
+    ),
+    "bigquery": (
+        "CASE WHEN TYPEOF({at}) = 'DATE' THEN CAST({at} AS DATETIME) "
+        "ELSE DATETIME(CAST({at} AS TIMESTAMP), 'America/Denver') END"
+    ),
+    "databricks": (
+        "CASE WHEN SUBSTRING_INDEX(LOWER(TYPEOF({at})), '(', 1) = 'date' "
+        "THEN CAST(CAST({at} AS TIMESTAMP) AS TIMESTAMP_NTZ) "
+        "WHEN (SUBSTRING_INDEX(LOWER(TYPEOF({at})), '(', 1) IN ('timestamp', 'timestamp_ltz')) "
+        "THEN CONVERT_TIMEZONE('UTC', 'America/Denver', CAST('1970-01-01' AS TIMESTAMP_NTZ) + "
+        "MAKE_DT_INTERVAL(0, 0, 0, UNIX_MICROS(CAST({at} AS TIMESTAMP_LTZ)) "
+        "* CAST('0.000001' AS DECIMAL(7,6)))) "
+        "ELSE CONVERT_TIMEZONE('UTC', 'America/Denver', CAST({at} AS TIMESTAMP)) END"
+    ),
+    "athena": (
+        "CASE WHEN LOWER(TYPEOF({at})) = 'date' THEN CAST({at} AS TIMESTAMP) "
+        "WHEN LOWER(TYPEOF({at})) LIKE '%with time zone' THEN "
+        "CAST(AT_TIMEZONE(CAST({at} AS TIMESTAMP WITH TIME ZONE), 'America/Denver') AS TIMESTAMP) "
+        "ELSE CAST(AT_TIMEZONE(WITH_TIMEZONE(CAST({at} AS TIMESTAMP), 'UTC'), 'America/Denver') "
+        "AS TIMESTAMP) END"
+    ),
+}
+CLOCKS = ("bills.billed_on", "stock.stock_day", "plans.starts_on", "plans.ends_on")
+MODELS = {
+    "graph.yml": "entities: [account, bill, shop]\nlinks:\n  bill -> account: bills\n  bill -> shop: bills\n",
+    "models/accounts.yml": """\
+table: accounts
+keys:
+  account_id: primary account
+measures:
+  accounts: count()
+""",
+    "models/bills.yml": """\
+table: bills
+keys:
+  bill_id: primary bill
+  account_id: foreign account
+  shop_id: foreign shop
+clocks: [billed_on]
+measures:
+  billed: sum(amount)
+""",
+    "models/plans.yml": """\
+table: plans
+keys:
+  shop_id: unique shop
+valid: [starts_on, ends_on]
+dimensions: [plan]
+""",
+    "models/stock.yml": """\
+table: stock
+clocks: [stock_day]
+snapshot: {every: stock_day}
+measures:
+  held: last(units)
+""",
+}
+MONTHS = {"from": "2026-01", "to": "2026-02", "grain": "month", "now": "2026-03-01T12:00:00Z"}
+CALLS = {
+    "window, grain and dated lookup": {
+        "metrics": ["billed"],
+        "by": ["shop.plan"],
+        "time": MONTHS,
+    },
+    "dated lookup past any()": {
+        "metrics": ["accounts"],
+        "by": ["any(bill).shop.plan"],
+        "time": {"now": MONTHS["now"]},
+    },
+    "snapshot": {"metrics": ["held"], "time": MONTHS},
+}
+
+
+def _statements(warehouse, zone, call):
+    package = f"package: days\nwarehouse: {warehouse}\nschema: main\ntimezone: {zone}\n"
+    loaded = load_package_texts({"package.yml": package, **MODELS})
+    assert loaded.package is not None, loaded.findings
+    result = query(loaded.package, call, dry_run=True)
+    assert result.verdict == "defined", result.message
+    return [result.sql, *(other.sql for other in result.sql_also)]
+
+
+@pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
+@pytest.mark.parametrize("warehouse", WALL_TIME)
+def test_every_read_of_a_clock_takes_its_wall_time_by_its_type(warehouse, call):
+    sent = _statements(warehouse, "America/Denver", call)
+    assert any("TYPEOF" in sql for sql in sent)
+    for sql in sent:
+        for clock in CLOCKS:
+            table, column = clock.split(".")
+            for at in set(re.findall(rf"\b{table}_\d+\.{column}\b", sql)):
+                sql = sql.replace(WALL_TIME[warehouse].format(at=at), "")
+        # with those taken out, no other conversion to the zone is left
+        assert "America/Denver" not in sql
+
+
+@pytest.mark.parametrize("warehouse", WALL_TIME)
+def test_the_window_compares_the_wall_time(warehouse):
+    page = _statements(warehouse, "America/Denver", {"metrics": ["billed"], "time": MONTHS})[0]
+    wall = WALL_TIME[warehouse].format(at="bills_1.billed_on")
+    typed = "TIMESTAMP " if warehouse == "athena" else ""
+    assert f"{wall} >= {typed}'2026-01-01" in page
+    assert f"{wall} < {typed}'2026-03-01" in page
+
+
+@pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
+@pytest.mark.parametrize("warehouse", WALL_TIME)
+def test_in_utc_a_clock_is_read_as_it_is(warehouse, call):
+    for sql in _statements(warehouse, "UTC", call):
+        assert "TYPEOF" not in sql and "TIMEZONE" not in sql.upper()
+
+
+@pytest.mark.parametrize("warehouse", WALL_TIME)
+@pytest.mark.parametrize("catalog_type", ["DATE", "TIMESTAMP"])
+def test_a_live_check_reads_a_clock_as_a_call_does(warehouse, catalog_type):
+    at, dialect = SqlIdentifier(["t", "at"]), dialect_for_warehouse(warehouse)
+    kind = _clock_kind(catalog_type, warehouse)
+    assert _wall_time(at, kind, "UTC", dialect) is at
+    found = _wall_time(at, kind, "America/Denver", dialect)
+    # the catalog names a date's type, so a check needs no test of it
+    assert found == (at if kind == "date" else dialect.wall_time(at, "America/Denver"))
+
+
+@pytest.mark.parametrize(
+    ("warehouse", "catalog_type"),
+    [("snowflake", "TIMESTAMP_TZ"), ("snowflake", "TIMESTAMP_LTZ"), ("databricks", "TIMESTAMP")],
+)
+def test_a_live_check_compares_an_instant_in_utc_not_in_session_time(warehouse, catalog_type):
+    at, dialect = SqlIdentifier(["t", "at"]), dialect_for_warehouse(warehouse)
+    kind = _clock_kind(catalog_type, warehouse)
+    assert kind == "instant"
+    assert _utc_time(at, kind, "America/Denver", dialect) == dialect.replay_peer(at)
+    assert _utc_time(at, kind, "UTC", dialect) is at

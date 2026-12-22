@@ -5,7 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..sql_ast import SqlCall, SqlCase, SqlCaseWhen, SqlCast, SqlDatePart, SqlIn, SqlLiteral
+from ..sql_ast import (
+    SqlBinary,
+    SqlCall,
+    SqlCase,
+    SqlCaseWhen,
+    SqlCast,
+    SqlDatePart,
+    SqlIn,
+    SqlLiteral,
+)
 from ..sql_preparation import PreparedQuery, float_nullif_divisions
 from .base import SqlDialect
 from .expressions import (
@@ -45,6 +54,23 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
 
     def timestamp_type_name(self) -> str:
         return "TIMESTAMP_NTZ"
+
+    # CONVERT_TIMEZONE(zone, x) shows a TIMESTAMP_TZ or a TIMESTAMP_LTZ in the zone by its own
+    # offset or the session's, where a cast to TIMESTAMP_NTZ first would drop it, and the cast after
+    # it keeps the zone's wall time (docs.snowflake.com/en/sql-reference/functions/
+    # convert_timezone, .../to_timestamp). TYPEOF of the value as a VARIANT names a date DATE
+    # (.../is_date-value).
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [clock])])
+        aware = SqlIn(kind, [SqlLiteral("TIMESTAMP_LTZ"), SqlLiteral("TIMESTAMP_TZ")])
+        shown = SqlCall("CONVERT_TIMEZONE", [SqlLiteral(zone), clock])
+        return SqlCase(
+            [
+                SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("DATE")), self.timestamp_cast(clock)),
+                SqlCaseWhen(aware, self.timestamp_cast(shown)),
+            ],
+            super().wall_time(clock, zone),
+        )
 
     def replay_peer(self, value: Any) -> Any:
         kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [value])])

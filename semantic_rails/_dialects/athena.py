@@ -73,6 +73,24 @@ class AthenaDialect(SqlDialect):
             [SqlCall("with_timezone", [ts_expr, SqlLiteral(source_tz)]), SqlLiteral(target_tz)],
         )
 
+    # at_timezone gives an instant shown in the zone (docs.aws.amazon.com/athena/latest/ug/
+    # athena-supported-time-zones.html), and the cast to TIMESTAMP keeps that wall time (Trino's
+    # TimestampWithTimeZoneToTimestampCast). Without the cast a window would start and end at
+    # UTC's midnight: Trino compares an instant with a plain timestamp by reading the plain one in
+    # the session's zone, UTC on Athena (its TimestampToTimestampWithTimeZoneCast).
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        kind = SqlCall("LOWER", [SqlCall("TYPEOF", [clock])])
+        aware = SqlBinary(kind, "LIKE", SqlLiteral("%with time zone"))
+        instant = SqlCast(clock, "TIMESTAMP WITH TIME ZONE")
+        shown = SqlCall("at_timezone", [instant, SqlLiteral(zone)])
+        return SqlCase(
+            [
+                SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("date")), self.timestamp_cast(clock)),
+                SqlCaseWhen(aware, self.timestamp_cast(shown)),
+            ],
+            self.timestamp_cast(super().wall_time(clock, zone)),
+        )
+
     def percentile_cont(self, expr: Any, percentile: float) -> Any:
         # Trino has no exact percentile aggregate (APPROX_PERCENTILE is
         # a t-digest sketch that deviates from PERCENTILE_CONT's linear

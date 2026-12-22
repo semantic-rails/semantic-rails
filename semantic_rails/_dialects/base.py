@@ -245,6 +245,15 @@ class SqlDialect:
             },
         )
 
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        """A clock as its wall time in ``zone``, a time with no zone of its own. Here it is read as
+        a plain timestamp stored in UTC. Each hosted warehouse reads the clock's type where the
+        statement runs: a plain timestamp in the form here, an instant in ``zone``, and a date as
+        midnight of its own day, whatever the zone. The type is not known when the SQL is written,
+        so every branch of its CASE must compile for every type of time. A type name that is not
+        known takes the form here."""
+        return self.convert_timezone("UTC", zone, self.timestamp_cast(clock))
+
     def date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         return SqlCall(
             "DATE_DIFF",

@@ -56,22 +56,43 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         sql = rewrite_double_quoted_identifiers(sql, backslash=True)
         return PreparedQuery(float_nullif_divisions(sql, backslash=True))
 
+    @staticmethod
+    def _type_name(value: Any) -> Any:
+        """The type's name in lower case with no precision, as TIMESTAMP_NTZ(9) has one."""
+        name = SqlCall("LOWER", [SqlCall("TYPEOF", [value])])
+        return SqlCall("SUBSTRING_INDEX", [name, SqlLiteral("("), SqlLiteral(1)])
+
+    def _aware(self, value: Any) -> Any:
+        """Whether a value is an instant: TIMESTAMP is one here, shown in the session's zone."""
+        kind = self._type_name(value)
+        return SqlIn(kind, [SqlLiteral("timestamp"), SqlLiteral("timestamp_ltz")])
+
     def replay_peer(self, value: Any) -> Any:
         """Read an instant in UTC, preserving a plain timestamp's written coordinates."""
         wall = SqlCast(value, "TIMESTAMP_NTZ")
-        kind = SqlCall(
-            "SUBSTRING_INDEX",
-            [SqlCall("LOWER", [SqlCall("TYPEOF", [value])]), SqlLiteral("("), SqlLiteral(1)],
-        )
-        aware = SqlIn(kind, [SqlLiteral("timestamp"), SqlLiteral("timestamp_ltz")])
+        return SqlCase([SqlCaseWhen(self._aware(value), self._utc_instant(value))], wall)
+
+    def _utc_instant(self, value: Any) -> Any:
+        """An instant as its wall time in UTC, whatever the session's zone."""
         # Epoch microseconds identify both occurrences of a repeated hour without a date parser.
         micros = SqlCall("UNIX_MICROS", [SqlCast(value, "TIMESTAMP_LTZ")])
         seconds = SqlBinary(micros, "*", SqlCast(SqlLiteral("0.000001"), "DECIMAL(7,6)"))
         duration = SqlCall(
             "MAKE_DT_INTERVAL", [SqlLiteral(0), SqlLiteral(0), SqlLiteral(0), seconds]
         )
-        instant = SqlBinary(SqlCast(SqlLiteral("1970-01-01"), "TIMESTAMP_NTZ"), "+", duration)
-        return SqlCase([SqlCaseWhen(aware, instant)], wall)
+        return SqlBinary(SqlCast(SqlLiteral("1970-01-01"), "TIMESTAMP_NTZ"), "+", duration)
+
+    # A cast of a TIMESTAMP to TIMESTAMP_NTZ, which CONVERT_TIMEZONE makes of its input, gives the
+    # wall time of the session's zone, not of UTC (docs.databricks.com/aws/en/sql/language-manual/
+    # functions/cast, .../convert_timezone).
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        is_date = SqlBinary(self._type_name(clock), "=", SqlLiteral("date"))
+        midnight = SqlCast(self.timestamp_cast(clock), "TIMESTAMP_NTZ")
+        shown = self.convert_timezone("UTC", zone, self._utc_instant(clock))
+        return SqlCase(
+            [SqlCaseWhen(is_date, midnight), SqlCaseWhen(self._aware(clock), shown)],
+            super().wall_time(clock, zone),
+        )
 
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)

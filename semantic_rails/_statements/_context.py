@@ -268,9 +268,8 @@ class Ctx:
         the zone; an instant (a timestamp with a time zone) is shown in the zone; a date has no
         time of day and is its own day in every zone.
 
-        On DuckDB, PostgreSQL and ClickHouse the clock's type is read where the statement runs
-        (the package does not say it), so each kind takes its own way; other warehouses read
-        every clock as a plain timestamp stored in UTC. The
+        The clock's type is read where the statement runs (the package does not say it), so each
+        kind takes its own way (``SqlDialect.wall_time``). The
         ``valid_from`` and ``valid_to`` of a dated table, and every moment it is read at, are
         read by the same rule. On ClickHouse it is done in every zone, UTC too, so a ``Date``
         column compares with a moment that has a time of day."""
@@ -279,10 +278,11 @@ class Ctx:
             return dialect.wall_time(clock, self.zone)
         if self.zone == "UTC":
             return clock
-        stamped = clock if isinstance(clock, ReplayTimestamp) else dialect.timestamp_cast(clock)
+        is_now = isinstance(clock, ReplayTimestamp)  # a plain timestamp in UTC, whatever it reads
+        stamped = clock if is_now else dialect.timestamp_cast(clock)
         naive = dialect.convert_timezone("UTC", self.zone, stamped)
         if not isinstance(dialect, DuckDbDialect | PostgresDialect):
-            return naive
+            return naive if is_now else dialect.wall_time(clock, self.zone)
         kind = SqlCast(SqlCall("PG_TYPEOF", [clock]), "VARCHAR")
         instant = SqlCall("TIMEZONE", [SqlLiteral(self.zone), SqlCast(clock, "TIMESTAMPTZ")])
         return SqlCase(

@@ -45,17 +45,17 @@ def package_on(pigeon_texts):
     [
         (
             "snowflake",
-            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP_NTZ))",
+            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP_NTZ)) END",
             "DATE_TRUNC('day'",
         ),
         (
             "bigquery",
-            "DATETIME(CAST(email_sends_1.sent_at AS TIMESTAMP), 'America/Denver')",
+            "DATETIME(CAST(email_sends_1.sent_at AS TIMESTAMP), 'America/Denver') END",
             "DATETIME_TRUNC(",
         ),
         (
             "databricks",
-            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP))",
+            "CONVERT_TIMEZONE('UTC', 'America/Denver', CAST(email_sends_1.sent_at AS TIMESTAMP)) END",
             "DATE_TRUNC('day'",
         ),
     ],

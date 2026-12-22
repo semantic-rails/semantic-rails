@@ -8,6 +8,8 @@ from typing import Any
 from ..sql_ast import (
     SqlBinary,
     SqlCall,
+    SqlCase,
+    SqlCaseWhen,
     SqlCast,
     SqlDatePart,
     SqlInterval,
@@ -67,6 +69,14 @@ class BigQueryDialect(SqlDialect):
         else:
             instant = SqlCall("TIMESTAMP", [ts_expr, SqlLiteral(source_tz)])
         return SqlCall("DATETIME", [instant, SqlLiteral(target_tz)])
+
+    def wall_time(self, clock: Any, zone: str) -> Any:
+        # The base form reads a DATETIME in UTC and keeps a TIMESTAMP's instant, so only a DATE, a
+        # day and no instant, takes its own way (docs.cloud.google.com/bigquery/docs/reference/
+        # standard-sql/conversion_rules, .../utility-functions for TYPEOF).
+        is_date = SqlBinary(SqlCall("TYPEOF", [clock]), "=", SqlLiteral("DATE"))
+        own_day = SqlCaseWhen(is_date, SqlCast(clock, self.timestamp_type_name()))
+        return SqlCase([own_day], super().wall_time(clock, zone))
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql, alias_map = bigquery_compat_sql(sql)
