@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 
 from ..errors import SemanticLayerError
 from ..sql_ast import SqlBinary, SqlCall, SqlCast, SqlInterval, SqlLiteral
+from ..sql_identifiers import quote_identifier
 from ..sql_preparation import PreparedQuery
 from .expressions import (
     CONVERSION_WINDOW_UNITS,
@@ -137,6 +138,10 @@ class SqlDialect:
         """Finalize the executable statement and result-column mapping, once, before
         execution: the warehouse's last syntax and precision rules."""
         return PreparedQuery(sql)
+
+    def quote_table_part(self, part: str) -> str:
+        """One part of a warehouse table's dotted name, in quotes."""
+        return quote_identifier(part)
 
     def quote_string_literal(self, value: str) -> str:
         """Render ``value`` as a single-quoted SQL string literal.

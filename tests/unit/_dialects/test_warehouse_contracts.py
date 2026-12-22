@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, export, query
+from semantic_rails import CallerView, RowCondition, export, profile, query
 from semantic_rails._compatibility_data import _counts
 from semantic_rails._view_slots import values_for
 from semantic_rails.api import check_package
@@ -647,6 +647,51 @@ def test_compared_routes_number_their_rows_in_an_order():
     assert set(_counts(SimpleNamespace(one=one), sides, SqlTableRef("events"), 3).values()) == {0}
     assert "ROW_NUMBER() OVER (ORDER BY old0 ASC) AS source_id" in seen[0]
     assert "OVER ()" not in seen[0]
+
+
+class _BigQueryCatalog:
+    """An executor over a project whose dataset holds one table, `letters`, with one column."""
+
+    def __init__(self):
+        self.read = []
+
+    def execute(self, sql, params=()):
+        self.read.append(re.search(r"FROM (\S+)", sql)[1])
+        place = {"catalog": "mail-prod", "schema": "pigeon"}
+        if self.read[-1].endswith(".TABLES"):
+            return [{**place, "name": "letters", "kind": "BASE TABLE"}]
+        if self.read[-1].endswith(".COLUMNS"):
+            column = {"table_name": "letters", "column_name": "letter_id", "data_type": "INT64"}
+            return [{**place, **column}]
+        return []
+
+
+@pytest.mark.parametrize(
+    ("schema", "dataset"), [("pigeon", "pigeon"), ("mail-prod.pigeon", "`mail-prod`.pigeon")]
+)
+def test_bigquery_reads_the_catalog_of_the_package_dataset(pigeon_texts, schema, dataset):
+    """BigQuery refuses a read of INFORMATION_SCHEMA that names neither a dataset nor a region. The
+    table is then read in the project that the catalog names."""
+    pigeon_texts["package.yml"] = f"package: pigeon\nwarehouse: bigquery\nschema: {schema}\n"
+    package = load_package_texts(pigeon_texts).package
+    catalog = [f"{dataset}.INFORMATION_SCHEMA.{view}" for view in ("TABLES", "COLUMNS")]
+    executor = _BigQueryCatalog()
+    assert [t.name for t in profile(package, connection=executor).tables] == ["letters"]
+    assert executor.read == catalog
+    executor = _BigQueryCatalog()
+    profile(package, "letters", connection=executor)
+    assert executor.read == [*catalog, "`mail-prod`.pigeon.letters"]
+
+
+def test_a_bigquery_call_reads_a_project_by_its_own_name(pigeon_texts):
+    """A project's id may hold a dash. No field's may, so a field's name is made legal, and mapped
+    back in the reply; a table's is written as it is."""
+    pigeon_texts["package.yml"] = "package: pigeon\nwarehouse: bigquery\nschema: mail-prod.pigeon\n"
+    package = load_package_texts(pigeon_texts).package
+    out = query(package, {"metrics": ["emails_sent"], "by": ["account.plan"]}, dry_run=True)
+    assert "FROM `mail-prod`.pigeon.email_sends AS" in out.sql
+    assert "JOIN `mail-prod`.pigeon.accounts AS" in out.sql
+    assert "mail_prod" not in out.sql
 
 
 # Words each warehouse reserves and the others do not, as its own documentation lists them.

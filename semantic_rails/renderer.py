@@ -500,6 +500,18 @@ def _render_named_arg(arg: SqlNamedArg) -> str:
     return f"{_quote_ident(arg.name)} => {render_expr(arg.value)}"
 
 
+def _table_path(name: str) -> str:
+    """A dotted name is a warehouse table's, each part quoted as a table's; one with no dot may be a
+    CTE's, quoted as it is where the CTE is defined."""
+    parts = name.split(".")
+    dialect = _ACTIVE_DIALECT.get()
+    if len(parts) == 1 or dialect is None:
+        return ".".join(map(_quote_ident, parts))
+    return ".".join(
+        part if _quote_ident(part) == part else dialect.quote_table_part(part) for part in parts
+    )
+
+
 def _render_table_ref(table: SqlTableRef | SqlTableFunction) -> str:
     if isinstance(table, SqlTableFunction):
         function_name = normalize_sql_function_name(table.name)
@@ -513,7 +525,7 @@ def _render_table_ref(table: SqlTableRef | SqlTableFunction) -> str:
             if table.columns:
                 rendered += "(" + ", ".join(_quote_ident(column) for column in table.columns) + ")"
         return rendered
-    rendered = ".".join(_quote_ident(part) for part in str(table.name).split("."))
+    rendered = _table_path(str(table.name))
     if table.distinct:
         # Qualify each name so a missing column cannot bind to an enclosing query.
         columns = ", ".join(f"p0.{_quote_ident(c)}" for c in table.distinct)

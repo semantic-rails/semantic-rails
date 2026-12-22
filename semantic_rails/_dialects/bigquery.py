@@ -96,6 +96,11 @@ class BigQueryDialect(SqlDialect):
         shown = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral(zone)])
         return SqlCase([SqlCaseWhen(instant, shown)], SqlCast(value, "DATETIME"))
 
+    def quote_table_part(self, part: str) -> str:
+        # In backticks here, since `prepare_query` takes a double-quoted name for a field's and
+        # writes a character that no field may have as another: a project's id may hold a dash.
+        return "`" + part.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql, alias_map = bigquery_compat_sql(sql)
         return PreparedQuery(sql, tuple(alias_map.items()))

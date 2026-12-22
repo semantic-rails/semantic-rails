@@ -32,7 +32,7 @@ Pigeon's files, in [`examples/pigeon`](../examples/pigeon), are one.
 |---|---|---|
 | `package` | no; default the folder's name | lower-case letters, digits and `_` |
 | `warehouse` | yes | `duckdb`, `snowflake`, `postgres`, `bigquery`, `databricks`, `motherduck`, `ducklake`, `athena` or `clickhouse` |
-| `schema` | yes | where a `table:` with no dots is read; it may be `catalog.schema` |
+| `schema` | yes | where a `table:` with no dots is read; it may be `catalog.schema`, on BigQuery `project.dataset` |
 | `connection` | no | the options that are not secret (below) |
 | `business_owner`, `technical_owner` | no | logical owner IDs used as independent package defaults |
 | `timezone` | no; `UTC` | an IANA zone such as `America/Denver`, in the list's own upper and lower case: days, weeks and "now" are taken in it; every reply states it. A date clock is its own day in every zone, a plain timestamp is taken as stored in UTC, and a timestamp with a zone is shown in this one |
