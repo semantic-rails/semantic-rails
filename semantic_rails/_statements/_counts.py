@@ -287,7 +287,7 @@ class _Measure:
     filters: list[_Filter] = field(default_factory=list)
     # a chain whose key the counted row itself carries -> the stage-1 columns of that key
     starts: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    members: list[SqlExpr] = field(default_factory=list)  # each any() step's member key
+    members: list[SqlExpr] = field(default_factory=list)  # what tells each any() step's members
     columns: tuple[frozenset[str], ...] = ()  # the flags each column counting the measure applies
     # every column of the grouped rows but their weight: together they name one group
     inputs: list[str] = field(default_factory=list)
@@ -834,6 +834,11 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
     versions: dict[str, str] = {}  # chain of a dated join -> its versions column
     clocks: dict[str, SqlExpr | None] = {}  # chain of an any() step -> the member's own clock
     row_time = SqlIdentifier([rows, "t"])
+    dated = any(step.lookup is not None and step.lookup.dated for step in item.steps.values())
+    # the chains of what is read at the moment of a member of an any() step
+    at_member = {m.reads for m in measure.moments if m.moment == "member_time"}
+    ways = [r.way for r in measure.readings if r.reference in at_member and r.way is not None]
+    timed = {chain for way in ways for chain in _chains(way)}
     for chain, names in item.starts.items():
         walked[chain] = tuple(SqlIdentifier([rows, n]) for n in names)
 
@@ -843,20 +848,28 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
         return clocks[passed[-1]] if passed else None
 
     def lookup_table(
-        model: str, columns: Sequence[str], visible_on: Sequence[str], *, distinct: bool = False
+        model: str,
+        columns: Sequence[str],
+        visible_on: Sequence[str],
+        *,
+        distinct: bool = False,
+        clocks: Sequence[str] = (),
     ) -> tuple[SqlTableRef, list[SqlExpr]]:
         """Project derived keys before the left join so a missing row leaves every part NULL.
-        A membership lookup needs one row per complete key, however many versions it has."""
+        A membership lookup needs one row per complete key, however many versions it has. One with
+        ``clocks`` holds their wall times, and is read by its own name."""
         alias = ctx.alias(model)
         if not distinct and not any(column in ctx.model(model).derived for column in columns):
             return lookup_source(ctx, alias, model, visible_on, lookup_ctes)
         source = Source(ctx, model)
-        projected = [SqlField(source.column(column), column) for column in dict.fromkeys(columns)]
+        read = {column: source.column(column) for column in columns}
+        read |= {clock: ctx.local(read[clock]) for clock in clocks}
+        projected = [SqlField(value, column) for column, value in read.items()]
         source.apply_view(None)
         query = source.select(projected, distinct=distinct)
         name = ctx.name(f"lookup_{model}")
         lookup_ctes.append(SqlCte(name, query))
-        return SqlTableRef(name, alias), []
+        return SqlTableRef(name, name if clocks else alias), []
 
     def count_versions(alias: str, column: str) -> str:
         if versions:
@@ -913,14 +926,20 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
     def any_step(
         chain: str, before: Hop, hop: Hop, carried: tuple[SqlExpr, ...], step: _Step, i: int
     ) -> tuple[SqlExpr, ...]:
-        """Each member of the entity before the step, one row each."""
+        """Each member of the entity before the step, one row each. Beside a dated lookup its
+        table is read as the query reads it, each different row once and in a group of its own: a
+        member listed twice would count each version twice."""
         link = ctx.foreign_key(hop.model, before.entity)
         if link is None:
             raise Unsupported(chain, f"no member of {hop.entity} names its {before.entity}")
         model = ctx.model(hop.model)
-        own = [c.name for c in model.clocks if c.borrowed is None]
-        columns = (*link, *hop.columns, *(model.valid or ()), *own[:1])
-        table, visibility = lookup_table(hop.model, columns, hop.columns)
+        own = [c.name for c in model.clocks if c.borrowed is None][:1]
+        if dated and chain not in timed:
+            own = []
+        columns = (*link, *hop.columns, *(model.valid or ()), *own)
+        table, visibility = lookup_table(
+            hop.model, columns, hop.columns, distinct=dated, clocks=own if dated else ()
+        )
         alias = table.alias
         tests: list[SqlExpr] = equal(alias, link, before_columns(step, i), carried, before.entity)
         if hop.dated:
@@ -928,8 +947,10 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
             tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
         joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*tests, *visibility])))
         key = tuple(SqlIdentifier([alias, c]) for c in hop.columns)
-        item.members.extend(key)
-        clocks[chain] = ctx.local(SqlIdentifier([alias, own[0]])) if own else None
+        told_by = dict.fromkeys(columns) if dated else hop.columns
+        item.members.extend(SqlIdentifier([alias, c]) for c in told_by)
+        clock = SqlIdentifier([alias, own[0]]) if own else None
+        clocks[chain] = clock if dated or clock is None else ctx.local(clock)
         walked[chain] = key
         return key
 
