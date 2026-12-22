@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import urllib.error
 from pathlib import Path
 
@@ -17,27 +19,30 @@ WHOLE_RUN = "Every test ran on every warehouse"
 @pytest.fixture
 def check(monkeypatch, capsys):
     """The exit code and the words of `live` when GitHub holds `runs` on the commit, each the run's
-    conclusion and that of its last job, or None for a run that has no such job."""
+    conclusion, that of its last job, or None for a run that has no such job, and that of its job on
+    Snowflake."""
     spec = importlib.util.spec_from_file_location(
         "release_checks", ROOT / "scripts" / "release_checks.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def run(*runs, options=(), error=None):
+    def run(*runs, options=(), error=None, main="ahead"):
         asked = "actions/workflows/warehouse-live.yml/runs?event=workflow_dispatch"
         replies = {
             "commits/refs/tags/v1.2.3": {"sha": COMMIT},
+            f"compare/{COMMIT}...main?per_page=1": {"status": main},
             f"{asked}&head_sha={COMMIT}&per_page=100": {
                 "workflow_runs": [
                     {"id": n, "html_url": f"https://run/{n}", "status": "in_progress"}
                     | {"conclusion": conclusion}
-                    for n, (conclusion, _) in enumerate(runs)
+                    for n, (conclusion, *_) in enumerate(runs)
                 ]
             },
         }
-        for n, (_, last) in enumerate(runs):
+        for n, (conclusion, last, *snowflake) in enumerate(runs):
             jobs = [{"name": "Every kind of statement on Athena", "conclusion": "success"}]
+            jobs.append({"name": "On Snowflake", "conclusion": (snowflake or [conclusion])[0]})
             jobs += [{"name": WHOLE_RUN, "conclusion": last}] if last else []
             replies[f"actions/runs/{n}/jobs?per_page=100"] = {"jobs": jobs}
 
@@ -75,8 +80,34 @@ def test_any_other_run_does_not(check, run, told):
     code, out, err = check(run)
     assert code == 1
     assert out.startswith("::error title=Release check failed::No run of every live test")
-    assert "gh workflow run warehouse-live.yml --ref main -f warehouse=all" in out
     assert err.endswith(f"Live runs on this commit:\n  https://run/0: {told}\n")
+
+
+START = "gh workflow run warehouse-live.yml --ref main -f warehouse=all"
+
+
+@pytest.mark.parametrize(
+    ("runs", "advice"),
+    [
+        ([], START),
+        ([("success", "skipped", "skipped")], START),  # on one warehouse
+        ([("failure", "skipped", "skipped")], START),
+        ([("failure", None)], START),  # its workflow has no last job to repeat
+        ([(None, None)], START),
+        ([("success", "skipped"), ("failure", "skipped")], "gh run rerun 1 --failed`"),
+        ([("failure", "failure"), ("failure", "skipped")], "gh run rerun 0 --failed`"),
+        ([("cancelled", "skipped")], "gh run rerun 0`"),
+    ],
+)
+def test_the_advice_is_to_repeat_a_whole_run_or_else_to_start_one(check, runs, advice):
+    out = check(*runs)[1]
+    assert advice in out
+    assert ("gh run rerun" in out) != (START in out)
+
+
+def test_a_commit_that_is_not_on_main_is_refused(check):
+    code, out, _ = check(("success", "success"), main="diverged")
+    assert code == 1 and f"{COMMIT} is not on main." in out
 
 
 def test_no_run_and_no_reply_stop_the_release(check):
@@ -91,14 +122,45 @@ def test_readiness_only_warns(check):
     assert code == 0 and out.startswith("::warning title=Not ready to release::No run of every")
 
 
-def test_the_workflows_hold_what_the_check_relies_on():
-    def jobs(name):
-        text = (ROOT / ".github" / "workflows" / name).read_text("utf-8")
-        return yaml.safe_load(text)["jobs"]
+def jobs(name):
+    return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text("utf-8"))["jobs"]
 
+
+def test_the_live_workflow_ends_with_a_job_that_only_a_whole_run_completes():
     live = jobs("warehouse-live.yml")
     last = live.pop("whole-run")
     assert last["name"] == WHOLE_RUN
     assert last["if"] == "inputs.warehouse == 'all' && inputs.select == ''"
     assert sorted(last["needs"]) == sorted(live)
-    assert set(jobs("publish.yml")["publish"]["needs"]) == {"test", "live"}
+
+
+def test_publishing_waits_for_the_check_and_cannot_pass_over_it():
+    publish = jobs("publish.yml")
+    assert set(publish["publish"]["needs"]) == {"test", "live"}
+    for part in (publish["publish"], publish["live"], *publish["live"]["steps"]):
+        assert not {"if", "continue-on-error"} & set(part)
+
+
+@pytest.mark.parametrize(
+    ("variable", "without"),
+    [("", False), ("v1.2.2", False), ("v1.2", False), ("true", False), ("v*", False)]
+    + [("v1.2.3", True)],
+)
+def test_only_the_tag_that_the_variable_names_goes_without_the_check(tmp_path, variable, without):
+    step = jobs("publish.yml")["live"]["steps"][-1]
+    assert step["env"]["WITHOUT"] == "${{ vars.RELEASE_WITHOUT_LIVE_TESTS }}"
+    python = tmp_path / "python3"
+    python.write_text('#!/bin/sh\necho "called: $*"\nexit 7\n')
+    python.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RELEASE_TAG": "v1.2.3"}
+    env |= {"WITHOUT": variable, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+    )
+    if without:
+        assert done.returncode == 0
+        assert done.stdout.startswith("::warning title=No live tests for this release::")
+        assert "lets v1.2.3 go without" in (tmp_path / "summary").read_text()
+    else:
+        assert done.returncode == 7
+        assert done.stdout == "called: scripts/release_checks.py live --ref refs/tags/v1.2.3\n"

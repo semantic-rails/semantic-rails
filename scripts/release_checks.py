@@ -5,9 +5,10 @@ release_checks.py tag --tag v1.2.3
     version; a final release leaves no fragment in `changelog.d/`.
 
 release_checks.py live --ref refs/tags/v1.2.3
-    The commit that a tag, a branch or a SHA names has a run of the workflow `Warehouse live
-    tests` that passed with every test on every warehouse. Reads GitHub's public API, with the
-    token in GH_TOKEN if there is one. `--warn` prints a fault as a warning and exits 0.
+    The commit that a tag, a branch or a SHA names is on main and has a run of the workflow
+    `Warehouse live tests` that passed with every test on every warehouse. Reads GitHub's public
+    API, with the token in GH_TOKEN if there is one. `--warn` prints a fault as a warning and
+    exits 0.
 
 release_checks.py notes --tag v1.2.3 --out release-assets/RELEASE_NOTES.md
     Extract the tag's `CHANGELOG.md` section, rewrite relative repository links to the tag's
@@ -149,22 +150,42 @@ def github(path: str) -> Any:
 
 def check_live(ref: str) -> str:
     commit = github(f"commits/{ref}")["sha"]
+    if github(f"compare/{commit}...main?per_page=1")["status"] not in ("ahead", "identical"):
+        raise Fault(
+            f"{commit} is not on main. The live tests run on main alone, so merge the release "
+            "first, then test and tag the commit that lands there."
+        )
     query = f"event=workflow_dispatch&head_sha={commit}&per_page=100"
     seen = []
+    again = ""
     for run in github(f"actions/workflows/{LIVE_WORKFLOW}/runs?{query}")["workflow_runs"]:
         outcome = run["conclusion"] or run["status"]
+        jobs = github(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        ended = {job["name"]: job["conclusion"] for job in jobs}
+        last = ended.pop(WHOLE_RUN, None)
+        if (outcome, last) == ("success", "success"):
+            return f"{commit}: every live test passed on every warehouse, {run['html_url']}"
         if outcome == "success":
-            jobs = github(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-            if any((j["name"], j["conclusion"]) == (WHOLE_RUN, "success") for j in jobs):
-                return f"{commit}: every live test passed on every warehouse, {run['html_url']}"
             outcome = f"passed, without the job `{WHOLE_RUN}`"
+        elif run["conclusion"] and last and "skipped" not in ended.values() and not again:
+            # it was asked for every warehouse, and its last job can still run
+            failed = " --failed" if outcome == "failure" else ""
+            again = f"`gh run rerun {run['id']}{failed}`"
         seen.append(f"  {run['html_url']}: {outcome}")
+    if again:
+        todo = (
+            f"If a warehouse was at fault, repeat the run: {again}. That tests this commit for 30 "
+            "days, also when main has moved on. If the engine was at fault, release a newer commit "
+            "with the fix, under a new version if this one is tagged."
+        )
+    else:
+        todo = (
+            "While it is the newest commit on main, a maintainer starts one: `gh workflow run "
+            f"{LIVE_WORKFLOW} --ref main -f warehouse=all`. Once main has moved on, release a "
+            "newer commit, under a new version if this one is tagged."
+        )
     raise Fault(
-        f"No run of every live test on every warehouse has passed on {commit}. While that is the "
-        f"newest commit on main, a founder starts one: `gh workflow run {LIVE_WORKFLOW} --ref main "
-        "-f warehouse=all`. When it has passed, run this check again.\n"
-        "Once main has moved on, GitHub cannot start one on this commit: release a newer commit, "
-        "under a new version if this one is tagged.\n"
+        f"No run of every live test on every warehouse has passed on {commit}. {todo}\n"
         + "\n".join(["Live runs on this commit:", *(seen or ["  none"])])
     )
 
