@@ -5,15 +5,14 @@ secrets, normalizes connection options, maps driver rows to dicts, and
 redacts errors the same way. This module is the single home for that
 logic so a new adapter never copy-pastes it.
 
-Conventions enforced here (mirroring the original Snowflake adapter):
+Conventions enforced here:
 
 - Package YAML never carries literal credential text. Secret-bearing
   options use env-var indirection (``*_env``) or file paths
   (``*_file``); literal ``password`` / ``token`` / ``private_key`` /
   ``secret`` / ``api_key`` keys are rejected at normalization time.
 - Adapter-level errors never leak raw SQL, option values, or result
-  rows. Error details carry the engine, connection kind, option KEYS,
-  and ``sql_redacted: True`` only; raw driver text is never public.
+  rows; the text of a refusal names option KEYS only.
 """
 
 from __future__ import annotations
@@ -318,7 +317,7 @@ def rows_from_cursor(cursor: Any, *, limits: dict[str, Any] | None = None) -> li
 
 
 def session_time_zone(limits: Mapping[str, Any] | None) -> str:
-    """The zone the runtime runs this query in (``limits["time_zone"]``), or ``""``.
+    """The zone the engine runs this query in (``limits["time_zone"]``), or ``""``.
 
     DuckDB and Postgres read a ``TIMESTAMP WITH TIME ZONE`` value's clock, and compare it
     with a plain timestamp, in the session's zone. The runtime passes the query's time-role

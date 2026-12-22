@@ -9,7 +9,7 @@ redacted errors.
 
 Statement timeouts are enforced natively via the per-query
 ``max_execution_time`` setting, so ``supports_statement_timeout`` is
-truthfully ``True``.
+``True``.
 
 The client session sets ``allow_experimental_join_condition=1``:
 conversion-window queries join on ``key <=> key AND time > base_time``
@@ -169,8 +169,8 @@ class ClickHouseAdapter(WarehouseAdapter):
             ),
         }
         if self.options.get("database"):
-            # Default namespace so unqualified table names (jaffle_order,
-            # …) resolve without package-side qualification.
+            # Default namespace so unqualified table names (orders, …)
+            # resolve without package-side qualification.
             kwargs["database"] = self.options["database"]
         return kwargs
 

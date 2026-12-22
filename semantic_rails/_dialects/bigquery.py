@@ -45,13 +45,12 @@ class BigQueryDialect(SqlDialect):
 
     Known quirks the implementation must cover: ``DATE_TRUNC(ts, unit)``
     and ``TIMESTAMP_DIFF(end, start, unit)`` reverse the portable
-    argument order; ``PERCENTILE_CONT`` is window-only so percentile
-    aggregates lower to ``APPROX_QUANTILES``.
+    argument order; ``PERCENTILE_CONT`` is window-only, so
+    ``percentile_cont`` rebuilds a percentile from aggregates.
 
-    The fixture/loader convention stores naive timestamps as
-    ``DATETIME``, so every temporal function uses the ``DATETIME_*``
-    family (which, unlike ``TIMESTAMP_*``, supports MONTH/QUARTER/YEAR
-    arithmetic).
+    A naive timestamp is a ``DATETIME``, so every temporal function uses
+    the ``DATETIME_*`` family (which, unlike ``TIMESTAMP_*``, supports
+    MONTH/QUARTER/YEAR arithmetic).
     """
 
     like_escape_clause = False
@@ -209,8 +208,7 @@ class BigQueryDialect(SqlDialect):
         return self._array_agg_edge(expr, order_expr, "DESC")
 
     def timestamp_type_name(self) -> str:
-        # Naive (zone-less) timestamps are DATETIME in BigQuery; the
-        # fixture loader stores timestamp columns as DATETIME.
+        # Naive (zone-less) timestamps are DATETIME in BigQuery.
         return "DATETIME"
 
     def timestamp_cast(self, expr: Any) -> Any:

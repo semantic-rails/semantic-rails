@@ -1,14 +1,13 @@
 """MotherDuck warehouse adapter.
 
 MotherDuck speaks DuckDB SQL over the ``md:`` cloud transport, so the
-dialect (:class:`semantic_rails.dialects.MotherDuckDialect`) inherits
+dialect (:class:`semantic_rails._dialects.duckdb.MotherDuckDialect`) inherits
 everything from :class:`DuckDbDialect` and this module only owns the
 connection: token resolution via env/file indirection, lazy database
 creation, and namespace defaulting so unqualified table names (e.g.
-``jaffle_order``) resolve against the configured database/schema.
+``orders``) resolve against the configured database/schema.
 
-The driver is the core ``duckdb`` dependency (no pip extra) — imported
-with the same guarded pattern as :mod:`semantic_rails.db`.
+The driver is the core ``duckdb`` dependency (no pip extra).
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from typing import Any
 
 try:
     import duckdb
-except ImportError:  # pragma: no cover - core dependency, mirrors semantic_rails.db
+except ImportError:  # pragma: no cover - core dependency
     duckdb = None  # type: ignore[assignment]  # optional dependency fallback
 
 from ..dialects import MOTHERDUCK_CONNECTION_OPTIONS
@@ -35,7 +34,7 @@ from .duckdb_setup import NamespacedConnection, connect_duckdb
 
 # Database/schema names are interpolated into CREATE DATABASE / USE
 # statements, so they must be plain identifiers. The check never echoes
-# the value back — error details carry the option KEY only.
+# the value back, only the option's KEY.
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -59,8 +58,7 @@ class MotherDuckAdapter(DuckDbApiAdapter):
 
     engine = "motherduck"
     connection_kind = "motherduck_native"
-    # TRUTHFUL: MotherDuck has no server-side statement timeout, so
-    # limits.statement_timeout_ms stays best-effort (the runtime warns).
+    # MotherDuck has no server-side statement timeout.
     supports_statement_timeout = False
 
     def __init__(self, options: dict[str, Any] | None = None):

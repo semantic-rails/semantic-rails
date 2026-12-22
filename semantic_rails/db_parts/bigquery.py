@@ -14,7 +14,7 @@ Connection contract:
 - The project comes from ``project`` / ``project_env`` (falling back to
   the ADC default project).
 - Every query runs with ``QueryJobConfig(default_dataset=
-  "<project>.<dataset>")`` so unqualified table names (``jaffle_order``)
+  "<project>.<dataset>")`` so unqualified table names (``orders``)
   resolve inside the configured dataset.
 - Every query runs with the connection property ``time_zone`` ``UTC``. The
   dialect writes the package's zone into the SQL and reads a ``DATETIME`` as
@@ -115,11 +115,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         return option_or_env(self.options, "credentials_file", missing_env)
 
     def client(self) -> Any:
-        """The lazily created ``google.cloud.bigquery.Client``.
-
-        Public so the integration fixture loader can reuse the same
-        connection path for load jobs and dataset creation.
-        """
+        """The lazily created ``google.cloud.bigquery.Client``."""
         if self._client is None:
             bigquery = self._bigquery()
             missing_env: list[str] = []
@@ -149,7 +145,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         """``project.dataset`` for ``QueryJobConfig.default_dataset``.
 
         Defaulting the namespace is what lets unqualified table names
-        like ``jaffle_order`` resolve. Empty when no dataset option is
+        like ``orders`` resolve. Empty when no dataset option is
         configured.
         """
         dataset = self.options.get("dataset", "")

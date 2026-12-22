@@ -11,7 +11,7 @@ from the ambient boto3 credential chain (``AWS_ACCESS_KEY_ID`` /
 
 Athena has no per-statement timeout mechanism (query lifetimes are
 governed by workgroup limits), so ``supports_statement_timeout`` stays
-False and the runtime surfaces best-effort-limit warnings.
+False.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ class AthenaAdapter(DbApiAdapter):
             connection_kind=self.connection_kind,
         )
         # Default the namespace from connection options so UNQUALIFIED
-        # table names (jaffle_order, …) resolve. AWS credentials come
+        # table names (orders, …) resolve. AWS credentials come
         # from the ambient boto3 chain — never from options.
         return driver.connect(
             s3_staging_dir=s3_staging_dir,

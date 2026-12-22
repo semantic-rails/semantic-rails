@@ -5,7 +5,7 @@ Defines :class:`SqlSelect`, :class:`SqlCte`, :class:`SqlJoin`,
 ``SQL_BINARY_OPERATORS`` whitelist that gates which operators the
 renderer is allowed to emit. The compiler builds this tree;
 :mod:`semantic_rails.renderer` turns it into the rendered SQL string.
-Treating SQL as data — not as a string — is how the runtime stays
+Treating SQL as data — not as a string — is how the engine stays
 dialect-portable and inspectable.
 """
 
@@ -357,7 +357,7 @@ class SqlLiteral:
 
 @dataclass(frozen=True)
 class SqlParameter:
-    """A positional ``?`` that the runtime binds per request; never a value."""
+    """A positional ``?`` that the engine binds per request; never a value."""
 
     slot: ParameterSlot
 

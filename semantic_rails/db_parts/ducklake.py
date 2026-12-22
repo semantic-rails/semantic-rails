@@ -3,7 +3,7 @@
 DuckLake is DuckDB SQL over an attached lakehouse catalog: an in-memory
 DuckDB host loads the ``ducklake`` extension, ATTACHes the catalog file
 (parquet data files live under ``data_path``), and ``USE``s it so
-unqualified table names (``jaffle_order``) resolve against the lake.
+unqualified table names (``orders``) resolve against the lake.
 No separate driver — it rides on the core ``duckdb`` dependency; the
 extension itself is INSTALLed/LOADed by DuckDB at connect time.
 
@@ -11,9 +11,8 @@ Connection options (see ``DUCKLAKE_CONNECTION_OPTIONS`` in
 ``semantic_rails.dialects``): ``catalog_path`` / ``catalog_path_env``
 (required), ``data_path`` / ``data_path_env`` (optional — DuckLake
 defaults to ``<catalog>.files`` next to the catalog), and ``schema``
-(optional — defaults to the catalog's ``main``). Relative paths resolve
-against the repo root, not the process CWD, so ``.env`` defaults like
-``data/.ducklake/catalog.ducklake`` land in a stable location.
+(optional — defaults to the catalog's ``main``). A relative path is
+resolved beside the installed package, not in the process's folder.
 """
 
 from __future__ import annotations
@@ -52,9 +51,8 @@ def _escape_sql_string(value: str) -> str:
 class DuckLakeAdapter(DuckDbApiAdapter):
     engine = "ducklake"
     connection_kind = "ducklake_native"
-    # DuckDB has no session/statement timeout mechanism (mirrors the
-    # core DuckDBAdapter); interrupt-based watchdogs are unsafe under
-    # threaded ASGI hosting, so this stays truthfully False.
+    # DuckDB has no session/statement timeout mechanism, and this adapter
+    # interrupts nothing.
     supports_statement_timeout = False
 
     def __init__(self, options: dict[str, Any] | None = None) -> None:
@@ -69,12 +67,7 @@ class DuckLakeAdapter(DuckDbApiAdapter):
 
     # -- path resolution ----------------------------------------------------
     def _resolve_path(self, option: str, missing_env: list[str]) -> str:
-        """Resolve ``<option>`` / ``<option>_env`` to an absolute path.
-
-        Relative paths are anchored at the repo root (NOT the process
-        CWD) so the documented ``.env.example`` defaults are stable no
-        matter where the server/tests are launched from.
-        """
+        """Resolve ``<option>`` / ``<option>_env`` to an absolute path."""
         value = option_or_env(self.options, option, missing_env)
         if not value:
             return ""

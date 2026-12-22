@@ -16,7 +16,7 @@ Connection contract (see ``DATABRICKS_CONNECTION_OPTIONS`` in
 - ``token_env`` / ``token_file`` — personal access token (secrets are
   never literals in package YAML; normalization enforces this).
 - ``catalog`` / ``schema`` — passed to ``databricks.sql.connect`` so
-  UNQUALIFIED table names (e.g. ``jaffle_order``) resolve in the
+  UNQUALIFIED table names (e.g. ``orders``) resolve in the
   configured namespace.
 
 Every session is opened in UTC, whatever the SQL warehouse's default and the
