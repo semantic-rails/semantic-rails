@@ -335,9 +335,13 @@ def test_motherduck_is_opened_by_the_fixture_as_by_the_engine(driver_of, open_ho
     assert engine["config"] == {"motherduck_token": "a_secret_token"}
 
 
+@pytest.mark.parametrize(
+    ("named", "total", "statuses", "rows_read"),
+    [("a_database", 30, {"ok"}, 2), ("my_db", 3, {"ok", "fail"}, 3), ("A_Database", 30, {"ok"}, 2)],
+)
 @pytest.mark.parametrize("login", [{"token": "a_token"}, {"token_env": "SR_MOTHERDUCK_TOKEN"}])
 def test_motherduck_reads_only_the_database_the_connection_names(
-    driver_of, package_writer, tmp_path, login
+    driver_of, package_writer, tmp_path, login, named, total, statuses, rows_read
 ):
     """The account's default database holds a table of the same name, whose key repeats."""
     account = driver_of("motherduck").motherduck("md:")
@@ -350,11 +354,11 @@ def test_motherduck_reads_only_the_database_the_connection_names(
     package = package_writer(
         tmp_path / "shop", "motherduck", "shop", graph="entities: [sale]\n", models={"sales": sales}
     )
-    connection = {**login, "database": "a_database"}
-    assert query(package, {"metrics": ["amount"]}, connection=connection).rows == [[30]]
+    connection = {**login, "database": named}
+    assert query(package, {"metrics": ["amount"]}, connection=connection).rows == [[total]]
     checked = check_package(package, live=True, connection=connection)
-    assert {item.status for item in checked.live.items} == {"ok"}, checked
-    assert profile(package, "sales", connection=connection).rows == 2
+    assert {item.status for item in checked.live.items} == statuses, checked
+    assert profile(package, "sales", connection=connection).rows == rows_read
 
 
 def test_bigquery_bills_no_statement_past_the_limit(driver_of, open_hosted):

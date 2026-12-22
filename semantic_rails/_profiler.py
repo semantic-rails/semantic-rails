@@ -414,7 +414,8 @@ def _catalog(
         if catalog is not None:
             found.append(named(prefix, "table_catalog", catalog))
         elif warehouse == "motherduck":  # which lists the tables of every database of the account
-            found.append(_eq(_col(prefix, "table_catalog"), SqlCall("CURRENT_DATABASE", [])))
+            named_one = SqlCall("LOWER", [SqlCall("CURRENT_DATABASE", [])])
+            found.append(_eq(SqlCall("LOWER", [_col(prefix, "table_catalog")]), named_one))
         if table is not None:
             found.append(named(prefix, "table_name", table))
         return found
