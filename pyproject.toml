@@ -132,8 +132,8 @@ markers = [
   "server: runs on a PostgreSQL or ClickHouse server; set by the fixture that gives the warehouse",
   "alone: holds a call to a short time, so CI runs it when no other test is running",
 ]
-# Twice the slowest normal run: GitHub's machines took 16 to 31 seconds for the same tests, so a
-# tighter limit fails a run by luck. Each run prints the time it took.
+# Twice the slowest normal run: GitHub's machines took 16 to 31 seconds for the same tests. Over it,
+# the run warns and still passes. Each run prints the time it took.
 unit_budget_seconds = "60.0"
 tmp_path_retention_policy = "failed"
 timeout = 300

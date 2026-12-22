@@ -8,6 +8,8 @@ Rules held:
   skip for want of a driver passes only where CI does not install every driver.
 - A test that is expected to fail counts when it ran and raised the error that its mark names, and
   not when it was never run or a fixture stopped it.
+- `verify-servers` passes only when the tests of PostgreSQL and ClickHouse left their results, as many
+  ran in all and on each server as CI expects, and none was skipped.
 """
 
 from __future__ import annotations
@@ -204,3 +206,52 @@ def test_a_python_without_every_driver_may_miss_their_tests(tiers, tmp_path):
     parts["two"]["tests.query.test_b::test_2"] = NO_DRIVER
     _write(tiers, parts)
     assert tiers.problems(every_driver=False) == []
+
+
+# ---------------------------------------------------------------- verify-servers
+ON_SERVERS = {
+    "tests.query.test_b::test_1[postgres]": "",
+    "tests.query.test_b::test_1[clickhouse-nulls]": "",
+    "tests.query.test_b::test_both": "",
+}
+
+
+@pytest.fixture
+def servers(tiers, monkeypatch):
+    monkeypatch.setattr(tiers, "LEAST_WITH_SERVERS", 3)
+    monkeypatch.setattr(tiers, "LEAST_ON_SERVER", {"postgres": 1, "clickhouse": 1})
+    return tiers
+
+
+def test_the_tests_of_both_servers_pass(servers):
+    _write(servers, {"servers": ON_SERVERS})
+    assert servers.server_problems() == []
+
+
+def test_the_tests_of_the_servers_that_never_ran_are_an_error(servers):
+    assert servers.server_problems() == [
+        "the tests of the servers left no results: they were stopped, or never ran"
+    ]
+
+
+LOST_ON_A_SERVER = {
+    "skipped": (
+        "<skipped message='no server' />",
+        "tests.query.test_b::test_1[postgres] was skipped",
+    ),
+    "failed": ("<failure />", "0 tests ran on postgres, and 1 are expected"),
+    "broken": ("<error />", "2 tests ran with the servers, and 3 are expected"),
+}
+
+
+@pytest.mark.parametrize("lost", LOST_ON_A_SERVER)
+def test_each_way_to_lose_a_test_of_a_server_is_an_error(servers, lost):
+    holds, said = LOST_ON_A_SERVER[lost]
+    _write(servers, {"servers": ON_SERVERS | {"tests.query.test_b::test_1[postgres]": holds}})
+    assert any(problem.startswith(said) for problem in servers.server_problems())
+
+
+def test_a_server_none_of_whose_tests_is_left_is_an_error(servers):
+    other = {name.replace("postgres", "clickhouse-2"): holds for name, holds in ON_SERVERS.items()}
+    _write(servers, {"servers": other})
+    assert servers.server_problems() == ["0 tests ran on postgres, and 1 are expected"]

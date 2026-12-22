@@ -1,10 +1,9 @@
 name: CI
 
+# The merge queue tests the very commit that becomes main, so nothing runs again on main. The nightly
+# audit (dependency-audit.yml) also runs there when uv.lock changes, which saves the install cache
+# that pull requests and the queue read.
 on:
-  push:
-    branches:
-      - main
-      - master
   pull_request:
   merge_group:
     types: [checks_requested]
@@ -15,54 +14,50 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # Pushes to main arrive in bursts from the merge queue; each commit keeps its own run.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   changes:
     name: Detect changes
-    # Merge groups always run every job, so there's nothing to filter.
-    if: ${{ github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
     outputs:
-      backend: ${{ steps.filter.outputs.backend }}
+      code: ${{ steps.files.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        id: filter
         with:
-          filters: |
-            backend:
-              - ".env.example"
-              - ".github/workflows/**"
-              - "AGENTS.md"
-              - "CHANGELOG.md"
-              - "changelog.d/**"
-              - "CODE_OF_CONDUCT.md"
-              - "CONTRIBUTING.md"
-              - "LICENSE"
-              - "Makefile"
-              - "SECURITY.md"
-              - "SUPPORT.md"
-              - "docker-compose.warehouses.yml"
-              - "docs/**"
-              - "examples/**"
-              - "pyproject.toml"
-              - "README.md"
-              - "scripts/**"
-              - "security/**"
-              - "schemas/**"
-              - "semantic_rails/**"
-              - "tests/**"
-              - "tools/**"
-              - "uv.lock"
+          # A pull request's checkout is a merge commit whose first parent is the base branch head.
+          fetch-depth: 2
+          persist-credentials: false
+      # `code` is false only when every changed file is a document that no test reads. The tests are
+      # then skipped, here and in the merge queue; lint, docs and security always run, and the docs
+      # job runs the documents' examples. CHANGELOG.md is not in the list: a test reads it.
+      - name: Is there more than documents?
+        id: files
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          code=true
+          if [ "$EVENT" != workflow_dispatch ]; then
+            base=HEAD^1
+            if [ "$EVENT" = merge_group ]; then
+              git fetch --no-tags --depth=1 origin "$QUEUE_BASE"
+              base=$QUEUE_BASE
+            fi
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+            echo "$files"
+            documents='^(docs/.*|changelog\.d/.*|(README|AGENTS|CONTRIBUTING|SECURITY|SUPPORT|CODE_OF_CONDUCT)\.md|LICENSE)$'
+            if [ -n "$files" ] && ! grep -qvE "$documents" <<<"$files"; then code=false; fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   tests:
     name: Tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -92,7 +87,7 @@ jobs:
           uv sync --group dev --extra snowflake --extra snowflake-adbc --extra postgres --extra databricks --extra bigquery --locked
           uv run --no-sync python -c "import pyarrow, adbc_driver_manager.dbapi, adbc_driver_postgresql.dbapi, snowflake.connector, databricks.sql, google.cloud.bigquery"
       # Tier 1: the unit tests. Pure and in memory; tests/conftest.py fails one that opens a
-      # warehouse, writes a file, opens a socket or sleeps, and fails the run over its time budget.
+      # warehouse, writes a file, opens a socket or sleeps, and warns when they take too long together.
       - name: Tier 1, the unit tests
         run: uv run --no-sync pytest tests/unit -q -rfE --junitxml=test-results/unit.xml
       # Tier 2: the public functions on disk and on DuckDB, the three programs, the cases (questions
@@ -109,8 +104,6 @@ jobs:
   lint:
     name: Lint & type-check
     runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -143,8 +136,6 @@ jobs:
   docs:
     name: Docs, examples & hygiene
     runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -174,7 +165,7 @@ jobs:
     # warehouse marks it `server` (tests/conftest.py); the `tests` job runs every other one. Part of
     # the gate (`all-checks`) on pull requests and in the merge queue.
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -228,70 +219,14 @@ jobs:
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --extra postgres --extra clickhouse --locked
       - name: The query tests on PostgreSQL and ClickHouse
-        run: uv run --no-sync pytest tests/query -m server -q -rfE --junitxml=warehouse-results.xml
+        run: uv run --no-sync pytest tests/query -m server -q -rfE --junitxml=test-results/servers.xml
+      # Both servers were asked, none of the tests was skipped, and none is missing.
       - name: Verify the PostgreSQL and ClickHouse tests ran
-        run: |
-          uv run --no-sync python - <<'PY'
-          import xml.etree.ElementTree as ET
-
-          cases = ET.parse("warehouse-results.xml").findall(".//testcase")
-          skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
-          ran = {"postgres": 0, "clickhouse": 0}
-          for case in cases:
-              if any(case.find(o) is not None for o in ("skipped", "failure", "error")):
-                  continue
-              for warehouse in ran:
-                  if f"[{warehouse}" in case.attrib["name"]:
-                      ran[warehouse] += 1
-          verifier = ["relationships", "missing_bridge", "declared_profile", "endpoints", "candidates"]
-          for warehouse in ran:
-              expected = [f"test_verifier_{scenario}_live[{warehouse}]" for scenario in verifier]
-              expected += [f"{test}[{warehouse}]" for test in (
-                  "test_declared_as_of_and_fill_coverage", "test_per_grain_empty_measure_periods",
-                  "test_cohort_and_conversion_coverage", "test_entityless_snapshot_and_replay_clock",
-                  "test_replay_clock_with_zoned_and_plain_timestamps", "test_connection_locator_defaults",
-              )]
-              expected += [f"test_independent_parent_reads[{warehouse}]",
-                           f"test_parent_only_detail_anchor[{warehouse}]",
-                           f"test_rank_after_having_parent_before_paging[{warehouse}]"]
-              expected += [f"{test}[{warehouse}]" for test in (
-                  "test_compare_row_columns", "test_compare_result_columns", "test_check_comparison_columns",
-                  "test_compare_text_columns_by_code_point", "test_scoped_comparison_lookup",
-              )]
-              expected += [f"test_listing_operations_live[{warehouse}-{scenario}]" for scenario in
-                           ("null_predicates", "hidden_attribute", "hidden_measure", "cohort", "observation_rows",
-                            "hidden_attribute_grouped", "hidden_measure_ties", "hidden_metric_population")]
-              expected += [f"{test}[{warehouse}]" for test in (
-                  "test_show_identity_groups", "test_tied_winners_with_parent",
-                  "test_stream_csv_receipt", "test_parquet_preserves_nullable_types",
-                  "test_export_offset_without_limit",
-                  "test_empty_totals_read_zero_only_where_no_row_matched",
-                  "test_groups_with_no_row_beside_other_tables",
-                  "test_where_on_the_call_or_on_the_measure",
-                  "test_filled_periods_and_each_measures_own_gaps",
-                  "test_total_after_data_through", "test_total_before_or_without_data",
-                  "test_total_coverage_follows_answer_measures",
-                  "test_extrema_numeric_storage",
-                  "test_temporal_extrema_governance", "test_default_limit_warns_about_remaining_periods",
-                  "test_snapshot_and_for_column_conditions", "test_comparison_types_and_order",
-              )]
-              for name in expected:
-                  matches = [c for c in cases if c.attrib["name"] == name]
-                  if len(matches) != 1 or any(matches[0].find(o) is not None
-                                              for o in ("skipped", "error", "failure")):
-                      raise SystemExit(f"Expected one passing warehouse case: {name}")
-                  print(f"PASS {name} (0 skipped)")
-          # a pull request that removes one of these tests lowers this number
-          if skipped or not all(ran.values()) or len(cases) < 406:
-              raise SystemExit(f"{len(cases)} live tests, by warehouse {ran}; skipped: {skipped}")
-          print(f"live tests that ran, by warehouse: {ran}; 0 skipped")
-          PY
+        run: uv run --no-sync python scripts/test_tiers.py verify-servers
 
   security:
     name: Security audit
     runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -311,8 +246,8 @@ jobs:
       - name: Audit core and individual warehouse connectors
         # A pull request or merge group fails only on advisories it introduces: its checkout is
         # a merge commit whose first parent is the base branch head. An advisory published
-        # against an existing dependency fails main and the nightly audit instead
-        # (dependency-audit.yml), which tracks it in an issue.
+        # against an existing dependency fails the nightly audit instead (dependency-audit.yml),
+        # which tracks it in an issue.
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -328,29 +263,21 @@ jobs:
     needs: [changes, tests, warehouses, lint, docs, security]
     runs-on: ubuntu-latest
     steps:
-      - name: Verify no required job failed or was cancelled
-        # Skipped jobs from path filters count as success: every path-filtered job (tests,
-        # warehouses, lint, docs, security) must succeed or be skipped for the gate to pass. A
-        # merge-queue group has no path filter, so there every one of them must have run and
-        # succeeded; a skip there means it never ran.
+      - name: Verify every job succeeded
+        # Only the two jobs of tests may be skipped, and only when `changes` found nothing but
+        # documents.
         run: |
-          results='${{ toJSON(needs) }}'
-          echo "$results"
+          echo "$RESULTS"
           python3 - <<'EOF'
           import json, os, sys
           needs = json.loads(os.environ["RESULTS"])
-          bad = {n: r["result"] for n, r in needs.items()
-                 if r["result"] in ("failure", "cancelled")}
-          if os.environ["EVENT"] == "merge_group":
-              for name in ("tests", "warehouses", "lint", "docs", "security"):
-                  result = needs.get(name, {}).get("result", "missing")
-                  if result != "success":
-                      bad[name] = result
+          only_documents = needs["changes"]["outputs"].get("code") == "false"
+          may_skip = ("tests", "warehouses") if only_documents else ()
+          bad = {name: job["result"] for name, job in needs.items()
+                 if job["result"] != "success" and not (name in may_skip and job["result"] == "skipped")}
           if bad:
-              print(f"Failed jobs: {bad}", file=sys.stderr)
-              sys.exit(1)
-          print("All required jobs passed or were skipped.")
+              sys.exit(f"Jobs that did not succeed: {bad}")
+          print("Every job passed" + (", and the tests were skipped: only documents changed." if may_skip else "."))
           EOF
         env:
           RESULTS: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
