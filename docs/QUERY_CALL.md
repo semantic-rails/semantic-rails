@@ -419,10 +419,7 @@ print(result.verdict, result.rows_total)
   `execute(sql: str, params: Sequence[Any] = ()) -> Sequence[Mapping[str, Any]]` and an optional
   attribute `supports_parameters`, for a program that holds its own pooled connections, credentials
   and time limits; `timeout_s` and `query_tag` are then refused: set them in the executor.
-  Run its session in the package's `timezone` too. DuckDB, PostgreSQL, Snowflake and Databricks can
-  show a timestamp with a zone in the session's zone, and Snowflake's default is
-  `America/Los_Angeles`, not UTC: in another zone such a clock is counted on the wrong days. A date
-  or a plain timestamp does not depend on it.
+  It also sets its session's time zone, [as each warehouse needs](#what-an-executor-sets).
 - **timeout_s**: bounds the call's whole warehouse time; reaching it is `failed` with
   `warehouse_error.kind` `timeout`, and nothing partial comes back.
 - On embedded DuckDB, `connection={"path": "shop.duckdb", "memory_limit": "512MB"}` limits
@@ -486,6 +483,7 @@ class DuckDBExecutor:
 
     def __init__(self, path: str) -> None:
         self.connection = duckdb.connect(path, read_only=True)
+        self.connection.execute("SET TimeZone = 'UTC'")  # the package's timezone
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Sequence[Mapping[str, Any]]:
         cursor = self.connection.execute(sql, list(params))
@@ -496,6 +494,25 @@ class DuckDBExecutor:
 package = load_package("examples/pigeon")
 result = query(package, {"metrics": ["emails_sent"]}, connection=DuckDBExecutor("pigeon.duckdb"))
 ```
+
+### What an executor sets
+
+A connection the engine opens itself needs none of this, except where the table says so. An
+executor's session is its own, and the engine cannot see how it is set. In another zone the call
+still answers, with no error, and a timestamp with a zone may be counted on the wrong day.
+
+| Warehouse | Set for every statement |
+|---|---|
+| DuckDB, MotherDuck, DuckLake | `SET TimeZone = '<zone>'`, the package's `timezone`. The default is the machine's zone |
+| PostgreSQL | `SET TIME ZONE '<zone>'`, the package's `timezone` |
+| Snowflake | `ALTER SESSION SET TIMEZONE = '<zone>'`, the package's `timezone`. The default is `America/Los_Angeles` |
+| Databricks | `SET TIME ZONE 'UTC'`, for a package in any zone |
+| BigQuery | the connection property `time_zone` = `UTC` on each query job, for a package in any zone |
+| ClickHouse | `session_timezone = 'UTC'`, for a package in any zone, unless the server is in UTC; the engine's own connection takes the server's zone. ClickHouse 24 also needs `allow_experimental_join_condition = 1` |
+| Athena | nothing |
+
+A statement names each table by the package's `schema:`, so the session also needs the database,
+catalog or project that holds that schema as its default.
 
 ## What comes back
 

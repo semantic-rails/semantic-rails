@@ -8,6 +8,7 @@ rule each statement writes, and not what a warehouse makes of it.
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 import duckdb
 import pytest
@@ -49,12 +50,12 @@ MACROS = {
         "convert_timezone(zone, x) AS timezone(zone, CAST(x AS TIMESTAMPTZ)), "
         "(source, zone, x) AS timezone(zone, timezone(source, x))",
     ],
-    "bigquery": ["datetime(x, zone) AS timezone(zone, timezone('UTC', x))"],
+    "bigquery": ["datetime(x, zone) AS timezone(zone, CAST(x AS TIMESTAMPTZ))"],
     "databricks": [
         "substring_index(x, mark, n) AS split_part(x, mark, n)",
         "unix_micros(x) AS epoch_us(x)",
         "make_dt_interval(d, h, m, s) AS to_microseconds(CAST(s * 1000000 AS BIGINT))",
-        "convert_timezone(source, zone, x) AS timezone(zone, timezone(source, x))",
+        "convert_timezone(source, zone, x) AS timezone(zone, timezone(source, CAST(x AS TIMESTAMP)))",
     ],
     "athena": [
         "with_timezone(x, zone) AS timezone(zone, x)",
@@ -69,8 +70,8 @@ SESSION = {"snowflake": "Asia/Tokyo", "databricks": "Asia/Tokyo"}
 def stand_in():
     with duckdb.connect() as db:
 
-        def set_up(warehouse, type_name):
-            db.execute(f"SET TimeZone = '{SESSION.get(warehouse, 'UTC')}'")
+        def set_up(warehouse, type_name, session=None):
+            db.execute(f"SET TimeZone = '{session or SESSION.get(warehouse, 'UTC')}'")
             db.execute("CREATE TYPE TIMESTAMP_NTZ AS TIMESTAMP")
             db.execute("CREATE TYPE TIMESTAMP_LTZ AS TIMESTAMPTZ")
             for macro in (*MACROS[warehouse], f"typeof(x) AS '{type_name}'"):
@@ -150,6 +151,110 @@ def test_in_utc_snowflake_counts_a_row_in_the_window_that_holds_its_month(
         ((last,),) = db.execute(latest).fetchall()
     in_march = column_type != "TIMESTAMPTZ" or session == "UTC"
     assert last.date() == (dt.date(2026, 3, 1) if in_march else dt.date(2026, 2, 28))
+
+
+# The same bills on the two warehouses whose sessions the engine opens in UTC for a package of any
+# zone: the package's zone, the clock's type, and what each month counts.
+ON_OWN_DAY, IN_DENVER = {1: 4, 2: 3}, {1: 1, 2: 10}
+SESSION_IN_UTC = [
+    ("UTC", "DATE", ON_OWN_DAY),
+    ("UTC", "TIMESTAMP", ON_OWN_DAY),
+    ("UTC", "TIMESTAMPTZ", ON_OWN_DAY),
+    ("America/Denver", "DATE", ON_OWN_DAY),
+    ("America/Denver", "TIMESTAMP", IN_DENVER),
+    ("America/Denver", "TIMESTAMPTZ", IN_DENVER),
+]
+# How each names the types, and the parts of its SQL that DuckDB writes otherwise. TIMESTAMP is an
+# instant on both.
+TYPE_NAMES = {
+    "bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME", "TIMESTAMPTZ": "TIMESTAMP"},
+    "databricks": {"DATE": "date", "TIMESTAMP": "timestamp_ntz", "TIMESTAMPTZ": "timestamp"},
+}
+AS_DUCKDB = [
+    ("`", '"'),
+    (" AS TIMESTAMP)", " AS TIMESTAMPTZ)"),
+    (" AS DATETIME)", " AS TIMESTAMP)"),
+]
+
+
+def _as_duckdb(sql):
+    for theirs, ours in AS_DUCKDB:
+        sql = sql.replace(theirs, ours)
+    return re.sub(r", (DAY|MONTH)\)", r", '\1')", sql)  # BigQuery's part is a keyword
+
+
+def _billed(stand_in, package, warehouse, column_type, session, grain="month", stored=None):
+    """What the page of `billed` gives, by the month (or the day) of its period."""
+    time = {"from": "2026-01", "to": "2026-02", "grain": grain, "now": "2026-03-20T12:00:00Z"}
+    if stored is not None:
+        time |= {"from": "2026-03", "to": "2026-03"}
+    sql = query(package, {"metrics": ["billed"], "time": time}, dry_run=True).sql
+    sql = _as_duckdb(sql)
+    db = stand_in(warehouse, TYPE_NAMES[warehouse][column_type], "UTC")
+    db.execute("CREATE MACRO datetime_trunc(x, part) AS date_trunc(part, x)")
+    db.execute(f"CREATE TABLE bills (billed_on {column_type}, amount INTEGER)")
+    rows = stored or (
+        "('2026-02-01 03:00+00', 1), ('2026-02-28 23:00+00', 2), "
+        "('2026-01-01 04:00+00', 4), ('2026-03-01 01:00+00', 8)"
+    )
+    db.execute(
+        "INSERT INTO bills SELECT CAST(moment AS TIMESTAMPTZ), amount "
+        f"FROM (VALUES {rows}) AS stored(moment, amount)"
+    )
+    db.execute(f"SET TimeZone = '{session}'")
+    return {getattr(at, grain): billed for at, billed in db.execute(sql).fetchall()}
+
+
+@pytest.fixture
+def bills_in(package_writer, tmp_path):
+    def write(warehouse, zone):
+        model = "table: bills\nclocks: [billed_on]\nmeasures: {billed: sum(amount)}\n"
+        return package_writer(
+            tmp_path / "days",
+            warehouse,
+            "main",
+            graph="entities: []\n",
+            models={"bills": model},
+            timezone=zone,
+        )
+
+    return write
+
+
+@pytest.mark.parametrize(("zone", "column_type", "expected"), SESSION_IN_UTC)
+@pytest.mark.parametrize("warehouse", TYPE_NAMES)
+def test_the_sql_is_right_in_a_session_in_utc(
+    stand_in, bills_in, warehouse, zone, column_type, expected
+):
+    found = _billed(stand_in, bills_in(warehouse, zone), warehouse, column_type, "UTC")
+    assert found == expected
+
+
+@pytest.mark.parametrize("warehouse", TYPE_NAMES)
+def test_another_default_would_count_an_instant_in_another_month(stand_in, bills_in, warehouse):
+    """Why the engine names the zone: here an administrator made Los Angeles the default."""
+    package = bills_in(warehouse, "UTC")
+    found = _billed(stand_in, package, warehouse, "TIMESTAMPTZ", "America/Los_Angeles")
+    assert found == {1: 1, 2: 10} != ON_OWN_DAY
+
+
+def test_bigquery_reads_a_plain_timestamp_in_utc_and_not_in_the_package_zone(stand_in, bills_in):
+    """Why UTC and not the package's zone: CAST(x AS TIMESTAMP) reads a DATETIME in the default."""
+    package = bills_in("bigquery", "America/Denver")
+    found = _billed(stand_in, package, "bigquery", "TIMESTAMP", "America/Denver")
+    assert found == ON_OWN_DAY != IN_DENVER
+
+
+@pytest.mark.parametrize(("session", "day"), [("UTC", 7), ("America/St_Johns", 8)])
+def test_databricks_in_the_package_zone_would_move_an_hour_of_plain_timestamps(
+    stand_in, bills_in, session, day
+):
+    """Why UTC and not the package's zone: 02:45 on 8 March 2026 is a time St John's skips. Stored
+    in UTC, it is 23:15 on the 7th there."""
+    package = bills_in("databricks", "America/St_Johns")
+    stored = "('2026-03-08 02:45+00', 1)"
+    found = _billed(stand_in, package, "databricks", "TIMESTAMP", session, "day", stored)
+    assert found == {day: 1}
 
 
 @pytest.mark.parametrize("warehouse", ["snowflake", "athena"])

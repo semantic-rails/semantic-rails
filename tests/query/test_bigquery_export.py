@@ -16,7 +16,11 @@ from semantic_rails.sql_preparation import bigquery_quoted_identifier
 def bigquery(shop_for, tmp_path, monkeypatch):
     package = shop_for(tmp_path / "package", "bigquery", "shop")
     client = Mock()
-    driver = SimpleNamespace(Client=lambda **kwargs: client, QueryJobConfig=SimpleNamespace)
+    driver = SimpleNamespace(
+        Client=lambda **kwargs: client,
+        QueryJobConfig=SimpleNamespace,
+        ConnectionProperty=lambda key, value: (key, value),
+    )
     monkeypatch.setattr("semantic_rails.db_parts.bigquery.import_driver", lambda *a, **kw: driver)
     return package, client
 

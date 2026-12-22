@@ -259,7 +259,11 @@ def test_snowflake_native_applies_session_tag_and_scopes_timeout(
 def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypatch):
     client = Mock()
     client.query.return_value.result.return_value = []
-    driver = SimpleNamespace(Client=Mock(return_value=client), QueryJobConfig=SimpleNamespace)
+    driver = SimpleNamespace(
+        Client=Mock(return_value=client),
+        QueryJobConfig=SimpleNamespace,
+        ConnectionProperty=lambda key, value: (key, value),
+    )
     monkeypatch.setattr(
         "semantic_rails.db_parts.bigquery.import_driver", lambda *args, **kw: driver
     )
@@ -272,6 +276,8 @@ def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypat
     for call in client.query.call_args_list:
         assert call.args[0].startswith(f"/* semantic-rails: {TAG} */\n")
         assert 0 < call.kwargs["job_config"].job_timeout_ms <= 3000
+        # The package is in Denver, and its SQL reads a DATETIME in UTC by the job's default zone.
+        assert call.kwargs["job_config"].connection_properties == [("time_zone", "UTC")]
 
 
 def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeypatch):
@@ -291,6 +297,24 @@ def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeyp
     assert statements[0] == "SET STATEMENT_TIMEOUT = 3"
     assert statements[1].startswith(f"/* semantic-rails: {TAG} */\nSELECT")
     assert statements[2] == "RESET STATEMENT_TIMEOUT"
+    # The package is in Denver, and its SQL is written for a session in UTC, set as it opens.
+    assert driver.connect.call_args_list
+    for call in driver.connect.call_args_list:
+        assert call.kwargs["session_configuration"] == {"timezone": "UTC"}
+    assert not any("zone" in sql.split("SELECT")[0].lower() for sql in statements)
+
+
+def test_databricks_with_a_literal_token_opens_in_utc_too(package_on, monkeypatch):
+    driver = Mock()
+    cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
+    driver.connect.return_value.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.databricks.import_driver", lambda *args, **kw: driver
+    )
+    connection = {"host": "example.test", "http_path": "/sql/1.0/warehouses/1", "token": "example"}
+    out = query(package_on("databricks"), COUNT, connection=connection)
+    assert out.verdict == "defined", out.warehouse_error
+    assert driver.connect.call_args.kwargs["session_configuration"] == {"timezone": "UTC"}
 
 
 @pytest.mark.parametrize("warehouse", supported_warehouses())

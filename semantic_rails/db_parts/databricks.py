@@ -18,6 +18,9 @@ Connection contract (see ``DATABRICKS_CONNECTION_OPTIONS`` in
 - ``catalog`` / ``schema`` — passed to ``databricks.sql.connect`` so
   UNQUALIFIED table names (e.g. ``jaffle_order``) resolve in the
   configured namespace.
+
+Every session is opened in UTC, whatever the SQL warehouse's default and the
+package's ``timezone``: see ``_SESSION``.
 """
 
 from __future__ import annotations
@@ -42,6 +45,13 @@ from .common import (
     secret_value,
     timeout_option,
 )
+
+# The dialect writes the package's zone into the SQL. What it leaves to the session (a TIMESTAMP cut
+# into days or cast to TIMESTAMP_NTZ, a quoted day read as a TIMESTAMP) it writes for UTC, where no
+# hour is skipped: in a zone with daylight saving, the round trip of a plain timestamp through
+# TIMESTAMP moves an hour of the year. An administrator can change the default, which is UTC
+# (docs.databricks.com/aws/en/sql/language-manual/parameters/timezone).
+_SESSION = {"timezone": "UTC"}
 
 _SCHEME_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -166,6 +176,7 @@ class DatabricksNativeAdapter(DbApiAdapter):
         # The connector exposes one socket deadline for connect/send/receive.
         return driver.connect(
             **self._connect_kwargs(),
+            session_configuration=dict(_SESSION),
             use_cloud_fetch=False,
             _socket_timeout=max(connect_timeout, read_timeout),
         )

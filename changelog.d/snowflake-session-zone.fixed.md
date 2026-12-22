@@ -10,4 +10,3 @@
   every clock: it is read as `CAST(CAST(x AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)`, which leaves a
   `DATE` and a `TIMESTAMP_NTZ` as they are. The window still compares the bare column. The same
   holds for `date_diff` between two columns, for `valid:` dates, and for `check`.
-- An executor passed as `connection=` keeps its own session: run it in the package's `timezone`.
