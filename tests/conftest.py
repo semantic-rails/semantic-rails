@@ -390,3 +390,27 @@ def pigeon_load(_pigeon_texts_once):
     from semantic_rails.loader import load_package_texts
 
     return load_package_texts(dict(_pigeon_texts_once), root="pigeon")
+
+
+@pytest.fixture(scope="module")
+def files_kept_open():
+    """Each DuckDB file the module's calls read is opened once and stays open to the module's end,
+    through what lets a server's overlapping calls share a file. A call opens its file for itself
+    otherwise, which takes most of a small call's time. For a module of many calls that is about
+    the replies, and writes to no file it reads."""
+    from semantic_rails._connection_adapters import SharedFiles
+    from semantic_rails._connection_deadline import Managed, managed_connections
+
+    held: dict = {}
+
+    class KeptOpen(SharedFiles):
+        def join(self, *file):
+            if file not in held:
+                held[file] = super().join(*file)
+            return super().join(*file)
+
+    token = managed_connections.set(Managed(duckdb_limit=2 * 10**9, files=KeptOpen()))
+    yield
+    managed_connections.reset(token)
+    for adapter in held.values():
+        adapter.close()
