@@ -6,6 +6,7 @@ Credentials stay in memory and are never interpolated into query SQL.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -84,6 +85,35 @@ _JSON_REFUSED = (
     "PostgreSQL cannot group, list or sort a column of its type json, which has no equality; "
     f"jsonb has one. {_READ_AS_TEXT}"
 )
+# Its words for SUM, AVG or a number beside a money column: an operator, a function or a cast that
+# does not exist, or two types of one CASE. Only the message's own line names types.
+_MONEY_CODES = frozenset({"42883", "42846", "42804"})
+_MONEY_OPERATOR = re.compile(r"\A[^\n]*\bmoney\b")
+_MONEY_REFUSED = (
+    "A column of PostgreSQL's type money cannot be added up or averaged here, or compared with a "
+    "number. Read it as a decimal: in the column's model, add a derived column such as "
+    "derived: {<name>: \"cast(<column>, 'decimal(19,2)')\"}, with as many decimal places as the "
+    "currency has, and use that name."
+)
+
+# Types whose values the driver returns as plain integers, so that a column of one looks like a
+# column of numbers: money as a count of its currency's smallest unit, the upper half of oid as
+# negative numbers, regproc as its function's number. Each by its own number in pg_type.
+_MONEY, _OID, _REGPROC = "790", "26", "24"
+# Those types and every domain over one, each beside the type it is at bottom.
+_INTEGER_TYPES = f"""WITH RECURSIVE sr_integer_types(type, base) AS (
+  SELECT oid, oid FROM pg_catalog.pg_type WHERE oid IN ({_MONEY}, {_OID}, {_REGPROC})
+  UNION
+  SELECT t.oid, b.base FROM pg_catalog.pg_type AS t JOIN sr_integer_types AS b
+    ON t.typbasetype = b.type
+)"""
+# The tables and views that hold such a column, as one JSON text. The driver has read all of
+# pg_attribute on the way in, so this adds little to a connection.
+_INTEGER_TABLES = f"""({_INTEGER_TYPES}
+SELECT json_agg(DISTINCT c.relname)::text
+FROM pg_catalog.pg_attribute AS a JOIN pg_catalog.pg_class AS c ON c.oid = a.attrelid
+WHERE a.attnum > 0 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND a.atttypid IN (SELECT type FROM sr_integer_types))"""
 
 
 def _is_json(data_type: Any) -> bool:
@@ -115,6 +145,13 @@ def _postgres_type_name(data_type: Any) -> str:
     if str(data_type).startswith("struct<"):
         return "a PostgreSQL composite type"
     return f"a PostgreSQL type the driver maps to Arrow {data_type}"
+
+
+def _named_in(tables: str | None) -> re.Pattern[str]:
+    """What finds a name of the JSON list in a statement's text. It may find one that is no table
+    there (a column, a comment), and never misses one."""
+    names = "|".join(re.escape(name.replace('"', '""')) for name in json.loads(tables or "[]"))
+    return re.compile(rf"(?<!\w)(?:{names})(?!\w)" if names else r"(?!)", re.IGNORECASE)
 
 
 def _check_postgres_result_types(schema: Any, names: Mapping[str, str] | None = None) -> None:
@@ -222,6 +259,8 @@ def _postgres_value(value: Any, data_type: Any, result_zone: tzinfo) -> Any:
     )
     if value is not None and vendor_type == "numeric":
         return Decimal(value)
+    if value == "\0":  # an empty "char", the one text PostgreSQL holds that has this character
+        return ""
     if value is not None and vendor_type == "uuid":
         # A uuid's 16 bytes, read as the UUID DuckDB's driver returns: its text is the
         # lower-case hyphenated form, as a group, a listed value or a search match.
@@ -249,6 +288,15 @@ def _postgres_value(value: Any, data_type: Any, result_zone: tzinfo) -> Any:
     if isinstance(value, datetime) and value.tzinfo is not None:
         return value.astimezone(result_zone)
     return value
+
+
+def _integer_value(value: int | None, read_as: Any) -> Any:
+    """The money or oid the driver returned as this integer (``AdbcAdapter._integer_columns``)."""
+    if value is None:
+        return None
+    if hasattr(read_as, "scale"):
+        return Decimal(value).scaleb(-read_as.scale)
+    return value % 2**32
 
 
 def _snowflake_temporal_batch(batch: Any) -> Any:
@@ -313,6 +361,7 @@ class AdbcAdapter(WarehouseAdapter):
         self._always: dict[str, str] = {}  # settings of every statement of `one_call`
         self._sent: dict[str, str] = {}  # what `_settle` has set in the session
         self._own_zone = ""  # the zone the session opened in, once a statement needed it
+        self._integer_tables: re.Pattern[str] | None = None  # PostgreSQL's, once it was asked
 
     def _int_option(self, name: str, default: int) -> int:
         return int_option(
@@ -517,14 +566,58 @@ class AdbcAdapter(WarehouseAdapter):
                 cursor.execute("ALTER SESSION SET " + " ".join(texts))
             if dropped:
                 cursor.execute("ALTER SESSION UNSET " + ", ".join(dropped))
-        elif changed or dropped:
+        elif changed or dropped or self._integer_tables is None:
             texts = [f"set_config('{name}', ${n}, false)" for n, name in enumerate(changed, 1)]
             texts += [f"set_config('{name}', NULL, false)" for name in dropped]  # its default
+            if self._integer_tables is None:  # asked once, on the way
+                texts.append(_INTEGER_TABLES)
             cursor.execute("SELECT " + ", ".join(texts), tuple(changed.values()) or None)
+            if self._integer_tables is None:
+                self._integer_tables = _named_in(cursor.fetchone()[-1])
         self._sent = wanted
         if not zone and not self._own_zone:
             self._own_zone = self._session_settings(cursor)[0]
         return zone or self._own_zone
+
+    def _integer_columns(self, cursor: Any, sql: str, values: Sequence[Any]) -> dict[str, Any]:
+        """The columns of a statement's result that the driver would return as plain integers and
+        that are not, each with the Arrow type its values are to be read as.
+
+        Only a statement that names a table with such a column is asked about, once more: the
+        server says what types the statement's columns have and how many of the smallest unit one
+        of the currency is (`lc_monetary` decides), without running it.
+
+        `_settle` has the names for `one_call`, whose transaction holds one snapshot. In a session
+        that goes on, a table can be made between two statements, so each asks for them again."""
+        if not self.one_call or self._integer_tables is None:
+            cursor.execute(f"SELECT {_INTEGER_TABLES}")
+            self._integer_tables = _named_in(cursor.fetchone()[0])
+        if not self._integer_tables.search(sql):
+            return {}
+        pa = import_driver(
+            "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
+        )
+        fields = cursor.adbc_execute_schema(sql, values or None)
+        names = [f.name for f in fields if f.type in (pa.int64(), pa.int32())]
+        if not names:
+            return {}
+        bases = "".join(
+            f""",
+  (SELECT base::text FROM sr_integer_types WHERE type = pg_typeof(t."{name.replace('"', '""')}"))"""
+            for name in names
+        )
+        cursor.execute(
+            f"{_INTEGER_TYPES}\nSELECT 1::integer::money{bases}\n"
+            f"FROM (VALUES (1)) AS one LEFT JOIN (\n{sql}\n) AS t ON false",
+            values or None,
+        )
+        unit, *found = cursor.fetchone()
+        read_as = {
+            _MONEY: pa.decimal128(19, len(str(unit)) - 1),
+            _OID: pa.uint32(),
+            _REGPROC: pa.opaque(pa.int32(), "regproc", "PostgreSQL"),  # refused by its name
+        }
+        return {n: read_as[base] for n, base in zip(names, found, strict=True) if base is not None}
 
     def _recovered(self, fault: Exception) -> bool:
         """Whether the session is as it was before the statement that raised ``fault``, so the
@@ -590,6 +683,9 @@ class AdbcAdapter(WarehouseAdapter):
                                 **{"adbc.postgresql.batch_size_hint_bytes": "65536"}
                             )
                         # Prepared SQL is immutable here. Values go only to Arrow binding.
+                        integers = (
+                            {} if snowflake else self._integer_columns(cursor, prepared.sql, values)
+                        )
                         cursor.execute(prepared.sql, values or None)
                         rows = self._rows(
                             cursor,
@@ -597,6 +693,7 @@ class AdbcAdapter(WarehouseAdapter):
                             zone,
                             profile=self.profile,
                             names=dict(prepared.column_mapping),
+                            integers=integers,
                         )
                     finally:
                         finished.set()
@@ -621,6 +718,10 @@ class AdbcAdapter(WarehouseAdapter):
                     raise
                 if getattr(exc, "sqlstate", None) == "42883" and _JSON_OPERATOR.search(str(exc)):
                     raise SemanticLayerError("RESULT_TYPE_UNSUPPORTED", _JSON_REFUSED) from None
+                if getattr(exc, "sqlstate", None) in _MONEY_CODES and _MONEY_OPERATOR.search(
+                    str(exc)
+                ):
+                    raise SemanticLayerError("RESULT_TYPE_UNSUPPORTED", _MONEY_REFUSED) from None
                 raise query_execution_error(
                     redacted_error_details(self.engine, self.connection_kind, self.options)
                 ) from exc
@@ -633,6 +734,7 @@ class AdbcAdapter(WarehouseAdapter):
         *,
         profile: AdbcProfile = POSTGRES_PROFILE,
         names: Mapping[str, str] | None = None,
+        integers: Mapping[str, Any] | None = None,
     ) -> QueryRows:
         cap = _limit_max_rows(limits)
         result_zone: tzinfo
@@ -641,13 +743,17 @@ class AdbcAdapter(WarehouseAdapter):
         except (ZoneInfoNotFoundError, ValueError):
             result_zone = UTC
         rows: list[dict[str, Any]] = []
+        integers = integers or {}
         with _record_batches(cursor) as reader:
+            fields = [
+                f.with_type(integers[f.name]) if f.name in integers else f for f in reader.schema
+            ]
             if profile == POSTGRES_PROFILE:
-                _check_postgres_result_types(reader.schema, names)
-            data_types = {field.name: field.type for field in reader.schema}
+                _check_postgres_result_types(fields, names)
+            data_types = {field.name: field.type for field in fields}
             sink = (limits or {}).get("export_sink")
             if sink:
-                sink.describe((field.name, _export_type(field.type)) for field in reader.schema)
+                sink.describe((field.name, _export_type(field.type)) for field in fields)
             for batch in reader:
                 if cap is not None:
                     batch = batch.slice(0, max(0, cap + 1 - len(rows)))
@@ -661,7 +767,9 @@ class AdbcAdapter(WarehouseAdapter):
                         part = _snowflake_temporal_batch(part)
                     for row in part.to_pylist():
                         for key, value in row.items():
-                            if profile == POSTGRES_PROFILE:
+                            if key in integers:
+                                row[key] = _integer_value(value, integers[key])
+                            elif profile == POSTGRES_PROFILE:
                                 row[key] = _postgres_value(value, data_types.get(key), result_zone)
                             elif isinstance(value, datetime) and value.tzinfo is not None:
                                 row[key] = value.astimezone(result_zone)
@@ -677,6 +785,6 @@ class AdbcAdapter(WarehouseAdapter):
     def close(self) -> None:
         with self._lock:
             conn, self._conn = self._conn, None
-            self._sent, self._own_zone = {}, ""
+            self._sent, self._own_zone, self._integer_tables = {}, "", None
             if conn is not None:
                 conn.close()

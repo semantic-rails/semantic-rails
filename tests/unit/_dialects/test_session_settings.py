@@ -14,7 +14,12 @@ from types import SimpleNamespace
 import pytest
 
 from semantic_rails._connection import opened
-from semantic_rails.db_parts.adbc import POSTGRES_PROFILE, SNOWFLAKE_PROFILE, AdbcAdapter
+from semantic_rails.db_parts.adbc import (
+    _INTEGER_TABLES,
+    POSTGRES_PROFILE,
+    SNOWFLAKE_PROFILE,
+    AdbcAdapter,
+)
 from semantic_rails.db_parts.databricks import DatabricksNativeAdapter
 from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 from semantic_rails.sql_ast import RenderedStatement
@@ -31,7 +36,7 @@ SET = {
     "postgres": [
         (
             "SELECT set_config('search_path', $1, false), set_config('TIMEZONE', $2, false), "
-            "set_config('statement_timeout', $3, false)",
+            f"set_config('statement_timeout', $3, false), {_INTEGER_TABLES}",  # asked once
             ('"shop"', "America/Denver", "30000"),
         ),
         ("SELECT set_config('statement_timeout', $1, false)", ("2000",)),
@@ -100,6 +105,8 @@ class Cursor:
         self.sent.append(sql)
 
     def fetchone(self):
+        if _INTEGER_TABLES in str(self.sent[-1]) or _INTEGER_TABLES in self.sent[-1][0]:
+            return (None,)
         if "current_setting" in str(self.sent[-1]):
             return ("Asia/Tokyo", "29")
         return ("TIMEZONE", "Asia/Tokyo") if "TIMEZONE" in self.sent[-1] else ("TIMEOUT", "29")
@@ -196,6 +203,8 @@ def test_an_adapter_of_somebody_else_gets_its_settings_back(session, monkeypatch
         ),
         "databricks": (["SET STATEMENT_TIMEOUT = 2"], ["RESET STATEMENT_TIMEOUT"]),
     }[kind]
+    # which tables hold integers of another type; one may have been made since the last statement
+    asked = [f"SELECT {_INTEGER_TABLES}"] if kind == "postgres" else []
     limits = {"statement_timeout_ms": 2000}
     if isinstance(adapter, AdbcAdapter):  # the others are sent no zone
         limits["time_zone"] = "America/Denver"
@@ -204,11 +213,11 @@ def test_an_adapter_of_somebody_else_gets_its_settings_back(session, monkeypatch
     if "bad" not in statement:
         for _ in range(2):
             adapter.query_prepared(PreparedQuery(statement), limits=limits)
-        assert session.sent == [*before, statement, *after] * 2 and not session.closed
+        assert session.sent == [*before, *asked, statement, *after] * 2 and not session.closed
         return
     with pytest.raises(Exception, match="failed"):
         adapter.query_prepared(PreparedQuery(statement), limits=limits)
     if isinstance(adapter, AdbcAdapter):  # closed: nobody can use it in the statement's settings
-        assert session.sent == [*before, statement] and session.closed == 1
+        assert session.sent == [*before, *asked, statement] and session.closed == 1
     else:
         assert session.sent == [*before, statement, *after] and not session.closed

@@ -1356,14 +1356,14 @@ def _counted(found: Mapping[str, Any], name: str) -> int:
 # taken off, to one of the seven words of ``ColumnType``; any other type is text.
 _TYPE_WORDS: tuple[tuple[tuple[str, ...], ColumnType], ...] = (
     (("bool",), "boolean"),
-    (("decimal", "numeric"), "decimal"),
+    (("decimal", "numeric", "money"), "decimal"),
     (("double", "float", "real"), "float"),
     (("timestamp", "datetime"), "timestamp"),
     (("date",), "date"),
     (
         (
             "int", "bigint", "smallint", "tinyint", "hugeint", "uint", "ubigint", "usmallint",
-            "utinyint", "uhugeint",
+            "utinyint", "uhugeint", "oid",
         ),
         "integer",
     ),

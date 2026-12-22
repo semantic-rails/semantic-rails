@@ -160,6 +160,9 @@ class Postgres:
 
     executescript = execute
 
+    def fetchone(self):
+        return (None,)  # no table holds a type the driver returns as an integer
+
     def close(self):
         self.closed += 1
 

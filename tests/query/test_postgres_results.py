@@ -1,7 +1,7 @@
 """PostgreSQL columns whose values are not plain scalars: JSON, network addresses and arrays.
 
 The driver hands each over in an Arrow type of its own. JSON and network addresses come back as
-the text PostgreSQL prints. Any other such type is refused by name, never returned as text the
+the text PostgreSQL casts them to. Any other such type is refused by name, never returned as text the
 engine made up. The first tests give the adapter Arrow batches built by hand; the last ones ask
 a warehouse. Each test's name holds "postgres", since CI allows a skip only by that name."""
 
@@ -46,7 +46,7 @@ def batch(pa, **columns):
 
 
 def cursor_of(pa, found):
-    cursor = Mock()
+    cursor = Mock(fetchone=lambda: (None,))  # no table holds a type returned as an integer
     cursor.fetch_record_batch.side_effect = lambda: pa.RecordBatchReader.from_batches(
         found.schema, [found]
     )
