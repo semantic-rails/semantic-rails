@@ -4,8 +4,10 @@ Rules held:
 - Calls of every kind sent in one write, the first calls of the process included, each get the reply
   the same call gets alone: whole, once, under its own id.
 - The Query MCP runs `CALLS_AT_ONCE` calls together and never more; the Architect MCP runs one.
-- A cancelled call is answered as cancelled at once and disturbs no other; one cancelled while it
-  waits for its turn is never run. A call that times out disturbs no other.
+- A call cancelled while its statement runs in the warehouse, or while it waits for its turn, is
+  answered as cancelled at once and disturbs no other; the one that waits sends no statement. Every
+  other moment of a cancellation is in `test_mcp_cancel.py`. A call that times out disturbs no
+  other.
 """
 
 from __future__ import annotations
@@ -156,7 +158,7 @@ def held(sql):
         assert page["warehouse_error"] is None and page["total"] > 0
 
 
-def test_a_cancelled_call_disturbs_no_other_and_is_not_run_if_it_waits(held_server, tmp_path):
+def test_a_call_cancelled_as_it_runs_or_waits_disturbs_no_other(held_server, tmp_path):
     client = held_server("""
 def held(sql):
     with lock, (folder / "ran").open("a") as log:
