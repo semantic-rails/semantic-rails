@@ -14,6 +14,7 @@ from ..sql_ast import (
     SqlDatePart,
     SqlInterval,
     SqlLiteral,
+    SqlNamedArg,
     SqlOrderTerm,
 )
 from ..sql_preparation import PreparedQuery, bigquery_compat_sql
@@ -155,6 +156,17 @@ class BigQueryDialect(SqlDialect):
 
     def median(self, expr: Any) -> Any:
         return self.percentile_cont(expr, 0.5)
+
+    def number_or_blank(self, value: Any) -> Any:
+        # SAFE_CAST guards a value, not a type: a DATE cast to FLOAT64 is refused as the statement
+        # compiles (docs.cloud.google.com/bigquery/docs/reference/standard-sql/
+        # conversion_functions). TO_JSON takes every type, and LAX_FLOAT64 gives the float of a
+        # JSON number, or of a JSON string that holds one, and NULL for any other value
+        # (.../json_functions). A decimal or a whole number that a float does not hold exactly is
+        # an error in TO_JSON unless it is written as a string. The text CAST gives a FLOAT64 is
+        # documented as approximate, so the number is not read from it.
+        exact = SqlNamedArg("stringify_wide_numbers", SqlLiteral(True))
+        return SqlCall("LAX_FLOAT64", [SqlCall("TO_JSON", [value, exact])])
 
     def _array_agg_edge(self, expr: Any, order_expr: Any, direction: str) -> Any:
         # No MIN_BY/MAX_BY: ARRAY_AGG(expr IGNORE NULLS ORDER BY o … LIMIT 1)

@@ -157,6 +157,13 @@ class AthenaDialect(SqlDialect):
     def median(self, expr: Any) -> Any:
         return self.percentile_cont(expr, 0.5)
 
+    def number_or_blank(self, value: Any) -> Any:
+        # TRY_CAST guards a value, not a type: Trino has no cast from a DATE, a TIME or a TIMESTAMP
+        # to DOUBLE, and refuses one as the statement compiles. Each of them is cast to VARCHAR,
+        # as every number is (a DOUBLE with up to 20 decimals), and only a number's text is read.
+        # A REAL gives the value its text shows, as Athena returns it.
+        return SqlCast(SqlCast(value, "VARCHAR"), "DOUBLE", try_cast=True)
+
     # Trino's min_by/max_by don't ignore NULLs as other aggregates do (trino.io/docs/current/
     # functions/aggregate.html); FILTER, which every Trino aggregate takes, keeps the rows whose
     # value and key are both known.

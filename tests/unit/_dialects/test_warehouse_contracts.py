@@ -579,12 +579,28 @@ def test_only_recognized_numeric_types_pass_an_extremum_probe(warehouse_type, nu
     assert (probe_problem(((warehouse_type,),), ("numeric0",)) is None) is numeric
 
 
-def test_snowflake_summaries_try_cast_only_text():
-    """Snowflake takes TRY_CAST from a string alone, and a value column may hold a number, a
-    ratio, a date or a text. Each median reads its column in one form that is legal for all."""
+# Each warehouse's form of a value column as a number or blank, legal for a column of any type.
+NUMBER_OR_BLANK = {
+    "snowflake": "COALESCE(AS_DOUBLE(TO_VARIANT({x})), TRY_CAST(CAST({x} AS VARCHAR) AS DOUBLE))",
+    "bigquery": "LAX_FLOAT64(TO_JSON({x}, stringify_wide_numbers => TRUE))",
+    "databricks": (
+        "CASE WHEN SUBSTRING_INDEX(LOWER(TYPEOF({x})), '(', 1) = 'float' "
+        "THEN CAST(TRY_CAST(CAST({x} AS STRING) AS FLOAT) AS DOUBLE) "
+        "ELSE TRY_CAST(CAST({x} AS STRING) AS DOUBLE) END"
+    ),
+    "athena": "TRY_CAST(CAST({x} AS VARCHAR) AS DOUBLE)",
+}
+
+
+@pytest.mark.parametrize("warehouse", NUMBER_OR_BLANK)
+def test_summaries_try_cast_only_text(warehouse):
+    """Snowflake takes TRY_CAST from a string alone, Databricks and Athena refuse one from a date
+    to a number as the statement compiles, and BigQuery has no TRY_CAST and no DOUBLE. A value
+    column may hold a number, a ratio, a date or a text, so each median reads its column in one
+    form that is legal for all."""
     loaded = load_package_texts(
         {
-            "package.yml": "package: shop\nwarehouse: snowflake\nschema: shop",
+            "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop",
             "graph.yml": "entities: []",
             "models/orders.yml": (
                 "table: orders\nclocks: [ordered_at]\nmeasures:\n  orders: count()\n"
@@ -599,13 +615,11 @@ def test_snowflake_summaries_try_cast_only_text():
     assert out.verdict == "composed" and out.sql_also is not None, out.message
     summaries = next(s.sql for s in out.sql_also if s.for_ == "column_summaries")
     for column in ("orders", "revenue", "mean", "last_day", "last_note"):
-        value = f"answer.{column}"
-        assert (
-            f"MEDIAN(COALESCE(AS_DOUBLE(TO_VARIANT({value})), "
-            f"TRY_CAST(CAST({value} AS VARCHAR) AS DOUBLE)))"
-        ) in summaries
-    statements = [out.sql, *(s.sql for s in out.sql_also)]
-    assert not any(re.search(r"TRY_CAST\((?!CAST\(\S+ AS VARCHAR\))", sql) for sql in statements)
+        assert NUMBER_OR_BLANK[warehouse].format(x=f"answer.{column}") in summaries
+    refused = r"TRY_CAST\((?!CAST\(\S+ AS (VARCHAR|STRING)\))"
+    if warehouse == "bigquery":
+        refused = r"TRY_CAST|\bDOUBLE\b"
+    assert not any(re.search(refused, sql) for sql in [out.sql, *(s.sql for s in out.sql_also)])
 
 
 def test_compared_routes_number_their_rows_in_an_order():

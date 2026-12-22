@@ -491,6 +491,8 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         for part in expr.path:
             rendered += ":" + _quote_ident(str(part))
         return f"{rendered}::STRING" if expr.as_text else rendered
+    if isinstance(expr, SqlNamedArg):
+        return _render_named_arg(expr)
     raise TypeError(f"Unsupported SQL expression: {type(expr)!r}")
 
 

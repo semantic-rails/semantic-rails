@@ -99,6 +99,17 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         wall = SqlCase([SqlCaseWhen(self._aware(value), shown)], SqlCast(value, "TIMESTAMP_NTZ"))
         return SqlCast(wall, "TIMESTAMP_NTZ")  # the type call_date_diff counts with no session
 
+    def number_or_blank(self, value: Any) -> Any:
+        # TRY_CAST guards a value, not a type: a DATE or a TIMESTAMP_NTZ cast to DOUBLE is refused
+        # as the statement compiles, and a TIMESTAMP gives its seconds since 1970
+        # (docs.databricks.com/aws/en/sql/language-manual/functions/try_cast, .../cast). Every
+        # type is cast to STRING, and the text of a date, a time or a boolean is no number. A
+        # FLOAT's text is read back as a FLOAT first, so it widens to the DOUBLE the column holds.
+        text = SqlCast(value, "STRING")
+        single = SqlBinary(self._type_name(value), "=", SqlLiteral("float"))
+        widened = SqlCast(SqlCast(text, "FLOAT", try_cast=True), "DOUBLE")
+        return SqlCase([SqlCaseWhen(single, widened)], SqlCast(text, "DOUBLE", try_cast=True))
+
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)
 
