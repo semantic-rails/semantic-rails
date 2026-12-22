@@ -30,8 +30,10 @@ _PROVEN = frozenset({"duckdb", "ducklake", "postgres", "clickhouse"})
 _SCALARS = frozenset({str, bool, int, Decimal, float, dt.date, dt.datetime, uuid.UUID})
 _ORDERED = frozenset({int, Decimal, float, dt.date, dt.datetime})
 _EXACT = 2**51  # a whole number below it, and the middle of two of them, is a float exactly
-# What a collation may hold equal in two plain texts: case, punctuation, a number's first zeros.
+# What a collation may hold equal in two plain texts: case, punctuation, a number's first zeros;
+# and a jsonb its last ones after the point (1, 1.0 and 1.50, 1.5).
 _LOOSE = re.compile(r"[^0-9a-z]+|(?<![0-9])0+(?=[0-9])")
+_LAST_ZEROS = re.compile(r"(\.[0-9]*?)0+(?![0-9])")
 
 
 def local_summaries(
@@ -88,7 +90,8 @@ def _different(known: list[Any], kind: type, *, alone: bool) -> int | None:
     if kind is str:
         if not all(value.isascii() for value in values):
             return None
-        if len({_LOOSE.sub("", value.lower()) for value in values}) < len(values):
+        loose = {_LOOSE.sub("", _LAST_ZEROS.sub(r"\1", value.lower())) for value in values}
+        if len(loose) < len(values):
             return None
     return len(values)
 

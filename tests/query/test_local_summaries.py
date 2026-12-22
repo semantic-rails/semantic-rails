@@ -14,6 +14,7 @@ import random
 import pytest
 
 from semantic_rails import _answer, query
+from semantic_rails._local_summaries import local_summaries
 
 GRAPH = "entities:\n  sale: {}\n"
 MODELS = {
@@ -133,6 +134,86 @@ def test_the_page_read_is_the_statement_run_on_a_live_warehouse(live_warehouse, 
         graph=GRAPH, models=MODELS, tables={"sales": (COLUMNS, random_rows(7, 40))}
     )
     assert held(package, live_warehouse.connection, monkeypatch, random_calls(7, 60)) > 5
+
+
+# PostgreSQL's own types that a page holds as plain numbers and texts, a domain among them; jsonb
+# holds 1.5 and 1.50 equal.
+OWN_TYPES = """\
+table: rides
+keys: {ride_id: primary ride}
+clocks: [rode_at]
+dimensions: [zone, fare, tip, photo, stars, doc, mark]
+measures:
+  rides: count()
+  least_fare: min(fare)
+  most_tip: max(tip)
+  first_photo: min(photo)
+  best: max(stars)
+"""
+LEVELS = """\
+table: levels
+keys: {ride_id: foreign ride}
+clocks: [read_on]
+snapshot: {of: ride, every: read_on}
+dimensions: [band]
+measures: {fee: last(fee), dues: last(dues), left: last(left_over)}
+"""
+
+
+@pytest.mark.parametrize("live_warehouse", ["postgres"], indirect=True)
+def test_the_page_read_is_the_statement_run_on_postgres_types(live_warehouse, monkeypatch):
+    wh, schema, pick = live_warehouse, live_warehouse.schema, random.Random(3)
+
+    def value(low, high):
+        return "NULL" if pick.random() < 0.2 else f"'{pick.randrange(low, high) / 4}'"
+
+    wh.run(f"CREATE DOMAIN {schema}.gratuity AS money")
+    wh.run(
+        f"CREATE TABLE {schema}.rides (ride_id integer, rode_at timestamp, zone integer, "
+        f'fare money, tip {schema}.gratuity, photo oid, stars real, doc jsonb, mark "char")'
+    )
+    for number in range(60):
+        docs = pick.choice(["1.5", "1.50", '{"a": 2}', '{"a": 2.0}', "10", "100"])
+        wh.run(
+            f"INSERT INTO {schema}.rides SELECT {number}, '2026-01-02', {pick.randrange(6)}, "
+            f"{value(-4000, 90_000)}::numeric::money, {value(0, 400)}::numeric::money, "
+            f"'{pick.choice([7, 90, 2**31, 2**32 - 1])}', {value(0, 20)}, '{docs}', "
+            f"'{pick.choice(['a', 'b', '7'])}'"
+        )
+    wh.run(
+        f"CREATE TABLE {schema}.levels AS SELECT ride_id, zone AS band, d::date AS read_on, fare AS fee, "
+        f"tip AS dues, stars AS left_over FROM {schema}.rides, "
+        "generate_series('2026-01-01'::date, '2026-01-03', '1 day') AS d"
+    )
+    package = wh.build(
+        graph="entities: [ride]", models={"rides": OWN_TYPES, "levels": LEVELS}, tables={}
+    )
+    groups = ["zone", "fare", "tip", "photo", "stars", "doc", "mark"]
+    metrics = ["rides", "least_fare", "most_tip", "first_photo", "best"]
+    calls: list[dict] = [{"metrics": [name], "by": ["zone"]} for name in metrics]
+    calls += [{"metrics": ["fee", "dues", "left"], "by": ["band"]}]
+    calls += [
+        {"metrics": pick.sample(metrics, 2), "by": pick.sample(groups, pick.choice([1, 2]))}
+        for _ in range(30)
+    ]
+    assert held(package, wh.connection, monkeypatch, [{**c, "limit": 1000} for c in calls]) > 10
+    result = query(package, calls[1], connection=wh.connection)
+    assert result.column_summaries["least_fare"].median is not None
+
+
+@pytest.mark.parametrize(
+    ("texts", "values"),
+    [
+        (("1.5", "1.50"), None),
+        (("1", "1.0"), None),
+        (('{"a": 2}', '{"a": 2.00}'), None),
+        (("10", "100"), 2),
+        (("1.5", "1.25"), 2),
+    ],
+)
+def test_texts_a_warehouse_may_hold_equal_are_left_to_it(texts, values):
+    row = local_summaries("postgres", [(text, n) for n, text in enumerate(texts)], 2, 2)
+    assert (row and row["c0_values"]) == values
 
 
 ORDERS = {"metrics": ["orders"], "by": ["status"]}

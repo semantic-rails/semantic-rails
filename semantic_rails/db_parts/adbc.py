@@ -85,14 +85,14 @@ _JSON_REFUSED = (
     "PostgreSQL cannot group, list or sort a column of its type json, which has no equality; "
     f"jsonb has one. {_READ_AS_TEXT}"
 )
-# Its words for SUM, AVG or a number beside a money column: an operator, a function or a cast that
-# does not exist, or two types of one CASE. Only the message's own line names types.
+# Its words for AVG, a share or a number beside a money column: an operator, a function or a cast
+# that does not exist, or two types of one CASE. Only the message's own line names types.
 _MONEY_CODES = frozenset({"42883", "42846", "42804"})
 _MONEY_OPERATOR = re.compile(r"\A[^\n]*\bmoney\b")
 _MONEY_REFUSED = (
-    "A column of PostgreSQL's type money cannot be added up or averaged here, or compared with a "
-    "number. Read it as a decimal: in the column's model, add a derived column such as "
-    "derived: {<name>: \"cast(<column>, 'decimal(19,2)')\"}, with as many decimal places as the "
+    "A column of PostgreSQL's type money cannot be averaged or divided here, or compared or "
+    "combined with a number. Read it as a decimal: in the column's model, add a derived column "
+    "such as derived: {<name>: \"cast(<column>, 'decimal(19,2)')\"}, with as many decimal places as the "
     "currency has, and use that name."
 )
 

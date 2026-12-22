@@ -62,6 +62,8 @@ SQL_CAST_TYPE_NAMES = frozenset(
         "FLOAT64",
         "INT64",
         "INTEGER",
+        # PostgreSQL: a money's text read back (dialects.PostgresDialect.number_or_blank).
+        "MONEY",
         "NUMBER",
         "NUMERIC",
         "STRING",

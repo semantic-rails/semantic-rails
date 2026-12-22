@@ -153,11 +153,11 @@ def grouped(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     return _stack(ctx, shape, built)
 
 
-def zero_where_no_row(value: SqlExpr, none: SqlExpr) -> SqlExpr:
+def zero_where_no_row(ctx: Ctx, value: SqlExpr, none: SqlExpr) -> SqlExpr:
     """A sum that may be added up, read 0 exactly where its measure counted no row (``none``
     holds there) and its own value elsewhere, blank where every value of its rows is blank. The one
     rule for every place a group, a period or a whole answer may hold no row of the measure."""
-    return SqlCase([SqlCaseWhen(none, SqlLiteral(0))], value)
+    return SqlCase([SqlCaseWhen(none, SqlLiteral(ctx.dialect.zero_sum))], value)
 
 
 def no_row(rows: SqlExpr) -> SqlExpr:
@@ -237,7 +237,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             test = conditions[leaf] if keep_periods or len(leaves) > 1 else None
             counted = SqlCase([SqlCaseWhen(test, SqlLiteral(1))]) if test else SqlLiteral(1)
             if test is not None or not reader.keys:
-                value = zero_where_no_row(value, no_row(SqlCall("COUNT", [counted])))
+                value = zero_where_no_row(ctx, value, no_row(SqlCall("COUNT", [counted])))
         values[leaf] = value
     return Grouped(
         base,
@@ -872,7 +872,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
             if leaf in zero:
                 counted = SqlLiteral(1) if zero[leaf] is None else col(source, f"c{j}")
                 rows_read = SqlCall("COUNT", [counted])
-                atoms[leaf] = zero_where_no_row(atoms[leaf], no_row(rows_read))
+                atoms[leaf] = zero_where_no_row(ctx, atoms[leaf], no_row(rows_read))
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
@@ -1045,7 +1045,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
             if zero:
                 members = SqlCall("COUNT", [member_key])
-                found[atom] = zero_where_no_row(found[atom], no_row(members))
+                found[atom] = zero_where_no_row(ctx, found[atom], no_row(members))
     base = SqlSelect(
         select=[],
         from_table=SqlTableRef(values, values),
@@ -1111,7 +1111,7 @@ def _stack(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         top = SqlCall("MAX", [SqlIdentifier([stacked, f"a{j}"])])
         if atom in summed:
             rows = SqlCall("COUNT", [SqlIdentifier([stacked, f"n{owned[atom]}"])])
-            atoms[atom] = zero_where_no_row(top, no_row(rows))
+            atoms[atom] = zero_where_no_row(ctx, top, no_row(rows))
         elif additive[atom]:
             atoms[atom] = SqlCall("COALESCE", [top, SqlLiteral(0)])
         else:

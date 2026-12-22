@@ -15,11 +15,13 @@ import pytest
 from semantic_rails import query
 
 GRAPH = """\
-entities: [user, account, region, team, shelf, aisle, item, emp, dept, user_account]
+entities: [user, account, region, team, club, league, shelf, aisle, item, emp, dept, user_account]
 links:
   user -> account: users
   account -> region: accounts
   user <-> team: memberships
+  user <-> club: joinings
+  club -> league: clubs
   shelf -> aisle: shelves
   emp -> dept: emps
 """
@@ -46,6 +48,21 @@ dimensions: [title]
     "regions": "table: regions\nkeys:\n  region_id: primary region\ndimensions: [label]\n",
     "memberships": "table: memberships\nkeys:\n  user_id: foreign user\n  team_id: foreign team\n",
     "teams": "table: teams\nkeys:\n  team_id: primary team\ndimensions: [team_name]\n",
+    "joinings": """\
+table: joinings
+keys:
+  user_id: foreign user
+  club_id: foreign club
+clocks: [joined_at]
+""",
+    "clubs": "table: clubs\nkeys:\n  club_id: primary club\n  league_id: foreign league\n",
+    "league_ranks": """\
+table: league_ranks
+keys:
+  league_id: unique league
+valid: [valid_from, valid_to]
+dimensions: [rank]
+""",
     "user_levels": """\
 table: user_levels
 keys:
@@ -132,6 +149,27 @@ TABLES: dict[str, Any] = {
         [(1, 7), (1, 8), (1, 8), (1, 81), (3, None), (None, 7)],
     ),
     "teams": ([("team_id", "int?"), ("team_name", "text")], [(7, "seven"), (None, "none")]),
+    # user 1 joined club 3 in January, a row held twice, and again in March
+    "joinings": (
+        [("user_id", "int"), ("club_id", "int"), ("joined_at", "timestamp")],
+        [(1, 3, JAN), (1, 3, JAN), (1, 3, MAR), (2, 4, FEB), (3, 4, JAN)],
+    ),
+    "clubs": ([("club_id", "int"), ("league_id", "int")], [(3, 6), (4, 7)]),
+    # league 6 always has one rank from January; league 7 has two from 5 February, none before it
+    "league_ranks": (
+        [
+            ("league_id", "int"),
+            ("valid_from", "timestamp"),
+            ("valid_to", "timestamp?"),
+            ("rank", "text"),
+        ],
+        [
+            (6, "2026-01-01 00:00:00", "2026-02-01 00:00:00", "a"),
+            (6, "2026-02-01 00:00:00", None, "b"),
+            (7, "2026-02-01 00:00:00", None, "a"),
+            (7, "2026-02-05 00:00:00", None, "b"),
+        ],
+    ),
     # user 1 has one level in January and two from 5 February; user 2's ended in 2025
     "user_levels": (
         [
@@ -242,6 +280,29 @@ CASES: dict[str, tuple[dict[str, Any], dict[tuple[str, str, str], Any]]] = {
             ("visits", "user", "no_member"): (3, 2),
             ("visits", "user", "no_version"): (2, 1),
             ("visits", "user", "two_versions"): (2, 1),
+        },
+    ),
+    # User 1's January row still meets one version, though one of its teams is held twice.
+    "dated_beside_any": (
+        {"metrics": ["visits"], "by": ["user.any(team)", "user.level"]},
+        {
+            ("visits", "user", "blank_key"): (1, None),
+            ("visits", "user", "no_member"): (3, 2),
+            ("visits", "user", "no_version"): (2, 1),
+            ("visits", "user", "two_versions"): (2, 1),
+            ("visits", "user.any(team)", "blank_key"): (1, None),
+            ("visits", "user.any(team)", "no_any_member"): (5, None),
+        },
+    ),
+    # Each joining reads the rank of its own day: user 1's meet one each, user 2's meets two and
+    # user 3's none.
+    "dated_past_any": (
+        {"metrics": ["visits"], "by": ["user.any(club).league.rank"]},
+        {
+            ("visits", "user", "blank_key"): (1, None),
+            ("visits", "user.any(club)", "no_any_member"): (3, None),
+            ("visits", "user.any(club).league", "no_version"): (1, 1),
+            ("visits", "user.any(club).league", "two_versions"): (2, 1),
         },
     ),
     # A key of two columns is blank when either is; shelf (1, 1) reads aisle 1 from one row.

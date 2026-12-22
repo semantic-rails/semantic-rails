@@ -912,7 +912,7 @@ def fill_periods(
     for j, atom in enumerate(order):
         value = layer.atoms[atom]
         if atom in layer.summed:
-            value = zero_where_no_row(value, added)
+            value = zero_where_no_row(ctx, value, added)
         elif layer.additive.get(atom, False):
             value = SqlCall("COALESCE", [value, SqlLiteral(0)])
         fields.append(SqlField(value, f"a{j}"))

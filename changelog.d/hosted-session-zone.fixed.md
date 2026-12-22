@@ -8,7 +8,8 @@
   with a zone on its day in the package's zone on every warehouse, as it did on DuckDB and
   PostgreSQL. Databricks and BigQuery counted days in UTC, ClickHouse in the server's zone, and
   Snowflake and Athena by the value's own offset. A plain timestamp and a date still count as
-  stored, and `date_diff` with `now()` still counts in UTC.
+  stored. `date_diff` with `now()` is unchanged: on Athena a timestamp with a zone counts on its
+  day in the value's own zone, not always in UTC.
 - On Snowflake, the engine's connections now set `WEEK_START` to 1. An account or a user with
   another first day of the week moved every period of `grain: week` and of
   `date_trunc('week', ...)`. The ADBC connection sets it with one statement as it opens.
