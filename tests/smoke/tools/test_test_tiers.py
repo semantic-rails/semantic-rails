@@ -5,7 +5,8 @@ Rules held:
   and ends as pytest ends it, with the names of the tests that failed.
 - `verify` passes only when every part left its results, each folder ran as many tests as CI expects,
   every test file is in the results, and no test was skipped but those of a warehouse's server. A
-  skip for want of a driver passes only where CI does not install every driver.
+  skip for want of a driver passes only where CI does not install every driver. A test that is
+  expected to fail, and does, ran.
 """
 
 from __future__ import annotations
@@ -88,6 +89,13 @@ def _write(script, parts: dict[str, dict[str, str]]) -> None:
 
 def test_results_with_nothing_missing_pass(tiers, tmp_path):
     _write(tiers, _results(tmp_path))
+    assert tiers.problems(every_driver=True) == []
+
+
+def test_a_test_expected_to_fail_ran(tiers, tmp_path):
+    parts = _results(tmp_path)
+    parts["one"]["tests.smoke.api.test_a::test_2"] = '<skipped type="pytest.xfail" message="" />'
+    _write(tiers, parts)
     assert tiers.problems(every_driver=True) == []
 
 

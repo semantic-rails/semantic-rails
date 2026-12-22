@@ -1,0 +1,6 @@
+table: src_customers
+keys:
+  customer_id: primary customer
+dimensions: [country, segment]
+measures:
+  customers: count()

@@ -37,7 +37,7 @@ PARTS = ("unit", *TOGETHER, *AFTERWARDS)
 
 # How many tests of each folder run without a warehouse server, and how many more with the drivers
 # that CI's Python 3.12 job installs. A pull request that removes a test lowers its number here.
-LEAST = {"unit": 7458, "smoke": 382, "cases": 2308, "query": 2245}
+LEAST = {"unit": 7458, "smoke": 421, "cases": 2308, "query": 2245}
 WITH_DRIVERS = {"query": 40}
 
 
@@ -91,7 +91,8 @@ def problems(every_driver: bool) -> list[str]:
     ran: Counter[str] = Counter()
     for (module, name), test in cases.items():
         skipped = test.find("skipped")
-        if skipped is not None:
+        # A test that is expected to fail, and did, ran: pytest writes it as one of this type.
+        if skipped is not None and skipped.get("type") != "pytest.xfail":
             server = test.find("./properties/property[@name='needs'][@value='server']") is not None
             driver = "could not import" in skipped.get("message", "")
             if not server and (every_driver or not driver):

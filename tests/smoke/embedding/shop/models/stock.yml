@@ -1,0 +1,7 @@
+table: src_stock
+keys:
+  product_id: foreign product
+clocks: [counted_on]
+snapshot: {of: product, every: counted_on}
+measures:
+  units_in_stock: last(units) as count

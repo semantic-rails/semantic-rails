@@ -1,0 +1,12 @@
+table: src_orders
+keys:
+  customer_id: foreign customer
+clocks: [ordered_on, shipped_on]
+dimensions: [status]
+measures:
+  orders:
+    is: count() by ordered_on
+    description: Orders placed, whatever became of them.
+  revenue: sum(amount) where status = 'paid' by ordered_on as usd
+  margin: sum(amount - cost) where status = 'paid' by ordered_on as usd
+  parcels: sum(parcel_count)
