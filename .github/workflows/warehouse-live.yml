@@ -98,8 +98,8 @@ name: Warehouse live tests
 #                     GetTable, GetTables, UpdateTable and DeleteTable; and on the database
 #                     `default`, GetDatabase and GetDatabases, without which Athena runs nothing
 #   on the bucket     s3:GetBucketLocation, ListBucket and ListBucketMultipartUploads
-#   in the folder     s3:GetObject, PutObject, DeleteObject, AbortMultipartUpload and
-#                     ListMultipartUploadParts
+#   in the folder     s3:GetObject, PutObject, AbortMultipartUpload and ListMultipartUploadParts,
+#                     and DeleteObject on sr_query_* alone
 #
 # Athena bills each query for at least 10 MB, and a run has about 60 of them, so it costs less than a
 # cent. The results of the queries stay in the folder until the bucket expires them. A run that is
