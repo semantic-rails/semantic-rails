@@ -56,3 +56,7 @@ jobs:
     with:
       title: Dependency audit fails on main
       passed: ${{ needs.audit.result == 'success' }}
+      advice: >-
+        Pull requests fail only on advisories they introduce, so an advisory for something already
+        here fails on main alone, until a fix or a listed exception merges (see "Dependency
+        advisories" in CONTRIBUTING.md).

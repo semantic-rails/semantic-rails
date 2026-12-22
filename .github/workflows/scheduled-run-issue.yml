@@ -16,6 +16,11 @@ on:
           a job that reached its time limit cancelled, not failed.
         required: true
         type: boolean
+      advice:
+        description: What to do about it, for whoever opens the issue.
+        required: false
+        default: ""
+        type: string
 
 # A caller must grant every permission requested here, at the top level too, or GitHub rejects
 # the caller's whole workflow file before any job starts. The job reads nothing from the
@@ -25,6 +30,7 @@ permissions: {}
 jobs:
   track:
     name: Open, update or close the tracking issue
+    if: ${{ always() }} # also after a job that GitHub cancelled at its time limit
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -35,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TITLE: ${{ inputs.title }}
           PASSED: ${{ inputs.passed }}
+          ADVICE: ${{ inputs.advice }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -53,5 +60,5 @@ jobs:
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
-              --body "$body"$'\n\nThis issue closes itself on the next run that passes.'
+              --body "$body"$'\n\n'"${ADVICE:+$ADVICE }This issue closes itself on the next run that passes."
           fi
