@@ -8,10 +8,14 @@ name: Warehouse live tests
 # schema that the tests drop (`tests/query/conftest.py`). No other workflow waits for it.
 #
 # One-time setup: for each warehouse an environment of its own in the repository settings, so that a
-# job can read no other warehouse's secrets. The logs of this repository are public, so hosts,
+# job can read no other warehouse's secrets. Limit each environment to the branch `main`: that keeps
+# a workflow changed on another branch from reading them. The logs of this repository are public, so hosts,
 # projects, users and paths are secrets too, and GitHub masks them. Use a login that is for these
 # tests alone, and give it the rights below and no more: it owns the schema it makes, so it needs
 # none on tables.
+#
+# A job that is stopped at its time limit drops nothing. BigQuery's tables expire after a day; on the
+# other warehouses drop the schema by hand. Its name starts with `sr_query_`.
 #
 # snowflake-live holds these five secrets:
 #
@@ -373,10 +377,16 @@ jobs:
       - name: Check that the environment names a role
         env:
           SR_ATHENA_ROLE_ARN: ${{ secrets.SR_ATHENA_ROLE_ARN }}
+          SR_ATHENA_S3_STAGING_DIR: ${{ secrets.SR_ATHENA_S3_STAGING_DIR }}
         run: |
           if [ -z "$SR_ATHENA_ROLE_ARN" ]; then
             echo "::error::The environment has no secret SR_ATHENA_ROLE_ARN"; exit 1
           fi
+          # GitHub masks a secret as a whole, and an AWS error names the role and the bucket alone.
+          bucket="${SR_ATHENA_S3_STAGING_DIR#s3://}"
+          for name in "${SR_ATHENA_ROLE_ARN##*/}" "${bucket%%/*}"; do
+            [ -z "$name" ] || echo "::add-mask::$name"
+          done
       # Last before the tests, so that no step before them has the login. It ends after an hour.
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
