@@ -108,6 +108,7 @@ def open_adapter(
         if secrets:  # the argument check lets through no literal secret another adapter has
             raise _no_literal_secret(warehouse, secrets)
         adapter = _from_registry(warehouse, kind, options)
+    adapter.one_call = True
     try:
         _connect_now(adapter)
     except BaseException:
@@ -315,6 +316,7 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     schema = options.pop("schema", "")
 
     class ReadOnlyPostgres(AdbcAdapter):
+        one_call = True  # closed after any error, and never dialed again
         _dialed = False
 
         def _connect_uri(self) -> str:
@@ -338,12 +340,16 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
                     # doubled, which is safe only while backslashes in a literal are plain
                     # characters; the server, a role or PGOPTIONS may have turned that off.
                     # Set in the session, outside any transaction, it holds for the session.
-                    cursor.execute("SET standard_conforming_strings = on")
-                    cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-                    cursor.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    if schema:
-                        quoted = '"' + schema.replace('"', '""') + '"'
-                        cursor.execute("SELECT set_config('search_path', $1, false)", (quoted,))
+                    # A script is one round trip, where `execute` takes three.
+                    cursor.executescript(
+                        "SET standard_conforming_strings = on; "
+                        "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"
+                    )
+                    cursor.executescript(
+                        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+                    )
+                if schema:  # sent with the first statement's time zone and timeout
+                    self._always["search_path"] = '"' + schema.replace('"', '""') + '"'
             except BaseException:
                 self.close()
                 raise

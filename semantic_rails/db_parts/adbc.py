@@ -196,6 +196,12 @@ def _snowflake_temporal_batch(batch: Any) -> Any:
     return batch
 
 
+# How far above a statement's own time PostgreSQL's `statement_timeout` may stay. The server's
+# timeout stops a statement only when the watchdog's cancel does not reach it; half a second is
+# within the second the engine then still waits.
+_TIMEOUT_SLACK_MS = 500
+
+
 class AdbcAdapter(WarehouseAdapter):
     engine = POSTGRES_PROFILE.engine
     connection_kind = POSTGRES_PROFILE.connection_kind
@@ -215,6 +221,9 @@ class AdbcAdapter(WarehouseAdapter):
         )
         self._conn: Any = None
         self._lock = threading.RLock()
+        self._always: dict[str, str] = {}  # settings of every statement of `one_call`
+        self._sent: dict[str, str] = {}  # what `_settle` has set in the session
+        self._own_zone = ""  # the zone the session opened in, once a statement needed it
 
     def _int_option(self, name: str, default: int) -> int:
         return int_option(
@@ -392,6 +401,42 @@ class AdbcAdapter(WarehouseAdapter):
         else:
             cursor.execute("SELECT set_config('TimeZone', $1, false)", (zone,))
 
+    def _settle(self, cursor: Any, zone: str, timeout: int) -> str:
+        """Give the session of `one_call` this statement's zone and timeout ("" and 0 are the
+        session's own), sending only what differs from the statement before; return the zone.
+
+        The time a call has left shrinks with every statement. PostgreSQL counts it in
+        milliseconds, so a timeout already sent stays while it is at most `_TIMEOUT_SLACK_MS`
+        above the statement's own, at which the watchdog cancels the statement either way."""
+        snowflake = self.profile == SNOWFLAKE_PROFILE
+        limit = "STATEMENT_TIMEOUT_IN_SECONDS" if snowflake else "statement_timeout"
+        kept = int(self._sent.get(limit, 0))
+        if snowflake:
+            timeout = (timeout + 999) // 1000
+        elif 0 < timeout <= kept <= timeout + _TIMEOUT_SLACK_MS:
+            timeout = kept
+        wanted = dict(self._always)
+        if zone:
+            wanted["TIMEZONE"] = backslash_escaped_string_literal(zone) if snowflake else zone
+        if timeout:
+            wanted[limit] = str(timeout)
+        changed = {name: value for name, value in wanted.items() if self._sent.get(name) != value}
+        dropped = [name for name in self._sent if name not in wanted]
+        if snowflake:
+            if changed:
+                texts = [f"{name} = {value}" for name, value in changed.items()]
+                cursor.execute("ALTER SESSION SET " + " ".join(texts))
+            if dropped:
+                cursor.execute("ALTER SESSION UNSET " + ", ".join(dropped))
+        elif changed or dropped:
+            texts = [f"set_config('{name}', ${n}, false)" for n, name in enumerate(changed, 1)]
+            texts += [f"set_config('{name}', NULL, false)" for name in dropped]  # its default
+            cursor.execute("SELECT " + ", ".join(texts), tuple(changed.values()) or None)
+        self._sent = wanted
+        if not zone and not self._own_zone:
+            self._own_zone = self._session_settings(cursor)[0]
+        return zone or self._own_zone
+
     def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         return self.query_prepared(
             dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
@@ -417,14 +462,18 @@ class AdbcAdapter(WarehouseAdapter):
                     0, self._int_option("statement_timeout_seconds", 0) * 1000
                 )
                 with conn.cursor() as cursor:
-                    original_zone, original_timeout = self._session_settings(cursor)
-                    zone = session_time_zone(limits) or original_zone
-                    if timeout:
-                        self._set_timeout(
-                            cursor, str((timeout + 999) // 1000 if snowflake else timeout)
-                        )
-                    if zone != original_zone:
-                        self._set_zone(cursor, zone)
+                    zone = session_time_zone(limits)
+                    if self.one_call:
+                        zone = self._settle(cursor, zone, timeout)
+                    else:
+                        original_zone, original_timeout = self._session_settings(cursor)
+                        zone = zone or original_zone
+                        if timeout:
+                            self._set_timeout(
+                                cursor, str((timeout + 999) // 1000 if snowflake else timeout)
+                            )
+                        if zone != original_zone:
+                            self._set_zone(cursor, zone)
                     finished = threading.Event()
                     cancel_errors: list[Exception] = []
 
@@ -454,10 +503,11 @@ class AdbcAdapter(WarehouseAdapter):
                             watchdog.join()
                     if cancel_errors:
                         raise cancel_errors[0]
-                    if timeout:
-                        self._set_timeout(cursor, original_timeout)
-                    if zone != original_zone:
-                        self._set_zone(cursor, original_zone)
+                    if not self.one_call:
+                        if timeout:
+                            self._set_timeout(cursor, original_timeout)
+                        if zone != original_zone:
+                            self._set_zone(cursor, original_zone)
                 return restore_column_names(rows, prepared)
             except Exception as exc:
                 # A cancelled COPY or failed reset must never leave a session reusable.
@@ -520,5 +570,6 @@ class AdbcAdapter(WarehouseAdapter):
     def close(self) -> None:
         with self._lock:
             conn, self._conn = self._conn, None
+            self._sent, self._own_zone = {}, ""
             if conn is not None:
                 conn.close()

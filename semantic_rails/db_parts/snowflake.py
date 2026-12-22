@@ -48,6 +48,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
     # Honors statement_timeout_ms via ALTER SESSION on the session-level
     # STATEMENT_TIMEOUT_IN_SECONDS parameter.
     supports_statement_timeout = True
+    _kept_timeout_s = 0  # the timeout a statement of `one_call` left; 0: the session's
 
     def __init__(
         self,
@@ -354,6 +355,9 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                             key,
                             client_wait_timeout(max(read_timeout, value or 0), timeout_s),
                         )
+                if self.one_call:
+                    self._keep_timeout(cursor, timeout_s)
+                elif timeout_s > 0:
                     cursor.execute("show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session")
                     original_timeout = int(cursor.fetchone()[1])
                     cursor.execute(f"alter session set statement_timeout_in_seconds = {timeout_s}")
@@ -394,11 +398,25 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 },
             ) from exc
 
+    def _keep_timeout(self, cursor: Any, timeout_s: int) -> None:
+        """Give the session of `one_call` this statement's timeout, if the statement before left
+        another. With none, it is again the one the session was opened with."""
+        if timeout_s == self._kept_timeout_s:
+            return
+        wanted = timeout_s or int(self.options.get("statement_timeout_seconds") or 0)
+        cursor.execute(
+            f"alter session set statement_timeout_in_seconds = {wanted}"
+            if wanted
+            else "alter session unset statement_timeout_in_seconds"
+        )
+        self._kept_timeout_s = timeout_s
+
     def close(self) -> None:
         try:
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None
+                self._kept_timeout_s = 0
         finally:
             provider = self.credential_provider
             self.credential_provider = None

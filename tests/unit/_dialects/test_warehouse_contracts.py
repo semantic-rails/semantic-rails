@@ -178,7 +178,6 @@ def test_an_executor_is_sent_the_text_the_reply_holds(package_on, warehouse):
 def snowflake_native(monkeypatch):
     """The connector's `connect`, and the cursor of the one connection it gives."""
     cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
-    cursor.fetchone.return_value = ("STATEMENT_TIMEOUT_IN_SECONDS", "29")
     connection = Mock(_network_timeout=60, _socket_timeout=60)
     connection.cursor.return_value = cursor
     connector = SimpleNamespace(connect=Mock(return_value=connection))
@@ -308,7 +307,7 @@ def test_snowflake_native_drops_a_session_whose_zone_cannot_be_restored(snowflak
 
 
 @pytest.mark.parametrize("with_defaults", [False, True])
-def test_snowflake_native_applies_session_tag_and_scopes_timeout(
+def test_snowflake_native_applies_session_tag_and_timeout(
     package_on, snowflake_native, with_defaults
 ):
     connect, cursor = snowflake_native
@@ -330,13 +329,9 @@ def test_snowflake_native_applies_session_tag_and_scopes_timeout(
     session = connect.call_args.kwargs["session_parameters"]
     assert (session["QUERY_TAG"], session["WEEK_START"]) == (TAG, 1)
     statements = _sent(cursor)
-    assert statements[:2] == [
-        "show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session",
-        "alter session set statement_timeout_in_seconds = 3",
-    ]
-    assert "COUNT(1)" in statements[2] and TAG not in statements[2]
-    assert statements[2].endswith("\n/* semantic-rails: answer */")
-    assert statements[3] == "alter session set statement_timeout_in_seconds = 29"
+    assert statements[0] == "alter session set statement_timeout_in_seconds = 3"
+    assert "COUNT(1)" in statements[1] and TAG not in statements[1]
+    assert statements[1].endswith("\n/* semantic-rails: answer */")
 
 
 def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypatch):
@@ -363,7 +358,7 @@ def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypat
         assert call.kwargs["job_config"].connection_properties == [("time_zone", "UTC")]
 
 
-def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeypatch):
+def test_databricks_native_tags_statement_and_sets_timeout(package_on, monkeypatch):
     cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
     driver = Mock()
     driver.connect.return_value.cursor.return_value = cursor
@@ -379,7 +374,6 @@ def test_databricks_native_tags_statement_and_resets_timeout(package_on, monkeyp
     statements = [call.args[0] for call in cursor.execute.call_args_list]
     assert statements[0] == "SET STATEMENT_TIMEOUT = 3"
     assert statements[1].startswith(f"/* semantic-rails: {TAG} */\nSELECT")
-    assert statements[2] == "RESET STATEMENT_TIMEOUT"
     # The package is in Denver, and its SQL is written for a session in UTC, set as it opens.
     assert driver.connect.call_args_list
     for call in driver.connect.call_args_list:

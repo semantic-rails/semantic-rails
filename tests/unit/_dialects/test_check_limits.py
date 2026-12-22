@@ -42,7 +42,6 @@ def sent(cursor) -> list[str]:
 
 def test_snowflake_checks_run_under_the_session_statement_timeout(package_on, monkeypatch):
     cursor = rowless_cursor()
-    cursor.fetchone.return_value = ("STATEMENT_TIMEOUT_IN_SECONDS", "172800")
     connection = Mock(_network_timeout=60, _socket_timeout=60)
     connection.cursor.return_value = cursor
     connector = SimpleNamespace(connect=Mock(return_value=connection))
@@ -54,8 +53,8 @@ def test_snowflake_checks_run_under_the_session_statement_timeout(package_on, mo
     assert out.verdict == "defined" and out.not_measured == [], out.warehouse_error
     statements = sent(cursor)
     assert "COUNT(1)" in statements[0]  # the page, with nothing set before it
-    assert statements[2] == "alter session set statement_timeout_in_seconds = 10"
-    assert statements[4] == "alter session set statement_timeout_in_seconds = 172800"
+    assert statements[1] == "alter session set statement_timeout_in_seconds = 10"
+    assert len(statements) == 4 and "session" not in "".join(statements[2:])  # set once
 
 
 def test_bigquery_checks_run_under_the_job_timeout(package_on, monkeypatch):
@@ -89,7 +88,7 @@ def test_databricks_checks_run_under_the_session_statement_timeout(package_on, m
     statements = sent(cursor)
     assert "COUNT(1)" in statements[0]
     assert statements[1] == "SET STATEMENT_TIMEOUT = 10"
-    assert statements[3] == "RESET STATEMENT_TIMEOUT"
+    assert len(statements) == 4 and "TIMEOUT" not in "".join(statements[2:])  # set once
 
 
 class Waits(NamedTuple):
@@ -141,8 +140,7 @@ class Postgres:
             self.aborted = True
             raise RuntimeError("division by zero of a secret")
 
-    def fetchone(self):
-        return ("UTC", "0")
+    executescript = execute
 
     def close(self):
         self.closed += 1
@@ -169,7 +167,7 @@ def test_a_failed_check_on_postgres_ends_the_transaction_and_no_second_one_is_op
         ("column_summaries", "warehouse_error")
     ]
     timeouts = [p for sql, p in session.sent if "'statement_timeout', $1" in sql]
-    assert timeouts[0] == ("10000",)  # set for the first check, never for the page
+    assert timeouts == [("10000",)]  # set for the first check, never for the page
 
     session = Postgres(fails="WITH answer AS")  # the row count: the first check of this call
     driver.connect = Mock(return_value=session)
