@@ -52,9 +52,7 @@ class AthenaDialect(SqlDialect):
     name: str = "athena"
     quoted_identifiers_case_sensitive = False
     reserved_words = frozenset(_RESERVED.split())
-    reads_coverage = True
     offset_before_limit = True
-    boolean_bounds = ("BOOL_AND", "BOOL_OR")
     call_names = PORTABLE_CALL_NAMES | {"DATE_TRUNC", "JSON_EXTRACT", "SPLIT"}
     date_diff_units = ("day",)
 
@@ -197,25 +195,3 @@ class AthenaDialect(SqlDialect):
         # Trino form: DATE_ADD('unit', value, ts) — unit as a string
         # literal first. The portable INTERVAL form is rejected by Trino.
         return SqlCall("DATE_ADD", [SqlLiteral(unit), value_expr, date_expr])
-
-    def capabilities(self) -> dict[str, Any]:
-        payload = super().capabilities()
-        payload.update(
-            {
-                # Percentiles/medians are EXACT: linear interpolation
-                # over a sorted ARRAY_AGG (Trino has no PERCENTILE_CONT
-                # aggregate; APPROX_PERCENTILE is not used because its
-                # t-digest sketch deviates from exact interpolation).
-                "percentile_exact": True,
-                "median_exact": True,
-                "percentile_cont_method": (
-                    "sorted ARRAY_AGG linear interpolation — "
-                    "arr[floor(p*(n-1))+1] + (arr[ceil(p*(n-1))+1] - "
-                    "arr[floor(p*(n-1))+1]) * frac; exact DuckDB "
-                    "QUANTILE_CONT parity. Materializes the group's "
-                    "values in memory; very large groups may prefer "
-                    "APPROX_PERCENTILE."
-                ),
-            }
-        )
-        return payload

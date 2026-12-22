@@ -82,37 +82,22 @@ SQL_FUNCTION_NAMES = frozenset(
         # BigQuery: a blank of a column's own type, over no rows (_statements._answer._with_types).
         # Engine-only: the dialects' call_names keep it out of `call` expressions.
         "ANY_VALUE",
-        # Trino/Athena percentile aggregate.
-        "APPROX_PERCENTILE",
-        # BigQuery percentile path (PERCENTILE_CONT is window-only there).
-        "APPROX_QUANTILES",
         "ARG_MAX",
         "ARG_MIN",
         # ClickHouse arg-min/max (case-sensitive — see canonical map).
         "ARGMAX",
         "ARGMIN",
         "ARRAY_AGG",
-        # A generated series of days, in Snowflake's, BigQuery's, Trino/Athena's and Databricks'
-        # spellings. Engine-only: the dialects' call_names keep them out of `call` expressions.
-        "ARRAY_GENERATE_RANGE",
         # Snowflake: a VARIANT's number as a float, blank for any other type
         # (dialects.SnowflakeDialect.number_or_blank).
         "AS_DOUBLE",
         "AVG",
-        # A boolean group's lowest and highest value (dialects.SqlDialect.boolean_bounds).
-        "BOOL_AND",
-        "BOOL_OR",
-        "BOOLAND_AGG",
-        "BOOLOR_AGG",
         "CEIL",
         "CEILING",
         "COALESCE",
         "CONCAT",
         "CONVERT_TIMEZONE",
         "COUNT",
-        # Snowflake's and BigQuery's native conditional-aggregate forms.
-        "COUNT_IF",
-        "COUNTIF",
         # Numbers the keys of several columns met by an unmatched count.
         "DENSE_RANK",
         "DATE_ADD",
@@ -131,24 +116,17 @@ SQL_FUNCTION_NAMES = frozenset(
         "DATETIME_TRUNC",
         "EQUAL_NULL",
         "EXP",
-        "EXPLODE",
-        "FLATTEN",
         "FLOOR",
-        "GENERATE_DATE_ARRAY",
         "GENERATE_SERIES",
         "JSON_EXTRACT",
         "JSON_EXTRACT_STRING",
-        "LAG",
         # BigQuery: a JSON number as a float, blank for a JSON value that is none
         # (dialects.BigQueryDialect.number_or_blank).
         "LAX_FLOAT64",
-        "LEAD",
         "LEFT",
         "LENGTH",
         "LN",
         "LOG",
-        "LOGICAL_AND",
-        "LOGICAL_OR",
         "LOWER",
         "MAX",
         "MAX_BY",
@@ -178,7 +156,6 @@ SQL_FUNCTION_NAMES = frozenset(
         "QUARTER",
         "YEAR",
         # ClickHouse exact quantiles (case-sensitive — see canonical map).
-        "QUANTILE_EXACT",
         "QUANTILE_EXACT_INCLUSIVE",
         "QUANTILE_CONT",
         "RANK",
@@ -186,7 +163,6 @@ SQL_FUNCTION_NAMES = frozenset(
         "RIGHT",
         "ROUND",
         "ROW_NUMBER",
-        "SEQUENCE",
         "SQRT",
         "SPLIT",
         "STRING_SPLIT",
@@ -194,12 +170,8 @@ SQL_FUNCTION_NAMES = frozenset(
         "SUBSTR",
         "SUBSTRING",
         "SUM",
-        "SUM_IF",
-        # BigQuery TIMESTAMP family / Spark SQL timestamp arithmetic.
+        # BigQuery's constructor, and Spark SQL's timestamp arithmetic.
         "TIMESTAMP",
-        "TIMESTAMP_ADD",
-        "TIMESTAMP_DIFF",
-        "TIMESTAMP_TRUNC",
         "TIMESTAMPADD",
         "TIMESTAMPDIFF",
         # Timezone conversion, one spelling per dialect family:
@@ -248,7 +220,6 @@ SQL_FUNCTION_NAMES = frozenset(
         # dialects' call_names keep it out of `call` expressions.
         "TO_TYPE_NAME",
         "TRIM",
-        "UNNEST",
         "UPPER",
         "WITH_TIMEZONE",
     }
@@ -270,7 +241,6 @@ _FUNCTION_CANONICAL_NAMES = {
     # ClickHouse built-ins are case-sensitive; keep their canonical case.
     "ARGMAX": "argMax",
     "ARGMIN": "argMin",
-    "QUANTILE_EXACT": "quantileExact",
     "QUANTILE_EXACT_INCLUSIVE": "quantileExactInclusive",
     "TO_DATE_TIME": "toDateTime",
     "TO_DATE_TIME64": "toDateTime64",

@@ -24,9 +24,6 @@ class _ConvertTimezone:
 
 
 class _NestedTimezone:
-    reads_coverage = True
-    exists_in_select = True
-
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
         # `timezone(tz, naive_ts)` reads the naive value as wall-clock in
         # `tz` and yields an instant; `timezone(tz, instant)` renders an

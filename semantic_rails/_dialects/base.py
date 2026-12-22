@@ -53,20 +53,6 @@ class SqlDialect:
     # (no UUID type), cast where text never compares with a UUID column (Postgres). Only the
     # trusted value is cast, never a row's column, so no hidden row can fail the cast.
     uuid_parameter = "{}"
-    # Whether the adapter runs each query in the zone of its time role (the runtime's
-    # ``_time_zone``), so zone-aware values bucket and compare in that zone.
-    session_zone = False
-    # Whether a filter across a one-to-many hop may run as a correlated EXISTS. Without it, a
-    # de-duplicated parent leaf (one row per key before aggregating) answers the filter.
-    correlated_exists = True
-    # Whether loaded coverage runs here, so a named window under a grain answers every period
-    # it holds: 0 inside the data, NULL after its edge.
-    reads_coverage = False
-    # Whether an EXISTS subquery may sit in a select expression, not only in WHERE.
-    exists_in_select = False
-    # The aggregates that read a true/false column's lowest and highest value in a group (a
-    # one-per-key model's single value): MIN and MAX where they take a boolean.
-    boolean_bounds: ClassVar[tuple[str, str]] = ("MIN", "MAX")
     # How a refusal that only this warehouse makes names it.
     label: ClassVar[str] = "This warehouse"
     # The scalar calls a package or query expression may name (``scalar_call``).
@@ -75,9 +61,6 @@ class SqlDialect:
     date_diff_units: ClassVar[tuple[str, ...]] = CONVERSION_WINDOW_UNITS
     # Whether a CAST call can enforce DECIMAL(p,s).
     decimal_cast = True
-    # The most columns one select may list, where the warehouse documents a limit; a joined call
-    # wider than it is refused before it is sent.
-    max_select_columns: ClassVar[int | None] = None
 
     # Whether ROUND of a float breaks a tie to even (PostgreSQL), where DuckDB rounds a half away
     # from zero: a call's round(x) is then written to give DuckDB's value.
@@ -282,21 +265,3 @@ class SqlDialect:
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "IS NOT DISTINCT FROM", right)
-
-    @property
-    def subquery_in_join_on(self) -> bool:
-        """Whether a join's ON may hold an uncorrelated ``IN (SELECT …)``, keeping a LEFT
-        join's unmatched rows. Each warehouse declares it once its tests prove it."""
-        return False
-
-    def capabilities(self) -> dict[str, Any]:
-        return {
-            "date_trunc": True,
-            "date_diff": True,
-            "null_safe_equality": True,
-            "percentile_cont": True,
-            "median": True,
-            "snapshot_row_selection": "aggregate_join",
-            "qualify": False,
-            "timestamp_type": self.timestamp_type_name(),
-        }

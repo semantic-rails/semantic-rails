@@ -54,7 +54,6 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     offset_only_limit = "ALL"  # its LIMIT is a 32-bit count
     quoted_identifiers_case_sensitive = False
     reserved_words = frozenset(_RESERVED.split())
-    reads_coverage = True
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
     # A column's own collation (UNICODE, UTF8_LCASE) is set aside: LIKE reads binary text.
     case_fold = "LOWER(({}) COLLATE UTF8_BINARY)"
