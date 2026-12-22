@@ -5,8 +5,9 @@ Rules held:
   and ends as pytest ends it, with the names of the tests that failed.
 - `verify` passes only when every part left its results, each folder ran as many tests as CI expects,
   every test file is in the results, and no test was skipped but those of a warehouse's server. A
-  skip for want of a driver passes only where CI does not install every driver. A test that is
-  expected to fail, and does, ran.
+  skip for want of a driver passes only where CI does not install every driver.
+- A test that is expected to fail counts when it ran and raised the error that its mark names, and
+  not when it was never run or a fixture stopped it.
 - `verify-servers` passes only when the tests of PostgreSQL and ClickHouse left their results, as many
   ran in all and on each server as CI expects, and none was skipped.
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import shutil
 
 import pytest
 
@@ -94,11 +96,64 @@ def test_results_with_nothing_missing_pass(tiers, tmp_path):
     assert tiers.problems(every_driver=True) == []
 
 
-def test_a_test_expected_to_fail_ran(tiers, tmp_path):
-    parts = _results(tmp_path)
-    parts["one"]["tests.smoke.api.test_a::test_2"] = '<skipped type="pytest.xfail" message="" />'
-    _write(tiers, parts)
-    assert tiers.problems(every_driver=True) == []
+EXPECTED_TO_FAIL = """
+import pytest
+
+named = pytest.mark.xfail(strict=True, raises=AssertionError, reason="a known gap")
+
+@pytest.fixture
+def asserts():
+    assert False
+
+@pytest.fixture
+def gives_up():
+    pytest.xfail("given up")
+
+@named
+def test_ran():
+    assert False
+
+@pytest.mark.xfail(strict=True, reason="a known gap")
+def test_names_no_error():
+    assert False
+
+@pytest.mark.xfail(run=False, raises=AssertionError, reason="a known gap")
+def test_is_not_run():
+    assert False
+
+@named
+def test_its_fixture_asserts(asserts):
+    assert False
+
+@named
+def test_its_fixture_gives_up(gives_up):
+    assert False
+
+@named
+def test_gives_up():
+    pytest.xfail("given up")
+
+def test_unmarked(gives_up):
+    assert False
+"""
+
+
+def test_an_expected_failure_counts_only_when_the_test_itself_failed(tiers, tmp_path, monkeypatch):
+    """On what pytest writes under this suite's own conftest.py."""
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = --import-mode=importlib\nmarkers =\n  smoke\n"
+    )
+    (tmp_path / "tests/smoke/api").mkdir(parents=True)
+    shutil.copy(ROOT / "tests/conftest.py", tmp_path / "tests")
+    (tmp_path / "tests/smoke/api/test_a.py").write_text(EXPECTED_TO_FAIL)
+    assert tiers.run({"one": ("tests/smoke",)}) == 0  # for pytest, each failed as expected
+    monkeypatch.setattr(tiers, "PARTS", ("one",))
+    monkeypatch.setattr(tiers, "LEAST", {"smoke": 1})
+    found = [problem.split(" is expected to fail")[0] for problem in tiers.problems(True)]
+    never = ("names_no_error", "is_not_run", "its_fixture_asserts", "its_fixture_gives_up")
+    assert found == [
+        f"tests.smoke.api.test_a::test_{name}" for name in (*never, "gives_up", "unmarked")
+    ]
 
 
 LOST = {

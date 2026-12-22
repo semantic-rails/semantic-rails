@@ -59,6 +59,8 @@ except `CHANGELOG.md`, and `LICENSE`) skips the tests; its examples are still ru
 tests each commit before it becomes `main`, so CI doesn't run again on `main`.
 
 A test that fails when a call takes a second longer is marked `alone`, and runs after the others.
+A test that is expected to fail names the error, `@pytest.mark.xfail(strict=True, raises=...)`: CI
+counts it only when the test itself raised that error.
 A test takes PostgreSQL or ClickHouse from the fixture `live_warehouse` or `verifier_warehouse`, by
 which CI's job with the two servers finds it. A new fixture of that kind is added to
 `SERVER_FIXTURES` in `tests/conftest.py`.

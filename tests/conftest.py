@@ -4,6 +4,9 @@
   under `tests/cases/` `cases`, without writing the marker. A test that a fixture gives a warehouse
   that is a server (`SERVER_FIXTURES`) is marked `server`, also in its JUnit result. CI runs those
   in a job that has the servers.
+- Expected failures. A test with an `xfail` mark is marked `failed_as_expected` in its JUnit result
+  when it ran and itself raised what the mark names in `raises=`. pytest writes the same result for
+  a test that never ran, or that a fixture stopped; `scripts/test_tiers.py` tells them apart by this.
 - The guard. A `unit` test is pure: no warehouse, no DuckDB, no file written, no network, no
   sleeping. While a `unit` test's setup and call run, opening a file for writing, importing
   `duckdb`, opening a socket or calling `time.sleep` fails that test, even if the test catches the
@@ -301,6 +304,10 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem):
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     outcome = yield
     report = outcome.get_result()
+    expected = item.get_closest_marker("xfail")
+    raises = expected.kwargs.get("raises") if expected else None
+    if raises and call.when == "call" and call.excinfo and isinstance(call.excinfo.value, raises):
+        item.user_properties.append(("failed_as_expected", "yes"))
     if not _is_unit(item):
         return
     extra = [("tier", "unit")]  # a copy below: report.user_properties is the item's own list
