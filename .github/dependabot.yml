@@ -20,11 +20,10 @@ updates:
       # pyproject caps the Snowflake connector below 5; lifting the cap is a reviewed change.
       - dependency-name: "snowflake-connector-python"
         versions: [">=5"]
-    # Number-affecting dependencies get their own PR, never a weekly group: DuckDB, Arrow and
-    # pandas (Databricks results go through pandas), time-zone and date parsing, and every
-    # warehouse driver. Keep both lists in sync. Every PR waits for a review while
-    # dependabot-auto-merge.yml is turned off; when it is on, the python-deps group's PR
-    # merges itself once green, and the excluded and major PRs still need a review.
+    # Number-affecting dependencies get their own PR, never a weekly group, so that a number that
+    # changes points at one of them: DuckDB, Arrow and pandas (Databricks results go through
+    # pandas), time-zone and date parsing, and every warehouse driver. Keep both lists in sync.
+    # Minor and patch updates land through the merge queue once green. A major one waits for a review.
     groups:
       python-deps:
         patterns: ["*"]
@@ -61,7 +60,6 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
-    # While dependabot-auto-merge.yml is turned off the actions group's PR waits for a review too.
     groups:
       actions:
         patterns: ["*"]
