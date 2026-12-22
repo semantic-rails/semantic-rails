@@ -87,7 +87,10 @@ PLACES: dict[str, dict[str, Any]] = {
     "a_distinct_count": {"metrics": [{"x": "count_distinct(NAME)"}]},
     "a_share": {"metrics": [{"x": "share(orders across NAME)"}], "by": ["channel"]},
     "a_total_at": {"metrics": [{"x": "at(orders, NAME)"}]},
-    "a_period_before": {"metrics": [{"x": "previous(NAME, 1 month)"}], "time": {"grain": "month"}},
+    "a_period_before": {
+        "metrics": [{"x": "previous(NAME, 1 month)"}],
+        "time": {"grain": "month", "now": NOW},
+    },
     "a_filter_in_a_formula": {"metrics": [{"x": "orders where NAME = 'a'"}]},
     "a_new_name": {"metrics": [{"NAME": "orders * 2"}]},
     "a_group": {"metrics": ["orders"], "by": ["NAME"]},
@@ -103,10 +106,10 @@ PLACES: dict[str, dict[str, Any]] = {
     "an_order": {"metrics": ["orders"], "by": ["channel"], "order": ["NAME desc"]},
     "a_shown_column": {"metrics": ["orders"], "by": ["channel"], "show": ["NAME"]},
     "a_listing": {"by": ["NAME"]},
-    "a_date": {"metrics": ["returns"], "time": {"grain": "month", "clock": "NAME"}},
+    "a_date": {"metrics": ["returns"], "time": {"grain": "month", "clock": "NAME", "now": NOW}},
     "a_date_beside_a_window": {
         "metrics": ["orders"],
-        "time": {"from": "2026-01", "to": "2026-02", "clock": "NAME"},
+        "time": {"from": "2026-01", "to": "2026-02", "clock": "NAME", "now": NOW},
     },
     "a_date_of_a_count": {
         "metrics": [{"x": "count_distinct(status)"}],
@@ -337,10 +340,10 @@ ASKED: list[dict[str, Any]] = [
     {"metrics": ["sales"], "by": ["state"], "order": ["NAME"]},
     {"by": ["NAME"]},
     {"by": ["buyer.NAME"]},
-    {"metrics": ["sales"], "time": {"grain": "month"}},
-    {"metrics": ["sales"], "time": {"grain": "month", "clock": "NAME"}},
-    {"metrics": ["sales"], "time": {"grain": "month", "clock": "sold_at"}},
-    {"metrics": ["sales"], "time": {"from": "2026-01", "to": "2026-02"}},
+    {"metrics": ["sales"], "time": {"grain": "month", "now": NOW}},
+    {"metrics": ["sales"], "time": {"grain": "month", "clock": "NAME", "now": NOW}},
+    {"metrics": ["sales"], "time": {"grain": "month", "clock": "sold_at", "now": NOW}},
+    {"metrics": ["sales"], "time": {"from": "2026-01", "to": "2026-02", "now": NOW}},
     {"metrics": ["sales"], "by": ["branch.town"]},
     {"metrics": ["sales"], "by": ["area.title"]},
     {"metrics": ["sales_per_buyer"]},
@@ -405,7 +408,7 @@ ANSWERED: dict[str, tuple[str, dict[str, Any]]] = {
     "through_a_hidden_entity": ("customer", {"metrics": ["orders"], "by": ["region.name"]}),
     "by_the_other_date": (
         "closed_at",
-        {"metrics": ["returns"], "time": {"grain": "month", "clock": "requested_at"}},
+        {"metrics": ["returns"], "time": {"grain": "month", "clock": "requested_at", "now": NOW}},
     ),
     "a_listing": ("customer.tier", {"by": ["customer.country"]}),
 }
@@ -444,10 +447,10 @@ def test_an_answer_says_nothing_of_a_date_it_leaves_out(shop, package_writer, tm
     ("hidden", "left"), [("closed_at", "requested_at"), ("requested_at", "closed_at")]
 )
 def test_a_measure_is_dated_by_the_one_date_left(shop, hidden, left):
-    call = {"metrics": ["returns"], "time": {"grain": "month"}}
+    call = {"metrics": ["returns"], "time": {"grain": "month", "now": NOW}}
     assert query(shop.package, call, connection=shop.connection).verdict == "more_than_one_meaning"
     result = query(shop.package, call, caller_view=_undefined(hidden), connection=shop.connection)
-    named = {**call, "time": {"grain": "month", "clock": left}}
+    named = {**call, "time": {"grain": "month", "clock": left, "now": NOW}}
     assert result.verdict == "defined", result.message
     assert result.rows == query(shop.package, named, connection=shop.connection).rows
     assert result.time is not None
@@ -479,12 +482,12 @@ def test_a_column_is_not_named_by_a_hidden_entity(shop):
 
 # ---------------------------------------------------------------- what only a hidden clock answers
 BY_TIME: dict[str, dict[str, Any]] = {
-    "a_grain": {"metrics": ["orders"], "time": {"grain": "month"}},
-    "a_window": {"metrics": ["orders"], "time": {"from": "2026-01", "to": "2026-01"}},
+    "a_grain": {"metrics": ["orders"], "time": {"grain": "month", "now": NOW}},
+    "a_window": {"metrics": ["orders"], "time": {"from": "2026-01", "to": "2026-01", "now": NOW}},
     "a_filter_by_period": {
         "metrics": ["customers"],
         "for": ["customer with orders > 1"],
-        "time": {"from": "2026-01", "to": "2026-01"},
+        "time": {"from": "2026-01", "to": "2026-01", "now": NOW},
     },
 }
 
@@ -501,7 +504,9 @@ def test_a_call_only_a_hidden_clock_could_date_is_refused(shop, call):
     assert "ordered_at" not in result.model_dump_json()
 
 
-@pytest.mark.parametrize("time", [{"grain": "month"}, {"from": "2026-01", "to": "2026-01"}])
+@pytest.mark.parametrize(
+    "time", [{"grain": "month", "now": NOW}, {"from": "2026-01", "to": "2026-01", "now": NOW}]
+)
 def test_a_measure_whose_dates_are_all_hidden_is_refused_by_time(shop, time):
     view = _undefined("requested_at", "closed_at")
     call = {"metrics": ["returns"], "time": time}
@@ -516,7 +521,7 @@ def test_a_measure_whose_dates_are_all_hidden_is_refused_by_time(shop, time):
 
 @pytest.mark.parametrize("formula", ["leavers", "leavers / visits", "avg(leavers per day)"])
 def test_no_reply_names_the_hidden_clock_a_measure_pins(visits, formula):
-    call = {"metrics": [{"x": formula}], "time": {"grain": "month", "clock": "seen_at"}}
+    call = {"metrics": [{"x": formula}], "time": {"grain": "month", "clock": "seen_at", "now": NOW}}
     open_reply = query(visits, call, dry_run=True)
     assert "left_at" in open_reply.message
     result = query(visits, call, caller_view=_undefined("left_at"), dry_run=True)
@@ -525,7 +530,7 @@ def test_no_reply_names_the_hidden_clock_a_measure_pins(visits, formula):
         "the call cannot be answered as written; catalog() lists the names you may use"
     )
     assert "left_at" not in result.model_dump_json() and "left_at" not in render_text(result)
-    by_time = {**call, "time": {"grain": "month"}}
+    by_time = {**call, "time": {"grain": "month", "now": NOW}}
     result = query(visits, by_time, caller_view=_undefined("left_at"), dry_run=True)
     assert result.reason == "not_permitted" and "left_at" not in result.model_dump_json()
 
