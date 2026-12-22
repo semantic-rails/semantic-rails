@@ -182,6 +182,7 @@ def held(sql):
     assert len(ran.read_text()) == CALLS_AT_ONCE + 1  # the one that waited never ran
 
 
+@pytest.mark.alone
 def test_a_call_that_times_out_disturbs_no_other(held_server, tmp_path):
     client = held_server(
         """

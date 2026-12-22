@@ -361,6 +361,7 @@ def replaced(monkeypatch):
     return replace
 
 
+@pytest.mark.alone
 def test_a_check_is_stopped_at_the_checks_time_and_the_rest_are_not_sent(
     shop, whole, monkeypatch, replaced
 ):
@@ -404,6 +405,7 @@ def test_running_out_of_memory_in_a_check_keeps_the_rows(shop, monkeypatch):
     )
 
 
+@pytest.mark.alone
 def test_the_checks_get_as_long_as_the_page_took(shop, monkeypatch):
     monkeypatch.setattr(_answer, "_CHECKS_S", 0.001)
 
@@ -415,6 +417,7 @@ def test_the_checks_get_as_long_as_the_page_took(shop, monkeypatch):
     assert query(shop.package, CALL, connection=executor).not_measured == []
 
 
+@pytest.mark.alone
 def test_an_executors_check_runs_to_its_end_and_the_next_are_not_sent(shop, monkeypatch):
     # nothing stops a statement inside an embedder's executor: what it returned is used
     monkeypatch.setattr(_answer, "_CHECKS_S", 0.2)
@@ -440,6 +443,7 @@ def test_an_executor_runs_every_statement_on_the_callers_thread(shop):
     assert threads == {threading.get_ident()}
 
 
+@pytest.mark.alone
 def test_the_calls_own_timeout_comes_first(shop, whole, replaced):
     sent = replaced({"unmatched": SLOW["duckdb"]}, shop.package, CALL)
     result = query(shop.package, CALL, connection=shop.connection, timeout_s=0.5)
@@ -448,6 +452,7 @@ def test_the_calls_own_timeout_comes_first(shop, whole, replaced):
     assert "(the call ran past its time limit)" in render_text(result)
 
 
+@pytest.mark.alone
 @pytest.mark.parametrize("managed", [False, True], ids=["connection", "managed connection"])
 @pytest.mark.parametrize("own_time", [0.2, 10.0], ids=["checks' time", "call's time"])
 def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
@@ -457,6 +462,8 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
     checks, send = purposes(shop.package, CALL), WarehouseConnection._send
     resume, closed = threading.Event(), threading.Event()
     attempts = []
+    # Where the checks' own time is to end first, the call's is far enough off on a slow machine too.
+    timeout_s = 4 if own_time < 1 else 1.5
 
     def stalled(self, prepared, values, limits):
         name = checks.get(text_of(prepared), "page")
@@ -467,7 +474,7 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
 
     def asked() -> dict:
         if not managed:
-            return typed(query(shop.package, CALL, connection=shop.connection, timeout_s=1.5))
+            return typed(query(shop.package, CALL, connection=shop.connection, timeout_s=timeout_s))
         replies = []
         monkeypatch.setattr(
             query_mcp,
@@ -475,7 +482,7 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
             lambda name, version, text, tools, typed: replies.append(tools[2].run(CALL, None)),
         )
         query_mcp.main(
-            ["--path", str(shop.folder), "--typed", "--timeout-s", "1.5"],
+            ["--path", str(shop.folder), "--typed", "--timeout-s", str(timeout_s)],
             connection_factory=lambda: shop.connection,
         )
         assert "not measured: unmatched" in replies[0].text
@@ -493,9 +500,10 @@ def test_a_check_that_does_not_stop_is_left_and_the_rows_come_back(
         assert set(reasons) == set(CHECKS) and attempts == ["page", "unmatched"]
         assert reasons["unmatched"] == ("out_of_time" if own_time < 1 else "timeout")
         assert not closed.is_set()  # the statement still holds the connection
-    finally:
+    finally:  # its thread ends inside this test, also when it fails, and not in the next one
         resume.set()
-    assert closed.wait(5)
+        ended = closed.wait(30)
+    assert ended
 
 
 # ---------------------------------------------------------------- the live warehouses

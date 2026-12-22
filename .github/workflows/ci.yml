@@ -94,37 +94,17 @@ jobs:
       # Tier 1: the unit tests. Pure and in memory; tests/conftest.py fails one that opens a
       # warehouse, writes a file, opens a socket or sleeps, and fails the run over its time budget.
       - name: Tier 1, the unit tests
-        run: uv run --no-sync pytest tests/unit -q -rfE --junitxml=unit-results.xml
+        run: uv run --no-sync pytest tests/unit -q -rfE --junitxml=test-results/unit.xml
       # Tier 2: the public functions on disk and on DuckDB, the three programs, the cases (questions
-      # scored against answers worked out in plain SQL) and the query tests. No SR_POSTGRES_HOST or
-      # SR_CLICKHOUSE_HOST is set here, so the query tests of those two warehouses are skipped; the
-      # `warehouses` job runs them.
+      # scored against answers worked out in plain SQL) and the query tests. The script runs their
+      # independent parts at once and prints a part's log when all have ended, a failed one last. No
+      # SR_POSTGRES_HOST or SR_CLICKHOUSE_HOST is set here, so the query tests of those two
+      # warehouses are skipped; the `warehouses` job runs them.
       - name: Tier 2, the smoke tests, the cases and the query tests on DuckDB
-        run: uv run --no-sync pytest tests/smoke tests/cases tests/query -q -rfE --junitxml=duckdb-results.xml
+        run: uv run --no-sync python scripts/test_tiers.py run
+      # Every part left its results, no test is missing, and only a test of a server was skipped.
       - name: Verify both tiers ran
-        run: |
-          uv run --no-sync python - <<'PY'
-          import xml.etree.ElementTree as ET
-
-
-          def outcome(path):
-              cases = ET.parse(path).findall(".//testcase")
-              ran = [c for c in cases if all(c.find(o) is None for o in ("skipped", "failure", "error"))]
-              return ran, [c for c in cases if c.find("skipped") is not None]
-
-
-          unit, unit_skipped = outcome("unit-results.xml")
-          if len(unit) < 6000 or unit_skipped:
-              raise SystemExit(f"{len(unit)} unit tests ran, {len(unit_skipped)} skipped")
-          ran, skipped = outcome("duckdb-results.xml")
-          # every skip is a test of a live warehouse, which names its warehouse in its id
-          other = [c.attrib["name"] for c in skipped
-                   if "postgres" not in c.attrib["name"] and "clickhouse" not in c.attrib["name"]]
-          if len(ran) < 2800 or other:
-              raise SystemExit(f"{len(ran)} tests ran; skipped outside the live warehouses: {other}")
-          print(f"{len(unit)} unit tests ran. {len(ran)} smoke, case and query tests ran on DuckDB; "
-                f"{len(skipped)} live-warehouse tests skipped.")
-          PY
+        run: uv run --no-sync python scripts/test_tiers.py verify ${{ matrix.python-version == '3.12' && '--every-driver' || '' }}
 
   lint:
     name: Lint & type-check
@@ -202,9 +182,10 @@ jobs:
 
   warehouses:
     name: Tests on PostgreSQL & ClickHouse
-    # The same tests/query, with a PostgreSQL 16 and a ClickHouse 24.8 service container, and a
-    # check that no test of either warehouse was skipped. Part of the gate (`all-checks`) on pull
-    # requests and in the merge queue.
+    # The tests of tests/query that need a server, with a PostgreSQL 16 and a ClickHouse 24.8
+    # service container, and a check that none was skipped. The fixture that gives a test its
+    # warehouse marks it `server` (tests/conftest.py); the `tests` job runs every other one. Part of
+    # the gate (`all-checks`) on pull requests and in the merge queue.
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
@@ -259,8 +240,8 @@ jobs:
           prune-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --group dev --extra postgres --extra clickhouse --locked
-      - name: The query tests on DuckDB, PostgreSQL and ClickHouse
-        run: uv run --no-sync pytest tests/query -q -rfE --junitxml=warehouse-results.xml
+      - name: The query tests on PostgreSQL and ClickHouse
+        run: uv run --no-sync pytest tests/query -m server -q -rfE --junitxml=warehouse-results.xml
       - name: Verify the PostgreSQL and ClickHouse tests ran
         run: |
           uv run --no-sync python - <<'PY'
@@ -313,8 +294,9 @@ jobs:
                                               for o in ("skipped", "error", "failure")):
                       raise SystemExit(f"Expected one passing warehouse case: {name}")
                   print(f"PASS {name} (0 skipped)")
-          if skipped or not all(ran.values()):
-              raise SystemExit(f"live tests that ran: {ran}; skipped: {skipped}")
+          # a pull request that removes one of these tests lowers this number
+          if skipped or not all(ran.values()) or len(cases) < 393:
+              raise SystemExit(f"{len(cases)} live tests, by warehouse {ran}; skipped: {skipped}")
           print(f"live tests that ran, by warehouse: {ran}; 0 skipped")
           PY
 

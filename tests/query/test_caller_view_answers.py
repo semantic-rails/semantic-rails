@@ -22,6 +22,8 @@ import pytest
 from semantic_rails import CallerView, export, query, render_text
 from semantic_rails._hidden import defined_names, hidden_names
 
+pytestmark = pytest.mark.usefixtures("files_kept_open")
+
 GRAPH = """\
 entities: [stable, rider, horse, saddle]
 links:

@@ -33,6 +33,8 @@ from semantic_rails import (
     values,
 )
 
+pytestmark = pytest.mark.usefixtures("files_kept_open")
+
 NOW = "2026-05-01T00:00:00Z"
 GRAPH = """\
 entities: [account, member, parcel, port]
