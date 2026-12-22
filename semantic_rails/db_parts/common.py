@@ -5,15 +5,14 @@ secrets, normalizes connection options, maps driver rows to dicts, and
 redacts errors the same way. This module is the single home for that
 logic so a new adapter never copy-pastes it.
 
-Conventions enforced here (mirroring the original Snowflake adapter):
+Conventions enforced here:
 
 - Package YAML never carries literal credential text. Secret-bearing
   options use env-var indirection (``*_env``) or file paths
   (``*_file``); literal ``password`` / ``token`` / ``private_key`` /
   ``secret`` / ``api_key`` keys are rejected at normalization time.
 - Adapter-level errors never leak raw SQL, option values, or result
-  rows. Error details carry the engine, connection kind, option KEYS,
-  and ``sql_redacted: True`` only; raw driver text is never public.
+  rows; the text of a refusal names option KEYS only.
 """
 
 from __future__ import annotations
@@ -23,12 +22,11 @@ import os
 import re
 from abc import abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any
 
 from ..dialects import (
     connection_option_errors,
-    dialect_for_warehouse,
     normalize_connection_option_name,
 )
 from ..errors import SemanticLayerError, query_execution_error
@@ -98,14 +96,13 @@ def secret_value(
     missing_env: list[str] | None = None,
     *,
     engine: str = "",
-    connection_kind: str = "",
     label: str = "",
     strip_file_whitespace: bool = True,
 ) -> str:
     """Resolve a secret from env-var indirection, falling back to a file.
 
     The error path never includes the secret itself — only the option
-    name and engine metadata. With ``strip_file_whitespace=False``, only
+    name. With ``strip_file_whitespace=False``, only
     one trailing LF or CRLF is removed; all other whitespace is preserved.
     """
     value = env_value(env_name, missing_env)
@@ -126,11 +123,6 @@ def secret_value(
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 f"Could not read {label or engine or 'warehouse'} secret file for option '{option_name}'",
-                details={
-                    "engine": engine,
-                    "connection_kind": connection_kind,
-                    "option": option_name,
-                },
             ) from exc
     return ""
 
@@ -174,20 +166,14 @@ def normalize_connection_options(
     return normalized
 
 
-def require_missing_env(
-    missing_env: list[str], *, engine: str, connection_kind: str, label: str = ""
-) -> None:
+def require_missing_env(missing_env: list[str], *, engine: str, label: str = "") -> None:
     """Raise the canonical "missing env vars" error when any were recorded."""
     if not missing_env:
         return
     raise SemanticLayerError(
         "INVALID_CONFIG",
         f"{label or engine} connection is missing required environment values",
-        details={
-            "engine": engine,
-            "connection_kind": connection_kind,
-            "missing_env": sorted(set(missing_env)),
-        },
+        details={"missing_env": sorted(set(missing_env))},
     )
 
 
@@ -197,7 +183,6 @@ def int_option(
     default: int,
     *,
     engine: str,
-    connection_kind: str,
     label: str = "",
 ) -> int:
     """Parse an integer connection option, defaulting when unset.
@@ -214,11 +199,6 @@ def int_option(
         raise SemanticLayerError(
             "INVALID_CONFIG",
             f"{label or engine} package.connection option '{name}' must be an integer",
-            details={
-                "engine": engine,
-                "connection_kind": connection_kind,
-                "option": name,
-            },
         ) from exc
 
 
@@ -228,39 +208,19 @@ def timeout_option(
     default: int,
     *,
     engine: str,
-    connection_kind: str,
     label: str = "",
 ) -> int:
     """Return a positive timeout in seconds without exposing option values in errors."""
-    value = int_option(
-        options, name, default, engine=engine, connection_kind=connection_kind, label=label
-    )
+    value = int_option(options, name, default, engine=engine, label=label)
     if value <= 0:
         raise SemanticLayerError(
             "INVALID_CONFIG",
             f"{label or engine} package.connection option '{name}' must be positive",
-            details={"engine": engine, "connection_kind": connection_kind, "option": name},
         )
     return value
 
 
-def redacted_error_details(
-    engine: str, connection_kind: str, options: dict[str, str]
-) -> dict[str, Any]:
-    """The canonical redacted QUERY_EXECUTION_ERROR details payload.
-
-    Engine, connection kind, option KEYS, and the ``sql_redacted``
-    marker only — never option values, raw SQL, or result rows.
-    """
-    return {
-        "engine": engine,
-        "connection_kind": connection_kind,
-        "option_keys": sorted(options),
-        "sql_redacted": True,
-    }
-
-
-def import_driver(module_name: str, *, extra: str, engine: str, connection_kind: str) -> Any:
+def import_driver(module_name: str, *, extra: str, connection_kind: str) -> Any:
     """Import an optional warehouse driver, mapping ImportError to the
     canonical MISSING_DEPENDENCY envelope naming the pip extra."""
     try:
@@ -269,7 +229,6 @@ def import_driver(module_name: str, *, extra: str, engine: str, connection_kind:
         raise SemanticLayerError(
             "MISSING_DEPENDENCY",
             f"Install semantic-rails[{extra}] to use package.connection.kind {connection_kind}.",
-            details={"engine": engine, "connection_kind": connection_kind},
         ) from exc
 
 
@@ -358,7 +317,7 @@ def rows_from_cursor(cursor: Any, *, limits: dict[str, Any] | None = None) -> li
 
 
 def session_time_zone(limits: Mapping[str, Any] | None) -> str:
-    """The zone the runtime runs this query in (``limits["time_zone"]``), or ``""``.
+    """The zone the engine runs this query in (``limits["time_zone"]``), or ``""``.
 
     DuckDB and Postgres read a ``TIMESTAMP WITH TIME ZONE`` value's clock, and compare it
     with a plain timestamp, in the session's zone. The runtime passes the query's time-role
@@ -397,7 +356,7 @@ class DbApiAdapter(WarehouseAdapter):
 
     def __init__(self) -> None:
         self._conn: Any = None
-        self._kept_timeout_s = 0  # the timeout a statement of `one_call` left; 0: the session's
+        self._kept_timeout_s = 0  # the timeout the statement before left; 0: the session's
         self.options: dict[str, str] = {}
 
     @abstractmethod
@@ -431,14 +390,6 @@ class DbApiAdapter(WarehouseAdapter):
         """
         return nullcontext()
 
-    def _error_details(self) -> dict[str, Any]:
-        return redacted_error_details(self.engine, self.connection_kind, self.options)
-
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
-
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
@@ -455,7 +406,7 @@ class DbApiAdapter(WarehouseAdapter):
                         self._apply_statement_timeout(cursor, timeout_s)
                     elif kept and not use_timeout:
                         self._reset_statement_timeout(cursor)
-                    if self.one_call and own:
+                    if own:
                         self._kept_timeout_s = timeout_s if use_timeout else 0
                     zone = session_time_zone(limits)
                     with self._time_zone_scope(cursor, zone) if zone else nullcontext():
@@ -474,14 +425,11 @@ class DbApiAdapter(WarehouseAdapter):
                             rows = rows_from_cursor(cursor, limits=limits)
                     return restore_column_names(_clip_rows(rows, limits), prepared)
                 finally:
-                    if use_timeout and not self.one_call:
-                        with suppress(Exception):
-                            self._reset_statement_timeout(cursor)
                     cursor.close()
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error(self._error_details()) from exc
+            raise query_execution_error() from exc
 
     def close(self) -> None:
         if self._conn is not None:

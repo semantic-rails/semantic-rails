@@ -35,8 +35,6 @@ SNOWFLAKE_WEEK_START = {"WEEK_START": 1}
 class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     name: str = "snowflake"
     offset_only_limit = "NULL"
-    reads_coverage = True
-    boolean_bounds = ("BOOLAND_AGG", "BOOLOR_AGG")
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
     # A column's own collation is set aside: COLLATE(x, '') is x with none, both sides alike.
     case_fold = "LOWER(COLLATE({}, ''))"
@@ -115,14 +113,3 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlCall("EQUAL_NULL", [left, right])
-
-    def capabilities(self) -> dict[str, Any]:
-        payload = super().capabilities()
-        payload.update(
-            {
-                "qualify": True,
-                "null_safe_equality_function": "EQUAL_NULL",
-                "conditional_aggregate_native": True,
-            }
-        )
-        return payload

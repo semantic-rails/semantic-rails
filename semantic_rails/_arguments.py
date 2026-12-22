@@ -17,9 +17,6 @@ from pydantic import ValidationError
 
 from semantic_rails.package_files import Connection
 
-# Not connection keys, whatever the adapters' option lists hold.
-_NOT_CONNECTION_KEYS = frozenset({"schema", "statement_timeout_seconds"})
-
 
 @dataclass(frozen=True)
 class ConnectionFault:
@@ -32,15 +29,16 @@ class ConnectionFault:
 
 
 def package_keys(warehouse: str) -> tuple[str, ...]:
-    """The keys of the `connection:` map of `package.yml` for a warehouse."""
+    """The keys of the `connection:` map of `package.yml` for a warehouse. An adapter also takes
+    `schema`, which is a top-level key of `package.yml`."""
     if warehouse == "duckdb":
         return ("path", "path_env", "memory_limit")
-    return tuple(key for key in adapter_keys(warehouse) if key not in _NOT_CONNECTION_KEYS)
+    return tuple(key for key in adapter_keys(warehouse) if key != "schema")
 
 
 def adapter_keys(warehouse: str) -> tuple[str, ...]:
     """The adapter's option list for a warehouse (`dialects.py`; for Snowflake the union of its
-    three)."""
+    two)."""
     from semantic_rails.dialects import warehouse_connector
 
     connector = warehouse_connector(warehouse)

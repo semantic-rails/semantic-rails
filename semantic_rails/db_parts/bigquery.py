@@ -14,7 +14,7 @@ Connection contract:
 - The project comes from ``project`` / ``project_env`` (falling back to
   the ADC default project).
 - Every query runs with ``QueryJobConfig(default_dataset=
-  "<project>.<dataset>")`` so unqualified table names (``jaffle_order``)
+  "<project>.<dataset>")`` so unqualified table names (``orders``)
   resolve inside the configured dataset.
 - Every query runs with the connection property ``time_zone`` ``UTC``. The
   dialect writes the package's zone into the SQL and reads a ``DATETIME`` as
@@ -33,7 +33,7 @@ from contextlib import suppress
 from itertools import islice
 from typing import Any
 
-from ..dialects import BIGQUERY_CONNECTION_OPTIONS, dialect_for_warehouse
+from ..dialects import BIGQUERY_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError, query_execution_error
 from ..sql_preparation import PreparedQuery
 from .base import (
@@ -50,7 +50,6 @@ from .common import (
     import_driver,
     normalize_connection_options,
     option_or_env,
-    redacted_error_details,
     require_missing_env,
     timeout_option,
 )
@@ -106,7 +105,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         return import_driver(
             "google.cloud.bigquery",
             extra="bigquery",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
 
@@ -117,22 +115,13 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         return option_or_env(self.options, "credentials_file", missing_env)
 
     def client(self) -> Any:
-        """The lazily created ``google.cloud.bigquery.Client``.
-
-        Public so the integration fixture loader can reuse the same
-        connection path for load jobs and dataset creation.
-        """
+        """The lazily created ``google.cloud.bigquery.Client``."""
         if self._client is None:
             bigquery = self._bigquery()
             missing_env: list[str] = []
             project = self._resolve_project(missing_env)
             credentials_path = self._resolve_credentials_file(missing_env)
-            require_missing_env(
-                missing_env,
-                engine=self.engine,
-                connection_kind=self.connection_kind,
-                label=_LABEL,
-            )
+            require_missing_env(missing_env, engine=self.engine, label=_LABEL)
             kwargs: dict[str, Any] = {}
             if project:
                 kwargs["project"] = project
@@ -142,7 +131,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 service_account = import_driver(
                     "google.oauth2.service_account",
                     extra="bigquery",
-                    engine=self.engine,
                     connection_kind=self.connection_kind,
                 )
                 kwargs["credentials"] = service_account.Credentials.from_service_account_file(
@@ -157,7 +145,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         """``project.dataset`` for ``QueryJobConfig.default_dataset``.
 
         Defaulting the namespace is what lets unqualified table names
-        like ``jaffle_order`` resolve. Empty when no dataset option is
+        like ``orders`` resolve. Empty when no dataset option is
         configured.
         """
         dataset = self.options.get("dataset", "")
@@ -169,11 +157,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         return f"{project}.{dataset}" if project else dataset
 
     # -- WarehouseAdapter contract ---------------------------------------
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
-
     def query_prepared(
         self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
@@ -192,7 +175,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 "connect_timeout_seconds",
                 DEFAULT_CONNECT_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label=_LABEL,
             )
             read_timeout = timeout_option(
@@ -200,7 +182,6 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 "read_timeout_seconds",
                 DEFAULT_READ_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label=_LABEL,
             )
             read_timeout = client_wait_timeout(read_timeout, timeout_s)
@@ -223,9 +204,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            raise query_execution_error(
-                redacted_error_details(self.engine, self.connection_kind, self.options)
-            ) from exc
+            raise query_execution_error() from exc
 
     def close(self) -> None:
         if self._client is not None:
@@ -233,15 +212,3 @@ class BigQueryNativeAdapter(WarehouseAdapter):
                 self._client.close()
             finally:
                 self._client = None
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the bigquery warehouse (see dialects.py)."""
-    kind = str(package.connection.kind or "").strip()
-    if kind != _KIND:
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported BigQuery connection kind '{kind}'",
-            details={"engine": _ENGINE, "connection_kind": kind},
-        )
-    return BigQueryNativeAdapter(package.connection.options)

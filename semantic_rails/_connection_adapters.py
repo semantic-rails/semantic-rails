@@ -1,7 +1,7 @@
 """semantic_rails._connection_adapters: the warehouse adapters, opened as a call opens them.
 
 Implements how the connection module opens a warehouse, on the adapters in `db.py` and
-`db_parts/`, which it calls and extends by subclassing and never edits:
+`db_parts/`, which it calls and extends by subclassing:
 
 - read-only where the adapter can: a DuckDB database file with `read_only=True` (an in-memory
   database cannot be, and opens as it is); PostgreSQL with every transaction of the session
@@ -36,7 +36,7 @@ import threading
 import weakref
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -111,8 +111,7 @@ def open_adapter(
     else:
         if secrets:  # the argument check lets through no literal secret another adapter has
             raise _no_literal_secret(warehouse, secrets)
-        adapter = _from_registry(warehouse, kind, options)
-    adapter.one_call = True
+        adapter = _on_options(kind, options)
     try:
         _connect_now(adapter)
     except BaseException:
@@ -396,8 +395,7 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
     schema = options.pop("schema", "")
 
     class ReadOnlyPostgres(AdbcAdapter):
-        one_call = True  # and never dialed again
-        _dialed = False
+        _dialed = False  # and never dialed again
 
         def _connect_uri(self) -> str:
             # libpq keyword values, escaped as `AdbcAdapter` escapes every value; libpq keeps a
@@ -543,13 +541,12 @@ def _snowflake(
     options: dict[str, str], secrets: Mapping[str, str], kind: str, query_tag: str | None
 ) -> WarehouseAdapter:
     """Snowflake opens as its adapters open it; the call's tag takes the map's `query_tag` place.
-    A literal secret reaches the native connector through the adapter's in-memory credential
-    provider, with the map's literal `account` and `user`, and the ADBC path through its own
-    connect options."""
+    A literal secret reaches the native connector in memory, with the map's literal `account` and
+    `user`, and the ADBC path through its own connect options."""
     if query_tag:
         options["query_tag"] = query_tag
     if not secrets:
-        return _from_registry("snowflake", kind, options)
+        return _on_options(kind, options)
     if kind == "snowflake_adbc":
         return _snowflake_adbc(options, secrets)
     from semantic_rails.db_parts.common import option_or_env
@@ -561,15 +558,7 @@ def _snowflake(
             credentials[key] = option_or_env(options, key)
             del options[key]
 
-    class LiteralSecrets:
-        """A `ConnectionCredentialProvider` (`db_parts/base.py`) over the argument's own values."""
-
-        def credentials_for(
-            self, *, warehouse: str, connection_kind: str, connection_name: str
-        ) -> Mapping[str, Any]:
-            return dict(credentials)
-
-    return SnowflakeNativeAdapter("", options=options, credential_provider=LiteralSecrets())
+    return SnowflakeNativeAdapter(options, credentials=credentials)
 
 
 def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
@@ -604,12 +593,11 @@ def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> Ware
                     self.options.get(f"{name}_file", ""),
                     missing,
                     engine=self.engine,
-                    connection_kind=self.connection_kind,
                     strip_file_whitespace=name != "private_key_passphrase",
                 )
                 if value:
                     connect[key] = value
-            require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+            require_missing_env(missing, engine=self.engine)
             key_option = _SNOWFLAKE_ADBC_SECRETS["private_key"]
             has_key = key_option in connect
             if (
@@ -676,12 +664,7 @@ def _databricks(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
             missing: list[str] = []
             host = option_or_env(self.options, "host", missing)
             http_path = option_or_env(self.options, "http_path", missing)
-            require_missing_env(
-                missing,
-                engine=self.engine,
-                connection_kind=self.connection_kind,
-                label="Databricks",
-            )
+            require_missing_env(missing, engine=self.engine, label="Databricks")
             unnamed = [
                 name
                 for name, value in (
@@ -735,30 +718,39 @@ def _motherduck(options: dict[str, str], secrets: Mapping[str, str]) -> Warehous
 # ---------------------------------------------------------------- the rest
 
 
-@dataclass(frozen=True)
-class ConnectionSpec:
-    """The connection an adapter factory of `db_parts` reads: its kind, its name and its
-    options."""
+def _on_options(kind: str, options: Mapping[str, str]) -> WarehouseAdapter:
+    """The adapter of `db_parts` that opens on the map's options alone. Its module is imported
+    here, so a call reads only its own warehouse's."""
+    given = dict(options)
+    if kind == "snowflake_native":
+        from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 
-    kind: str = ""
-    name: str = ""
-    options: dict[str, Any] = field(default_factory=dict)
+        return SnowflakeNativeAdapter(given)
+    if kind == "snowflake_adbc":
+        from semantic_rails.db_parts.adbc import SNOWFLAKE_PROFILE, AdbcAdapter
 
+        return AdbcAdapter(given, profile=SNOWFLAKE_PROFILE)
+    if kind == "bigquery_native":
+        from semantic_rails.db_parts.bigquery import BigQueryNativeAdapter
 
-@dataclass(frozen=True)
-class AdapterTarget:
-    """What `db.create_warehouse_adapter` and the adapter factories read: the warehouse and
-    its connection."""
+        return BigQueryNativeAdapter(given)
+    if kind == "databricks_native":
+        from semantic_rails.db_parts.databricks import DatabricksNativeAdapter
 
-    warehouse: str
-    connection: ConnectionSpec
+        return DatabricksNativeAdapter(given)
+    if kind == "motherduck_native":
+        from semantic_rails.db_parts.motherduck import MotherDuckAdapter
 
+        return MotherDuckAdapter(given)
+    if kind == "ducklake_native":
+        from semantic_rails.db_parts.ducklake import DuckLakeAdapter
 
-def _from_registry(warehouse: str, kind: str, options: Mapping[str, str]) -> WarehouseAdapter:
-    from semantic_rails.db import create_warehouse_adapter
+        return DuckLakeAdapter(given)
+    if kind == "athena_native":
+        from semantic_rails.db_parts.athena import AthenaAdapter
 
-    target = AdapterTarget(warehouse, ConnectionSpec(kind=kind, options=dict(options)))
-    return create_warehouse_adapter(target)
+        return AthenaAdapter(given)
+    raise ValueError(f"no adapter opens a connection of kind {kind!r}")
 
 
 def _connect_now(adapter: WarehouseAdapter) -> None:

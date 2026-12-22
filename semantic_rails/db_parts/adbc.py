@@ -25,7 +25,6 @@ from ..dialects import (
     SNOWFLAKE_ADBC_CONNECTION_OPTIONS,
     SNOWFLAKE_WEEK_START,
     backslash_escaped_string_literal,
-    dialect_for_warehouse,
     snowflake_adbc_connect_errors,
 )
 from ..errors import SemanticLayerError, query_execution_error
@@ -49,7 +48,6 @@ from .common import (
     int_option,
     normalize_connection_options,
     option_or_env,
-    redacted_error_details,
     require_missing_env,
     secret_value,
     session_time_zone,
@@ -127,9 +125,7 @@ def _export_type(data_type: Any) -> Any:
     """The Arrow type an exported file gives a column: text for one ``_postgres_value`` reads as
     its text, else the driver's own type."""
     if _is_json(data_type) or getattr(data_type, "type_name", "") in _NETWORK_TYPES:
-        pa = import_driver(
-            "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-        )
+        pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
         return pa.string()
     return data_type
 
@@ -159,9 +155,7 @@ def _check_postgres_result_types(schema: Any, names: Mapping[str, str] | None = 
     maps a column's name in the statement to the one the call wrote, where they differ."""
     if not len(schema):
         return
-    pa = import_driver(
-        "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-    )
+    pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
     for field in schema:
         data_type = field.type
         numeric = (
@@ -200,7 +194,6 @@ def _check_postgres_result_types(schema: Any, names: Mapping[str, str] | None = 
             "RESULT_TYPE_UNSUPPORTED",
             f"Column {column!r} has {_postgres_type_name(data_type)}, which a result cannot "
             f"hold. {_READ_AS_TEXT}",
-            details={"column": column, "type": str(data_type)},
         )
 
 
@@ -208,9 +201,7 @@ def _check_postgres_result_values(batch: Any, schema: Any) -> None:
     """Refuse clocks that Arrow would wrap during Python conversion."""
     if not len(schema):
         return
-    pa = import_driver(
-        "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-    )
+    pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
     for index, field in enumerate(schema):
         if field.type == pa.time64("us"):
             # Inspect the raw microseconds before to_pylist loses 24:00:00.
@@ -219,7 +210,6 @@ def _check_postgres_result_values(batch: Any, schema: Any) -> None:
                     raise SemanticLayerError(
                         "RESULT_TYPE_UNSUPPORTED",
                         "A Postgres result time cannot be represented as an exact Python time.",
-                        details={"column": field.name, "type": str(field.type)},
                     )
 
 
@@ -301,9 +291,7 @@ def _integer_value(value: int | None, read_as: Any) -> Any:
 
 def _snowflake_temporal_batch(batch: Any) -> Any:
     """Convert nanosecond temporals exactly, or refuse before Python conversion."""
-    pa = import_driver(
-        "pyarrow", extra="snowflake-adbc", engine="snowflake", connection_kind="snowflake_adbc"
-    )
+    pa = import_driver("pyarrow", extra="snowflake-adbc", connection_kind="snowflake_adbc")
     for index, field in enumerate(batch.schema):
         data_type = field.type
         if pa.types.is_timestamp(data_type) and data_type.unit == "ns":
@@ -318,7 +306,6 @@ def _snowflake_temporal_batch(batch: Any) -> Any:
             raise SemanticLayerError(
                 "RESULT_VALUE_UNSUPPORTED",
                 "A Snowflake result timestamp or time cannot be represented at exact microsecond precision.",
-                details={"column": field.name, "type": str(data_type)},
             ) from exc
         batch = batch.set_column(index, field.with_type(target), column)
     return batch
@@ -358,15 +345,13 @@ class AdbcAdapter(WarehouseAdapter):
         )
         self._conn: Any = None
         self._lock = threading.RLock()
-        self._always: dict[str, str] = {}  # settings of every statement of `one_call`
+        self._always: dict[str, str] = {}  # settings of every statement
         self._sent: dict[str, str] = {}  # what `_settle` has set in the session
         self._own_zone = ""  # the zone the session opened in, once a statement needed it
         self._integer_tables: re.Pattern[str] | None = None  # PostgreSQL's, once it was asked
 
     def _int_option(self, name: str, default: int) -> int:
-        return int_option(
-            self.options, name, default, engine=self.engine, connection_kind=self.connection_kind
-        )
+        return int_option(self.options, name, default, engine=self.engine)
 
     def _connect_uri(self) -> str:
         missing: list[str] = []
@@ -377,25 +362,19 @@ class AdbcAdapter(WarehouseAdapter):
             self.options.get("password_file", ""),
             missing,
             engine=self.engine,
-            connection_kind=self.connection_kind,
         )
-        require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+        require_missing_env(missing, engine=self.engine)
         connect_timeout = timeout_option(
             self.options,
             "connect_timeout_seconds",
             DEFAULT_CONNECT_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
         )
         read_timeout = timeout_option(
-            self.options,
-            "read_timeout_seconds",
-            max(DEFAULT_READ_TIMEOUT_SECONDS, self._int_option("statement_timeout_seconds", 0) + 5),
-            engine=self.engine,
-            connection_kind=self.connection_kind,
+            self.options, "read_timeout_seconds", DEFAULT_READ_TIMEOUT_SECONDS, engine=self.engine
         )
         # libpq has no socket read deadline. Keepalives detect lost peers;
-        # only an explicitly configured statement_timeout bounds healthy queries.
+        # only a statement's own timeout bounds healthy queries.
         values.update(
             port=str(self._int_option("port", 5432)),
             connect_timeout=str(connect_timeout),
@@ -444,12 +423,11 @@ class AdbcAdapter(WarehouseAdapter):
                 self.options.get(f"{name}_file", ""),
                 missing,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 strip_file_whitespace=name != "private_key_passphrase",
             )
             if value:
                 options[key] = value
-        require_missing_env(missing, engine=self.engine, connection_kind=self.connection_kind)
+        require_missing_env(missing, engine=self.engine)
         has_key = "adbc.snowflake.sql.client_option.jwt_private_key_pkcs8_value" in options
         if (
             not options["adbc.snowflake.sql.account"]
@@ -487,7 +465,6 @@ class AdbcAdapter(WarehouseAdapter):
         driver = import_driver(
             self.profile.driver,
             extra="snowflake-adbc" if snowflake else "postgres",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         conn = (
@@ -527,21 +504,9 @@ class AdbcAdapter(WarehouseAdapter):
         zone, timeout = cursor.fetchone()
         return zone, timeout
 
-    def _set_timeout(self, cursor: Any, timeout: str) -> None:
-        if self.profile == SNOWFLAKE_PROFILE:
-            cursor.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {int(timeout)}")
-        else:
-            cursor.execute("SELECT set_config('statement_timeout', $1, false)", (timeout,))
-
-    def _set_zone(self, cursor: Any, zone: str) -> None:
-        if self.profile == SNOWFLAKE_PROFILE:
-            cursor.execute("ALTER SESSION SET TIMEZONE = " + backslash_escaped_string_literal(zone))
-        else:
-            cursor.execute("SELECT set_config('TimeZone', $1, false)", (zone,))
-
     def _settle(self, cursor: Any, zone: str, timeout: int) -> str:
-        """Give the session of `one_call` this statement's zone and timeout ("" and 0 are the
-        session's own), sending only what differs from the statement before; return the zone.
+        """Give the session this statement's zone and timeout ("" and 0 are the session's own),
+        sending only what differs from the statement before; return the zone.
 
         The time a call has left shrinks with every statement. PostgreSQL counts it in
         milliseconds, so a timeout already sent stays while it is at most `_TIMEOUT_SLACK_MS`
@@ -585,18 +550,11 @@ class AdbcAdapter(WarehouseAdapter):
 
         Only a statement that names a table with such a column is asked about, once more: the
         server says what types the statement's columns have and how many of the smallest unit one
-        of the currency is (`lc_monetary` decides), without running it.
-
-        `_settle` has the names for `one_call`, whose transaction holds one snapshot. In a session
-        that goes on, a table can be made between two statements, so each asks for them again."""
-        if not self.one_call or self._integer_tables is None:
-            cursor.execute(f"SELECT {_INTEGER_TABLES}")
-            self._integer_tables = _named_in(cursor.fetchone()[0])
-        if not self._integer_tables.search(sql):
+        of the currency is (`lc_monetary` decides), without running it. `_settle` asked for the
+        names of those tables, once: a call's transaction holds one snapshot."""
+        if self._integer_tables is None or not self._integer_tables.search(sql):
             return {}
-        pa = import_driver(
-            "pyarrow", extra="postgres", engine="postgres", connection_kind="postgres_native"
-        )
+        pa = import_driver("pyarrow", extra="postgres", connection_kind="postgres_native")
         fields = cursor.adbc_execute_schema(sql, values or None)
         names = [f.name for f in fields if f.type in (pa.int64(), pa.int32())]
         if not names:
@@ -624,11 +582,6 @@ class AdbcAdapter(WarehouseAdapter):
         next one may use it. Here never: the statement's settings are still in it."""
         return False
 
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self.query_prepared(
-            dialect_for_warehouse(self.engine).prepare_query(sql), limits=limits
-        )
-
     def query_prepared(
         self,
         prepared: PreparedQuery,
@@ -646,22 +599,9 @@ class AdbcAdapter(WarehouseAdapter):
         with self._lock:
             try:
                 conn = self._connection()
-                timeout = _limit_timeout_milliseconds(limits) or max(
-                    0, self._int_option("statement_timeout_seconds", 0) * 1000
-                )
+                timeout = _limit_timeout_milliseconds(limits)
                 with conn.cursor() as cursor:
-                    zone = session_time_zone(limits)
-                    if self.one_call:
-                        zone = self._settle(cursor, zone, timeout)
-                    else:
-                        original_zone, original_timeout = self._session_settings(cursor)
-                        zone = zone or original_zone
-                        if timeout:
-                            self._set_timeout(
-                                cursor, str((timeout + 999) // 1000 if snowflake else timeout)
-                            )
-                        if zone != original_zone:
-                            self._set_zone(cursor, zone)
+                    zone = self._settle(cursor, session_time_zone(limits), timeout)
                     finished = threading.Event()
                     cancel_errors: list[Exception] = []
 
@@ -702,15 +642,10 @@ class AdbcAdapter(WarehouseAdapter):
                             watchdog.join()
                     if cancel_errors:
                         raise cancel_errors[0]
-                    if not self.one_call:
-                        if timeout:
-                            self._set_timeout(cursor, original_timeout)
-                        if zone != original_zone:
-                            self._set_zone(cursor, original_zone)
                 return restore_column_names(rows, prepared)
             except Exception as exc:
-                # A cancelled COPY or failed reset must never leave a session reusable, and a
-                # cancel can still reach the server after the statement it was meant for.
+                # A cancelled COPY must never leave a session reusable, and a cancel can still
+                # reach the server after the statement it was meant for.
                 if stopped.is_set() or not self._recovered(exc):
                     with suppress(Exception):
                         self.close()
@@ -722,9 +657,7 @@ class AdbcAdapter(WarehouseAdapter):
                     str(exc)
                 ):
                     raise SemanticLayerError("RESULT_TYPE_UNSUPPORTED", _MONEY_REFUSED) from None
-                raise query_execution_error(
-                    redacted_error_details(self.engine, self.connection_kind, self.options)
-                ) from exc
+                raise query_execution_error() from exc
 
     @staticmethod
     def _rows(

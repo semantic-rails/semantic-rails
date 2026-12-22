@@ -52,9 +52,7 @@ class AthenaDialect(SqlDialect):
     name: str = "athena"
     quoted_identifiers_case_sensitive = False
     reserved_words = frozenset(_RESERVED.split())
-    reads_coverage = True
     offset_before_limit = True
-    boolean_bounds = ("BOOL_AND", "BOOL_OR")
     call_names = PORTABLE_CALL_NAMES | {"DATE_TRUNC", "JSON_EXTRACT", "SPLIT"}
     date_diff_units = ("day",)
 
@@ -83,10 +81,10 @@ class AthenaDialect(SqlDialect):
         )
 
     # An instant's wall time in a zone, a time with no zone. Open-source Trino casts an instant that
-    # at_timezone shows in a zone to its wall time there. On Athena such a cast counted live rows by
-    # their time in UTC, and its documentation does not say what it gives. So only an instant shown
-    # in UTC is cast, which is the same time either way, and the zone's offset at that moment is
-    # added (docs.aws.amazon.com/athena/latest/ug/athena-supported-time-zones.html). An instant is
+    # at_timezone shows in a zone to its wall time there. Athena casts it to its time in UTC (seen
+    # there in December 2026; its documentation does not say). So only an instant shown in UTC is
+    # cast, which is the same time either way, and the zone's offset at that moment is added
+    # (docs.aws.amazon.com/athena/latest/ug/athena-supported-time-zones.html). An instant is
     # never compared with a plain timestamp as it is: Trino reads that one in the session's zone.
     def _wall_time_of(self, instant: Any, zone: str) -> Any:
         in_utc = self.timestamp_cast(SqlCall("at_timezone", [instant, SqlLiteral("UTC")]))
@@ -197,25 +195,3 @@ class AthenaDialect(SqlDialect):
         # Trino form: DATE_ADD('unit', value, ts) — unit as a string
         # literal first. The portable INTERVAL form is rejected by Trino.
         return SqlCall("DATE_ADD", [SqlLiteral(unit), value_expr, date_expr])
-
-    def capabilities(self) -> dict[str, Any]:
-        payload = super().capabilities()
-        payload.update(
-            {
-                # Percentiles/medians are EXACT: linear interpolation
-                # over a sorted ARRAY_AGG (Trino has no PERCENTILE_CONT
-                # aggregate; APPROX_PERCENTILE is not used because its
-                # t-digest sketch deviates from exact interpolation).
-                "percentile_exact": True,
-                "median_exact": True,
-                "percentile_cont_method": (
-                    "sorted ARRAY_AGG linear interpolation — "
-                    "arr[floor(p*(n-1))+1] + (arr[ceil(p*(n-1))+1] - "
-                    "arr[floor(p*(n-1))+1]) * frac; exact DuckDB "
-                    "QUANTILE_CONT parity. Materializes the group's "
-                    "values in memory; very large groups may prefer "
-                    "APPROX_PERCENTILE."
-                ),
-            }
-        )
-        return payload

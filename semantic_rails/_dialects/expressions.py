@@ -40,13 +40,11 @@ def call_cast_type(value: Any, *, decimal: bool = True, warehouse: str = "") -> 
                         f"CAST on warehouse '{warehouse}' cannot enforce DECIMAL precision and "
                         "scale; use DOUBLE or a warehouse column with a parameterized decimal "
                         "type.",
-                        details={"warehouse": warehouse, "target_type": normalized},
                     )
                 return f"DECIMAL({int(precision)},{int(scale)})"
     raise SemanticLayerError(
         "INVALID_EXPRESSION_AST",
         "CAST requires two args, with a string literal type: " + ", ".join(CALL_CAST_FORMS),
-        details={"accepted_types": list(CALL_CAST_FORMS)},
     )
 
 
@@ -87,12 +85,6 @@ def validate_call_name(name: str, allowed: frozenset[str]) -> str:
             "INVALID_EXPRESSION_AST",
             f"Unsupported scalar call: {name!r}"
             + ("; use CAST with " + ", ".join(CALL_CAST_FORMS) if normalized == "TRY_CAST" else ""),
-            details={
-                "function": name,
-                "token_kind": "function",
-                "token": name,
-                "allowed": sorted(allowed),
-            },
         )
     return normalized
 
@@ -110,14 +102,12 @@ def call_date_diff_unit(
                     "INVALID_EXPRESSION_AST",
                     f"Unsupported DATE_DIFF for warehouse '{warehouse}' and unit '{unit}': "
                     "the warehouse's date difference does not match the portable semantics.",
-                    details={"function": "DATE_DIFF", "warehouse": warehouse, "unit": unit},
                 )
             return unit
     raise SemanticLayerError(
         "INVALID_EXPRESSION_AST",
         "DATE_DIFF requires exactly three args: a string literal unit, start, end; "
         "supported units: " + ", ".join(CONVERSION_WINDOW_UNITS),
-        details={"supported_units": list(CONVERSION_WINDOW_UNITS), "required_args": 3},
     )
 
 

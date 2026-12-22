@@ -1,9 +1,7 @@
 """What each adapter sends beside a call's own statements, on stub drivers.
 
-- The connection a call opened is its own: the session's time zone and statement timeout are sent
-  when the statement before left others, and never put back.
-- An adapter somebody else made and may go on using: every statement gives the session its own
-  settings back, also after an error, or closes it.
+The connection a call opened is its own: the session's time zone and statement timeout are sent
+when the statement before left others, and never put back.
 """
 
 from __future__ import annotations
@@ -16,12 +14,8 @@ import pytest
 from semantic_rails._connection import opened
 from semantic_rails.db_parts.adbc import (
     _INTEGER_TABLES,
-    POSTGRES_PROFILE,
-    SNOWFLAKE_PROFILE,
     AdbcAdapter,
 )
-from semantic_rails.db_parts.databricks import DatabricksNativeAdapter
-from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 from semantic_rails.sql_ast import RenderedStatement
 from semantic_rails.sql_preparation import PreparedQuery
 
@@ -157,67 +151,3 @@ def test_a_call_sends_only_the_settings_that_differ(session, kind):
     assert session.sent == [] and session.closed == 1
     if session.zones:  # the ADBC paths read their rows in the statement's zone
         assert session.zones == ["America/Denver"] * 5 + ["Asia/Tokyo"]
-
-
-@pytest.mark.parametrize("statement", ["SELECT 1 AS a", "SELECT bad"])
-@pytest.mark.parametrize("kind", OPENS)
-def test_an_adapter_of_somebody_else_gets_its_settings_back(session, monkeypatch, kind, statement):
-    monkeypatch.setattr(DatabricksNativeAdapter, "_connect_kwargs", lambda self: {})
-    monkeypatch.setattr(AdbcAdapter, "_snowflake_connect_options", lambda self: {})
-    adapter = {
-        "postgres": lambda: AdbcAdapter({"host": "h", "user": "u"}, profile=POSTGRES_PROFILE),
-        "snowflake_adbc": lambda: AdbcAdapter({}, profile=SNOWFLAKE_PROFILE),
-        "snowflake_native": lambda: SnowflakeNativeAdapter("profile"),
-        "databricks": DatabricksNativeAdapter,
-    }[kind]()
-    before, after = {
-        "postgres": (
-            [
-                "SELECT current_setting('TimeZone'), current_setting('statement_timeout')",
-                ("SELECT set_config('statement_timeout', $1, false)", ("2000",)),
-                ("SELECT set_config('TimeZone', $1, false)", ("America/Denver",)),
-            ],
-            [
-                ("SELECT set_config('statement_timeout', $1, false)", ("29",)),
-                ("SELECT set_config('TimeZone', $1, false)", ("Asia/Tokyo",)),
-            ],
-        ),
-        "snowflake_adbc": (
-            [
-                "SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION",
-                "SHOW PARAMETERS LIKE 'STATEMENT_TIMEOUT_IN_SECONDS' IN SESSION",
-                "ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 2",
-                "ALTER SESSION SET TIMEZONE = 'America/Denver'",
-            ],
-            [
-                "ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 29",
-                "ALTER SESSION SET TIMEZONE = 'Asia/Tokyo'",
-            ],
-        ),
-        "snowflake_native": (
-            [
-                "show parameters like 'STATEMENT_TIMEOUT_IN_SECONDS' in session",
-                "alter session set statement_timeout_in_seconds = 2",
-            ],
-            ["alter session set statement_timeout_in_seconds = 29"],
-        ),
-        "databricks": (["SET STATEMENT_TIMEOUT = 2"], ["RESET STATEMENT_TIMEOUT"]),
-    }[kind]
-    # which tables hold integers of another type; one may have been made since the last statement
-    asked = [f"SELECT {_INTEGER_TABLES}"] if kind == "postgres" else []
-    limits = {"statement_timeout_ms": 2000}
-    if isinstance(adapter, AdbcAdapter):  # the others are sent no zone
-        limits["time_zone"] = "America/Denver"
-    adapter._connection()
-    session.sent.clear()  # the login's own
-    if "bad" not in statement:
-        for _ in range(2):
-            adapter.query_prepared(PreparedQuery(statement), limits=limits)
-        assert session.sent == [*before, *asked, statement, *after] * 2 and not session.closed
-        return
-    with pytest.raises(Exception, match="failed"):
-        adapter.query_prepared(PreparedQuery(statement), limits=limits)
-    if isinstance(adapter, AdbcAdapter):  # closed: nobody can use it in the statement's settings
-        assert session.sent == [*before, *asked, statement] and session.closed == 1
-    else:
-        assert session.sent == [*before, statement, *after] and not session.closed

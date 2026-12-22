@@ -30,6 +30,7 @@ from semantic_rails.sql_ast import (
     SqlTableRef,
     StatementSet,
 )
+from semantic_rails.sql_preparation import PreparedQuery
 
 WAREHOUSES = ("snowflake", "bigquery", "databricks")
 COUNT = {"metrics": ["accounts"]}
@@ -255,26 +256,7 @@ def test_snowflake_native_opens_a_check_in_the_package_zone(package_on, snowflak
 def _native_adapter(**options):
     from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 
-    return SnowflakeNativeAdapter(options={**SNOWFLAKE_CONNECTION, **options})
-
-
-@pytest.mark.parametrize(
-    ("options", "settings"),
-    [
-        ({}, "week_start = 1"),
-        ({"statement_timeout_seconds": "9"}, "week_start = 1 statement_timeout_in_seconds = 9"),
-    ],
-)
-def test_snowflake_native_starts_the_week_of_a_named_profile_on_monday(
-    snowflake_native, options, settings
-):
-    from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
-
-    connect, cursor = snowflake_native
-    SnowflakeNativeAdapter("reporting", options=options).query("SELECT 1")
-    # the connector would put a map given here in place of the profile's own
-    assert "session_parameters" not in connect.call_args.kwargs
-    assert _sent(cursor) == [f"alter session set {settings}", "SELECT 1"]
+    return SnowflakeNativeAdapter({**SNOWFLAKE_CONNECTION, **options})
 
 
 @pytest.mark.parametrize(
@@ -302,8 +284,8 @@ def test_snowflake_native_gives_a_session_its_zone_back(snowflake_native):
     connect, cursor = snowflake_native
     cursor.fetchone.return_value = ("TIMEZONE", "Asia/Tokyo")
     adapter = _native_adapter()
-    adapter.query("SELECT 1", limits={"time_zone": "America/Denver"})
-    adapter.query("SELECT 2")
+    adapter.query_prepared(PreparedQuery("SELECT 1"), limits={"time_zone": "America/Denver"})
+    adapter.query_prepared(PreparedQuery("SELECT 2"))
     assert "timezone" not in connect.call_args.kwargs and connect.call_count == 1
     assert _sent(cursor) == [
         "show parameters like 'TIMEZONE' in session",
@@ -325,9 +307,9 @@ def test_snowflake_native_drops_a_session_whose_zone_cannot_be_restored(snowflak
     cursor.execute.side_effect = execute
     adapter = _native_adapter()
     with pytest.raises(SemanticLayerError):
-        adapter.query("SELECT 1", limits={"time_zone": "America/Denver"})
+        adapter.query_prepared(PreparedQuery("SELECT 1"), limits={"time_zone": "America/Denver"})
     connect.return_value.close.assert_called_once()
-    adapter.query("SELECT 2")
+    adapter.query_prepared(PreparedQuery("SELECT 2"))
     assert connect.call_count == 2
 
 

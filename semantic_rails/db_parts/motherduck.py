@@ -1,14 +1,13 @@
 """MotherDuck warehouse adapter.
 
 MotherDuck speaks DuckDB SQL over the ``md:`` cloud transport, so the
-dialect (:class:`semantic_rails.dialects.MotherDuckDialect`) inherits
+dialect (:class:`semantic_rails._dialects.duckdb.MotherDuckDialect`) inherits
 everything from :class:`DuckDbDialect` and this module only owns the
 connection: token resolution via env/file indirection, lazy database
 creation, and namespace defaulting so unqualified table names (e.g.
-``jaffle_order``) resolve against the configured database/schema.
+``orders``) resolve against the configured database/schema.
 
-The driver is the core ``duckdb`` dependency (no pip extra) — imported
-with the same guarded pattern as :mod:`semantic_rails.db`.
+The driver is the core ``duckdb`` dependency (no pip extra).
 """
 
 from __future__ import annotations
@@ -20,12 +19,11 @@ from typing import Any
 
 try:
     import duckdb
-except ImportError:  # pragma: no cover - core dependency, mirrors semantic_rails.db
+except ImportError:  # pragma: no cover - core dependency
     duckdb = None  # type: ignore[assignment]  # optional dependency fallback
 
 from ..dialects import MOTHERDUCK_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
-from .base import WarehouseAdapter
 from .common import (
     DuckDbApiAdapter,
     normalize_connection_options,
@@ -36,7 +34,7 @@ from .duckdb_setup import NamespacedConnection, connect_duckdb
 
 # Database/schema names are interpolated into CREATE DATABASE / USE
 # statements, so they must be plain identifiers. The check never echoes
-# the value back — error details carry the option KEY only.
+# the value back, only the option's KEY.
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -46,11 +44,6 @@ def _require_identifier(option_name: str, value: str) -> str:
             "INVALID_CONFIG",
             f"MotherDuck connection option '{option_name}' must be a simple identifier "
             "(letters, digits, underscores; starting with a letter or underscore)",
-            details={
-                "engine": "motherduck",
-                "connection_kind": "motherduck_native",
-                "option": option_name,
-            },
         )
     return value
 
@@ -65,8 +58,7 @@ class MotherDuckAdapter(DuckDbApiAdapter):
 
     engine = "motherduck"
     connection_kind = "motherduck_native"
-    # TRUTHFUL: MotherDuck has no server-side statement timeout, so
-    # limits.statement_timeout_ms stays best-effort (the runtime warns).
+    # MotherDuck has no server-side statement timeout.
     supports_statement_timeout = False
 
     def __init__(self, options: dict[str, Any] | None = None):
@@ -93,11 +85,6 @@ class MotherDuckAdapter(DuckDbApiAdapter):
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "MotherDuck connection is incomplete: requires " + ", ".join(missing_options),
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "option_keys": sorted(self.options),
-                },
             )
 
     def _create_connection(self) -> Any:
@@ -106,7 +93,6 @@ class MotherDuckAdapter(DuckDbApiAdapter):
                 "MISSING_DEPENDENCY",
                 "duckdb is not installed. Add it to your environment dependencies "
                 f"to use package.connection.kind {self.connection_kind}.",
-                details={"engine": self.engine, "connection_kind": self.connection_kind},
             )
         missing_env: list[str] = []
         token_file = self.options.get("token_file", "")
@@ -116,25 +102,14 @@ class MotherDuckAdapter(DuckDbApiAdapter):
             token_file,
             missing_env if not token_file else None,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="MotherDuck",
         )
-        require_missing_env(
-            missing_env,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="MotherDuck",
-        )
+        require_missing_env(missing_env, engine=self.engine, label="MotherDuck")
         if not token:
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "MotherDuck connection token resolved empty; "
                 "set the token_env variable or provide a non-empty token_file",
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "option_keys": sorted(self.options),
-                },
             )
         return open_motherduck(self.options, token)
 
@@ -159,15 +134,3 @@ def open_motherduck(options: Mapping[str, str], token: str) -> NamespacedConnect
             conn.close()
         raise
     return NamespacedConnection(conn, use)
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the motherduck warehouse (see dialects.py)."""
-    kind = str(getattr(package.connection, "kind", "") or "").strip()
-    if kind != "motherduck_native":
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported MotherDuck connection kind '{kind}'",
-            details={"engine": "motherduck"},
-        )
-    return MotherDuckAdapter(package.connection.options)

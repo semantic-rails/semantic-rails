@@ -17,16 +17,11 @@ class _OrderedSetPercentile:
 
 class _ConvertTimezone:
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
-        # Native: CONVERT_TIMEZONE(sourceTz, targetTz, ts). This spelling
-        # used to be the base-class default for every warehouse, which is
-        # why the other dialects needed correcting rather than adding.
+        # Native: CONVERT_TIMEZONE(sourceTz, targetTz, ts).
         return SqlCall("CONVERT_TIMEZONE", [SqlLiteral(source_tz), SqlLiteral(target_tz), ts_expr])
 
 
 class _NestedTimezone:
-    reads_coverage = True
-    exists_in_select = True
-
     def convert_timezone(self, source_tz: str, target_tz: str, ts_expr: Any) -> Any:
         # `timezone(tz, naive_ts)` reads the naive value as wall-clock in
         # `tz` and yields an instant; `timezone(tz, instant)` renders an

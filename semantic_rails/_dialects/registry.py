@@ -15,25 +15,6 @@ from .duckdb import DuckDbDialect, DuckLakeDialect, MotherDuckDialect
 from .postgres import PostgresDialect
 from .snowflake import SnowflakeDialect
 
-# Redshift is intentionally NOT registered yet (account pending
-# verification). When it lands it is exactly one dialect class + one
-# adapter + one registry entry, for example:
-#
-#   @dataclass(frozen=True)
-#   class RedshiftDialect(SqlDialect):
-#       name: str = "redshift"
-#       # PG-flavored: PERCENTILE_CONT ... WITHIN GROUP, DATEDIFF/DATEADD,
-#       # no IS NOT DISTINCT FROM pre-2023 clusters (use the portable
-#       # CASE fallback when targeting those).
-#
-#   "redshift": WarehouseConnectorSpec(
-#       name="redshift",
-#       dialect=RedshiftDialect(),
-#       connection_kinds=("redshift_native",),
-#       connection_options=REDSHIFT_CONNECTION_OPTIONS,
-#       adapter="semantic_rails.db_parts.redshift:create_adapter",
-#   ),
-
 
 @dataclass(frozen=True)
 class WarehouseConnectorSpec:
@@ -41,18 +22,8 @@ class WarehouseConnectorSpec:
     dialect: SqlDialect
     connection_kinds: tuple[str, ...] = ()
     connection_options: tuple[str, ...] = ()
-    requires_default_db: bool = False
-    requires_seed: bool = False
-    requires_connection_name: bool = False
-    # "module:callable" entry point resolved lazily by
-    # semantic_rails.db.create_warehouse_adapter. The callable receives
-    # (package: PackageMeta, *, db_path: str) and returns a
-    # WarehouseAdapter. Empty means the warehouse is dialect-only (it
-    # can compile SQL but has no execution adapter).
-    adapter: str = ""
 
 
-SNOWFLAKE_CLI_CONNECTION_OPTIONS: tuple[str, ...] = ("database", "schema", "warehouse", "role")
 SNOWFLAKE_NATIVE_CONNECTION_OPTIONS: tuple[str, ...] = (
     "account_env",
     "user_env",
@@ -68,7 +39,6 @@ SNOWFLAKE_NATIVE_CONNECTION_OPTIONS: tuple[str, ...] = (
     "warehouse",
     "role",
     "query_tag",
-    "statement_timeout_seconds",
     "connect_timeout_seconds",
     "read_timeout_seconds",
     "cert_revocation_check_mode",
@@ -102,7 +72,6 @@ SNOWFLAKE_ADBC_CONNECTION_OPTIONS: tuple[str, ...] = (
     "warehouse",
     "role",
     "query_tag",
-    "statement_timeout_seconds",
     "use_high_precision",
 )
 
@@ -124,7 +93,6 @@ POSTGRES_CONNECTION_OPTIONS: tuple[str, ...] = (
     "password_env",
     "password_file",
     "sslmode",
-    "statement_timeout_seconds",
     "connect_timeout_seconds",
     "read_timeout_seconds",
 )
@@ -198,74 +166,63 @@ _WAREHOUSE_CONNECTORS: dict[str, WarehouseConnectorSpec] = {
     "duckdb": WarehouseConnectorSpec(
         name="duckdb",
         dialect=DuckDbDialect(),
-        requires_default_db=True,
-        requires_seed=True,
-        adapter="semantic_rails.db:create_duckdb_adapter",
     ),
     "snowflake": WarehouseConnectorSpec(
         name="snowflake",
         dialect=SnowflakeDialect(),
-        connection_kinds=("snowflake_cli", "snowflake_native", "snowflake_adbc"),
+        connection_kinds=("snowflake_native", "snowflake_adbc"),
         connection_options=tuple(
             dict.fromkeys(
                 [
-                    *SNOWFLAKE_CLI_CONNECTION_OPTIONS,
+                    # These four first: a refusal lists the options in this order.
+                    *("database", "schema", "warehouse", "role"),
                     *SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
                     *SNOWFLAKE_ADBC_CONNECTION_OPTIONS,
                 ]
             )
         ),
-        requires_connection_name=True,
-        adapter="semantic_rails.db_parts.snowflake:create_adapter",
     ),
     "postgres": WarehouseConnectorSpec(
         name="postgres",
         dialect=PostgresDialect(),
         connection_kinds=("postgres_native",),
         connection_options=POSTGRES_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.postgres:create_adapter",
     ),
     "bigquery": WarehouseConnectorSpec(
         name="bigquery",
         dialect=BigQueryDialect(),
         connection_kinds=("bigquery_native",),
         connection_options=BIGQUERY_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.bigquery:create_adapter",
     ),
     "databricks": WarehouseConnectorSpec(
         name="databricks",
         dialect=DatabricksDialect(),
         connection_kinds=("databricks_native",),
         connection_options=DATABRICKS_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.databricks:create_adapter",
     ),
     "motherduck": WarehouseConnectorSpec(
         name="motherduck",
         dialect=MotherDuckDialect(),
         connection_kinds=("motherduck_native",),
         connection_options=MOTHERDUCK_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.motherduck:create_adapter",
     ),
     "ducklake": WarehouseConnectorSpec(
         name="ducklake",
         dialect=DuckLakeDialect(),
         connection_kinds=("ducklake_native",),
         connection_options=DUCKLAKE_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.ducklake:create_adapter",
     ),
     "athena": WarehouseConnectorSpec(
         name="athena",
         dialect=AthenaDialect(),
         connection_kinds=("athena_native",),
         connection_options=ATHENA_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.athena:create_adapter",
     ),
     "clickhouse": WarehouseConnectorSpec(
         name="clickhouse",
         dialect=ClickHouseDialect(),
         connection_kinds=("clickhouse_native",),
         connection_options=CLICKHOUSE_CONNECTION_OPTIONS,
-        adapter="semantic_rails.db_parts.clickhouse:create_adapter",
     ),
 }
 
@@ -286,11 +243,9 @@ def connection_option_errors(warehouse: str, kind: str, options: dict[str, Any])
     connector = warehouse_connector(warehouse)
     if connector is None:
         return ()
-    if warehouse_connector(warehouse) and kind == "snowflake_cli":
-        option_keys = SNOWFLAKE_CLI_CONNECTION_OPTIONS
-    elif warehouse_connector(warehouse) and kind == "snowflake_native":
+    if kind == "snowflake_native":
         option_keys = SNOWFLAKE_NATIVE_CONNECTION_OPTIONS
-    elif warehouse_connector(warehouse) and kind == "snowflake_adbc":
+    elif kind == "snowflake_adbc":
         option_keys = SNOWFLAKE_ADBC_CONNECTION_OPTIONS
     else:
         option_keys = tuple(

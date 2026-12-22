@@ -54,15 +54,9 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
       ``<AGG>(CASE WHEN …)`` conditional-aggregate default are native.
     """
 
-    subquery_in_join_on = True
-
     name: str = "postgres"
     folds_unquoted_to_lower = True
     label = "Postgres"
-    # "Columns in a result set: 1,664" (https://www.postgresql.org/docs/current/limits.html):
-    # every select of a statement, a CTE's too, lists at most that many.
-    max_select_columns = 1_664
-    session_zone = True
     round_ties_to_even = True
     # In quotes a 0 takes the type of the sum beside it in the CASE; a bare one is an integer,
     # which PostgreSQL puts beside no money and no interval.
@@ -355,13 +349,3 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
         shared workaround (PG's text type is ``TEXT``).
         """
         return hash_joinable_null_safe_eq(left, right, text_cast_type="TEXT")
-
-    def capabilities(self) -> dict[str, Any]:
-        payload = super().capabilities()
-        payload.update(
-            {
-                "null_safe_equality_function": "IS NOT DISTINCT FROM",
-                "percentile_cont_within_group": True,
-            }
-        )
-        return payload

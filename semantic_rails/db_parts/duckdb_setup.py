@@ -22,24 +22,16 @@ def require_duckdb() -> Any:
             "MISSING_DEPENDENCY",
             "DuckDB isn't installed. Install the duckdb package (pip install duckdb), which "
             "semantic-rails installs by default, to open a DuckDB database.",
-            details={"engine": "duckdb", "reason": "duckdb_not_installed"},
         ) from exc
     return duckdb
 
 
-def connect_duckdb(
-    database: str = ":memory:",
-    *,
-    read_only: bool = False,
-    config: Mapping[str, Any] | None = None,
-) -> Any:
+def connect_duckdb(database: str = ":memory:", *, config: Mapping[str, Any] | None = None) -> Any:
     """Open a DuckDB connection with the engine's correctness settings. Every connection the
-    engine opens (local files, MotherDuck, DuckLake, introspection, seeds) comes from here, so
+    engine opens (the one a file is attached to, MotherDuck's, DuckLake's) comes from here, so
     none can miss a setting; a cursor of it shares them."""
     duckdb = require_duckdb()
-    return configure_duckdb_connection(
-        duckdb.connect(database, read_only=read_only, config=dict(config or {}))
-    )
+    return configure_duckdb_connection(duckdb.connect(database, config=dict(config or {})))
 
 
 def configure_duckdb_connection(connection: Any) -> Any:
@@ -65,7 +57,6 @@ def configure_duckdb_connection(connection: Any) -> Any:
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "DuckDB macros override built-in functions: " + ", ".join(collisions),
-                details={"reason": "duckdb_builtin_macro_collision", "macros": collisions},
             )
         disabled = connection.execute(
             "SELECT system.main.current_setting('disabled_optimizers')"
@@ -79,8 +70,8 @@ def configure_duckdb_connection(connection: Any) -> Any:
             )
         # DuckDB's Python client draws a progress bar on stdout for any statement slower than
         # 2 s: into a server's log stream, or an MCP stdio server's JSON-RPC stream. A cursor
-        # of the connection keeps the setting, and a confined instance allows it
-        # (duckdb_confinement); an instance locked any other way keeps DuckDB's default.
+        # of the connection keeps the setting. An instance that the host process has locked
+        # keeps DuckDB's default, unless it allows this setting.
         locked, allowed = connection.execute(
             "SELECT system.main.current_setting('lock_configuration'), "
             "system.main.current_setting('allowed_configs')"

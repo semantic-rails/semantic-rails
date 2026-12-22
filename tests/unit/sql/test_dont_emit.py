@@ -1,11 +1,11 @@
-"""What the compiler does not emit: one SELECT, short SQL, no join for a key, no spine, no coverage scan.
+"""What the compiler does not emit: one SELECT, short SQL, no join for a key, no filled period.
 
 - "Emails per month" (S1) renders in at most 450 characters on DuckDB.
 - A key-only read joins nothing for the key, and the account list is never read for it, on every
   warehouse; `count_distinct(<dimension>)` over a dimension the counted table lists joins nothing;
   after a dated hop the key is the mapping's own column. A composed `count_distinct` of an entity or
   a role "counts the key that table holds for it, the key alone, joining nothing".
-- No spine with fill off (the call overrides the package's default); no coverage scan ever.
+- No list of periods with fill off (the call overrides the package's default).
 - A derived column is written into the statement as its expression; no view, no CTE."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import pytest
 
 from semantic_rails.lineage import physical_lineage
 from semantic_rails.renderer import render_statement
-from semantic_rails.sql_ast import SqlSelect, SqlTableFunction, sql_nodes
+from semantic_rails.sql_ast import SqlSelect, sql_nodes
 
 WAREHOUSES = (
     "duckdb",
@@ -194,11 +194,10 @@ def test_a_key_read_through_user_never_reads_the_account_list_on_every_warehouse
     assert set(lineage) == {"pigeon.email_sends", "pigeon.users"}
 
 
-# ---------------------------------------------------------------- no spine, no coverage scan
+# ---------------------------------------------------------------- no filled period
 @pytest.mark.parametrize("call", [S1, S7, S10A, S5A, S2A], ids=["S1", "S7", "S10a", "S5a", "S2a"])
-def test_no_spine_when_fill_is_not_asked(sql_env, call):
-    answer = sql_env.build(call).answer
-    assert not any(isinstance(n, SqlTableFunction) for n in sql_nodes(answer))
+def test_no_period_is_filled_when_fill_is_not_asked(sql_env, call):
+    assert "filled AS" not in render_statement(sql_env.build(call).answer, "duckdb").sql
 
 
 @pytest.mark.parametrize("warehouse", WAREHOUSES)
@@ -218,21 +217,13 @@ def test_per_statistic_fills_its_inner_grain_from_package_or_call(sql_env, wareh
     )
 
 
-def test_no_spine_when_the_call_turns_off_a_package_default_of_zero(sql_env):
-    call = {
-        "metrics": ["emails_sent"],
-        "time": {"from": "2026-01", "to": "2026-06", "grain": "month", "fill": "none"},
-    }
-    answer = sql_env.build(call, variant="fill_zero").answer
-    assert not any(isinstance(n, SqlTableFunction) for n in sql_nodes(answer))
-
-
-@pytest.mark.parametrize(
-    "call", [S1, S7, S10A, S10B, S5A, S2A, Q2], ids=["S1", "S7", "S10a", "S10b", "S5a", "S2a", "Q2"]
-)
-def test_no_answer_carries_a_coverage_scan(sql_env, call):
-    answer = sql_env.build(call).answer
-    assert all(s.observation_scan is False for s in selects_in(answer))
+def test_no_period_is_filled_when_the_call_turns_off_a_package_default_of_zero(sql_env):
+    off = {**S1, "time": {**S1["time"], "fill": "none"}}
+    said = [
+        "filled AS" in render_statement(sql_env.build(c, variant="fill_zero").answer, "duckdb").sql
+        for c in (S1, off)
+    ]
+    assert said == [True, False]
 
 
 # ---------------------------------------------------------------- a derived column is its expression

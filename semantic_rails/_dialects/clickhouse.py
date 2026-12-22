@@ -72,7 +72,6 @@ class ClickHouseDialect(SqlDialect):
     text_cast = "{}"
     identifiers_case_sensitive = True
     null_boolean_type = "Nullable(Bool)"
-    correlated_exists = False  # 24.8 has none
     label = "ClickHouse"
     call_names = PORTABLE_CALL_NAMES - {"TRIM"}
     date_diff_units = tuple(unit for unit in CONVERSION_WINDOW_UNITS if unit != "week")
@@ -392,18 +391,3 @@ class ClickHouseDialect(SqlDialect):
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "<=>", right)
-
-    def capabilities(self) -> dict[str, Any]:
-        payload = super().capabilities()
-        payload.update(
-            {
-                # `<=>` / IS NOT DISTINCT FROM are JOIN-ON-only on
-                # ClickHouse; the compiler only emits null_safe_eq in
-                # join conditions, so this capability holds there.
-                "null_safe_equality_operator": "<=>",
-                "percentile_function": "quantileExactInclusive",
-                # ClickHouse 24.x has no native LAG/LEAD window functions.
-                "window_lag_native": False,
-            }
-        )
-        return payload

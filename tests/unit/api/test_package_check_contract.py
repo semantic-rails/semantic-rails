@@ -235,7 +235,7 @@ def test_the_contract_carries_no_binding(pkg):
 
 
 # The check of the dump against the v1 schema reads the engine's package data, so it is a smoke
-# test: tests/smoke/api/test_api_off_layer_3.py.
+# test: tests/smoke/api/test_api_on_disk.py.
 
 
 # ---------------------------------------------------------------- format

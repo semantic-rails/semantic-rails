@@ -3,7 +3,7 @@
 DuckLake is DuckDB SQL over an attached lakehouse catalog: an in-memory
 DuckDB host loads the ``ducklake`` extension, ATTACHes the catalog file
 (parquet data files live under ``data_path``), and ``USE``s it so
-unqualified table names (``jaffle_order``) resolve against the lake.
+unqualified table names (``orders``) resolve against the lake.
 No separate driver — it rides on the core ``duckdb`` dependency; the
 extension itself is INSTALLed/LOADed by DuckDB at connect time.
 
@@ -11,9 +11,8 @@ Connection options (see ``DUCKLAKE_CONNECTION_OPTIONS`` in
 ``semantic_rails.dialects``): ``catalog_path`` / ``catalog_path_env``
 (required), ``data_path`` / ``data_path_env`` (optional — DuckLake
 defaults to ``<catalog>.files`` next to the catalog), and ``schema``
-(optional — defaults to the catalog's ``main``). Relative paths resolve
-against the repo root, not the process CWD, so ``.env`` defaults like
-``data/.ducklake/catalog.ducklake`` land in a stable location.
+(optional — defaults to the catalog's ``main``). A relative path is
+resolved beside the installed package, not in the process's folder.
 """
 
 from __future__ import annotations
@@ -25,14 +24,12 @@ from typing import Any
 from ..dialects import DUCKLAKE_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
 from ..sql_identifiers import quote_identifier
-from .base import WarehouseAdapter
 from .common import (
     DuckDbApiAdapter,
     normalize_connection_options,
     option_or_env,
     require_missing_env,
 )
-from .duckdb_confinement import confine_duckdb, confinement_directory, require_inside
 from .duckdb_setup import NamespacedConnection, configure_duckdb_connection, connect_duckdb
 
 
@@ -54,19 +51,11 @@ def _escape_sql_string(value: str) -> str:
 class DuckLakeAdapter(DuckDbApiAdapter):
     engine = "ducklake"
     connection_kind = "ducklake_native"
-    # DuckDB has no session/statement timeout mechanism (mirrors the
-    # core DuckDBAdapter); interrupt-based watchdogs are unsafe under
-    # threaded ASGI hosting, so this stays truthfully False.
+    # DuckDB has no session/statement timeout mechanism, and this adapter
+    # interrupts nothing.
     supports_statement_timeout = False
 
-    def __init__(
-        self,
-        options: dict[str, Any] | None = None,
-        *,
-        confine_to: str | os.PathLike[str] = "",
-    ) -> None:
-        """``confine_to`` limits file access to that directory, which must hold the
-        catalog and data paths (see :mod:`semantic_rails.db_parts.duckdb_confinement`)."""
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
         super().__init__()
         self.options = normalize_connection_options(
             "ducklake",
@@ -75,23 +64,13 @@ class DuckLakeAdapter(DuckDbApiAdapter):
             DUCKLAKE_CONNECTION_OPTIONS,
             label="DuckLake",
         )
-        self._confine_to = confinement_directory(confine_to) if confine_to else ""
 
     # -- path resolution ----------------------------------------------------
     def _resolve_path(self, option: str, missing_env: list[str]) -> str:
-        """Resolve ``<option>`` / ``<option>_env`` to an absolute path.
-
-        Relative paths are anchored at the repo root (NOT the process
-        CWD) so the documented ``.env.example`` defaults are stable no
-        matter where the server/tests are launched from.
-        """
+        """Resolve ``<option>`` / ``<option>_env`` to an absolute path."""
         value = option_or_env(self.options, option, missing_env)
         if not value:
             return ""
-        if self._confine_to:
-            return require_inside(
-                self._confine_to, value, option=option, relative_to=_package_parent()
-            )
         if not os.path.isabs(value):
             value = os.path.join(_package_parent(), value)
         return os.path.abspath(value)
@@ -100,17 +79,10 @@ class DuckLakeAdapter(DuckDbApiAdapter):
         missing_env: list[str] = []
         catalog_path = self._resolve_path("catalog_path", missing_env)
         data_path = self._resolve_path("data_path", missing_env)
-        require_missing_env(
-            missing_env,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="DuckLake",
-        )
+        require_missing_env(missing_env, engine=self.engine, label="DuckLake")
         if not catalog_path:
             raise SemanticLayerError(
-                "INVALID_CONFIG",
-                "DuckLake connection requires catalog_path or catalog_path_env",
-                details={"engine": self.engine, "connection_kind": self.connection_kind},
+                "INVALID_CONFIG", "DuckLake connection requires catalog_path or catalog_path_env"
             )
         return catalog_path, data_path
 
@@ -142,9 +114,6 @@ class DuckLakeAdapter(DuckDbApiAdapter):
             use_sql = f"USE {use_target}"
             # Validate the namespace eagerly (catalog/schema must exist) …
             conn.execute(use_sql)
-            if self._confine_to:
-                # After the extension loads and the catalog attaches, which need access.
-                confine_duckdb(conn, self._confine_to)
         except BaseException:
             with contextlib.suppress(Exception):  # best-effort cleanup
                 conn.close()
@@ -152,17 +121,3 @@ class DuckLakeAdapter(DuckDbApiAdapter):
         # … but pin it per-cursor: duckdb cursors are duplicates that
         # reset back to memory.main (see NamespacedConnection).
         return NamespacedConnection(conn, use_sql)
-
-
-def create_adapter(
-    package: Any, *, db_path: str = "", confine_to: str | os.PathLike[str] = ""
-) -> WarehouseAdapter:
-    """Registry entry point for the ducklake warehouse (see dialects.py)."""
-    kind = package.connection.kind
-    if kind != "ducklake_native":
-        raise SemanticLayerError(
-            "INVALID_CONFIG",
-            f"Unsupported DuckLake connection kind '{kind}'",
-            details={"engine": "ducklake", "connection_kind": str(kind)},
-        )
-    return DuckLakeAdapter(package.connection.options, confine_to=confine_to)

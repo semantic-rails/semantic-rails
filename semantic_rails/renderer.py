@@ -33,14 +33,12 @@ from .sql_ast import (
     SqlDatePart,
     SqlExists,
     SqlExpr,
-    SqlFrom,
     SqlIdentifier,
     SqlIn,
     SqlIndexAccess,
     SqlInQuery,
     SqlInterval,
     SqlIsNull,
-    SqlJsonExtract,
     SqlLike,
     SqlLikeOf,
     SqlLiteral,
@@ -51,7 +49,6 @@ from .sql_ast import (
     SqlQuery,
     SqlSelect,
     SqlSetQuery,
-    SqlTableFunction,
     SqlTableRef,
     SqlWindow,
     SqlWithinGroup,
@@ -209,12 +206,14 @@ def _relation_key(name: str) -> str:
     return name.lower()
 
 
-def _bind(derived: frozenset[str], table: SqlFrom | None, ctes: frozenset[str]) -> frozenset[str]:
+def _bind(
+    derived: frozenset[str], table: SqlTableRef | None, ctes: frozenset[str]
+) -> frozenset[str]:
     """``derived`` once ``table`` binds its name."""
     if table is None:
         return derived
     name = _relation_key(table.alias or table.name)
-    if isinstance(table, SqlTableRef) and _relation_key(table.name) in ctes:
+    if _relation_key(table.name) in ctes:
         return derived | {name}
     return derived - {name}
 
@@ -486,18 +485,9 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         params = ", ".join(render_expr(param) for param in expr.params)
         args = ", ".join(render_expr(arg) for arg in expr.args)
         return f"{function_name}({params})({args})"
-    if isinstance(expr, SqlJsonExtract):
-        rendered = render_expr(expr.expr)
-        for part in expr.path:
-            rendered += ":" + _quote_ident(str(part))
-        return f"{rendered}::STRING" if expr.as_text else rendered
     if isinstance(expr, SqlNamedArg):
-        return _render_named_arg(expr)
+        return f"{_quote_ident(expr.name)} => {render_expr(expr.value)}"
     raise TypeError(f"Unsupported SQL expression: {type(expr)!r}")
-
-
-def _render_named_arg(arg: SqlNamedArg) -> str:
-    return f"{_quote_ident(arg.name)} => {render_expr(arg.value)}"
 
 
 def _table_path(name: str) -> str:
@@ -512,19 +502,7 @@ def _table_path(name: str) -> str:
     )
 
 
-def _render_table_ref(table: SqlTableRef | SqlTableFunction) -> str:
-    if isinstance(table, SqlTableFunction):
-        function_name = normalize_sql_function_name(table.name)
-        args = [render_expr(arg) for arg in table.args]
-        args.extend(_render_named_arg(arg) for arg in table.named_args)
-        rendered = f"{function_name}(" + ", ".join(args) + ")"
-        if table.lateral:
-            rendered = "LATERAL " + rendered
-        if table.alias:
-            rendered += f" AS {_quote_ident(table.alias)}"
-            if table.columns:
-                rendered += "(" + ", ".join(_quote_ident(column) for column in table.columns) + ")"
-        return rendered
+def _render_table_ref(table: SqlTableRef) -> str:
     rendered = _table_path(str(table.name))
     if table.distinct:
         # Qualify each name so a missing column cannot bind to an enclosing query.
@@ -641,10 +619,6 @@ def _select_clauses(query: SqlSelect, bound: list[frozenset[str]]) -> list[str]:
         chunks.append(
             "HAVING\n  " + "\n  AND ".join(_render_conjunct(item) for item in query.having)
         )
-    if query.qualify:
-        chunks.append(
-            "QUALIFY\n  " + "\n  AND ".join(_render_conjunct(item) for item in query.qualify)
-        )
     if query.order_by:
         chunks.append("ORDER BY\n  " + ",\n  ".join(_order_key(order) for order in query.order_by))
     offset = [f"OFFSET {int(query.offset)}"] if query.offset else []
@@ -718,7 +692,6 @@ class _Slots:
                 "POLICY_DENIED",
                 "A bound parameter's placeholder was lost or repeated while rendering, so the "
                 "statement can't be run.",
-                details={"reason": "row_filter_unsupported_query"},
             )
         text = _MARKER.sub(lambda m: "?" if m[1] == self.hex else m[0], sql)
         return text, tuple(self.emitted[index] for index in order)

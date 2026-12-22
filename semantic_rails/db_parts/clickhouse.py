@@ -9,7 +9,7 @@ redacted errors.
 
 Statement timeouts are enforced natively via the per-query
 ``max_execution_time`` setting, so ``supports_statement_timeout`` is
-truthfully ``True``.
+``True``.
 
 The client session sets ``allow_experimental_join_condition=1``:
 conversion-window queries join on ``key <=> key AND time > base_time``
@@ -36,7 +36,6 @@ from .common import (
     int_option,
     normalize_connection_options,
     option_or_env,
-    redacted_error_details,
     require_missing_env,
     secret_value,
     timeout_option,
@@ -141,20 +140,10 @@ class ClickHouseAdapter(WarehouseAdapter):
             self.options.get("password_file", ""),
             missing,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label="ClickHouse",
         )
-        require_missing_env(
-            missing, engine=self.engine, connection_kind=self.connection_kind, label="ClickHouse"
-        )
-        port = int_option(
-            self.options,
-            "port",
-            8123,
-            engine=self.engine,
-            connection_kind=self.connection_kind,
-            label="ClickHouse",
-        )
+        require_missing_env(missing, engine=self.engine, label="ClickHouse")
+        port = int_option(self.options, "port", 8123, engine=self.engine, label="ClickHouse")
         kwargs: dict[str, Any] = {
             "host": host or "localhost",
             "port": port,
@@ -169,7 +158,6 @@ class ClickHouseAdapter(WarehouseAdapter):
                 "connect_timeout_seconds",
                 DEFAULT_CONNECT_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label="ClickHouse",
             ),
             "send_receive_timeout": timeout_option(
@@ -177,13 +165,12 @@ class ClickHouseAdapter(WarehouseAdapter):
                 "read_timeout_seconds",
                 DEFAULT_READ_TIMEOUT_SECONDS,
                 engine=self.engine,
-                connection_kind=self.connection_kind,
                 label="ClickHouse",
             ),
         }
         if self.options.get("database"):
-            # Default namespace so unqualified table names (jaffle_order,
-            # …) resolve without package-side qualification.
+            # Default namespace so unqualified table names (orders, …)
+            # resolve without package-side qualification.
             kwargs["database"] = self.options["database"]
         return kwargs
 
@@ -192,7 +179,6 @@ class ClickHouseAdapter(WarehouseAdapter):
             driver = import_driver(
                 "clickhouse_connect",
                 extra="clickhouse",
-                engine=self.engine,
                 connection_kind=self.connection_kind,
             )
             from clickhouse_connect.driver import _parse_connection_params, httputil
@@ -208,9 +194,6 @@ class ClickHouseAdapter(WarehouseAdapter):
                 raise
         return self._client
 
-    def query(self, sql: str, *, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return self._query(sql, limits, {})
-
     def query_prepared(
         self,
         prepared: PreparedQuery,
@@ -219,7 +202,7 @@ class ClickHouseAdapter(WarehouseAdapter):
         parameters: Sequence[Any] = (),
     ) -> list[dict[str, Any]]:
         if not (prepared.parameters or parameters or "?" in prepared.sql or "{" in prepared.sql):
-            return super().query_prepared(prepared, limits=limits)
+            return restore_column_names(self._query(prepared.sql, limits, {}), prepared)
         sql, bound = _server_parameters(prepared, parameters)
         return restore_column_names(self._query(sql, limits, bound), prepared)
 
@@ -278,9 +261,7 @@ class ClickHouseAdapter(WarehouseAdapter):
         except SemanticLayerError:
             raise
         except Exception as exc:
-            error = query_execution_error(
-                redacted_error_details(self.engine, self.connection_kind, self.options)
-            )
+            error = query_execution_error()
             if not bound:
                 raise error from exc
             if isinstance(code := getattr(exc, "code", None), int):
@@ -309,10 +290,6 @@ class ClickHouseAdapter(WarehouseAdapter):
             finally:
                 httputil.all_managers.pop(self._pool, None)
                 self._pool = None
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    return ClickHouseAdapter(dict(getattr(package.connection, "options", {}) or {}))
 
 
 def _no_redirect_pool(httputil: Any, parse_connection_params: Any, kwargs: dict[str, Any]) -> Any:

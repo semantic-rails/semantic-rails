@@ -17,8 +17,8 @@ How a name resolves:
   and the statement is never sent.
 
 What feeds an output column: the columns its own expression reads,
-and every column read to decide which rows reach it: the select's join conditions, WHERE, HAVING
-and QUALIFY, and, through a CTE it reads from, that CTE's own. A grouping key feeds its own column,
+and every column read to decide which rows reach it: the select's join conditions, WHERE and
+HAVING, and, through a CTE it reads from, that CTE's own. A grouping key feeds its own column,
 not the others.
 """
 
@@ -33,7 +33,6 @@ from semantic_rails.sql_ast import (
     SqlLiteral,
     SqlSelect,
     SqlSetQuery,
-    SqlTableFunction,
     SqlTableRef,
     StatementSet,
     field_names,
@@ -220,18 +219,17 @@ def _select(select: SqlSelect, ctes: Mapping[str, _Output], outer: _Scope | None
         reads |= out.reads
         visible[cte.name] = out
     rows: set[_Column] = set()
-    joined: list[tuple[Any, Any, bool]] = (
+    joined: list[tuple[SqlTableRef, Any, bool]] = (
         [] if select.from_table is None else [(select.from_table, None, False)]
     )
     joined += [(join.table, join.on, join.join_type == "LEFT") for join in select.joins]
     items: list[_Item] = []
     optional: list[tuple[_Item, _Reads]] = []
     for source, on, left in joined:
-        item, item_reads = _item(source, visible, _Scope(tuple(items), {}, outer))
+        item = _item(source, visible)
         if any(seen.name == item.name for seen in items):
             raise ValueError(f"{item.name} names two items of one FROM")
         items.append(item)
-        reads |= item_reads
         decides = set(item.rows)
         if item.table is not None:  # its rows reach the select even when no column is named
             decides.add((item.table, _TABLE))
@@ -250,7 +248,7 @@ def _select(select: SqlSelect, ctes: Mapping[str, _Output], outer: _Scope | None
     values = [_expression(f.expression, scope, visible, "plain") for f in select.select]
     names = tuple(f.alias for f in select.select)
     scope = _Scope(scope.items, dict(zip(names, values, strict=True)), scope.outer)
-    for condition in [*select.having, *select.qualify]:
+    for condition in select.having:
         rows |= _expression(condition, scope, visible, "grouping")
     grouping: set[_Column] = set()
     for key in select.group_by:
@@ -292,22 +290,14 @@ def _touches(reads: set[_Column], item: _Item) -> bool:
     return bool(reads & held)
 
 
-def _item(source: Any, ctes: Mapping[str, _Output], scope: _Scope) -> tuple[_Item, _Reads]:
-    """One FROM or JOIN item, and what reading it reads (a series' arguments)."""
-    if isinstance(source, SqlTableRef):
-        name = source.alias or source.name
-        cte = ctes.get(source.name) if "." not in source.name else None
-        if cte is None:
-            grain = (
-                frozenset((source.name, c) for c in source.distinct) if source.distinct else _NONE
-            )
-            return _Item(name, source.name, None, grain), _NONE
-        return _Item(name, None, dict(zip(cte.names, cte.columns, strict=True)), cte.rows), _NONE
-    if isinstance(source, SqlTableFunction):
-        args = _expression([source.args, source.named_args], scope, ctes, "plain")
-        name = source.alias or source.name
-        return _Item(name, None, {column: args for column in source.columns}, args), args
-    raise ValueError(f"{type(source).__name__} is not a FROM item")
+def _item(source: SqlTableRef, ctes: Mapping[str, _Output]) -> _Item:
+    """One FROM or JOIN item."""
+    name = source.alias or source.name
+    cte = ctes.get(source.name) if "." not in source.name else None
+    if cte is None:
+        grain = frozenset((source.name, c) for c in source.distinct) if source.distinct else _NONE
+        return _Item(name, source.name, None, grain)
+    return _Item(name, None, dict(zip(cte.names, cte.columns, strict=True)), cte.rows)
 
 
 def _expression(node: Any, scope: _Scope, ctes: Mapping[str, _Output], clause: _Clause) -> _Reads:

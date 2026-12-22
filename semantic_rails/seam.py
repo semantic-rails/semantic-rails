@@ -76,7 +76,6 @@ from semantic_rails.sql_ast import (
     SqlInQuery,
     SqlJoin,
     SqlSelect,
-    SqlTableFunction,
     SqlTableRef,
     field_names,
 )
@@ -133,8 +132,6 @@ _LITERAL_FIX = (
     "Write each value as a parameter, such as `region = :region`, and pass it in `params`."
 )
 _ENGINE_FAULT = "This is an engine fault. Report the call."
-# Functions that read no table: a generated series of days.
-_DAY_SERIES = frozenset({"generate_series", "range"})
 Detail = Literal["several", "dated"]
 
 
@@ -948,9 +945,6 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
     if any(table not in models_of for table in tables):
         return True
     nodes = list(_tree_nodes(tree))  # walked once, read by every test below
-    for node in nodes:
-        if isinstance(node, SqlTableFunction) and node.name.lower() not in _DAY_SERIES:
-            return True
     if not strict:
         return False
     expected = _Expected(package, bound)

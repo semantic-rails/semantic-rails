@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import pytest
 
-from semantic_rails.contracts.producer import package_lineage
 from semantic_rails.lineage import CallLineage, call_lineage, physical_lineage
 from semantic_rails.sql_ast import (
     SqlCte,
@@ -84,13 +83,11 @@ def select(**fields):
         where=[],
         group_by=[],
         having=[],
-        qualify=[],
         order_by=[],
         limit=None,
         offset=None,
         ctes=[],
         distinct=False,
-        observation_scan=False,
     )
     values.update(fields)
     return SqlSelect(**values)
@@ -342,7 +339,7 @@ def test_a_lookup_through_a_dated_mapping_reads_both_ends_of_its_valid_pair(sql_
     )
 
 
-def test_output_6_holds_the_valid_pair_of_a_dated_mapping(sql_env):
+def test_output_6_holds_the_valid_pair_of_a_dated_mapping(sql_env, package_lineage):
     # The walk reads each valid: pair at a moment
     six = package_lineage(sql_env.package("dated"))
     assert {"valid_from", "valid_to"} <= set(six["pigeon.user_accounts"])
@@ -431,23 +428,23 @@ WALKED = {
 }
 
 
-def test_output_6_holds_the_table_of_every_pigeon_model(sql_env):
+def test_output_6_holds_the_table_of_every_pigeon_model(sql_env, package_lineage):
     assert set(package_lineage(sql_env.package())) >= PIGEON_TABLES
 
 
-def test_output_6_holds_the_billing_user_id_that_no_plain_call_reads(sql_env):
+def test_output_6_holds_the_billing_user_id_that_no_plain_call_reads(sql_env, package_lineage):
     assert "billing_user_id" in package_lineage(sql_env.package())["pigeon.accounts"]
 
 
 @pytest.mark.parametrize("kind", list(WALKED))
-def test_output_6_holds_every_column_the_walk_reads(sql_env, kind):
+def test_output_6_holds_every_column_the_walk_reads(sql_env, kind, package_lineage):
     six = package_lineage(sql_env.package())
     for t, column in WALKED[kind]:
         assert column in six.get(t, frozenset()), (t, column)
 
 
 @pytest.mark.parametrize("name", list(CALLS))
-def test_output_4_of_every_call_is_within_output_6(sql_env, name):
+def test_output_4_of_every_call_is_within_output_6(sql_env, name, package_lineage):
     six = package_lineage(sql_env.package())
     for t, cols in call_lineage(sql_env.build(CALLS[name])).tables_read.items():
         assert t in six, t
@@ -455,23 +452,23 @@ def test_output_4_of_every_call_is_within_output_6(sql_env, name):
 
 
 @pytest.mark.parametrize("variant, call", [("track", TRACK), ("cohort", COHORT)])
-def test_output_4_with_a_derived_column_is_within_output_6(sql_env, variant, call):
+def test_output_4_with_a_derived_column_is_within_output_6(sql_env, variant, call, package_lineage):
     six = package_lineage(sql_env.package(variant))
     for t, cols in call_lineage(sql_env.build(call, variant=variant)).tables_read.items():
         assert set(cols) <= set(six[t]), t
 
 
-def test_output_6_reads_the_derived_key_through_to_slot_id(sql_env):
+def test_output_6_reads_the_derived_key_through_to_slot_id(sql_env, package_lineage):
     six = package_lineage(sql_env.package("track"))
     assert "slot_id" in six["analytics.fct_track_matches"]
     assert all("slot_key" not in cols for cols in six.values())
 
 
-def test_output_6_never_names_a_derived_dimension(sql_env):
+def test_output_6_never_names_a_derived_dimension(sql_env, package_lineage):
     six = package_lineage(sql_env.package("cohort"))
     assert "created_at" in six["pigeon.users"]
     assert all("signup_month" not in cols for cols in six.values())
 
 
-def test_output_6_is_the_same_on_each_call(sql_env):
+def test_output_6_is_the_same_on_each_call(sql_env, package_lineage):
     assert package_lineage(sql_env.package()) == package_lineage(sql_env.package())

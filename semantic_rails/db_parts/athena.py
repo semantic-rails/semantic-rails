@@ -11,7 +11,7 @@ from the ambient boto3 credential chain (``AWS_ACCESS_KEY_ID`` /
 
 Athena has no per-statement timeout mechanism (query lifetimes are
 governed by workgroup limits), so ``supports_statement_timeout`` stays
-False and the runtime surfaces best-effort-limit warnings.
+False.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from typing import Any
 
 from ..dialects import ATHENA_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
-from .base import WarehouseAdapter
 from .common import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_READ_TIMEOUT_SECONDS,
@@ -66,7 +65,6 @@ class AthenaAdapter(DbApiAdapter):
             "read_timeout_seconds",
             DEFAULT_READ_TIMEOUT_SECONDS,
             engine=self.engine,
-            connection_kind=self.connection_kind,
             label=_LABEL,
         )
         deadline = time.monotonic() + client_wait_timeout(read_timeout, timeout_seconds)
@@ -92,15 +90,12 @@ class AthenaAdapter(DbApiAdapter):
         driver = import_driver(
             "pyathena",
             extra="athena",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         missing_env: list[str] = []
         region = option_or_env(self.options, "region", missing_env)
         s3_staging_dir = option_or_env(self.options, "s3_staging_dir", missing_env)
-        require_missing_env(
-            missing_env, engine=self.engine, connection_kind=self.connection_kind, label=_LABEL
-        )
+        require_missing_env(missing_env, engine=self.engine, label=_LABEL)
         missing_options = [
             name
             for name, value in (("region", region), ("s3_staging_dir", s3_staging_dir))
@@ -111,20 +106,14 @@ class AthenaAdapter(DbApiAdapter):
                 "INVALID_CONFIG",
                 "Athena connection requires region and s3_staging_dir "
                 "(literal or *_env indirection)",
-                details={
-                    "engine": self.engine,
-                    "connection_kind": self.connection_kind,
-                    "missing_options": missing_options,
-                },
             )
         botocore_config = import_driver(
             "botocore.config",
             extra="athena",
-            engine=self.engine,
             connection_kind=self.connection_kind,
         )
         # Default the namespace from connection options so UNQUALIFIED
-        # table names (jaffle_order, …) resolve. AWS credentials come
+        # table names (orders, …) resolve. AWS credentials come
         # from the ambient boto3 chain — never from options.
         return driver.connect(
             s3_staging_dir=s3_staging_dir,
@@ -137,7 +126,6 @@ class AthenaAdapter(DbApiAdapter):
                     "connect_timeout_seconds",
                     DEFAULT_CONNECT_TIMEOUT_SECONDS,
                     engine=self.engine,
-                    connection_kind=self.connection_kind,
                     label=_LABEL,
                 ),
                 read_timeout=timeout_option(
@@ -145,13 +133,7 @@ class AthenaAdapter(DbApiAdapter):
                     "read_timeout_seconds",
                     DEFAULT_READ_TIMEOUT_SECONDS,
                     engine=self.engine,
-                    connection_kind=self.connection_kind,
                     label=_LABEL,
                 ),
             ),
         )
-
-
-def create_adapter(package: Any, *, db_path: str = "") -> WarehouseAdapter:
-    """Registry entry point for the athena warehouse (see dialects.py)."""
-    return AthenaAdapter(package.connection.options)

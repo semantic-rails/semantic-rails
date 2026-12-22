@@ -45,18 +45,15 @@ class BigQueryDialect(SqlDialect):
 
     Known quirks the implementation must cover: ``DATE_TRUNC(ts, unit)``
     and ``TIMESTAMP_DIFF(end, start, unit)`` reverse the portable
-    argument order; ``PERCENTILE_CONT`` is window-only so percentile
-    aggregates lower to ``APPROX_QUANTILES``.
+    argument order; ``PERCENTILE_CONT`` is window-only, so
+    ``percentile_cont`` rebuilds a percentile from aggregates.
 
-    The fixture/loader convention stores naive timestamps as
-    ``DATETIME``, so every temporal function uses the ``DATETIME_*``
-    family (which, unlike ``TIMESTAMP_*``, supports MONTH/QUARTER/YEAR
-    arithmetic).
+    A naive timestamp is a ``DATETIME``, so every temporal function uses
+    the ``DATETIME_*`` family (which, unlike ``TIMESTAMP_*``, supports
+    MONTH/QUARTER/YEAR arithmetic).
     """
 
     like_escape_clause = False
-    reads_coverage = True
-    boolean_bounds = ("LOGICAL_AND", "LOGICAL_OR")
     quoted_identifiers_case_sensitive = False
     reserved_words = frozenset(_RESERVED.split())
     call_names = PORTABLE_CALL_NAMES | {"LEFT", "RIGHT", "JSON_EXTRACT", "SPLIT"}
@@ -211,8 +208,7 @@ class BigQueryDialect(SqlDialect):
         return self._array_agg_edge(expr, order_expr, "DESC")
 
     def timestamp_type_name(self) -> str:
-        # Naive (zone-less) timestamps are DATETIME in BigQuery; the
-        # fixture loader stores timestamp columns as DATETIME.
+        # Naive (zone-less) timestamps are DATETIME in BigQuery.
         return "DATETIME"
 
     def timestamp_cast(self, expr: Any) -> Any:
@@ -258,26 +254,3 @@ class BigQueryDialect(SqlDialect):
         (GoogleSQL's text type is ``STRING``).
         """
         return hash_joinable_null_safe_eq(left, right, text_cast_type="STRING")
-
-    def capabilities(self) -> dict[str, Any]:
-        payload = super().capabilities()
-        payload.update(
-            {
-                "conditional_aggregate_native": True,
-                "null_safe_equality_function": "IS NOT DISTINCT FROM",
-                "percentile_cont_exact": True,
-                "percentile_cont_method": (
-                    "exact linear interpolation over (ARRAY_AGG(expr IGNORE NULLS ORDER BY "
-                    "expr))[SAFE_OFFSET(FLOOR/CEIL(p * (COUNT(expr) - 1)))] — PERCENTILE_CONT "
-                    "is window-only in BigQuery, so the exact DuckDB QUANTILE_CONT definition "
-                    "is rebuilt from aggregates; NULLs are left out."
-                ),
-                "median_exact": True,
-                "first_last_value_method": (
-                    "(ARRAY_AGG(CASE WHEN order IS NULL THEN NULL ELSE expr END IGNORE NULLS "
-                    "ORDER BY order LIMIT 1))[SAFE_OFFSET(0)] — the first value whose value and "
-                    "order are both known, NULL when there is none."
-                ),
-            }
-        )
-        return payload

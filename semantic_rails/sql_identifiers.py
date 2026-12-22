@@ -1,4 +1,4 @@
-"""One spelling for warehouse relations: the runtime's raw dotted form.
+"""One spelling for warehouse relations: the raw dotted form.
 
 The SQL renderer splits an authored relation such as ``sales-data.fct orders``
 on its dots and quotes each part, so a part may hold spaces, hyphens or quotes

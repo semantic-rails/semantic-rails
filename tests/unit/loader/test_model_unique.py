@@ -3,7 +3,6 @@
 import pytest
 
 from semantic_rails import export_contract
-from semantic_rails.contracts.producer import package_lineage
 
 
 def records(source=""):
@@ -50,7 +49,7 @@ def test_primary_entity_identifies_rows_but_a_side_table_key_does_not(load):
     assert package.models["sites"].unique == package.models["prices"].unique == ()
 
 
-def test_row_key_revision_and_lineage_follow_its_physical_columns(load):
+def test_row_key_revision_and_lineage_follow_its_physical_columns(load, package_lineage):
     source = "unique: [clean_site, seq_no]\nderived:\n  clean_site: trim(raw_site)\n"
     a = load(records(source))
     b = load(records(source.replace("[clean_site, seq_no]", "\n  - clean_site\n  - seq_no")))

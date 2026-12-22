@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
-
 import pytest
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
@@ -22,9 +20,6 @@ from semantic_rails.package_files import (
     PackageFile,
     Rollup,
     Snapshot,
-    TestCase,
-    TestExpect,
-    TestsFile,
 )
 
 OPERATIONS = [
@@ -709,66 +704,6 @@ def test_a_metric_name_that_breaks_the_rule_is_bad_name():
     assert triples(found) == [("bad_name", "metrics/m.yml", 1)]
 
 
-# ---------------------------------------------------------------- a tests file
-def test_an_unknown_key_in_a_test_is_unknown_key_and_a_test_with_no_call_is_missing_key():
-    # 1 t:
-    # 2   expect: {verdict: defined}
-    # 3   note: x
-    doc = {"t": {"expect": {"verdict": "defined"}, "note": "x"}}
-    lines = {(): 1, ("t",): 1, ("t", "expect"): 2, ("t", "expect", "verdict"): 2, ("t", "note"): 3}
-    assert sorted(triples(translate(TestsFile, doc, "tests/t.yml", lines))) == [
-        ("missing_key", "tests/t.yml", 1),
-        ("unknown_key", "tests/t.yml", 3),
-    ]
-
-
-def test_a_call_fault_in_a_test_is_one_invalid_request_at_the_test_line():
-    # 1 other: ...
-    # 4 t:
-    # 5   call:
-    # 6     limit: "50"
-    doc = {"t": {"call": {"limit": "50"}, "expect": {"verdict": "defined"}}}
-    lines = {(): 1, ("t",): 4, ("t", "call"): 5, ("t", "call", "limit"): 6, ("t", "expect"): 7}
-    assert triples(translate(TestsFile, doc, "tests/t.yml", lines)) == [
-        ("invalid_request", "tests/t.yml", 4)
-    ]
-
-
-def test_a_call_limit_below_1_in_a_test_is_invalid_request():
-    # greater_than_equal is the call's type; inside a test it is invalid_request
-    doc = {"t": {"call": {"limit": 0}, "expect": {"verdict": "defined"}}}
-    lines = {(): 1, ("t",): 1, ("t", "call"): 2, ("t", "call", "limit"): 3}
-    assert triples(translate(TestsFile, doc, "tests/t.yml", lines)) == [
-        ("invalid_request", "tests/t.yml", 1)
-    ]
-
-
-def test_a_test_verdict_outside_the_six_is_bad_value():
-    doc = {"t": {"call": {"metrics": ["emails_sent"]}, "expect": {"verdict": "ok"}}}
-    lines = {(): 1, ("t",): 1, ("t", "call"): 2, ("t", "expect"): 3, ("t", "expect", "verdict"): 4}
-    assert triples(translate(TestsFile, doc, "tests/t.yml", lines)) == [
-        ("bad_value", "tests/t.yml", 4)
-    ]
-
-
-def test_a_date_where_a_test_call_period_is_due_is_one_invalid_request_at_the_tests_line():
-    # Any fault of a call inside a tests/ file is one invalid_request finding at the test's line;
-    # the "put it in quotes" row is for period literals in package files only
-    doc = {
-        "t": {"call": {"time": {"from": dt.date(2026, 6, 30)}}, "expect": {"verdict": "defined"}}
-    }
-    lines = {
-        (): 1,
-        ("t",): 1,
-        ("t", "call"): 2,
-        ("t", "call", "time"): 3,
-        ("t", "call", "time", "from"): 3,
-    }
-    assert triples(translate(TestsFile, doc, "tests/t.yml", lines)) == [
-        ("invalid_request", "tests/t.yml", 1)
-    ]
-
-
 # ---------------------------------------------------------------- rule 1: which line
 def test_a_missing_key_takes_the_line_of_the_map_that_lacks_it_not_line_1():
     # 1 table: t
@@ -913,7 +848,6 @@ SENTENCE_CASES = [
     (ModelFile, MODEL_DOC),
     (MetricsFile, METRICS_DOC),
     (GraphFile, {"entities": "account", "links": [1], "routes": 2}),
-    (TestsFile, {"t": {"call": {"limit": "50", "group_by": []}, "expect": {"verdict": "x"}}}),
 ]
 
 
@@ -970,12 +904,6 @@ PLACES = {
         ("rollups", "r"),
     ),
     "MetricLong": (MetricsFile, lambda: {"m": {"is": "emails_sent"}}, ("m",)),
-    "TestCase": (TestsFile, lambda: {"t": {"call": {}, "expect": {"verdict": "defined"}}}, ("t",)),
-    "TestExpect": (
-        TestsFile,
-        lambda: {"t": {"call": {}, "expect": {"verdict": "defined"}}},
-        ("t", "expect"),
-    ),
 }
 FIELDS_OF = {
     "PackageFile": PackageFile,
@@ -988,8 +916,6 @@ FIELDS_OF = {
     "MeasureLong": MeasureLong,
     "Rollup": Rollup,
     "MetricLong": MetricLong,
-    "TestCase": TestCase,
-    "TestExpect": TestExpect,
 }
 
 SWEEP = [
@@ -1033,7 +959,7 @@ def test_every_structural_error_of_every_field_has_an_entry_in_the_translator(
             assert {f.code for f in found} <= codes.load, (place, key, doc, [f.code for f in found])
 
 
-@pytest.mark.parametrize("model", [Connection, MetricsFile, TestsFile], ids=lambda m: m.__name__)
+@pytest.mark.parametrize("model", [Connection, MetricsFile], ids=lambda m: m.__name__)
 @pytest.mark.parametrize("value", WRONG_VALUES[:-1] + [[{"a": 1}]], ids=range(7))
 def test_every_structural_error_of_a_root_model_has_an_entry_in_the_translator(model, value, codes):
     for doc in (value, {"name": value}):
