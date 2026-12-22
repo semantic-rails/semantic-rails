@@ -187,7 +187,7 @@ class Connection(RootModel[dict[str, str | int | bool]]):
     The argument takes the same keys as package.yml's map and, only in the argument, a literal
     value for each secret: for every <name>_env key it also accepts <name> (password, token, ...).
     The refusal of a secret written as a value belongs to package.yml only (on PackageFile):
-    the connection= argument may carry one, such as Cloud's short-lived token.
+    the connection= argument may carry one, such as a short-lived token.
     Neither takes schema (the top-level key of package.yml only) or statement_timeout_seconds
     (timeout_s is the one spelling). A relative DuckDB path in package.yml is relative to the
     package folder."""

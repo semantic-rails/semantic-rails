@@ -11,34 +11,9 @@ from __future__ import annotations
 import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from ..sql_preparation import PreparedQuery, parameters_denied
-
-
-@runtime_checkable
-class ConnectionCredentialProvider(Protocol):
-    """Host-owned provider for in-memory warehouse credentials.
-
-    Implementations are normally bound to one vault/repository lookup and
-    return credentials only when an adapter first connects. Values never need
-    to enter package YAML, process environment variables, or temporary files.
-    Engines pass only non-secret connection identity metadata to the provider.
-    """
-
-    def credentials_for(
-        self,
-        *,
-        warehouse: str,
-        connection_kind: str,
-        connection_name: str,
-    ) -> Mapping[str, Any]: ...
-
-    # Providers that retain revealed values may additionally implement
-    # ``clear()``. Adapters call it best-effort from ``close()`` before
-    # dropping their provider reference; it is intentionally optional so a
-    # provider can fetch ephemeral credentials on every call without keeping
-    # mutable secret state.
 
 
 class QueryRows(list[dict[str, Any]]):

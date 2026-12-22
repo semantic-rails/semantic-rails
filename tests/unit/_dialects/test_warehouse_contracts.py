@@ -255,26 +255,7 @@ def test_snowflake_native_opens_a_check_in_the_package_zone(package_on, snowflak
 def _native_adapter(**options):
     from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 
-    return SnowflakeNativeAdapter(options={**SNOWFLAKE_CONNECTION, **options})
-
-
-@pytest.mark.parametrize(
-    ("options", "settings"),
-    [
-        ({}, "week_start = 1"),
-        ({"statement_timeout_seconds": "9"}, "week_start = 1 statement_timeout_in_seconds = 9"),
-    ],
-)
-def test_snowflake_native_starts_the_week_of_a_named_profile_on_monday(
-    snowflake_native, options, settings
-):
-    from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
-
-    connect, cursor = snowflake_native
-    SnowflakeNativeAdapter("reporting", options=options).query("SELECT 1")
-    # the connector would put a map given here in place of the profile's own
-    assert "session_parameters" not in connect.call_args.kwargs
-    assert _sent(cursor) == [f"alter session set {settings}", "SELECT 1"]
+    return SnowflakeNativeAdapter({**SNOWFLAKE_CONNECTION, **options})
 
 
 @pytest.mark.parametrize(

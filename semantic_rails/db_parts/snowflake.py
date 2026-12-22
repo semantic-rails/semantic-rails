@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
 from ..dialects import (
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
@@ -17,7 +16,6 @@ from ..dialects import (
 from ..errors import SemanticLayerError, query_execution_error
 from ..sql_preparation import PreparedQuery
 from .base import (
-    ConnectionCredentialProvider,
     WarehouseAdapter,
     _clip_rows,
     _limit_timeout_seconds,
@@ -28,7 +26,6 @@ from .common import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_READ_TIMEOUT_SECONDS,
     client_wait_timeout,
-    int_option,
     normalize_connection_options,
     require_missing_env,
     rows_from_cursor,
@@ -50,17 +47,15 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
 
     def __init__(
         self,
-        connection_name: str = "",
         options: dict[str, Any] | None = None,
         *,
-        credential_provider: ConnectionCredentialProvider | None = None,
+        credentials: Mapping[str, str] | None = None,
     ):
-        self.connection_name = str(connection_name).strip()
+        """``credentials`` are the values of the ``connection=`` argument that ``options`` cannot
+        hold: its secrets, and the account and user written beside them."""
         self.options = _normalize_snowflake_native_options(options or {})
-        if credential_provider is not None and not hasattr(credential_provider, "credentials_for"):
-            raise TypeError("credential_provider must implement credentials_for(...)")
-        self.credential_provider = credential_provider
-        if credential_provider is None and not self.connection_name:
+        self._credentials = credentials
+        if credentials is None:
             direct_errors = snowflake_native_direct_connect_errors(self.options)
             if direct_errors:
                 raise SemanticLayerError(
@@ -68,105 +63,31 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     f"Snowflake native connection is incomplete: {'; '.join(direct_errors)}",
                 )
         self._conn: Any = None
-        # The zone the session is opened in; blank leaves the account's, the user's or the named
-        # profile's. A statement that names another runs in its own, and the session gets its
-        # zone back.
+        # The zone the session is opened in; blank leaves the account's or the user's. A
+        # statement that names another runs in its own, and the session gets its zone back.
         self.time_zone = ""
 
-    def _uses_direct_connection(self) -> bool:
-        return self.credential_provider is not None or not snowflake_native_direct_connect_errors(
-            self.options
-        )
-
-    def _provider_connect_kwargs(self) -> dict[str, Any]:
-        provider = self.credential_provider
-        if provider is None:
+    def _literal_credentials(self) -> dict[str, Any]:
+        """The credentials given as values, under the connector's own names for them."""
+        credentials = self._credentials
+        if credentials is None:
             return {}
-        raw = provider.credentials_for(
-            warehouse="snowflake",
-            connection_kind="snowflake_native",
-            connection_name=self.connection_name,
-        )
-        if not isinstance(raw, Mapping):
-            raise SemanticLayerError(
-                "INVALID_CONFIG",
-                "Snowflake credential provider must return a mapping.",
-                details={
-                    "engine": "snowflake",
-                    "connection_kind": "snowflake_native",
-                    "credential_provider_result_type": type(raw).__name__,
-                },
-            )
-        credentials = dict(raw)
-        allowed = {
-            "account",
-            "authenticator",
-            "password",
-            "private_key",
-            "private_key_file",
-            "private_key_passphrase",
-            "token",
-            "user",
-        }
-        unknown = sorted(str(key) for key in credentials if str(key) not in allowed)
-        if unknown:
-            raise SemanticLayerError(
-                "INVALID_CONFIG",
-                "Snowflake credential provider returned unsupported credential keys.",
-                details={
-                    "engine": "snowflake",
-                    "connection_kind": "snowflake_native",
-                    "unsupported_keys": unknown,
-                    "supported_keys": sorted(allowed),
-                },
-            )
-        missing = [
-            key
-            for key in ("account", "user")
-            if not credentials.get(key) and not self.options.get(f"{key}_env")
-        ]
-        authenticator = str(
-            credentials.get("authenticator") or self.options.get("authenticator") or ""
-        ).lower()
-        if not any(
-            credentials.get(key) for key in ("password", "token", "private_key", "private_key_file")
-        ) and authenticator not in {"externalbrowser"}:
-            missing.append(
-                "one of password, token, private_key, private_key_file, "
-                "or authenticator=externalbrowser"
-            )
-        if missing:
+        named = all(credentials.get(k) or self.options.get(f"{k}_env") for k in ("account", "user"))
+        secret = any(credentials.get(k) for k in ("password", "token", "private_key"))
+        if not named or not (
+            secret or self.options.get("authenticator", "").lower() == "externalbrowser"
+        ):
             raise SemanticLayerError(
                 "INVALID_CONFIG",
                 "Snowflake credential provider returned an incomplete credential set.",
-                details={
-                    "engine": "snowflake",
-                    "connection_kind": "snowflake_native",
-                    "missing_credentials": missing,
-                },
             )
-        kwargs = {str(key): value for key, value in credentials.items() if value not in (None, "")}
-        passphrase = kwargs.pop("private_key_passphrase", None)
-        if passphrase is not None:
-            kwargs["private_key_file_pwd"] = passphrase
+        kwargs = {key: value for key, value in credentials.items() if value}
+        if "private_key_passphrase" in kwargs:
+            kwargs["private_key_file_pwd"] = kwargs.pop("private_key_passphrase")
         return kwargs
 
     def _connect_kwargs(self) -> dict[str, Any]:
-        kwargs = self._provider_connect_kwargs()
-        if self.connection_name and not self._uses_direct_connection():
-            kwargs["connection_name"] = self.connection_name
-            if self.options.get("query_tag"):
-                raise SemanticLayerError(
-                    "INVALID_CONFIG",
-                    "Snowflake native query_tag must be configured in the named profile, "
-                    "not package.connection.options.",
-                    details={
-                        "engine": "snowflake",
-                        "connection_kind": "snowflake_native",
-                        "option": "query_tag",
-                        "sql_redacted": True,
-                    },
-                )
+        kwargs = self._literal_credentials()
         missing_env: list[str] = []
         account = (
             _env_value(self.options.get("account_env", ""), missing_env)
@@ -236,49 +157,28 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         session_parameters: dict[str, Any] = dict(SNOWFLAKE_WEEK_START)
         if self.options.get("query_tag"):
             session_parameters["QUERY_TAG"] = self.options["query_tag"]
-        statement_timeout = int_option(
+        kwargs["session_parameters"] = session_parameters
+        kwargs["login_timeout"] = timeout_option(
             self.options,
-            "statement_timeout_seconds",
-            0,
+            "connect_timeout_seconds",
+            DEFAULT_CONNECT_TIMEOUT_SECONDS,
             engine=self.engine,
             connection_kind="snowflake_native",
             label="Snowflake native",
         )
-        if "statement_timeout_seconds" in self.options:
-            session_parameters["STATEMENT_TIMEOUT_IN_SECONDS"] = statement_timeout
-        # Named profiles own their session map. Apply the week's start and authored numeric
-        # timeouts separately after connecting so connector's shallow merge cannot drop
-        # inherited keys.
-        named_profile = "connection_name" in kwargs
-        if not named_profile:
-            kwargs["session_parameters"] = session_parameters
-        if not named_profile or "connect_timeout_seconds" in self.options:
-            kwargs["login_timeout"] = timeout_option(
-                self.options,
-                "connect_timeout_seconds",
-                DEFAULT_CONNECT_TIMEOUT_SECONDS,
-                engine=self.engine,
-                connection_kind="snowflake_native",
-                label="Snowflake native",
-            )
-        if not named_profile or "read_timeout_seconds" in self.options:
-            read_timeout = timeout_option(
-                self.options,
-                "read_timeout_seconds",
-                client_wait_timeout(DEFAULT_READ_TIMEOUT_SECONDS, statement_timeout),
-                engine=self.engine,
-                connection_kind="snowflake_native",
-                label="Snowflake native",
-            )
-            kwargs["network_timeout"] = read_timeout
-            kwargs["socket_timeout"] = read_timeout
-        if "cert_revocation_check_mode" in self.options or not (
-            named_profile and _profile_sets_revocation_mode(self.connection_name)
-        ):
-            kwargs.update(_revocation_check_kwargs(self.options))
-        kwargs.setdefault("application", "semantic-rails")
-        if self.time_zone:
-            # Sent at login with the session's parameters, those of a named profile kept.
+        read_timeout = timeout_option(
+            self.options,
+            "read_timeout_seconds",
+            DEFAULT_READ_TIMEOUT_SECONDS,
+            engine=self.engine,
+            connection_kind="snowflake_native",
+            label="Snowflake native",
+        )
+        kwargs["network_timeout"] = read_timeout
+        kwargs["socket_timeout"] = read_timeout
+        kwargs.update(_revocation_check_kwargs(self.options))
+        kwargs["application"] = "semantic-rails"
+        if self.time_zone:  # sent at login with the session's parameters
             kwargs["timezone"] = self.time_zone
         return kwargs
 
@@ -292,25 +192,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     "Install semantic-rails[snowflake] to use package.connection.kind snowflake_native.",
                     details={"engine": "snowflake", "connection_kind": "snowflake_native"},
                 ) from exc
-            kwargs = self._connect_kwargs()
-            connection = snowflake.connector.connect(**kwargs)
-            if "connection_name" in kwargs:
-                parameters: dict[str, Any] = dict(SNOWFLAKE_WEEK_START)
-                if "statement_timeout_seconds" in self.options:
-                    timeout = int(self.options["statement_timeout_seconds"])
-                    parameters["STATEMENT_TIMEOUT_IN_SECONDS"] = timeout
-                settings = " ".join(f"{key.lower()} = {n}" for key, n in parameters.items())
-                try:
-                    cursor = connection.cursor()
-                    try:
-                        cursor.execute(f"alter session set {settings}")
-                    finally:
-                        cursor.close()
-                except Exception:
-                    # Cache only fully initialized sessions, even when close fails.
-                    connection.close()
-                    raise
-            self._conn = connection
+            self._conn = snowflake.connector.connect(**self._connect_kwargs())
         return self._conn
 
     @staticmethod
@@ -390,7 +272,6 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                 {
                     "engine": self.engine,
                     "connection_kind": "snowflake_native",
-                    "connection": self.connection_name,
                     "option_keys": sorted(self.options),
                     "sql_redacted": True,
                 },
@@ -401,27 +282,19 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         another. With none, it is again the one the session was opened with."""
         if timeout_s == self._kept_timeout_s:
             return
-        wanted = timeout_s or int(self.options.get("statement_timeout_seconds") or 0)
         cursor.execute(
-            f"alter session set statement_timeout_in_seconds = {wanted}"
-            if wanted
+            f"alter session set statement_timeout_in_seconds = {timeout_s}"
+            if timeout_s
             else "alter session unset statement_timeout_in_seconds"
         )
         self._kept_timeout_s = timeout_s
 
     def close(self) -> None:
-        try:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
-                self._kept_timeout_s = 0
-        finally:
-            provider = self.credential_provider
-            self.credential_provider = None
-            clear = getattr(provider, "clear", None)
-            if callable(clear):
-                with contextlib.suppress(Exception):
-                    clear()
+        self._credentials = None
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+            self._kept_timeout_s = 0
 
 
 def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, str]:
@@ -456,18 +329,6 @@ def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, st
 def _revocation_check_kwargs(options: dict[str, str]) -> dict[str, Any]:
     mode = options.get("cert_revocation_check_mode", "advisory")
     return {"cert_revocation_check_mode": mode.upper(), "enable_crl_file_cache": False}
-
-
-def _profile_sets_revocation_mode(connection_name: str) -> bool:
-    """Whether the named connector profile chooses its own revocation mode."""
-    try:
-        from snowflake.connector.config_manager import CONFIG_MANAGER
-
-        profile = cast(Any, CONFIG_MANAGER["connections"]).get(connection_name) or {}
-        return "cert_revocation_check_mode" in profile
-    except Exception:
-        # Unreadable or missing profiles fail later in connect(); default on until then.
-        return False
 
 
 def _secret_value(

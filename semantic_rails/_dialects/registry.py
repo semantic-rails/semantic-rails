@@ -39,7 +39,6 @@ SNOWFLAKE_NATIVE_CONNECTION_OPTIONS: tuple[str, ...] = (
     "warehouse",
     "role",
     "query_tag",
-    "statement_timeout_seconds",
     "connect_timeout_seconds",
     "read_timeout_seconds",
     "cert_revocation_check_mode",
@@ -73,7 +72,6 @@ SNOWFLAKE_ADBC_CONNECTION_OPTIONS: tuple[str, ...] = (
     "warehouse",
     "role",
     "query_tag",
-    "statement_timeout_seconds",
     "use_high_precision",
 )
 
@@ -95,7 +93,6 @@ POSTGRES_CONNECTION_OPTIONS: tuple[str, ...] = (
     "password_env",
     "password_file",
     "sslmode",
-    "statement_timeout_seconds",
     "connect_timeout_seconds",
     "read_timeout_seconds",
 )

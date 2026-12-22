@@ -37,8 +37,8 @@ PARTS = ("unit", *TOGETHER, *AFTERWARDS)
 
 # How many tests of each folder run without a warehouse server, and how many more with the drivers
 # that CI's Python 3.12 job installs. A pull request that removes a test lowers its number here.
-LEAST = {"unit": 7465, "smoke": 347, "cases": 2308, "query": 2140}
-WITH_DRIVERS = {"query": 41}
+LEAST = {"unit": 7463, "smoke": 347, "cases": 2308, "query": 2140}
+WITH_DRIVERS = {"query": 39}
 
 
 # ---------------------------------------------------------------- run

@@ -543,9 +543,8 @@ def _snowflake(
     options: dict[str, str], secrets: Mapping[str, str], kind: str, query_tag: str | None
 ) -> WarehouseAdapter:
     """Snowflake opens as its adapters open it; the call's tag takes the map's `query_tag` place.
-    A literal secret reaches the native connector through the adapter's in-memory credential
-    provider, with the map's literal `account` and `user`, and the ADBC path through its own
-    connect options."""
+    A literal secret reaches the native connector in memory, with the map's literal `account` and
+    `user`, and the ADBC path through its own connect options."""
     if query_tag:
         options["query_tag"] = query_tag
     if not secrets:
@@ -561,15 +560,7 @@ def _snowflake(
             credentials[key] = option_or_env(options, key)
             del options[key]
 
-    class LiteralSecrets:
-        """A `ConnectionCredentialProvider` (`db_parts/base.py`) over the argument's own values."""
-
-        def credentials_for(
-            self, *, warehouse: str, connection_kind: str, connection_name: str
-        ) -> Mapping[str, Any]:
-            return dict(credentials)
-
-    return SnowflakeNativeAdapter("", options=options, credential_provider=LiteralSecrets())
+    return SnowflakeNativeAdapter(options, credentials=credentials)
 
 
 def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:
@@ -742,7 +733,7 @@ def _on_options(kind: str, options: Mapping[str, str]) -> WarehouseAdapter:
     if kind == "snowflake_native":
         from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 
-        return SnowflakeNativeAdapter(options=given)
+        return SnowflakeNativeAdapter(given)
     if kind == "snowflake_adbc":
         from semantic_rails.db_parts.adbc import SNOWFLAKE_PROFILE, AdbcAdapter
 

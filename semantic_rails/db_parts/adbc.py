@@ -390,12 +390,12 @@ class AdbcAdapter(WarehouseAdapter):
         read_timeout = timeout_option(
             self.options,
             "read_timeout_seconds",
-            max(DEFAULT_READ_TIMEOUT_SECONDS, self._int_option("statement_timeout_seconds", 0) + 5),
+            DEFAULT_READ_TIMEOUT_SECONDS,
             engine=self.engine,
             connection_kind=self.connection_kind,
         )
         # libpq has no socket read deadline. Keepalives detect lost peers;
-        # only an explicitly configured statement_timeout bounds healthy queries.
+        # only a statement's own timeout bounds healthy queries.
         values.update(
             port=str(self._int_option("port", 5432)),
             connect_timeout=str(connect_timeout),
@@ -646,9 +646,7 @@ class AdbcAdapter(WarehouseAdapter):
         with self._lock:
             try:
                 conn = self._connection()
-                timeout = _limit_timeout_milliseconds(limits) or max(
-                    0, self._int_option("statement_timeout_seconds", 0) * 1000
-                )
+                timeout = _limit_timeout_milliseconds(limits)
                 with conn.cursor() as cursor:
                     zone = session_time_zone(limits)
                     if self.one_call:

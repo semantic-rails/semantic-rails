@@ -167,7 +167,9 @@ def test_an_adapter_of_somebody_else_gets_its_settings_back(session, monkeypatch
     adapter = {
         "postgres": lambda: AdbcAdapter({"host": "h", "user": "u"}, profile=POSTGRES_PROFILE),
         "snowflake_adbc": lambda: AdbcAdapter({}, profile=SNOWFLAKE_PROFILE),
-        "snowflake_native": lambda: SnowflakeNativeAdapter("profile"),
+        "snowflake_native": lambda: SnowflakeNativeAdapter(
+            credentials={"account": "a", "user": "u", "token": "t"}
+        ),
         "databricks": DatabricksNativeAdapter,
     }[kind]()
     before, after = {
