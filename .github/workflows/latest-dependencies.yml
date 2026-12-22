@@ -43,7 +43,7 @@ jobs:
         run: uv run --no-sync python tools/check_agent_surfaces.py
 
   track:
-    # A failed scheduled run opens or updates one issue; the next green run closes it.
+    # A scheduled run that did not pass opens or updates one issue; the next that passes closes it.
     needs: [latest-dependencies]
     if: ${{ always() && github.event_name == 'schedule' }}
     permissions:
@@ -52,4 +52,4 @@ jobs:
     uses: ./.github/workflows/scheduled-run-issue.yml
     with:
       title: Nightly check on the newest dependency releases failed
-      failed: ${{ contains(needs.*.result, 'failure') }}
+      passed: ${{ needs.latest-dependencies.result == 'success' }}

@@ -1,8 +1,8 @@
 name: Track a scheduled run
 
-# Called as the last job of a scheduled workflow. A failed run opens one issue with the given
-# title, listing the failing jobs, or comments on it when it is already open; the next run
-# without a failure closes it.
+# Called as the last job of every scheduled workflow. A run that did not pass opens one issue with
+# the given title, listing the jobs, or comments on it when it is already open; the next run that
+# passes closes it. GitHub tells of a new issue whoever watches the repository, and nobody else.
 on:
   workflow_call:
     inputs:
@@ -10,8 +10,10 @@ on:
         description: Title of the tracking issue, one per scheduled check.
         required: true
         type: string
-      failed:
-        description: Whether a job the caller needs failed.
+      passed:
+        description: >-
+          Whether the jobs the caller needs passed. Compare their result with 'success': GitHub calls
+          a job that reached its time limit cancelled, not failed.
         required: true
         type: boolean
 
@@ -32,24 +34,24 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TITLE: ${{ inputs.title }}
-          FAILED: ${{ inputs.failed }}
+          PASSED: ${{ inputs.passed }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" \
             --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
-          if [ "$FAILED" != true ]; then
+          if [ "$PASSED" = true ]; then
             if [ -n "$number" ]; then
               gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Passed again: $RUN_URL"
             fi
             exit 0
           fi
           jobs=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- [\(.name)](\(.url))"')
-          body=$(printf 'Failed: %s\n\nFailing jobs:\n%s\n' "$RUN_URL" "${jobs:-(none reported; see the run)}")
+            --jq '.jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | "- [\(.name)](\(.url)): \(.conclusion)"')
+          body=$(printf 'Did not pass: %s\n\nJobs (one that reached its time limit is called cancelled):\n%s\n' "$RUN_URL" "${jobs:-(none reported; see the run)}")
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
-              --body "$body"$'\n\nThis issue closes itself on the next scheduled run without a failure.'
+              --body "$body"$'\n\nThis issue closes itself on the next run that passes.'
           fi
