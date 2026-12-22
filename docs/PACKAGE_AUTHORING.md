@@ -567,9 +567,10 @@ metric    := formula [ as unit_label ]
   the same account. Each name appears once. A single dimension such as `per region` matches
   any two events in the same region, even when their users differ.
 - Names in a formula are measures or metrics, `internal` ones included, never columns
-  (`raw_column`); an unknown name is `unknown_name`, with the closest names. One measure's name
-  alone is the warning `pass_through_metric`; a loop of metrics is `metric_cycle`;
-  `count_distinct(...)` is `unknown_function` here: write it in the model.
+  (`raw_column`, with or without the table's name); an unknown name is `unknown_name`, with the
+  closest names. One measure's name alone is the warning `pass_through_metric`; a loop of
+  metrics is `metric_cycle`; `count_distinct(...)` is `unknown_function` here: write it in the
+  model.
 - Long form keys include `is`, `description`, `internal`, `for`, `tags`, `label`,
   `business_owner` and `technical_owner`. `for:` keeps the members whose measure
   passes a test, and the metric is computed over their rows; entries are written as in a call's

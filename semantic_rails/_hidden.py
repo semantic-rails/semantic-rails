@@ -371,7 +371,12 @@ def written_hidden(
 
     def look(node: Any) -> None:
         for part in _nodes(node):
-            if isinstance(part, NameRef) and part.name in hidden:
+            if isinstance(part, NameRef) and "." in part.name:  # an attribute in a formula
+                steps = tuple(ChainStep(step) for step in part.name.split("."))
+                spelled = reference_hidden(package, Reference(steps), hidden, models)
+                if spelled is not None:
+                    found.setdefault(spelled)
+            elif isinstance(part, NameRef) and part.name in hidden:
                 found.setdefault(part.name)
             elif isinstance(part, Conversion):
                 for name in (part.base, part.converted):

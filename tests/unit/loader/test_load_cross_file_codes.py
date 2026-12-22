@@ -194,6 +194,14 @@ CASES = [
         "emails_sent",
     ),
     (
+        "a column with its table in a metric",
+        [metric("per_status: emails_sent / email_sends.status")],
+        "raw_column",
+        EM,
+        "per_status:",
+        "emails_sent",
+    ),
+    (
         "a name nothing defines",
         [(EM, "emails_delivered / emails_sent", "emails_delivered / emails_snet")],
         "unknown_name",

@@ -339,7 +339,7 @@ def decide(
     statement builder."""
     loaded: LoadedPackage = package._loaded
     parsed = order_inputs(loaded, parse_call(call))
-    routed = _route(loaded, parsed)
+    routed = _route(loaded, parsed, hidden)
     if isinstance(routed, RoutedCall):
         return routed
     refusal = answerable_only(package, routed, call)
@@ -348,7 +348,9 @@ def decide(
     )
 
 
-def _route(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
+def _route(
+    package: LoadedPackage, call: ParsedCall, hidden: frozenset[str] = frozenset()
+) -> RoutedCall | Refusal:
     if not call.distinct and call.read_metrics:
         return Refusal(
             "not_available",
@@ -368,7 +370,7 @@ def _route(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
         fault = listing_fault(call)
         if fault is not None:
             return fault
-        if call.for_ and (fault := _formula_refusal(package, call)[0]) is not None:
+        if call.for_ and (fault := _formula_refusal(package, call, hidden)[0]) is not None:
             return fault
         listing = route_listing(package, call)
         if isinstance(listing, Refusal):
@@ -384,7 +386,17 @@ def _route(package: LoadedPackage, call: ParsedCall) -> RoutedCall | Refusal:
         order_metrics=(),
         order_attributes=() if listed else call.order_attributes,
     )
-    fault, at = _formula_refusal(package, planned)
+    fault, at = _formula_refusal(package, planned, hidden)
+    if fault is None and call.metrics and not any(names_in(m.formula) for m in call.metrics):
+        # numbers alone are read from no table; beside a measure they stand in its rows
+        name = call.metrics[0].name
+        return Refusal(
+            "not_available",
+            "unsupported",
+            name,
+            f"{name} reads no measure; a composed metric needs at least one measure or metric.",
+            instead=(Instead(send=None, means="name a measure or a metric in the formula"),),
+        )
     if call.needs_detail_model and call.detail_model is None:
         unlisted = _detail_rows(package, call)  # no one table lists the groups: its refusal
         if isinstance(unlisted, Refusal):
@@ -531,8 +543,8 @@ def _raw_column_seen(
     the measures that read it (`routing.column_readers`). Under a view, such a column that only
     hidden measures of the call's tables read is not known to the caller: it is `not_defined`, as
     it would be with no such measure (the reply tells nothing of a
-    hidden definition). Every other `raw_column` refusal (a key column, a column in a formula) is
-    decided without the view and is left as it is."""
+    hidden definition). A column in a formula is read against the view first (`_columns`); a key
+    column's refusal is decided without the view and is left as it is."""
     assert refusal.subject is not None
     models = list(dict.fromkeys(model for _, model in queried_tables(package, call)))
     if any(m not in hidden for m in column_readers(package, refusal.subject, models)):
@@ -637,12 +649,14 @@ def _text_hidden(package: LoadedPackage, text: str, hidden: frozenset[str]) -> b
     return any(word in hidden or word.split(".")[0] in hidden for word in words)
 
 
-def _formula_refusal(package: LoadedPackage, call: ParsedCall) -> tuple[Refusal | None, int]:
+def _formula_refusal(
+    package: LoadedPackage, call: ParsedCall, hidden_names: frozenset[str] = frozenset()
+) -> tuple[Refusal | None, int]:
     """`check_formula` on each formula of the call, in order, a composed column whose name
     graph.yml disallows refused first; the first refusal and the index of its metric."""
     facts = _facts(package)
     formulas: dict[str, Formula] = {name: m.tree for name, m in package.metrics.items()}
-    columns = _columns(package)
+    columns = _columns(package, hidden_names)
     grain = None if call.time is None else call.time.grain
     for index, metric in enumerate(call.metrics):
         disallowed = _disallowed(package, metric.name) if metric.composed else None
@@ -724,16 +738,20 @@ def _facts(package: LoadedPackage) -> dict[str, MeasureFacts]:
     return out
 
 
-def _columns(package: LoadedPackage) -> list[str]:
+def _columns(package: LoadedPackage, hidden: frozenset[str] = frozenset()) -> list[str]:
     """Every column a model file names: dimensions, derived columns, own clocks, key columns, and
-    the columns its measure lines read."""
+    the columns its measure lines read. Under a view, the ones that view shows."""
     found: list[str] = []
+    withheld = _hidden.hidden_columns(package, hidden) if hidden else {}
     for defn in package.models.values():
-        found += [*defn.dimensions, *defn.derived]
-        found += [c.name for c in defn.clocks if c.borrowed is None]
-        found += [column for key in defn.keys for column in key.columns]
+        named = [*defn.dimensions, *defn.derived]
+        named += [c.name for c in defn.clocks if c.borrowed is None]
+        named += [column for key in defn.keys for column in key.columns]
         for name in defn.measures:
-            found += _read_by(package, name)
+            if name not in hidden:
+                named += _read_by(package, name)
+        of_table = withheld.get(defn.table.split(".")[-1], set()) | hidden
+        found += [column for column in named if column not in of_table]
     return list(dict.fromkeys(found))
 
 

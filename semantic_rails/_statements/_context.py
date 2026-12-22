@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -177,6 +177,10 @@ class Ctx:
     window_forms: dict[int, tuple[Any, str]] = field(default_factory=dict, init=False)
     comparisons: dict[tuple[ComparisonOperand, ComparisonOperand], None] = field(
         default_factory=dict, init=False
+    )
+    # Each condition lowered, with what a name in it reads (`_comparison.literal_uses`).
+    conditions: list[tuple[Any, Callable[[Reference], ComparisonOperand | None]]] = field(
+        default_factory=list, init=False
     )
     _used: dict[str, int] = field(default_factory=dict, init=False)
     # Schema, table and output names that a generated CTE or table alias must not shadow.

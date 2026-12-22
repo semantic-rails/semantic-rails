@@ -713,7 +713,7 @@ def _query(
     connection: Mapping[str, Any] | SqlExecutor | None = None,
     timeout_s: float | None = None,
     query_tag: str | None = None,
-    prepare_export: Callable[[Call, Any], None] | None = None,
+    prepare_export: Callable[[Call, Any, Any], None] | None = None,
 ) -> QueryResult:
     """What query does, in order.
 

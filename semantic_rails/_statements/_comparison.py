@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from semantic_rails._comparison_types import column_family, column_pairs, mismatch
 from semantic_rails._grammar.classification import row_family
-from semantic_rails.grammar import At, MetricLine, NameRef, Reference, Statistic, TimeFunction
+from semantic_rails.grammar import (
+    At,
+    Comparison,
+    InList,
+    MetricLine,
+    NameRef,
+    Reference,
+    Statistic,
+    TimeFunction,
+    _walk,
+)
 from semantic_rails.routing import Reading, RoutedMeasure
 from semantic_rails.sql_ast import (
     SqlCall,
@@ -34,23 +44,75 @@ from ._lower import row_value
 def check_pairs(
     ctx: Ctx, node: Any, operand: Callable[[Reference], ComparisonOperand | None]
 ) -> None:
+    ctx.conditions.append((node, operand))
     for lhs, rhs in column_pairs(node):
         left, right = operand(lhs), operand(rhs)
         if left is None or right is None or left == right:
             continue
-
-        def known(source: ComparisonOperand) -> str | None:
-            if isinstance(source, str):
-                return None
-            model, name = source
-            return column_family(ctx.model(model), name, lambda _: None) if model else name
-
-        first, second = known(left), known(right)
+        first, second = _known(ctx, left), _known(ctx, right)
         problem = mismatch(first, second)
         if problem:
             raise Unsupported(None, problem)
         if first is None or second is None:
             ctx.comparisons.setdefault((left, right), None)
+
+
+def _known(ctx: Ctx, source: ComparisonOperand) -> str | None:
+    """An operand's family where the package itself says it."""
+    if isinstance(source, str):
+        return None
+    model, name = source
+    return column_family(ctx.model(model), name, lambda _: None) if model else name
+
+
+@dataclass(frozen=True)
+class LiteralUse:
+    """A comparison with a literal the call wrote: its place in the call, and the family of its
+    column, or the output column of the type statement that names the column's type."""
+
+    at: str
+    node: Comparison | InList
+    clock: bool  # a clock, which a condition compares with a whole period
+    family: str | None
+    typed_by: str | None
+
+
+def literal_uses(ctx: Ctx) -> tuple[list[LiteralUse], Statement | None]:
+    """Every comparison of the call's own conditions with a literal, once the call is lowered on
+    this ``ctx``, and the one schema-only statement for the types the package does not say. A
+    condition the package wrote is left out: the call cannot change it."""
+    call = ctx.call
+    places = [(f"where[{i}]", tree) for i, tree in enumerate(call.where)]
+    places += [(f"having[{i}]", tree) for i, tree in enumerate(call.having)]
+    places += [(f"for[{i}]", entry.where) for i, entry in enumerate(call.for_)]
+    places += [(f"metrics[{i}]", m.formula) for i, m in enumerate(call.metrics) if m.composed]
+    wrote: dict[Any, str] = {}
+    for at, tree in places:
+        for node in _walk(tree):
+            if isinstance(node, InList) or (
+                isinstance(node, Comparison) and not isinstance(node.value, Reference)
+            ):
+                wrote.setdefault(node, at)
+    found: dict[tuple[Any, ComparisonOperand], None] = {}
+    for tree, operand in ctx.conditions:
+        for node in _walk(tree):
+            if isinstance(node, Comparison | InList) and node in wrote:
+                source = operand(node.name)
+                if source is not None:
+                    found.setdefault((node, source))
+    unknown = list(dict.fromkeys(s for _, s in found if _known(ctx, s) is None))
+    statement = None
+    if unknown:
+        ctes, tables, types = _operand_types(ctx, unknown)
+        fields = [SqlField(_named_type(ctx, types[s]), f"t{i}") for i, s in enumerate(unknown)]
+        statement = _types_statement(fields, ctes, tables)
+    uses = []
+    for node, source in found:
+        model, name = ("", source) if isinstance(source, str) else source
+        clock = bool(model) and any(clock.name == name for clock in ctx.model(model).clocks)
+        column = f"t{unknown.index(source)}" if source in unknown else None
+        uses.append(LiteralUse(wrote[node], node, clock, _known(ctx, source), column))
+    return uses, statement
 
 
 def result_operand(ctx: Ctx, ref: Reference) -> ComparisonOperand | None:
@@ -96,19 +158,63 @@ def result_operand(ctx: Ctx, ref: Reference) -> ComparisonOperand | None:
 def comparison_types(ctx: Ctx) -> Statement | None:
     """One schema-only statement, even for comparisons across different models.
     Each operand's type exists on an empty table. No row values leave the database."""
+    if not ctx.comparisons and not ctx.numeric_inputs:
+        return None
+    operands_to_read = dict.fromkeys(operand for pair in ctx.comparisons for operand in pair)
+    operands_to_read.update(ctx.numeric_inputs)
+    ctes, tables, types = _operand_types(ctx, operands_to_read)
+
+    def operand_type(source: ComparisonOperand) -> SqlExpr:
+        if isinstance(source, str) or source[0]:
+            return _named_type(ctx, types[source])
+        family = source[1]
+        return SqlLiteral({"number": "numeric", "time": "timestamp"}.get(family, family))
+
+    fields = [
+        SqlField(operand_type(source), f"t{i}_{side}")
+        for i, pair in enumerate(ctx.comparisons)
+        for side, source in enumerate(pair)
+    ]
+    for i, name in enumerate(ctx.numeric_inputs):
+        value: SqlExpr = types[name]
+        if ctx.package.warehouse == "postgres":
+            # regtype compares by identity. A visible user type may have a built-in numeric name.
+            kinds = ("int2", "int4", "int8", "numeric", "float4", "float8")
+            numeric = SqlIn(value, [SqlLiteral(f"pg_catalog.{kind}") for kind in kinds])
+            value = SqlCase([SqlCaseWhen(numeric, SqlLiteral("numeric"))], SqlLiteral("other"))
+        fields.append(SqlField(value, f"numeric{i}"))
+    return _types_statement(fields, ctes, tables)
+
+
+def _named_type(ctx: Ctx, value: SqlExpr) -> SqlExpr:
+    return SqlCast(value, "VARCHAR") if ctx.package.warehouse == "postgres" else value
+
+
+def _types_statement(
+    fields: list[SqlField], ctes: list[SqlCte], tables: list[SqlTableRef]
+) -> Statement:
+    query = SqlSelect(
+        select=fields,
+        from_table=tables[0],
+        ctes=ctes,
+        joins=[SqlJoin("CROSS", table) for table in tables[1:]],
+    )
+    return Statement(frozenset({"comparison_types"}), query)
+
+
+def _operand_types(
+    ctx: Ctx, operands_to_read: Iterable[ComparisonOperand]
+) -> tuple[list[SqlCte], list[SqlTableRef], dict[ComparisonOperand, SqlExpr]]:
+    """The type of each operand, read from the operand over no rows."""
     from ._answer import _with_types
     from ._frame import Reader, Shape
 
-    if not ctx.comparisons and not ctx.numeric_inputs:
-        return None
     leads = list(ctx.routed.measures)
     if ctx.routed.listing is not None:
         leads.append(ctx.routed.listing)
     anchors = {lead.model: lead for lead in leads}
     lookups = [(lead, r) for lead in leads for r in lead.readings if r.way]
     groups: dict[RoutedMeasure, dict[ComparisonOperand, Reading | None]] = {}
-    operands_to_read = dict.fromkeys(operand for pair in ctx.comparisons for operand in pair)
-    operands_to_read.update(ctx.numeric_inputs)
     for operand in operands_to_read:
         if isinstance(operand, str):
             lead = anchors[ctx.package.measures[operand].model]
@@ -133,9 +239,9 @@ def comparison_types(ctx: Ctx) -> Statement | None:
             if origin is None:
                 raise Unsupported(column, "the comparison has no routed read of this column")
         groups.setdefault(origin, {})[operand] = reading
-    ctes = []
-    tables = []
-    types = {}
+    ctes: list[SqlCte] = []
+    tables: list[SqlTableRef] = []
+    types: dict[ComparisonOperand, SqlExpr] = {}
     for lead, operands in groups.items():
         reader = Reader(ctx, Shape((), ctx.call_window(), None, ()), lead)
         source = reader.source
@@ -164,31 +270,4 @@ def comparison_types(ctx: Ctx) -> Statement | None:
         tables.append(SqlTableRef(relation, relation))
         for i, operand in enumerate(operands):
             types[operand] = SqlIdentifier([relation, f"c{i}_type"])
-
-    def operand_type(source: ComparisonOperand) -> SqlExpr:
-        if isinstance(source, str) or source[0]:
-            value = types[source]
-            return SqlCast(value, "VARCHAR") if ctx.package.warehouse == "postgres" else value
-        family = source[1]
-        return SqlLiteral({"number": "numeric", "time": "timestamp"}.get(family, family))
-
-    fields = [
-        SqlField(operand_type(source), f"t{i}_{side}")
-        for i, pair in enumerate(ctx.comparisons)
-        for side, source in enumerate(pair)
-    ]
-    for i, name in enumerate(ctx.numeric_inputs):
-        value: SqlExpr = types[name]
-        if ctx.package.warehouse == "postgres":
-            # regtype compares by identity. A visible user type may have a built-in numeric name.
-            kinds = ("int2", "int4", "int8", "numeric", "float4", "float8")
-            numeric = SqlIn(value, [SqlLiteral(f"pg_catalog.{kind}") for kind in kinds])
-            value = SqlCase([SqlCaseWhen(numeric, SqlLiteral("numeric"))], SqlLiteral("other"))
-        fields.append(SqlField(value, f"numeric{i}"))
-    query = SqlSelect(
-        select=fields,
-        from_table=tables[0],
-        ctes=ctes,
-        joins=[SqlJoin("CROSS", table) for table in tables[1:]],
-    )
-    return Statement(frozenset({"comparison_types"}), query)
+    return ctes, tables, types

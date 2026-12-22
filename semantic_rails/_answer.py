@@ -21,6 +21,7 @@ from functools import cached_property, wraps
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, get_args
 from zoneinfo import ZoneInfo
 
+from semantic_rails._literal_faults import LiteralFaults
 from semantic_rails._local_summaries import local_summaries
 from semantic_rails._statements._counts import coverage_sources
 from semantic_rails._statements._for_counts import (
@@ -139,7 +140,7 @@ class _OutOfDays(Exception):
     refused, never answered with a day wrapped or clamped."""
 
 
-class _IncompatibleColumns(Exception):
+class _IncompatibleTypes(Exception):
     def __init__(self, refusal: Refusal) -> None:
         self.refusal = refusal
 
@@ -177,7 +178,7 @@ def answer(
     query_tag: str | None,
     view: CallerView | None = None,
     bound: BoundView | None = None,
-    prepare_export: Callable[[Call, Any], None] | None = None,
+    prepare_export: Callable[[Call, Any, LiteralFaults], None] | None = None,
 ) -> QueryResult | Refusal:
     """The reply to a routed call: a dry run's, a run's, or `failed`; a `Refusal` when the
     statement builder cannot build the call.
@@ -211,8 +212,9 @@ def answer(
         return Refusal("not_available", "unsupported", None, _CANNOT)
     shape = _Shape(package, loaded, call, routed, built, now, lineage, view_echo)
     dry = shape.reply(None)
+    faults = LiteralFaults(loaded, routed, now, view, bound)
     if prepare_export is not None:
-        prepare_export(call, built)
+        prepare_export(call, built, faults)
     if dry_run or prepare_export is not None:
         # a dry run gives the verdict a run would: an executor that binds nothing is read for
         # it, and `execute` is never called
@@ -222,8 +224,10 @@ def answer(
             return Refusal("not_available", "unsupported", None, _UNBOUND)
         return dry
     try:
-        ran = _run(package, loaded, built, timeout_s, query_tag, connection, parsed, view, bound)
-    except _IncompatibleColumns as fault:
+        ran = _run(
+            package, loaded, built, timeout_s, query_tag, connection, parsed, view, bound, faults
+        )
+    except _IncompatibleTypes as fault:
         return fault.refusal
     except _Unbound:
         return Refusal("not_available", "unsupported", None, _UNBOUND)
@@ -346,6 +350,7 @@ def _run(
     call: ParsedCall,
     view: CallerView | None,
     bound: BoundView | None,
+    faults: LiteralFaults,
 ) -> _Ran:
     """Every statement of the call in order, on one connection. The row count runs only when the
     page does not hold every row. A statement's values are its placeholders' values, from the
@@ -413,6 +418,8 @@ def _run(
                         limited = isinstance(fault, StatementLimited)
                         ran.missed.setdefault(check, "out_of_time" if limited else fault.error.kind)
                         continue
+                    if refusal := faults.of_error(conn, fault.error):
+                        raise _IncompatibleTypes(refusal) from None
                     conditioned = reads_conditioned(loaded, statement.tree, bound)
                     raise _Failed(fault.error, conditioned=conditioned) from None
                 if "comparison_types" in statement.purposes:
@@ -427,7 +434,7 @@ def _run(
                             )
                         ) from None
                     if problem:
-                        raise _IncompatibleColumns(problem)
+                        raise _IncompatibleTypes(problem)
                 ran.rows[index] = (names, got.rows)
                 if "page" in statement.purposes:
                     page_rows = len(got.rows)

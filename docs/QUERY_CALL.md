@@ -271,7 +271,11 @@ Compare two columns with `=`, `!=`, `<`, `<=`, `>` or `>=`, for example
 `a != b` keeps rows with either or both values blank. Equality and ordered comparisons require
 both values to be present. If a required lookup has no matching member, the filter excludes the row even for
 `!=`. A measure reports the untested row under `unmatched`. Quote a text value, as in
-`state = 'active'`. Without quotes, `active` names another column.
+`state = 'active'`. Without quotes, `active` names another column. A text column of numbers takes
+quotes too: `frame_size < '56'`. A literal of another type is sent as written, because
+warehouses differ in which ones they cast. When DuckDB, PostgreSQL or ClickHouse refuses it, the
+reply is `invalid_request` with the column, its type and the literal to write. `dry_run` sends
+nothing, so it does not find this.
 `IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
 **Where the condition sits decides which groups are listed.** A call's `where` drops rows before
@@ -533,9 +537,9 @@ Every reply has one verdict; `not_available`, one reason.
 | Reason, with `not_available` | Means |
 |---|---|
 | `not_defined` | a name has no definition, or is `internal`, or is one `graph.yml` disallows (its entity first in `closest`) |
-| `raw_column` | a column was named where a defined name is required |
+| `raw_column` | a column was named where a defined name is required, in a formula with or without its table (`avg(cost_usd)`, `avg(sms_sends.cost_usd)`) |
 | `forbidden_by_rule` | a rule of a definition forbids it, such as adding a balance across days; or a composed column takes a name `graph.yml` disallows |
-| `unsupported` | the engine cannot compute this shape of question, such as a listing given `time` |
+| `unsupported` | the engine cannot compute this shape of question, such as a listing given `time`, or a formula of numbers with no measure |
 | `no_route` | nothing declared connects the measure's table (a listing's rows) to what was asked |
 | `not_permitted` | the caller's view hides it |
 
@@ -614,7 +618,7 @@ its purpose. On a run, `sql_also` lists those that ran.
 | Purpose | What it is for | Skipped when |
 |---|---|---|
 | `answer` | the rows | never |
-| `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not | the package files settle every type |
+| `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not. A call the warehouse refused over a type sends one more, to name the literal to change | the package files settle every type |
 | `rows_total` | how many rows the answer has beyond this page | the page holds every row |
 | `total` | each column over all rows, since a ratio or a distinct count is no sum of its groups | the call is a listing, or no column has a total |
 | `data_through` | the last day with data, one statement per table and clock: which periods are partial | the call has no window and no grain |
@@ -648,6 +652,7 @@ every one.
 | neither a metric nor a `by` entry | name a measure or metric, or list with `by` alone |
 | a table or model name where an entity belongs | "write the entity or role" |
 | a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`; the `for` form |
+| a literal the warehouse will not compare with its column (`frame_size < 56` on a text column), found when the call runs | the comparison with a literal of the column's type: `frame_size < '56'` |
 | `like`; a function the grammar does not know | `contains`, `starts_with`, `ends_with`; the functions it knows |
 | the same key twice in the JSON text | send it once |
 
