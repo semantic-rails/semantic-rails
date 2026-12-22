@@ -164,8 +164,8 @@ def _plain_name(raw: str) -> bool:
 
 def _quote_ident(value: str) -> str:
     raw = str(value)
-    if _plain_name(raw):
-        dialect = _ACTIVE_DIALECT.get()
+    dialect = _ACTIVE_DIALECT.get()
+    if _plain_name(raw) and (dialect is None or raw.upper() not in dialect.reserved_words):
         folds = (
             _AS_WRITTEN.get()
             and dialect is not None

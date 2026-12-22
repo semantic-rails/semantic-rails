@@ -25,6 +25,13 @@ from .base import SqlDialect
 from .expressions import PORTABLE_CALL_NAMES, _value_and_key_known, backslash_quoted_string_literal
 from .mixins import _ConvertTimezone, _OrderedSetPercentile
 
+# As a table's alias, and as a column in an expression (docs.databricks.com/aws/en/sql/
+# language-manual/sql-ref-reserved-words).
+_RESERVED = """
+ANTI CROSS DEFAULT EXCEPT FALSE FULL INNER INTERSECT JOIN LATERAL LEFT MASK MINUS NATURAL NULL ON
+RIGHT SEMI TRUE UNION USING
+"""
+
 
 @dataclass(frozen=True)
 class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
@@ -46,6 +53,7 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     name: str = "databricks"
     offset_only_limit = "ALL"  # its LIMIT is a 32-bit count
     quoted_identifiers_case_sensitive = False
+    reserved_words = frozenset(_RESERVED.split())
     reads_coverage = True
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
     # A column's own collation (UNICODE, UTF8_LCASE) is set aside: LIKE reads binary text.

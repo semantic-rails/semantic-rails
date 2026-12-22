@@ -36,6 +36,9 @@ class SqlDialect:
     # Whether quoted names are case-sensitive (Postgres, Snowflake, ClickHouse); DuckDB, BigQuery,
     # Databricks and Athena read a quoted name in any ASCII case as one column.
     quoted_identifiers_case_sensitive = True
+    # The words, in upper case, that this warehouse takes as a name only in quotes, beyond the few
+    # that are quoted on every warehouse.
+    reserved_words: ClassVar[frozenset[str]] = frozenset()
     # How a text word folds both its column and its text ("{}" is the operand), so the two always
     # fold alike: one Unicode-aware lowercase function on every warehouse.
     case_fold = "LOWER({})"

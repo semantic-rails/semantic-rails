@@ -22,7 +22,14 @@ from semantic_rails.loader import load_package_texts
 from semantic_rails.renderer import render_statement
 from semantic_rails.routing import route_call
 from semantic_rails.seam import bind_view, verify_statement
-from semantic_rails.sql_ast import SqlIdentifier, SqlLiteral, SqlTableRef, StatementSet
+from semantic_rails.sql_ast import (
+    SqlField,
+    SqlIdentifier,
+    SqlLiteral,
+    SqlSelect,
+    SqlTableRef,
+    StatementSet,
+)
 
 WAREHOUSES = ("snowflake", "bigquery", "databricks")
 COUNT = {"metrics": ["accounts"]}
@@ -640,3 +647,33 @@ def test_compared_routes_number_their_rows_in_an_order():
     assert set(_counts(SimpleNamespace(one=one), sides, SqlTableRef("events"), 3).values()) == {0}
     assert "ROW_NUMBER() OVER (ORDER BY old0 ASC) AS source_id" in seen[0]
     assert "OVER ()" not in seen[0]
+
+
+# Words each warehouse reserves and the others do not, as its own documentation lists them.
+RESERVED = {
+    "bigquery": ("`", ("groups", "hash", "window")),
+    "databricks": ("`", ("anti", "minus", "semi")),
+    "athena": ('"', ("first", "skip", "table")),
+}
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_a_word_the_warehouse_reserves_is_quoted_as_a_name(warehouse):
+    quote, reserved = RESERVED.get(warehouse, ("", ()))
+    for word in (word for _, words in RESERVED.values() for word in words):
+        read = SqlSelect(
+            [SqlField(SqlIdentifier([word, "id"]), "id"), SqlField(SqlIdentifier([word]), "n")],
+            SqlTableRef(f"mail.{word}", word),
+        )
+        name = f"{quote}{word}{quote}" if word in reserved else word
+        written = re.findall(rf"[`\"]?\b{word}\b[`\"]?", render_statement(read, warehouse).sql)
+        assert written == [name] * 4
+
+
+def test_bigquery_quotes_the_groups_a_call_fills(package_on):
+    """The periods with no rows are filled in for each group, listed in a CTE named `groups`."""
+    months = {"grain": "month", "fill": "zero", "now": "2026-04-01T12:00:00Z"}
+    call = {"metrics": ["emails_sent"], "by": ["account.plan"], "time": months}
+    out = query(package_on("bigquery"), call, dry_run=True)
+    assert "\n`groups` AS (" in out.sql and "CROSS JOIN `groups`" in out.sql
+    assert not re.search(r"(?<!`)\bgroups\b(?!`)", out.sql)
