@@ -19,6 +19,7 @@ import re
 import zoneinfo
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
@@ -227,6 +228,12 @@ class OwnerFields(StrictShape):
     technical_owner: MetadataText | None = None
 
 
+@cache
+def _iana_zones() -> dict[str, str]:
+    """Each zone of the IANA list, aliases included, by its name in lower case."""
+    return {name.lower(): name for name in zoneinfo.available_timezones()}
+
+
 class PackageFile(OwnerFields):  # package.yml
     package: Name | None = None  # default: the folder's name
     warehouse: Warehouse
@@ -242,18 +249,18 @@ class PackageFile(OwnerFields):  # package.yml
     @field_validator("timezone")
     @classmethod
     def _iana_zone(cls, value: str) -> str:
-        try:
-            zoneinfo.ZoneInfo(value)
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
-            raise PydanticCustomError(
-                "bad_value",
-                "{problem}",
-                {
-                    "problem": "timezone is not a time zone of the IANA list.",
-                    "fix": "write an IANA zone, such as timezone: UTC or timezone: America/Denver",
-                },
-            ) from None
-        return value
+        # Against the list, not by loading the zone: that reads a file, so whether another case
+        # loads depends on the machine's file system, and warehouses differ on it too.
+        exact = _iana_zones().get(value.lower())
+        if exact == value:
+            return value
+        if exact is None:
+            problem = "timezone is not a time zone of the IANA list."
+            fix = "write an IANA zone, such as timezone: UTC or timezone: America/Denver"
+        else:
+            problem = f"timezone is not written as the IANA list writes it: {exact}."
+            fix = f"write timezone: {exact}"
+        raise PydanticCustomError("bad_value", "{problem}", {"problem": problem, "fix": fix})
 
     @model_validator(mode="after")
     def _connection_keys(self) -> PackageFile:

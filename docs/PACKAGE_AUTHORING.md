@@ -35,7 +35,7 @@ Pigeon's files, in [`examples/pigeon`](../examples/pigeon), are one.
 | `schema` | yes | where a `table:` with no dots is read; it may be `catalog.schema` |
 | `connection` | no | the options that are not secret (below) |
 | `business_owner`, `technical_owner` | no | logical owner IDs used as independent package defaults |
-| `timezone` | no; `UTC` | an IANA zone such as `America/Denver`: days, weeks and "now" are taken in it; every reply states it. A date clock is its own day in every zone, a plain timestamp is taken as stored in UTC, and a timestamp with a zone is shown in this one |
+| `timezone` | no; `UTC` | an IANA zone such as `America/Denver`, in the list's own upper and lower case: days, weeks and "now" are taken in it; every reply states it. A date clock is its own day in every zone, a plain timestamp is taken as stored in UTC, and a timestamp with a zone is shown in this one |
 | `week_start` | no; `monday` | `monday` or `sunday` |
 | `fill.empty_periods` | no; `none` | `none` or `zero`, for periods with no rows; a call may ask for the other ([what `zero` fills](QUERY_CALL.md#time)) |
 | `fill.snapshot_gaps` | no; `none` | `none` or `carry_forward`, for a snapshot member with no row on a closing day |

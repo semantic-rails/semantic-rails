@@ -182,10 +182,31 @@ def test_an_unknown_iana_zone_is_bad_value_at_its_line(pigeon_texts, load, edit,
     assert has(result, "bad_value", "package.yml", 4), show(result)
 
 
-def test_an_iana_zone_loads(pigeon_texts, load, edit):
-    edit(pigeon_texts, "package.yml", "timezone: UTC", "timezone: America/Denver")
+@pytest.mark.parametrize("zone", ["America/Denver", "US/Mountain", "Etc/UTC", "GMT0", "EST5EDT"])
+def test_an_iana_zone_or_alias_loads_as_written(pigeon_texts, load, edit, zone):
+    edit(pigeon_texts, "package.yml", "timezone: UTC", f"timezone: {zone}")
     result = load(pigeon_texts)
-    assert result.findings == () and result.loaded.timezone == "America/Denver"
+    assert result.findings == () and result.loaded.timezone == zone
+
+
+@pytest.mark.parametrize(
+    "written, exact",
+    [
+        ("america/denver", "America/Denver"),
+        ("AMERICA/DENVER", "America/Denver"),
+        ("us/mountain", "US/Mountain"),
+        ("utc", "UTC"),
+    ],
+)
+def test_a_zone_in_another_case_is_bad_value_naming_the_exact_one(
+    pigeon_texts, load, edit, found, written, exact
+):
+    # On every machine: a file system that ignores case would load the zone.
+    edit(pigeon_texts, "package.yml", "timezone: UTC", f"timezone: {written}")
+    (finding,) = found(load(pigeon_texts), "bad_value")
+    assert (finding.file, finding.line) == ("package.yml", 4)
+    assert finding.problem == f"timezone is not written as the IANA list writes it: {exact}."
+    assert finding.fix == f"write timezone: {exact}"
 
 
 @pytest.mark.parametrize(
