@@ -158,11 +158,18 @@ def result_operand(ctx: Ctx, ref: Reference) -> ComparisonOperand | None:
 def comparison_types(ctx: Ctx) -> Statement | None:
     """One schema-only statement, even for comparisons across different models.
     Each operand's type exists on an empty table. No row values leave the database."""
-    if not ctx.comparisons and not ctx.numeric_inputs:
+    if not ctx.comparisons and not ctx.numeric_inputs and not ctx.relied_on:
         return None
     operands_to_read = dict.fromkeys(operand for pair in ctx.comparisons for operand in pair)
     operands_to_read.update(ctx.numeric_inputs)
     ctes, tables, types = _operand_types(ctx, operands_to_read)
+    relied = sorted((need for need in ctx.relied_on if need[0] != "takes"), key=repr)
+    beside: dict[tuple[str, str], list[Any]] = {}  # what is written beside each column
+    for need in sorted((need for need in ctx.relied_on if need[0] == "takes"), key=repr):
+        beside.setdefault(need[1], []).append(need[2])
+    held_ctes, held_tables, held = _stored_types(ctx)
+    ctes += held_ctes
+    tables += held_tables
 
     def operand_type(source: ComparisonOperand) -> SqlExpr:
         if isinstance(source, str) or source[0]:
@@ -183,7 +190,57 @@ def comparison_types(ctx: Ctx) -> Statement | None:
             numeric = SqlIn(value, [SqlLiteral(f"pg_catalog.{kind}") for kind in kinds])
             value = SqlCase([SqlCaseWhen(numeric, SqlLiteral("numeric"))], SqlLiteral("other"))
         fields.append(SqlField(value, f"numeric{i}"))
-    return _types_statement(fields, ctes, tables)
+    for i, (what, *columns) in enumerate(relied):
+        word = {"one type": "same"}.get(what, what)
+        fields += [
+            SqlField(_named_type(ctx, held[column]), f"{word}{i}_{j}")
+            for j, column in enumerate(columns)
+        ]
+    fields += [
+        SqlField(_named_type(ctx, held[column]), f"takes{i}") for i, column in enumerate(beside)
+    ]
+    written = tuple((f"takes{i}", tuple(values)) for i, values in enumerate(beside.values()))
+    return replace(_types_statement(fields, ctes, tables), written=written)
+
+
+def _stored_types(
+    ctx: Ctx,
+) -> tuple[list[SqlCte], list[SqlTableRef], dict[tuple[str, str], SqlExpr]]:
+    """The type of each column `_computed` relies on, read over no rows."""
+    from ._computed import named
+
+    ctes: list[SqlCte] = []
+    tables: list[SqlTableRef] = []
+    types: dict[tuple[str, str], SqlExpr] = {}
+    for read, columns in ctx.typed_by:
+        made = named(ctx, read)
+        ctes += made.ctes
+        empty = replace(made, where=[*made.where, SqlLiteral(False)], ctes=[])
+        relation = _typed(ctx, empty, len(columns), ctes, tables)
+        for i, column in enumerate(columns):
+            types[column] = SqlIdentifier([relation, f"c{i}_type"])
+    return ctes, tables, types
+
+
+def _typed(
+    ctx: Ctx, empty: SqlSelect, count: int, ctes: list[SqlCte], tables: list[SqlTableRef]
+) -> str:
+    """The relation whose ``c<i>_type`` names the type of each ``v<i>`` of ``empty``."""
+    from ._answer import _with_types
+
+    name = ctx.name("operand_columns")
+    relation = ctx.name("operand_types")
+    typed = _with_types(
+        ctx,
+        [SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "n")],
+        name,
+        SqlCte(name, empty),
+        [(i, f"v{i}") for i in range(count)],
+        probe=True,
+    )
+    ctes.append(SqlCte(relation, typed))
+    tables.append(SqlTableRef(relation, relation))
+    return relation
 
 
 def _named_type(ctx: Ctx, value: SqlExpr) -> SqlExpr:
@@ -206,7 +263,6 @@ def _operand_types(
     ctx: Ctx, operands_to_read: Iterable[ComparisonOperand]
 ) -> tuple[list[SqlCte], list[SqlTableRef], dict[ComparisonOperand, SqlExpr]]:
     """The type of each operand, read from the operand over no rows."""
-    from ._answer import _with_types
     from ._frame import Reader, Shape
 
     leads = list(ctx.routed.measures)
@@ -255,19 +311,8 @@ def _operand_types(
             else:
                 expr = source.reading(path, reader.moment(lead, path.reference))
             values.append(SqlField(expr, f"v{i}"))
-        name = ctx.name("operand_columns")
-        empty = SqlCte(name, source.select(values, where=[SqlLiteral(False)]))
-        relation = ctx.name("operand_types")
-        typed = _with_types(
-            ctx,
-            [SqlField(SqlCall("COUNT", [SqlLiteral(1)]), "n")],
-            name,
-            empty,
-            [(i, f"v{i}") for i in range(len(values))],
-            probe=True,
-        )
-        ctes.append(SqlCte(relation, typed))
-        tables.append(SqlTableRef(relation, relation))
+        empty = source.select(values, where=[SqlLiteral(False)])
+        relation = _typed(ctx, empty, len(values), ctes, tables)
         for i, operand in enumerate(operands):
             types[operand] = SqlIdentifier([relation, f"c{i}_type"])
     return ctes, tables, types

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from semantic_rails._hidden import column_hidden
 from semantic_rails.grammar import ChainStep, Reference, print_tree
 from semantic_rails.package_model import KeyLine, LoadedPackage, ModelDef
 from semantic_rails.refusal import ByName, CallError, Instead, Option, Refusal
@@ -226,6 +227,8 @@ def _single(
         return _role_reading(package, model, own[name], name, text, place, "")
     if name in package.graph.entities:
         return _entity_reading(package, model, name, text, place, "")
+    if left_out(package, model, name):
+        return _refuse("not_defined", text, f"{text} is not defined for these rows.")
     if name in defn.dimensions or (name in defn.derived and not _is_key_column(defn, name)):
         return Reading(
             text, text, place, "dimension", None, None, None, None, (), model, (name,), False
@@ -266,19 +269,25 @@ def _single(
     return _elsewhere(package, model, name, text, place)
 
 
+def left_out(package: LoadedPackage, model: str, name: str) -> bool:
+    """Whether a bare column of one table is left out of an edition of the package, whatever the
+    warehouse holds."""
+    return package.whole is not None and column_hidden(package.whole, model, name, package.unknown)
+
+
 def column_readers(
     package: LoadedPackage, name: str, models: Sequence[str] | None = None
 ) -> list[str]:
     """The measures (of ``models``, or of every table) whose argument or own ``where`` reads the
     column ``name``. The package holds no list of a table's columns, so what its measures read
-    is what is known of them; nothing is, of a name left out of an edition."""
+    is what is known of them; nothing is, of a column left out of an edition."""
     found: list[str] = []
-    if name in package.unknown:
-        return found
     for model in package.models if models is None else models:
         for measure in package.models[model].measures:
             tree = package.measures[measure].tree
             if name in _row_names(tree.argument) or name in _row_names(tree.where):
+                if left_out(package, model, name):
+                    break
                 found.append(measure)
     return found
 

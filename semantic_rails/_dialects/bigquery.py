@@ -108,6 +108,13 @@ class BigQueryDialect(SqlDialect):
         # elapsed-duration overload.
         return self.date_diff(unit, SqlCast(start_expr, "DATETIME"), SqlCast(end_expr, "DATETIME"))
 
+    settles_range = True
+
+    def settles_literal(self, value: Any) -> bool:
+        # A literal is coerced to the column's type, or refused, when the query is analyzed
+        # (cloud.google.com/bigquery/docs/reference/standard-sql/conversion_rules).
+        return True
+
     def cast_type_name(self, logical_type: str) -> str:
         # DECIMAL never reaches here: decimal_cast is False.
         base = logical_type.split("(")[0]

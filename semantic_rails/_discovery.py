@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from semantic_rails._catalog import Entry, Suppliers
-from semantic_rails._hidden import hidden_columns, hidden_names, text_hidden
+from semantic_rails._hidden import hidden_columns, hidden_names, line_hidden
 from semantic_rails.caller_view import CallerView
 from semantic_rails.contracts._walk import _measure_columns, _real_columns
 from semantic_rails.package_model import LoadedPackage
@@ -31,7 +31,7 @@ def inspect_entries(
             return set()
         if entry.kind == "measure":
             measure = package.measures[entry.name]
-            if text_hidden(measure.text, hidden):
+            if line_hidden(package, measure.name, hidden):
                 return set()
             models = {measure.model}
             columns = _measure_columns(package, package.models[measure.model], measure.tree)

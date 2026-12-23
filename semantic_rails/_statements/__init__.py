@@ -15,7 +15,7 @@ from semantic_rails.dialects import ClickHouseDialect
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.grammar import print_tree
 from semantic_rails.refusal import Refusal
-from semantic_rails.sql_ast import Statement, StatementSet
+from semantic_rails.sql_ast import SqlSelect, Statement, StatementSet
 
 from ._answer import (
     Column,
@@ -32,11 +32,13 @@ from ._answer import (
     total,
 )
 from ._comparison import LiteralUse, comparison_types, literal_uses
+from ._computed import computed_first
 from ._context import Ctx, Unsupported
 from ._counts import data_through, unmatched
 from ._equi import equal_joins
 from ._for_counts import for_counts
 from ._no_rows import blank_over_no_rows
+from ._rows_first import rows_first
 
 if TYPE_CHECKING:
     from semantic_rails.package_model import LoadedPackage
@@ -86,25 +88,24 @@ def build(
                 None if unfilled is None else unfilled.tree,
             )
         )
+        statements = computed_first(ctx, statements)
         answer_tree = answer.tree
-        if isinstance(ctx.dialect, ClickHouseDialect):  # joins compare by equality alone
-            # and an aggregate over no rows reads blank there too
-            scoped = bool(view and view.conditions)
-            answer_tree = blank_over_no_rows(equal_joins(answer_tree, ctx.dialect, scoped=scoped))
-            statements = [
-                replace(s, tree=blank_over_no_rows(equal_joins(s.tree, ctx.dialect, scoped=scoped)))
-                for s in statements
-            ]
+        if isinstance(ctx.dialect, ClickHouseDialect):
+            answer_tree = _on_clickhouse(ctx, answer_tree)
+            statements = [replace(s, tree=_on_clickhouse(ctx, s.tree)) for s in statements]
         names = answer.names
         before_show = None
         if ctx.call.show is not None:
             names = shown_names(ctx, keys, names)
             before_show = answer_tree
             answer_tree = project(ctx.fresh(), before_show, names, [])
-            shown_page = project(ctx.fresh(), statements[0].tree, names, [])
-            statements[0] = replace(statements[0], tree=shown_page)
-        types = _equal_types(ctx, comparison_types(ctx.fresh()))
-        if types is not None:
+            statements = [
+                replace(s, tree=project(ctx.fresh(), s.tree, names, []))
+                if "page" in s.purposes
+                else s
+                for s in statements
+            ]
+        if (types := _types(ctx)) is not None:
             statements.insert(0, types)
     except InvalidPresentation as fault:
         return Refusal(
@@ -122,10 +123,12 @@ def build(
     return StatementSet(answer_tree, names, tuple(sorted(statements, key=_turn)), before_show)
 
 
-# The type gate, the page, then the checks: the unmatched rows first, since they say what the rows
-# leave out, so they are the last to go without when the checks' time runs out.
+# The type gate, the values the call computes, the page, then the checks: the unmatched rows first,
+# since they say what the rows leave out, so they are the last to go without when the checks' time
+# runs out.
 _RUN_ORDER = (
     "comparison_types",
+    "computed_values",
     "page",
     "unmatched",
     "rows_total",
@@ -154,12 +157,39 @@ def _begun(
     return ctx, keys, columns
 
 
+def before_rows(ctx: Ctx, trees: list[SqlSelect]) -> tuple[list[SqlSelect], list[Statement]]:
+    """Statements that are not a call's own, a page of values, as the warehouse runs them, and what
+    runs before them: the types they rely on, then the values they compute. ``Unsupported`` is
+    raised as by ``computed_first``."""
+    read = [Statement(frozenset({"page"}), tree) for tree in trees]
+    computed = [s for s in computed_first(ctx, read) if s not in read]
+    if isinstance(ctx.dialect, ClickHouseDialect):
+        trees = [_on_clickhouse(ctx, tree) for tree in trees]
+        computed = [replace(s, tree=_on_clickhouse(ctx, s.tree)) for s in computed]
+    types = _types(ctx)
+    return trees, computed if types is None else [types, *computed]
+
+
+def _types(ctx: Ctx) -> Statement | None:
+    """The type statement, once ``computed_first`` has said what the types have to be."""
+    return _equal_types(ctx, comparison_types(ctx.fresh()))
+
+
 def _equal_types(ctx: Ctx, types: Statement | None) -> Statement | None:
     """The type statement as ClickHouse joins it, by equality alone."""
     if types is None or not isinstance(ctx.dialect, ClickHouseDialect):
         return types
     scoped = bool(ctx.view and ctx.view.conditions)
     return replace(types, tree=equal_joins(types.tree, ctx.dialect, scoped=scoped))
+
+
+def _on_clickhouse(ctx: Ctx, tree: SqlSelect) -> SqlSelect:
+    """The statement as ClickHouse runs it: the rows a view shows read first, joins that compare
+    by equality alone, and an aggregate over no rows that reads blank too."""
+    scoped = bool(ctx.view and ctx.view.conditions)
+    made = equal_joins(rows_first(ctx, tree), ctx.dialect, scoped=scoped)
+    joined: SqlSelect = blank_over_no_rows(made)
+    return joined
 
 
 def literals(

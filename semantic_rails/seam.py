@@ -489,10 +489,11 @@ def permit_clocks(
     lends it (`order.ordered_at`). The call wrote no clock, so `permit` saw none; when that clock
     is hidden the rows would be cut and grouped by it and the reply would say how far its data
     runs. A measure of a snapshot table is read at a day of its clock whether or not the call
-    asks by time, and the reply says which day. Either call is `hidden_name`, naming what the
-    call wrote that the clock dates and never the clock. A measure of any other table, with no
-    window, no grain and no `for` entry over a period of its own, is read without its clock,
-    and the call goes on."""
+    asks by time, and whatever clock it names, and the reply says which day; a listing of such a
+    table is refused with it. Either call is `hidden_name`, naming what the call wrote that the
+    clock dates and never the clock: the measures of snapshot tables first, which no change to the
+    call's time lets it read. A measure of any other table, with no window, no grain and no `for`
+    entry over a period of its own, is read without its clock, and the call goes on."""
     time = routed.call.time
     by_time = time is not None and not (
         time.start is None and time.end is None and time.grain is None
@@ -502,30 +503,28 @@ def permit_clocks(
     hidden = _hidden.hidden_names(package, view)
     if not hidden:
         return None
-    dated = {m.model for m in _routed_reads(routed) if m.clock is not None and m.clock in hidden}
-    # A snapshot whose day is a hidden clock's, dated by the one clock an edition leaves
-    dated |= {
-        m.model
-        for m in _routed_reads(routed)
-        if m.clock_set_by == "only_clock"
-        and (snapshot := package.models[m.model].snapshot) is not None
-        and snapshot.every in hidden
-    }
+    dated = {m.model for m in routed.measures if m.clock is not None and m.clock in hidden}
     if view.hidden_as == "not_defined":  # several clocks, each hidden: none was chosen
         dated |= {
             m.model
-            for m in _routed_reads(routed)
+            for m in routed.measures
             if m.clock is None
             and (clocks := package.models[m.model].clocks)
             and all(clock.name in hidden for clock in clocks)
         }
-    if not by_time:
-        dated = {model for model in dated if package.models[model].snapshot is not None}
+    listed = routed.listing
+    if listed is not None and (snapshot := package.models[listed.model].snapshot) is not None:
+        dated |= {listed.model} if snapshot.every in hidden else set()
+    kept_by = {model for model in dated if package.models[model].snapshot is not None}
+    if kept_by or not by_time:
+        dated, by_time = kept_by, False
     if not dated:
         return None
     names = list(
         dict.fromkeys(name for name, model in _counted(package, routed.call) if model in dated)
     ) or [m.name for m in routed.measures if m.model in dated]
+    if not names:  # a listing, by its own words
+        return _hidden_rows(routed.call, _listed_names(routed.call))
     joined = ", ".join(names)
     fix = _BY_TIME_FIX.format(joined) if by_time else f"Ask without {joined}."
     return NotPermitted(cause="hidden_name", entity=None, names=names, fix=fix)

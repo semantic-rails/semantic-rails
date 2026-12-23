@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any
@@ -82,20 +82,35 @@ _KINDS = {
 
 
 def literal_fault(
-    at: str, node: Comparison | InList, kind: str | None, *, clock: bool = False
+    at: str,
+    node: Comparison | InList,
+    kind: str | None,
+    *,
+    clock: bool = False,
+    exact: bool = False,
 ) -> CallError | None:
     """The fault of comparing a column of this family with a literal that is no value of it, with
     the comparison to write; None when every literal reads as one, or the family is not known.
 
     Some warehouses answer such a comparison (DuckDB casts the text of `code = 5`, ClickHouse
-    compares a moment with a number), so this explains a refusal and never makes one."""
+    compares a moment with a number), so this explains a refusal and never makes one, unless it
+    is ``exact``: then a literal is taken only as its column's own type is written, which every
+    warehouse compares whatever the rows hold."""
     if kind not in _KINDS:
         return None
     values = node.values if isinstance(node, InList) else (node.value,)
     period = clock and isinstance(node, Comparison)  # `ordered_at = 2026-01` is the whole month
-    wrong = [v for v in values if isinstance(v, Lit) and not _reads_as(kind, v, period)]
+    reads = _written_as if exact else _reads_as
+    wrong = [v for v in values if isinstance(v, Lit) and not reads(kind, v, period)]
     if not wrong:
         return None
+    if exact and kind == "number" == wrong[0].kind:
+        return CallError(
+            at=at,
+            problem=f"{print_tree(node.name)} is compared with a number of at most "
+            f"{_WHOLE_DIGITS} digits before the point and {_FRACTION_DIGITS} after it.",
+            fix="write the number with fewer digits",
+        )
     column, noun = _KINDS[kind]
     shown = print_tree(node.name)
     fixed = {id(v): _example(kind, v) for v in wrong}
@@ -133,6 +148,35 @@ def _reads_as(kind: str, value: Lit, period: bool) -> bool:
     except (ValueError, ArithmeticError):
         return False
     return True
+
+
+# The digits of a number that fit beside a column of any whole or decimal type in common use.
+_WHOLE_DIGITS, _FRACTION_DIGITS = 19, 9
+_EXACT = {
+    "time": re.compile(r"\d{4}-\d\d-\d\d([ T]\d\d:\d\d(:\d\d(\.\d{1,9})?)?(Z|[+-]\d\d:\d\d)?)?"),
+    "time-of-day": re.compile(r"\d\d:\d\d(:\d\d(\.\d{1,6})?)?"),
+    "uuid": re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"),
+}
+
+
+def _written_as(kind: str, value: Lit, period: bool) -> bool:
+    """Whether a literal is written as a value of this family is, in the one form every
+    warehouse reads."""
+    if value.kind == "number" == kind:
+        number = Decimal(value.value)  # type: ignore[arg-type]
+        exponent = number.normalize().as_tuple().exponent
+        return number.adjusted() < _WHOLE_DIGITS and (
+            isinstance(exponent, int) and -exponent <= _FRACTION_DIGITS
+        )
+    if value.kind in ("null", kind):
+        return True
+    if value.kind not in ("text", "period") or not _reads_as(kind, value, period):
+        return False
+    text = str(value.value)
+    if kind == "text" or (period and _period(text) is not None):
+        return True
+    form = _EXACT.get(kind)
+    return form is not None and form.fullmatch(text) is not None
 
 
 _BOOLEAN_TEXTS = {"true", "false", "t", "f", "yes", "no", "y", "n", "on", "off", "1", "0"}
@@ -183,10 +227,25 @@ def scalar_type(raw: str | None) -> str | None:
     return {"time": "datetime", "text": "text", "boolean": "bool"}.get(family(raw) or "")
 
 
-def probe_problem(rows: tuple[tuple[Any, ...], ...], columns: tuple[str, ...]) -> Refusal | None:
-    pairs = sum(name.startswith("t") for name in columns)
+def probe_problem(
+    rows: tuple[tuple[Any, ...], ...],
+    columns: tuple[str, ...],
+    written: Mapping[str, Sequence[Any]] | None = None,
+) -> Refusal | None:
+    """Why the types read refuse the call, or None. ``written``: the values that the call compares
+    with the column a field ``takes`` names the type of."""
+    pairs = sum(re.fullmatch(r"t\d+_\d", name) is not None for name in columns)
     if len(rows) != 1 or not columns or len(rows[0]) != len(columns) or pairs % 2:
         raise ValueError("The warehouse returned an unreadable type check.")
+    relied = [
+        i
+        for i, name in enumerate(columns)
+        if name.startswith(("number", "text", "flag", "same", "takes"))
+    ]
+    held = {columns[i]: str(rows[0][i]) for i in relied}
+    if problem := _not_held(held, written or {}):
+        return Refusal("not_available", "unsupported", None, problem)
+    rows = (tuple(raw for i, raw in enumerate(rows[0]) if i not in relied),)
     types = [family(str(raw)) for raw in rows[0]]
     for left, right in zip(types[:pairs:2], types[1:pairs:2], strict=True):
         if problem := mismatch(left, right):
@@ -198,4 +257,105 @@ def probe_problem(rows: tuple[tuple[Any, ...], ...], columns: tuple[str, ...]) -
             None,
             "This operation requires a supported numeric min/max input.",
         )
+    return None
+
+
+# The first and the last year whose days every type of a date or a moment holds; one that counts
+# nanoseconds in 64 bits ends in 2262.
+CERTAIN_YEARS = range(1700, 2200)
+_DAY = re.compile(r"\d{4}-\d\d-\d\d")
+_MOMENT = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d{1,6})?")
+_WHOLE = re.compile(r"-?\d{1,38}")
+_DECIMAL = re.compile(r"(?:DECIMAL\d*|NUMBER|NUMERIC)\((\d+)(?:,\s*(\d+))?\)(?:\[SB\d+\])?")
+_INT = re.compile(r"(U?)(TINY|SMALL|BIG|HUGE)?INT(EGER|8|16|32|64|128|256)?")
+_BITS = {"TINY": 8, "SMALL": 16, "BIG": 64, "HUGE": 128}
+_FLOATS = ("DOUBLE", "FLOAT", "REAL")
+
+
+def certain_day(text: str) -> bool:
+    """Whether ``text`` is a real day, or a moment of one, that every type of either holds."""
+    try:
+        return dt.datetime.fromisoformat(text).year in CERTAIN_YEARS
+    except ValueError:
+        return False
+
+
+def takes(raw: str, value: Any) -> bool:
+    """Whether a column of the type ``raw`` holds ``value``, as a condition writes it. A warehouse
+    turns the value into the column's type when it compares the first row, so one the type does not
+    hold stops a statement that finds a row and no other. What is not known here is not held."""
+    name, kind = _unwrapped_type(raw), family(raw)
+    if isinstance(value, bool):
+        return kind == "boolean"
+    if isinstance(value, int):
+        return kind == "number" and _holds_whole(name, value, compared=True)
+    if not isinstance(value, str) or kind == "text":
+        return isinstance(value, str)
+    if kind == "number":
+        whole = _WHOLE.fullmatch(value) is not None
+        return whole and _holds_whole(name, int(value), compared=False)
+    if kind == "time":
+        written = _DAY.fullmatch(value) or (name != "DATE" and _MOMENT.fullmatch(value))
+        return bool(written) and certain_day(value)
+    return kind == "uuid" and _EXACT["uuid"].fullmatch(value) is not None
+
+
+def _holds_whole(name: str, value: int, *, compared: bool) -> bool:
+    """Whether a type of numbers holds a whole one. ``compared``: a number beside a column of whole
+    numbers is compared in 64 bits where the column's type has fewer."""
+    if made := _DECIMAL.fullmatch(name):
+        return abs(value) < 10 ** (int(made[1]) - int(made[2] or 0))
+    if made := _INT.fullmatch(name):
+        bits = int(made[3]) if (made[3] or "").isdigit() else _BITS.get(made[2] or "", 32)
+        if compared and -(2**63) <= value < 2**63:
+            return True
+        return 0 <= value < 2**bits if made[1] else -(2 ** (bits - 1)) <= value < 2 ** (bits - 1)
+    if name.startswith(_FLOATS):
+        return abs(value) < 10**38
+    return name in {"NUMERIC", "BIGNUMERIC", "DECIMAL"} and abs(value) < 10**19
+
+
+# Whole numbers of at most 64 bits, or decimals with no fraction: each fits beside the others.
+_WHOLE_TYPE = re.compile(
+    r"U?(?:(?:TINY|SMALL|BIG)INT|INT(?:EGER|8|16|32|64)?)"
+    r"|(?:DECIMAL|NUMBER|NUMERIC)\(\d+(?:,\s*0)?\)(?:\[SB\d+\])?"
+)
+
+
+def _one_type(first: str, second: str) -> bool:
+    """Whether two columns compare with neither converted to a type that may not hold it."""
+    left, right = _unwrapped_type(first), _unwrapped_type(second)
+    if left == right or family(first) == family(second) == "text":
+        return True
+    return bool(_WHOLE_TYPE.fullmatch(left) and _WHOLE_TYPE.fullmatch(right))
+
+
+def _not_held(held: dict[str, str], written: Mapping[str, Sequence[Any]]) -> str | None:
+    """Why a call under row conditions is refused for the types of its columns: a comparison would
+    convert a column, for the rows the view hides too. It names no column: the view may hide it."""
+    for name, raw in held.items():
+        if name.startswith("takes"):
+            if not all(takes(raw, value) for value in written[name]):
+                return (
+                    "This call compares a column with a value that the column's type may not hold, "
+                    "so it is not answered under a caller's row conditions. Compare each column "
+                    "with a value of its own type."
+                )
+            continue
+        if name.startswith("same"):
+            if name.endswith("_0") and not _one_type(raw, held[name[:-1] + "1"]):
+                return (
+                    "Two columns this call joins or compares hold different types, so it is not "
+                    "answered under a caller's row conditions. Give both one type in the warehouse."
+                )
+            continue
+        what = name.rstrip("0123456789_")
+        wanted = {"number": "number", "text": "text", "flag": "boolean"}[what]
+        if family(raw) != wanted:
+            noun = {"number": "a number", "text": "a text", "flag": "true or false"}[what]
+            return (
+                f"This call compares a column with {noun}, and the column holds no such value, so "
+                "it is not answered under a caller's row conditions. Compare each column with a "
+                "value of its own type."
+            )
     return None

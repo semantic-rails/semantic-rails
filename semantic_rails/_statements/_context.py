@@ -49,6 +49,7 @@ from semantic_rails.sql_ast import (
     SqlCast,
     SqlExpr,
     SqlLiteral,
+    SqlSelect,
     SqlTableRef,
     boolean_chain,
     relation_names,
@@ -99,6 +100,16 @@ class ReplayTimestamp(SqlCast):
         return (
             ReplayTimestamp(value, like.type_name) if isinstance(like, ReplayTimestamp) else value
         )
+
+
+class ViewTest(SqlBinary):
+    """A test of the caller's view on a counted row, one entry of the WHERE that reads the row."""
+
+    @classmethod
+    def of(cls, tests: list[SqlExpr]) -> SqlExpr:
+        joined = boolean_chain("AND", tests)
+        assert isinstance(joined, SqlBinary)
+        return cls(joined.left, joined.op, joined.right)
 
 
 class SessionTime(SqlCast):
@@ -200,6 +211,14 @@ class Ctx:
     conditions: list[tuple[Any, Callable[[Reference], ComparisonOperand | None]]] = field(
         default_factory=list, init=False
     )
+    # What `_computed` reads the finished statements by: the model of each table alias. What it leaves for the type check: the columns the short list relies on, and
+    # the reads that give their types, each with the columns it lists.
+    aliases: dict[str, str] = field(default_factory=dict, init=False)
+    read_at: dict[tuple[str, str], Any] = field(default_factory=dict, init=False)
+    relied_on: set[Any] = field(default_factory=set, init=False)
+    typed_by: list[tuple[SqlSelect, list[tuple[str, str]]]] = field(
+        default_factory=list, init=False
+    )
     # Every name the statement being built has, in lower case.
     _taken: set[str] = field(default_factory=set, init=False)
     # Schema, table and output names that a generated CTE or table alias must not shadow.
@@ -255,7 +274,9 @@ class Ctx:
         """The alias of a model's table: its name and a number, ``accounts_1``, then
         ``accounts_2``; with the number it is never a word of SQL, whatever the model is named,
         nor a schema's or a table's name the statement reads."""
-        return self._first_free(f"{model}_{n}" for n in itertools.count(1))
+        found = self._first_free(f"{model}_{n}" for n in itertools.count(1))
+        self.aliases[found] = model
+        return found
 
     def _first_free(self, names: Iterable[str]) -> str:
         """Tested by the whole name and not counted by its stem: the second ``known_tags`` and the

@@ -308,16 +308,17 @@ def test_a_hidden_version_is_counted_as_no_version_not_as_two(chain):
     assert cases["two_versions"] == (0, 0)
 
 
-def test_a_dated_lookup_on_a_derived_key_reads_only_visible_versions(tmp_path, duckdb_built):
+def test_a_lookup_joined_by_a_computed_key_is_not_answered(tmp_path, duckdb_built):
+    """A join tests every row a table holds, so nothing in it is computed or converted."""
     model = MODELS["customer_levels"].replace("customer_id: unique", "lookup_customer: unique")
     models = MODELS | {"customer_levels": model + "derived:\n  lookup_customer: customer_id + 0\n"}
     built = duckdb_built(tmp_path, graph=GRAPH, models=models, tables=TABLES, name="chain")
     result = query(built.package, BY_NOTE, caller_view=OSLO_VIEW, connection=built.connection)
-    assert result.verdict == "defined", result.message
-    assert result.rows == CASES["count_as_of_now"][2]
-    cases = _counts(result, "customer")
-    assert cases["no_version"] == (1, 1)
-    assert cases["two_versions"] == (0, 0)
+    assert (result.verdict, result.reason) == ("not_available", "unsupported")
+    assert "joins or tests rows by a value that is computed" in result.message
+    assert result.sql is None
+    plain = query(built.package, BY_NOTE, connection=built.connection)
+    assert plain.verdict == "defined"
 
 
 @pytest.mark.parametrize(("call", "rows"), CONTROLS.values(), ids=CONTROLS)

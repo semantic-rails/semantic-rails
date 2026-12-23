@@ -59,6 +59,7 @@ from ._context import (
 )
 from ._formula import Atom, Converted, Leaf, Members, PerStat, evaluate, parts, require_numeric
 from ._lower import condition, row_value
+from ._shown import Shown
 from ._source import Source
 
 _STATS = {"sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}
@@ -104,9 +105,14 @@ class Grouped:
     summed: frozenset[Atom] = frozenset()
 
     periods_filled: bool = False
+    # What shows a row of the table read, under a row condition; and whether a group column is
+    # worked out for the shown rows only, so that a condition or an order reads the grouped rows.
+    shown: Shown | None = None
+    guarded: bool = False
 
     def select(self, fields: list[SqlField], **changes: Any) -> SqlSelect:
-        return replace(self.base, select=fields, group_by=list(self.keys), **changes)
+        made = replace(self.base, select=fields, group_by=list(self.keys), **changes)
+        return made if self.shown is None else self.shown.fields(made)
 
 
 @dataclass(frozen=True)
@@ -245,6 +251,8 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         values,
         {leaf: add for leaf, (_, add) in aggregates.items()},
         frozenset(summed),
+        shown=reader.source.shown(),
+        guarded=reader.guarded,
     )
 
 
@@ -276,6 +284,7 @@ class Reader:
         self.clock = clock_of(ctx, self.source, lead)
         self.local = None if self.clock is None else ctx.local(self.clock)
         self.keys: list[SqlExpr] = []
+        self.guarded = False  # whether a group column is worked out for the shown rows only
 
     def prepare(self, extra_for: tuple[ForEntry, ...]) -> None:
         """The group columns, the window, the call's filters, the view and the for entries."""
@@ -292,8 +301,26 @@ class Reader:
             for item in ctx.call.where:
                 self.source.where.append(self.filter(item, lead))
         self.source.apply_view(self.local)
+        self._show_keys()
         for index, entry in enumerate((*shape.for_, *extra_for)):
             self._for(entry, index)
+
+    def _show_keys(self) -> None:
+        """Under a row condition, a group column that a row's value could stop, or that a
+        ``having`` of the call reads, is worked out for the shown rows only. A period is the
+        clock's own, which the view's tests are read at."""
+        shown = self.source.shown()
+        if shown is None:
+            return
+        read = {written(r) for item in self.ctx.call.having for r in references_in(item)}
+        if read <= {metric.name for metric in self.ctx.call.metrics}:
+            read = set()
+        kept = [
+            shown.only(key) if read else key if column.grain is not None else shown.value(key)
+            for key, column in zip(self.keys, self.shape.keys, strict=True)
+        ]
+        self.guarded = kept != self.keys
+        self.keys = kept
 
     def moment(self, measure: RoutedMeasure, reference: str) -> SqlExpr:
         """The moment a dated table is read at for a reading."""
@@ -369,6 +396,8 @@ class Reader:
         decider.source.apply_view(decider.local)
         test = decider.condition(node, measure, places)
         inner = decider._pieces(node, measure, places)
+        if (shown := decider.source.shown()) is not None:
+            inner = [shown.value(piece) for piece in inner]
         outer = self._pieces(node, measure, places)
         passes = SqlCall("MAX", [SqlCase([SqlCaseWhen(test, SqlLiteral(1))], SqlLiteral(0))])
         fields = [SqlField(piece, f"k{i}") for i, piece in enumerate(inner)]
@@ -682,7 +711,14 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     inside = boolean_chain("AND", [SqlBinary(at, ">=", starts), SqlBinary(at, "<", ends)])
     converted = SqlCall("COUNT", [SqlCase([SqlCaseWhen(inside, event)])], distinct=True)
     value = divide(ctx.dialect, converted, SqlCall("COUNT", [event], distinct=True))
-    return Grouped(reader.source.select([]), reader.keys, {atom: value}, {atom: False})
+    return Grouped(
+        reader.source.select([]),
+        reader.keys,
+        {atom: value},
+        {atom: False},
+        shown=reader.source.shown(),
+        guarded=reader.guarded,
+    )
 
 
 # The most days one unit of a conversion window can hold, and the longest window built.

@@ -113,7 +113,6 @@ class _MetricChecks(_LoadState):
                 primary,
                 model.snapshot.of if model.snapshot else None,
                 model.snapshot.every if model.snapshot else None,
-                measure.internal,
             )
         return out
 

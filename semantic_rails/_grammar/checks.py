@@ -168,9 +168,7 @@ class _Checker:
             elif isinstance(item, DistinctCount):
                 shown = _print_reference(item.dimension)
                 own.append(
-                    MeasureFacts(
-                        f"count_distinct({shown})", _DISTINCT_GOVERNANCE, None, None, None, False
-                    )
+                    MeasureFacts(f"count_distinct({shown})", _DISTINCT_GOVERNANCE, None, None, None)
                 )
             return own + [facts for part in below for facts in part]
 
@@ -198,19 +196,15 @@ class _Checker:
     def check_names(self, formula: Any) -> None:
         """A column name is raw_column, an unknown name not_defined. A table's column written
         with its table (`orders.amount`) is judged by its last step, as the bare name is."""
-        written = _direct_names(formula) if self.at_call else []
         for node, _ in self.nodes(formula):
-            names: list[tuple[str, bool]] = []
+            names: list[str] = []
             if isinstance(node, NameRef):
-                names.append((node.name, node in written))
+                names.append(node.name)
             elif isinstance(node, Conversion):
-                names += [(node.base, False), (node.converted, False)]
-            for name, direct in names:
+                names += [node.base, node.converted]
+            for name in names:
                 table, _, column = name.rpartition(".")
-                if not table and name in self.measures:
-                    if direct and self.at_call and self.measures[name].internal:
-                        self.refuse("not_defined", name, f"{name} is not defined for a call.")
-                elif not table and name in self.metrics:
+                if not table and (name in self.measures or name in self.metrics):
                     continue
                 elif column in self.columns:
                     self.refuse(
@@ -859,11 +853,6 @@ def _classes_of(facts: Sequence[MeasureFacts]) -> str:
     return ", ".join(
         f"{name} is {_article(c)} {c.replace('_', ' ')} measure" for name, c in named.items()
     )
-
-
-def _direct_names(formula: Any) -> list[NameRef]:
-    """The names the formula itself writes, outside any metric it names."""
-    return [n for n in _walk(formula) if isinstance(n, NameRef)]
 
 
 class _FormulaChecks:

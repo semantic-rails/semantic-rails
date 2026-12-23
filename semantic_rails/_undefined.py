@@ -92,12 +92,7 @@ def _model(package: LoadedPackage, model: ModelDef, hidden: frozenset[str]) -> M
     """One table with the hidden columns, keys, clocks and measures of it left out."""
 
     def shown(column: str) -> bool:
-        # as `_hidden.reference_hidden` reads a bare name beside a measure of this table
-        return column not in hidden and not any(
-            entity.attributes.get(column) == model.name
-            and (entity.name in hidden or f"{entity.name}.{column}" in hidden)
-            for entity in package.graph.entities.values()
-        )
+        return not _hidden.column_hidden(package, model.name, column, hidden)
 
     snapshot = model.snapshot
     if snapshot is not None:

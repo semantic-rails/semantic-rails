@@ -70,6 +70,16 @@ class SqlDialect:
     # The type a call's date_trunc(...) is cast to: a date.
     date_type_name = "DATE"
 
+    # Whether a whole number that a column's type does not hold is settled so too: compared in a type
+    # that holds both, or refused.
+    settles_range = False
+
+    def settles_literal(self, value: Any) -> bool:
+        """Whether a plain column compares with the literal ``value`` by their types alone, both
+        settled before a row is read: no row's value then stops the statement. Elsewhere the
+        column or the literal may be converted while the rows are read."""
+        return False
+
     def scalar_call(self, name: str, args: list[Any], *, distinct: bool = False) -> Any:
         """Central lowering guard for every query, package and relation call."""
         name = validate_call_name(name, self.call_names)

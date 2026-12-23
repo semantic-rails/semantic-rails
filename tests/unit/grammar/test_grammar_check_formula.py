@@ -86,7 +86,7 @@ WEEKLY_ACTIVES = Governance("non_additive", frozenset({"avg", "max", "previous"}
 
 
 def facts(name, governance, primary=None, snapshot_of=None, every=None):
-    return MeasureFacts(name, governance, primary, snapshot_of, every, False)
+    return MeasureFacts(name, governance, primary, snapshot_of, every)
 
 
 # Pigeon (pigeon/models/*.yml)

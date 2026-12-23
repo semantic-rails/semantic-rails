@@ -93,6 +93,20 @@ def _bound_form(value: Any) -> Any:
     return value
 
 
+def written_values(view: CallerView | None, statement: Any) -> dict[str, list[Any]]:
+    """The values a type statement's ``written`` stands for, by the result column they are for."""
+    slots = list(
+        dict.fromkeys(
+            value.slot for _, each in statement.written for value in each if hasattr(value, "slot")
+        )
+    )
+    values = {} if view is None else dict(zip(slots, values_for(view, slots), strict=True))
+    return {
+        name: [values[value.slot] if hasattr(value, "slot") else value.value for value in each]
+        for name, each in statement.written
+    }
+
+
 def values_for(view: CallerView, parameters: Sequence[Any]) -> list[ParameterValue]:
     """The values to bind for one rendered statement, one per placeholder, in the order of
     ``parameters`` (its ``ParameterSlot`` list). A slot the view has no value for, or whose type

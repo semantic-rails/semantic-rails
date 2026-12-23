@@ -13,8 +13,10 @@ Used by the seam (`seam.permit`), the catalog (`_catalog`) and the closest names
   `internal: true` helper is not hidden by being internal.
 - **Every spelling.** An attribute is hidden when `<entity>.<attribute>` is hidden or
   its entity is; it is then hidden as `<role>.<attribute>` for a role of that entity, inside a
-  longer chain, and as the bare column of the table that supplies it, beside a measure of that
-  table. A hidden entity or role is hidden wherever a chain writes it as a step, the last step
+  longer chain, and as the bare column of the table that supplies it (`column_hidden`): in a
+  call, in a definition's line and in a refusal. Its bare name is hidden everywhere when the
+  package uses that word for nothing else; a column of that name in another table is another
+  column. A hidden entity or role is hidden wherever a chain writes it as a step, the last step
   included: `customer.store` reads the key of `store` as `store` alone does.
 - **What a call wrote** is reported as it wrote it: the hidden step of a chain (`user` of
   `user.country`), otherwise the whole reference (`plan`, `account.region`, `owner.country`). A
@@ -97,10 +99,80 @@ def hidden_names(package: LoadedPackage, view: CallerView | None) -> frozenset[s
         )
     }
     wide |= _derived_reading_hidden(package, wide)
+    wide |= _bare_names(package, wide)
     named = frozenset(wide)
     hidden = set(named)
     hidden |= {metric for metric, found in _metrics_reading_hidden(package, named).items() if found}
     return frozenset(hidden)
+
+
+def column_hidden(package: LoadedPackage, model: str, column: str, hidden: Collection[str]) -> bool:
+    """Whether a bare column of one table is hidden: by its own name, or as an attribute of an
+    entity the table supplies (`<entity>.<column>`, or the entity itself)."""
+    if column in hidden:
+        return True
+    derived = column in package.models[model].derived
+    for entity in package.graph.entities.values():
+        supplied = entity.attributes.get(column) == model
+        if supplied and entity.name in hidden:
+            return True
+        # a derived column that is not listed is no attribute, and is hidden with what it reads
+        if (supplied or (derived and model in _suppliers(entity))) and (
+            f"{entity.name}.{column}" in hidden
+        ):
+            return True
+    return False
+
+
+def line_hidden(package: LoadedPackage, name: str, hidden: Collection[str]) -> bool:
+    """Whether a measure's own line names a hidden name: as `text_hidden` reads its words, or as
+    a bare column of its table."""
+    measure = package.measures.get(name)
+    if measure is None or not hidden:
+        return False
+    return text_hidden(measure.text, hidden) or any(
+        len(reference.steps) == 1
+        and column_hidden(package, measure.model, reference.steps[0].name, hidden)
+        for reference in _references(measure.tree)
+    )
+
+
+def _bare_names(package: LoadedPackage, named: set[str]) -> set[str]:
+    """The bare name of each column hidden in an entity's spelling, when the package uses that
+    word for nothing else. Where it does, `column_hidden` tells the two apart by the table. A
+    column that another entity gives by a name the view leaves (`trial.phase` beside a hidden
+    `sponsor.phase`) is read by that name, so its bare name is not hidden everywhere."""
+    columns = {
+        (column, defn.name)
+        for defn in package.models.values()
+        for column in (*defn.dimensions, *defn.derived)
+        if column not in named
+        and column_hidden(package, defn.name, column, named)
+        and not any(
+            entity.attributes.get(column) == defn.name
+            and named.isdisjoint({entity.name, f"{entity.name}.{column}"})
+            for entity in package.graph.entities.values()
+        )
+    }
+    if not columns:
+        return set()
+    words = {*package.measures, *package.metrics, *package.graph.entities, *roles(package)}
+    held: dict[str, set[str]] = {}
+    for defn in package.models.values():
+        words |= {clock.name for clock in defn.clocks}
+        read = {*defn.dimensions, *defn.derived}
+        read.update(column for key in defn.keys for column in key.columns)
+        for value in defn.derived.values():
+            read.update(columns_read(value.value))
+        for measure in defn.measures:
+            read.update(
+                reference.steps[0].name
+                for reference in _references(package.measures[measure].tree)
+                if len(reference.steps) == 1
+            )
+        for column in read:
+            held.setdefault(column, set()).add(defn.name)
+    return {column for column, model in columns if column not in words and held[column] == {model}}
 
 
 def _derived_reading_hidden(package: LoadedPackage, named: Collection[str]) -> set[str]:
@@ -336,12 +408,8 @@ def reference_hidden(
             return text
     if len(steps) == 1:
         bare = steps[0].name
-        for listed in entities.values():
-            supplier = listed.attributes.get(bare)
-            if supplier is None or supplier not in models:
-                continue
-            if listed.name in hidden or f"{listed.name}.{bare}" in hidden:
-                return text
+        if any(column_hidden(package, model, bare, hidden) for model in models):
+            return text
     return None
 
 
@@ -523,7 +591,9 @@ def answer_without_hidden(
                 c.model_copy(update={"same_as_metric": same_as(c)}) for c in result.composed_columns
             ],
             "definitions_used": [
-                d for d in result.definitions_used if not (named(d.name) or named(d.expr))
+                d
+                for d in result.definitions_used
+                if not (named(d.name) or named(d.expr) or line_hidden(package, d.name, hidden))
             ],
         }
     )

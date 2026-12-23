@@ -378,6 +378,10 @@ def test_a_having_with_no_column_to_compare_asks_for_a_metric(pkg, by):
     result = query(pkg, {"by": [by], "having": ["nope > 1"]}, dry_run=True)
     assert _invalid(result) == ["having[0]"]
     assert result.errors[0].fix == "name a metric in metrics, and compare it by name"
+    # nor does the fix of an entry that does not parse offer the columns of the listing
+    unread = query(pkg, {"by": [by], "having": ["avg(emails_sent) > 1"]}, dry_run=True)
+    assert _invalid(unread) == ["having[0]"]
+    assert not unread.errors[0].fix.startswith("compare a result column by name")
 
 
 def test_to_before_from_is_invalid_request_at_time(pkg):

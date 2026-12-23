@@ -8,6 +8,306 @@ All notable changes to this project are documented in this file. The format is b
 
 Pending changes live as fragments in [`changelog.d/`](changelog.d/) until the next release.
 
+## 0.4.3 — 2026-12-23 — Hosted warehouses, row conditions, and checks beside the answer
+
+### Added
+
+- `CallerView` takes `hidden_as`: with `"not_defined"`, `query`, `values`, `catalog` and `export`
+  answer a hidden name as a name the package does not define. The default, `"not_permitted"`,
+  answers as before, and any other value is refused.
+- `catalog(package, tables_read=True)` gives each entry the tables and columns it reads on its own,
+  as a dry run that names only that entry reports them, under the same `caller_view`. No warehouse
+  is opened, and a catalog asked for without it reads as before.
+- Every query reply has a new key, `statement_sent`: whether a statement of the call went to the
+  warehouse. It is `false` on a dry run and on a refusal the definitions decide. Some refusals come
+  only after the warehouse was asked, and their text said "nothing was run", such as a literal of a
+  type the warehouse refuses, two columns whose types do not compare, and a ClickHouse date out of
+  range. They now have `true`, and the text says that a statement was sent and no rows came back.
+- Each statement the engine sends on a connection it opens now ends with a comment that says what
+  it is for, such as `/* semantic-rails: unmatched */`, so a warehouse's query history shows what
+  the checks beside an answer cost. The comment is constant, `sql` and `sql_also` hold the text
+  without it, and an executor is sent the text without it. `query_tag` works as before.
+- `render_text(result, include=["sql"])`, the Query server's `include: ["sql"]` and
+  `query --sql` also print the statements in `sql_also`, each headed by its purpose.
+- `docs/QUERY_CALL.md` lists the statements a call can run, and when each is skipped.
+
+### Changed
+
+- On Athena the checks of a call share 20 seconds, not 10. Athena takes a second or two to start
+  each statement, so a call with several checks could go without its column summaries.
+- On a connection the engine opens itself, a call now sets the session's time zone and statement
+  timeout once, and again only when a statement needs another value. It read, set and restored
+  them around every statement. A PostgreSQL call of five statements makes 34 round trips instead
+  of 94. Snowflake and Databricks calls send fewer session statements for the same reason. Each
+  statement still stops at its own time limit.
+- When a statement that runs beside the answer fails, the rows now come back. Before, a total or
+  a count of unmatched rows that ran out of memory or time turned the whole call into `failed`.
+  The check's own field is null, `not_measured` lists the check with a reason, and the text says
+  so straight after the rows. `not_measured` is a new key of every query reply, `[]` when every
+  check was measured. An error or a timeout before the rows are read still fails the call.
+- The checks beside an answer share a time limit of their own: 10 seconds, or as long as the rows
+  took when that was longer, within `timeout_s`. The count of unmatched rows runs first.
+- A grouped query or a listing with no time grain, whose first page holds every row, no longer
+  sends its column summaries statement on DuckDB, DuckLake, PostgreSQL and ClickHouse when the rows
+  give the same values exactly. `column_summaries` in the reply is unchanged, and `sql_also` leaves
+  out the statement that did not run.
+- Under a caller's view, a measure with several clocks is dated by the only one the caller may use,
+  without asking for `time.clock`. With two or more left, the reply offers those. A clock the
+  package names itself, in a measure's `by` or a snapshot's `every`, is not replaced by another.
+- The Query MCP runs up to four calls at once instead of one after another, so questions an
+  agent sends together no longer wait for each other. Each call sends its warehouse statements
+  one at a time. Calls that overlap on one DuckDB file share it, with up to
+  `--duckdb-memory-limit` of buffer memory for each. DuckLake and MotherDuck calls, a connection
+  factory's executors and every Architect MCP call still run one at a time.
+
+### Removed
+
+- The DuckDB and DuckLake adapters no longer take `confine_to`, which 0.3.2 added for hosts that open
+  connections themselves. No package or connection option set it.
+
+### Fixed
+
+- On Snowflake, column summaries no longer fail to compile with "Function TRY_CAST cannot be
+  used with arguments of types NUMBER and FLOAT". A value column's median reads any numeric
+  type, keeps a float's digits, and is blank for a date, a time or a text.
+- On Snowflake, `check --against` numbers the rows it compares in an order, which
+  Snowflake requires.
+- The Architect MCP holds DuckDB to a memory ceiling, 1 GB by default, as the Query MCP does. It
+  covers `check`, `profile_table`, `list_tables`, `solve_links` and `query`, and larger work goes
+  to a private temporary folder instead of `.tmp` in the server's folder. Start it with
+  `--duckdb-memory-limit 4GB` to raise the ceiling: a `memory_limit` above it in `package.yml` is
+  now held to it, and a smaller one still applies.
+- When DuckDB runs out of memory, the text of a query, a check, a profile or `solve_links` names
+  the settings to raise, `memory_limit` and the server's `--duckdb-memory-limit`, instead of
+  repeating DuckDB's `SET` statements. It says to free disk space when the temporary files filled
+  the disk. The `warehouse_error.kind` of a live check or a profile is then `memory_limit_exceeded`.
+- A profile of a table with many columns no longer runs out of memory on DuckDB. Where one
+  statement for all the columns does not fit, the columns are counted a few at a time.
+- On Athena a package with a `timezone` other than UTC counts days and periods in that zone. They
+  were counted in UTC.
+- On Athena, a statement that ends within a few seconds is noticed sooner. The engine asked once a
+  second whether it had ended; now it asks after a fifth of a second and waits a little longer each
+  time, up to a second. The time limits of a call and the cancelling of a statement are unchanged.
+- On BigQuery, `check`, `profile` and the authoring tools read the catalog of the package's dataset.
+  They named no dataset, which BigQuery refuses, so no check could run.
+- A BigQuery package may name its project, `schema: my-project.my_dataset`. A dash in the project's id
+  was written as another character, so every call read a project that does not exist.
+- On BigQuery, clocks of different types now work together. A call over a `DATETIME` and a
+  `TIMESTAMP` clock was refused, because BigQuery puts the two in no one column or comparison. In a
+  UTC package every period is now a `DATETIME`, and a window still compares with the bare column, so
+  BigQuery can skip partitions.
+- On BigQuery, a `TIMESTAMP` clock no longer fails in a conversion, a comparison with an earlier
+  period or a filled period, and `date_add` takes a `TIMESTAMP` column.
+- On BigQuery, a `DATE` clock no longer fails in the data-through date, nor do the `valid:` dates of
+  a table read at now. They were compared with a text that holds a time of day.
+- On BigQuery, a call that compares two columns no longer fails as it reads their types. The
+  statement used an outer join with no equality between its two sides, which BigQuery refuses.
+- A balance with `gaps: carry_forward` grouped by `any()` stands in every group its account
+  reaches, as it does with `gaps: none`. Before, each balance was read in one of its groups, and
+  not always the same one, so the answer could change from one run to the next.
+- With `gaps: carry_forward`, every row a member has on the last day read is counted, as with
+  `gaps: none`. Before, one of them was read, and which one was not fixed. Only answers over faulty
+  data change: a member with two rows on that day, or looked up through a key held twice or with
+  two versions at once, now has each counted, and so do the rows that name no member. The live
+  checks report repeated days and keys.
+- The unmatched rows of a balance are counted among the rows the answer read. Before, the count
+  could describe another day when a `where` on the measure or on one column dropped the rows of the
+  day read, when a statistic was taken over periods (`avg(balance per month)`), or when a `for`
+  entry was counted `over window` under a grain. With `gaps: carry_forward` it could also leave out
+  a row a filter could not test, when the member had a later row outside the window.
+- A comparison with a literal of the wrong type, such as `frame_size < 56` on a text column, now
+  gets `invalid_request` with the column, its type and the literal to write (`'56'`), in place
+  of the raw error of DuckDB, PostgreSQL or ClickHouse. Only a comparison the warehouse has
+  refused is explained this way: one it answers by casting the value still answers, and sends no
+  extra statement. `export` replies the same way.
+- A composed metric of numbers alone, such as `{"x": "0"}`, now says that it needs at least one
+  measure or metric.
+- A column written with its table in a formula, such as `max(orders.amount)`, now gets the reply
+  the bare column gets, with the closest measures, instead of a message about how `max` is written.
+  Metric files get the same `raw_column` finding.
+- On ClickHouse, `warehouse_error.code` holds the server's error number for a call under a caller's
+  view that binds values. It was null, so a literal of the wrong type was not explained there.
+- On ClickHouse, a call under a caller's row conditions whose SQL is longer than 128 KiB runs. The
+  server refused it with `Field value too long`.
+- Under a `caller_view`, a new name in `metrics` is compared with the measures and metrics
+  `catalog` lists for that caller; any other name is free. The column is `composed`, as every new
+  name's is, and `show`, the offers of a refusal and the reply's SQL treat it as the call's own.
+- `create_project(from_dbt=...)` lists each dbt table under the name a model file needs: bare only
+  when it is in the package's own `schema`, and otherwise with its schema, and with its database
+  when that differs too. Before, a project that builds into several schemas could list a staging
+  table as if it were in the package's schema.
+- `create_project(from_dbt=...)` lists the tables in the package's schema first, so they are the
+  last to be left out of a long list, and the reply says which of the rest `list_tables` and
+  `profile_table` can read. It names the manifest's schema only when none of dbt's tables is in the
+  package's.
+- A package's `timezone` is held to the exact spelling of the IANA list on every machine, and the
+  finding names it: `america/denver` is `bad_value`, with the fix `write timezone: America/Denver`.
+  It loaded where the file system ignores case, as on macOS, and was refused elsewhere. Aliases
+  such as `US/Mountain` load as before.
+- Through an executor, a column whose name the warehouse cannot hold is found under the name the
+  statement gives it: any name with a dot on BigQuery, and one longer than 63 bytes on PostgreSQL.
+  Such a call failed with a message about a missing column.
+- The fix of a refused `having` entry now names only the columns `having` can compare. It also named
+  the period's column and columns made by `any()`, which were refused in turn.
+- An example in a fix that uses names of the example package now reads `such as`, so it is not taken
+  for a call to send.
+- BigQuery: a call that returns rows no longer fails on its column summaries, which used `TRY_CAST`
+  and `DOUBLE`, two words BigQuery does not have. A column's median keeps the digits of a `FLOAT64`,
+  a `NUMERIC` and an `INT64`.
+- Databricks and Athena: a call whose value column holds a date or a plain timestamp, such as
+  `max(ordered_on)`, no longer fails on its column summaries, and on Databricks the median of a
+  `TIMESTAMP` column is blank, not a number of seconds.
+- On Snowflake, BigQuery, Databricks and Athena, a clock that is a date is now its own day in every
+  `timezone`. Answers change for a package with such a clock and a `timezone` other than UTC. The
+  date was read as midnight UTC, so west of UTC it fell on the day before: a row dated the first
+  of a month was counted in the month before, or left out of the window. Snapshots, data-through
+  dates and the `valid:` dates of a dated table follow the same rule in every zone.
+- In a `timezone` other than UTC, a timestamp with a zone is now shown in the package's zone by its
+  own instant. Before, its wall time in its own zone or the session's was taken as UTC. Answers
+  change on Snowflake for `TIMESTAMP_TZ` clocks with an offset and for `TIMESTAMP_LTZ` clocks, on
+  Databricks for `TIMESTAMP` clocks when the session's zone is not UTC, and on Athena for
+  `timestamp with time zone` clocks stored in a zone other than UTC. `check` reads these clocks as
+  a query does.
+- On Athena, in a `timezone` other than UTC, a call's window now starts and ends at midnight in the
+  package's zone. It was compared at midnight UTC, for a plain timestamp too.
+- On BigQuery, Databricks and Athena, a table, a column or a name of the engine's own that is a word
+  the warehouse reserves, such as `hash`, `window` or `groups` on BigQuery and `first` or `table` on
+  Athena, is written in quotes. BigQuery refused every call that filled empty periods for each group.
+- On Databricks and BigQuery, every statement now runs in UTC, the zone its SQL is written for,
+  whatever the package's `timezone`. It ran in the default zone of the SQL warehouse, or of the
+  BigQuery project or organization. Answers change only where someone set that default to another
+  zone: a UTC package counted a `TIMESTAMP` clock on the days of that zone, and on BigQuery a
+  package in another zone read a `DATETIME` clock as a time in it. The zone is an option of the
+  Databricks session and of each BigQuery job, so no statement is added.
+- In a package whose `timezone` is not UTC, `date_diff` between two columns now counts a timestamp
+  with a zone on its day in the package's zone on every warehouse, as it did on DuckDB and
+  PostgreSQL. Databricks and BigQuery counted days in UTC, ClickHouse in the server's zone, and
+  Snowflake and Athena by the value's own offset. A plain timestamp and a date still count as
+  stored. `date_diff` with `now()` is unchanged.
+- On Snowflake, the engine's connections now set `WEEK_START` to 1. An account or a user with
+  another first day of the week moved every period of `grain: week` and of
+  `date_trunc('week', ...)`. The ADBC connection sets it with one statement as it opens.
+- An executor passed as `connection=` keeps its own session. `docs/QUERY_CALL.md` now lists what it
+  sets on each warehouse.
+- The name of an `internal: true` definition is `not_defined` wherever a call writes it: as a group,
+  in a condition, and in `conversion`, `count_distinct` and `avg(... per ...)` too. Under a
+  `caller_view` the reply is the one an unused name gets; with none it says that the name is not
+  defined for a call. A new name in `metrics` may be an internal definition's name.
+- Cancelling a tool call no longer stops either MCP server, at whatever moment the cancellation
+  arrives. A call cancelled while it waits for its turn is never run, and one cancelled while it
+  runs is answered as cancelled. One that the server has not begun, or that already has its reply,
+  is answered as usual, also when the client has not read the reply yet. The other calls keep their
+  replies.
+- On MotherDuck every statement reads the database the connection names. A call's were sent to the
+  account's default database, so it failed when that one had no such table, and read the wrong
+  table when it had. `check` and `profile` could read a table of the same name in any database of
+  the account.
+- The SQL a reply gives, on a run and on a dry run, now runs as it stands for a call with a
+  `rank` or `dense_rank`, a `having` on it and `show`. It named two CTEs `result`, which
+  warehouses refuse. The rows were right, but `export` of such a call failed, and so did the call
+  itself in a package with a model named `result`.
+- A call that reads two tables of members by `any()` no longer gets `This call cannot be built on
+  this warehouse.` when the second one's model is named as the first with a number, as `tags` and
+  `tags_2` are.
+- On PostgreSQL, a check beside the answer that the server refuses no longer ends the ones after
+  it: only its own field is null, as on DuckDB and ClickHouse. The later checks read the same
+  snapshot as the answer. The connection still closes after a statement that is stopped or loses
+  its server.
+- On PostgreSQL, a package check whose statement the server refuses no longer costs a new
+  connection for the next one.
+- `warehouse_error.code` now holds PostgreSQL's SQLSTATE for an error met while rows are read, such
+  as a text that is no number in a cast column. It was null.
+- On PostgreSQL, a call that lists or groups by a `jsonb` column now returns the value's JSON
+  text, as on DuckDB, where it failed with `unsupported Arrow type extension<arrow.json>`.
+  `inet`, `cidr`, `macaddr` and `macaddr8` columns now return the text PostgreSQL casts them to,
+  which for a single address holds its prefix length: `10.0.0.1/32`. This holds for `query`,
+  `values` and `export`, and a filter takes the value as shown.
+- A PostgreSQL column the engine still cannot return (an array, a range, a composite type) is
+  refused with a message that names the column, what its type is, and the derived column to
+  write: `cast(<column>, 'varchar')`. A `json` column, which PostgreSQL itself cannot group or
+  sort, gets the same advice instead of the bare operator error.
+- On PostgreSQL, a `money` column now comes back as a decimal, in the places of the database's
+  currency: `5.00`. It came back as a whole number of cents, `500`, in `query`, `values`, `export`
+  and the smallest or largest of a column. A result over a table with a `money` column that an
+  earlier version returned should be read again.
+- A sum of a `money` column is now answered with and without groups, its total too. With groups it
+  lost every total of the call, and without groups the call failed. A sum of an `interval` column
+  had the same fault.
+- An average or a share of a `money` column, or a number compared or combined with one, is refused
+  with a message that names the derived decimal column to write. It failed with PostgreSQL's own
+  error.
+- On PostgreSQL, an `oid` of 2147483648 or more no longer comes back as a negative number, a
+  `regproc` column is refused with the derived column to write, where its number came back, and an
+  empty `"char"` is an empty text.
+- On PostgreSQL, `column_summaries` now holds the median of a `money` or an `oid` value column. It
+  was null.
+- A PostgreSQL statement over a table with a `money`, `oid` or `regproc` column first asks the
+  server for the types of its result, without running it. No other statement costs more.
+- The `snapshot_gaps` check needs far less time, memory and disk on a snapshot with many members and
+  dates, since it no longer pairs every member with every date. The counts and the examples are the
+  same.
+- When a Snowflake connection mixes options of its two drivers, the refusal lists the options it
+  can take. The list no longer has `statement_timeout_seconds`, which no connection takes:
+  `timeout_s` sets how long a call may run.
+- On Snowflake, a call through the standard connector now runs its session in the package's
+  `timezone`, as the ADBC connection already did. It ran in the zone of the named profile, the user
+  or the account, which is `America/Los_Angeles` unless someone changed it. Answers change for a
+  `TIMESTAMP_LTZ` clock in a UTC package, which was cut into days, weeks and months in that zone,
+  and in any package where a `date_diff` between two columns, or a cast to text, reads a
+  `TIMESTAMP_LTZ`. No statement is added.
+- On Snowflake, in a UTC package, a `TIMESTAMP_TZ` clock is now counted on its day in UTC. It was
+  counted on the day of its own offset, while the window compared it in the session's zone, so a
+  row could be inside the window and in a period outside it. The SQL of a UTC package changes for
+  every clock: it is read as `CAST(CAST(x AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)`, which leaves a
+  `DATE` and a `TIMESTAMP_NTZ` as they are. The window still compares the bare column. The same
+  holds for `date_diff` between two columns, for `valid:` dates, and for `check`.
+- The count of unmatched rows no longer numbers rows with `ROW_NUMBER()` in a window with no order,
+  which Snowflake and Databricks refuse (#688).
+- The count of unmatched rows is faster and needs less memory on large tables, so fewer calls end
+  in `memory_limit_exceeded` under a DuckDB `memory_limit`. The counts are the same.
+- A call that reads both a chain such as `user.account` and an entity named `user_account` counts
+  each step's unmatched rows on its own key. Before, one step was counted on the other's key.
+- `unmatched` no longer reports `two_versions` for a dated table that has one version of the moment,
+  in a call that also reads `any()`. It did where the table of members held a pair twice, or held
+  one member at two times. Each different row of that table now meets the versions of its own
+  moment, so `no_version` also counts a row that has a member with none.
+
+### Security
+
+- Under a caller's view, a column written in a formula, with or without its table, is now read
+  against the names that view shows.
+- Under a caller's view, an attribute hidden as `customer.tier`, or with its entity, gets the reply
+  of one hidden by its bare name, in a call, in the columns a refusal knows and in the definition
+  lines a reply shows. An unlisted `derived:` column that reads it is hidden with it.
+- Under a `caller_view`, a call that names a hidden measure or metric is `not_permitted` whatever
+  `time.clock` or condition stands beside it, and the dates an unknown `time.clock` lists are
+  those the caller may use.
+- Under a caller's view that hides the `every` clock of a `snapshot:` table, a measure of that
+  table is `not_permitted` with either `hidden_as`, with a time or without, and when the call names
+  another clock. A listing of the table is `not_permitted` too.
+- Under a caller's view, an answer names the definitions the caller may use and those the call
+  wrote. A column made by `any()` has its long form when the view hides no step of it, and is
+  otherwise named as the call wrote it. `same_as_metric` is a metric the caller may use, or null.
+- Under a caller's row conditions, a reply does not depend on the rows they hide. A value the
+  package or the call computes is computed for the rows the caller may see, and
+  `docs/QUERY_CALL.md` lists what row conditions do not hide. On ClickHouse the
+  rows the caller may see are read first, in a step of their own (`WITH <table>_shown`).
+- Under a caller's row conditions, each value that could fail to compute (a cast, arithmetic, a
+  total, a clock read as a month) is computed before the answer, for every row the caller may see,
+  whatever the call's window and other conditions. When one cannot be computed the call fails. The
+  statement's purpose is `computed_values`, and a call with no such value sends none.
+- Under a caller's row conditions, a join and a condition compare columns as the tables hold them. A
+  call that joins by a computed key or by two keys of different types is `not_available`
+  (`unsupported`) before a row is read, and so is a row condition on a `derived:` column.
+- Under a caller's row conditions, a value beside a column is one that the column's type holds. A
+  call is `not_available` (`unsupported`) before a row is read when a parameter of a row condition is
+  of another type than its column, or does not fit it. The types are read in the `comparison_types`
+  statement, which most calls under row conditions now send.
+- Under a caller's row conditions, a literal is written as its column's own type (`code = '7'` on
+  a text column). A call that writes another is `invalid_request` with the comparison to write,
+  before a row is read. A call that compares a column with a literal can send one more statement,
+  which reads types and no rows.
+
 ## 0.4.2 — 2026-12-12 — Verified relationships, window totals, and distinct lookups
 
 ### Added

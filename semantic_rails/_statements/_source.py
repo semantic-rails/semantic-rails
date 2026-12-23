@@ -14,7 +14,7 @@ member's own clock (``member_time``).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from semantic_rails.dialects import BigQueryDialect, ClickHouseDialect
@@ -39,8 +39,9 @@ from semantic_rails.sql_ast import (
 )
 
 from ._comparison import check_pairs
-from ._context import Ctx, SessionTime, Unsupported, all_of, paired, written
+from ._context import Ctx, SessionTime, Unsupported, ViewTest, all_of, paired, written
 from ._lower import condition, row_value
+from ._shown import Shown, aliases_in, conjuncts, plain_tests, renamed
 
 if TYPE_CHECKING:
     from semantic_rails.seam import TableCondition
@@ -52,6 +53,7 @@ class _Lookup:
     keys: list[SqlExpr]
     dates: list[SqlExpr]
     visibility: list[SqlExpr]
+    shown: tuple[SqlExpr, ...] = ()  # what shows the row found (`_shown`)
     dates_in_where: bool = False
 
     def join(self) -> SqlJoin:
@@ -98,6 +100,7 @@ class Source:
         self._looked: dict[tuple[object, ...], _Lookup] = {}
         self._members: dict[tuple[object, ...], _Any] = {}
         self.where: list[SqlExpr] = []
+        self._view_tests: list[SqlExpr] = []  # the caller's view's, each also in ``where``
         self.ctes: list[SqlCte] = []
         self.joins_after: list[SqlJoin] = []  # joins the builder adds beside the lookups
         # why a dated table read here has no moment (the members of any() with several clocks)
@@ -154,7 +157,13 @@ class Source:
                     )
                 dates = self.covers(alias, model, moment)
             table, tests = lookup_source(self.ctx, alias, model, on, self.ctes)
-            lookup = _Lookup(table, keys, dates, tests)
+            shown = _shown_by(self.ctx, table, model, tests)
+            if not seen_alone(self.ctx, model):
+                # Shown are the rows a row shown leads to: at its key and its moment, from a row
+                # that is itself shown.
+                before = [t for a in aliases_in(keys) for t in self._shown_on_the_way(a)]
+                shown = (*before, *keys, *dates)
+            lookup = _Lookup(table, keys, dates, tests, shown)
             self._steps.append(lookup)
             self._looked[key] = lookup
         if (
@@ -167,6 +176,10 @@ class Source:
             required.extend(lookup.dates)
             lookup.dates_in_where = True
         return lookup.table.alias
+
+    def _shown_on_the_way(self, alias: str) -> tuple[SqlExpr, ...]:
+        steps = (step for step in self._steps if isinstance(step, _Lookup))
+        return next((step.shown for step in steps if step.table.alias == alias), ())
 
     def covers(self, alias: str, model: str, moment: SqlExpr) -> list[SqlExpr]:
         """A version covers the moment: from blank or at or before it, to blank or after it. The
@@ -367,7 +380,23 @@ class Source:
         row's clock as a wall time in the package's zone (``Ctx.local``), as a version's dates
         are read, or now; never the clock as stored."""
         for bound in conditions_on(self.ctx, self.model):
-            self.where.append(self.view_test(bound, moment))
+            test = self.view_test(bound, moment)
+            self.where.append(test)
+            self._view_tests.append(test)
+
+    def shown(self) -> Shown | None:
+        """What shows a row of this read to the caller; None when no row condition applies to
+        it or to a table looked up, and every expression is then written as it is."""
+        lookups = {
+            step.table.alias: step.shown
+            for step in self._steps
+            if isinstance(step, _Lookup) and step.shown
+        }
+        blank = frozenset(m.alias for m in self._members.values() if m.inner.shown() is not None)
+        tests = plain_tests([part for test in self._view_tests for part in conjuncts(test)])
+        if not (tests or lookups or blank):
+            return None
+        return Shown(self.ctx.dialect, self.alias, tests, lookups, blank)
 
     def view_test(self, bound: TableCondition, moment: SqlExpr | None) -> SqlExpr:
         """A counted row is visible when its way to the entity reaches a member whose row passes
@@ -413,7 +442,7 @@ class Source:
             return tuple(SqlParameter(slot) for slot in given), given[0].index is not None
 
         test = condition(self.ctx, bound.where, resolve, param)
-        return boolean_chain("AND", [test, *found])
+        return ViewTest.of([test, *found])
 
     # ------------------------------------------------------------ the statement
     def joins(self) -> list[SqlJoin]:
@@ -442,8 +471,10 @@ class Source:
         ctes = []
         for member in self._members.values():
             inner = member.inner
+            shown = inner.shown()
             fields = [SqlField(inner.column(c), f"k{i}") for i, c in enumerate(member.link)] + [
-                SqlField(value, f"v{i}") for i, value in enumerate(member.values)
+                SqlField(value if shown is None else shown.only(value), f"v{i}")
+                for i, value in enumerate(member.values)
             ]
             valid = self.ctx.model(member.model).valid
             if member.moment is not None and valid is not None:
@@ -463,8 +494,9 @@ class Source:
         having: Sequence[SqlExpr] = (),
         distinct: bool = False,
     ) -> SqlSelect:
-        """A SELECT over this table and its lookups; the ``any()`` CTEs are its own."""
-        return SqlSelect(
+        """A SELECT over this table and its lookups; the ``any()`` CTEs are its own. Under a row
+        condition its expressions are worked out for the rows shown (``_shown``)."""
+        made = SqlSelect(
             select=fields,
             from_table=self.ctx.table(self.model, self.alias),
             joins=self.joins(),
@@ -474,11 +506,31 @@ class Source:
             ctes=self.ctes + self.member_ctes(),
             distinct=distinct,
         )
+        shown = self.shown()
+        if shown is None:
+            return made
+        own = len(made.joins) - len(self.joins_after)
+        joins = [
+            join if i < own or join.on is None else replace(join, on=shown.match(join.on))
+            for i, join in enumerate(made.joins)
+        ]
+        tests = [t if t in self._view_tests else shown.value(t) for t in made.where]
+        return shown.fields(replace(made, joins=joins, where=tests))
 
 
 def conditions_on(ctx: Ctx, model: str) -> list[TableCondition]:
     """The caller's conditions a model is read through."""
     return [] if ctx.view is None else [c for c in ctx.view.conditions if c.model == model]
+
+
+def seen_alone(ctx: Ctx, model: str) -> bool:
+    """Whether the caller may see rows of ``model`` whichever row leads to them: those that pass
+    its conditions, or every row of a shared table. Of any other table a view with row conditions
+    shows only the rows that the rows shown lead to."""
+    view = ctx.view
+    if view is None or not (view.conditions or view.unconditioned):
+        return True
+    return ctx.model(model).shared or bool(conditions_on(ctx, model))
 
 
 def _own_table(ctx: Ctx, entity: str) -> str | None:
@@ -500,9 +552,35 @@ def lookup_source(
         inner.apply_view(None)
         name = ctx.name(f"visible_{model}")
         fields = [SqlField(inner.column(c), c) for c in table.distinct]
+        mark = SqlCase([SqlCaseWhen(boolean_chain("AND", inner.where), SqlLiteral(1))])
+        fields.append(SqlField(mark, MARK))
         ctes.append(SqlCte(name, inner.select(fields)))
         return SqlTableRef(name, alias), []
     return table, visible(ctx, alias, model, on)
+
+
+# The column of a ``visible_`` CTE that is 1 for each row the caller may see.
+MARK = "sr_shown"
+
+
+def _shown_by(
+    ctx: Ctx, table: SqlTableRef, model: str, tests: Sequence[SqlExpr]
+) -> tuple[SqlExpr, ...]:
+    """The tests that show a row looked up under ``table``: its conditions tested on the row itself
+    where they read its own columns only, else the tests its join makes (``visible``)."""
+    if not conditions_on(ctx, model):
+        return ()
+    if not tests:
+        return (SqlBinary(SqlIdentifier([table.alias, MARK]), "=", SqlLiteral(1)),)
+    found: list[SqlExpr] = []
+    for test in tests:
+        assert isinstance(test, SqlInQuery)
+        rows = test.query
+        if rows.joins or rows.ctes or not isinstance(rows.from_table, SqlTableRef):
+            return tuple(tests)
+        for entry in rows.where:
+            found += conjuncts(renamed(entry, rows.from_table.alias, table.alias))
+    return plain_tests(found)
 
 
 def visible(ctx: Ctx, alias: str, model: str, on: Sequence[str]) -> list[SqlExpr]:

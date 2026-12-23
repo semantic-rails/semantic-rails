@@ -103,7 +103,13 @@ _MESSAGES = {
 # The order of sql_also.
 _ALSO: tuple[
     Literal[
-        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+        "rows_total",
+        "total",
+        "data_through",
+        "unmatched",
+        "column_summaries",
+        "comparison_types",
+        "computed_values",
     ],
     ...,
 ] = (
@@ -113,6 +119,7 @@ _ALSO: tuple[
     "unmatched",
     "column_summaries",
     "comparison_types",
+    "computed_values",
 )
 # The most warehouse time a call's checks take together, in seconds, when the page took less: they
 # get as long as the page took when that was longer, and never more than the call has left.
@@ -381,7 +388,7 @@ def _run(
     is sent. Once the page is read, a statement that fails is a check not measured, and so is
     each one the checks' time, or the connection, does not last for."""
     from semantic_rails._connection import no_connection_error, opened
-    from semantic_rails._view_slots import values_for
+    from semantic_rails._view_slots import values_for, written_values
     from semantic_rails._warehouse_errors import (
         ConnectionFailed,
         StatementFailed,
@@ -409,6 +416,12 @@ def _run(
                 ]
             except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
                 raise _Unbound from None
+            try:
+                refusal = faults.before(conn)
+            except StatementFailed as fault:
+                raise _Failed(fault.error, conditioned=True) from None
+            if refusal is not None:
+                raise _IncompatibleTypes(refusal)
             page_rows = 0
             until = 0.0  # the warehouse time of the call at which its checks stop
             for index, statement in enumerate(built.statements):
@@ -451,7 +464,7 @@ def _run(
                     from semantic_rails._comparison_types import probe_problem
 
                     try:
-                        problem = probe_problem(got.rows, names)
+                        problem = probe_problem(got.rows, names, written_values(view, statement))
                     except ValueError:
                         raise _Failed(
                             WarehouseError(
@@ -1045,13 +1058,15 @@ class _Shape:
         )
 
     def _shown(self, name: str) -> str:
-        """A composed count is reported under its column's own name."""
+        """A composed count is reported under its column's own name, or by what it counts where
+        a measure the call reads has that name (an internal one, which leaves its name free)."""
         if not name.startswith("count_distinct("):
             return name
+        read = {measure.name for measure in self.routed.measures}
         for metric in self.call.metrics:
             for node in _walk(metric.formula, self.loaded):
                 if isinstance(node, DistinctCount) and print_tree(node) == name:
-                    return metric.name
+                    return name if metric.name in read else metric.name
         return name
 
     # ------------------------------------------------------------ for
@@ -1215,7 +1230,13 @@ def _purpose(
     statement: Statement,
 ) -> (
     Literal[
-        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+        "rows_total",
+        "total",
+        "data_through",
+        "unmatched",
+        "column_summaries",
+        "comparison_types",
+        "computed_values",
     ]
     | None
 ):
@@ -1228,12 +1249,14 @@ def _purpose(
 
 
 def _check(statement: Statement) -> Check | None:
-    """The check a statement is, or None for the page and for the type gate, which the call
-    cannot answer without."""
+    """The check a statement is, or None for the page and for the statements run before it, which
+    the call cannot answer without."""
     if _names(statement.tree) == FOR_COLUMNS:
         return "for"
     purpose = _purpose(statement)
-    return None if purpose == "comparison_types" else purpose
+    if purpose == "comparison_types" or purpose == "computed_values":
+        return None
+    return purpose
 
 
 def _walk(formula: Any, loaded: LoadedPackage, opened: tuple[str, ...] = ()) -> Iterator[Any]:
