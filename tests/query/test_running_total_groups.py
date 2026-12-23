@@ -262,8 +262,12 @@ SALES_ROWS = [
     ("2025-02-01", "closed", 99),
     ("2025-12-05", "north", 5),
     ("2026-03-05", "north", 7),
+    ("2026-05-06", "west", 40),
     (None, "west", 1),
 ]
+SALES_METRICS = """two: rolling(orders, 2 months)
+far: two where region != 'south'
+"""
 SALES_COLUMNS = [("on_day", "date?"), ("region", "text"), ("amount", "int?")]
 
 
@@ -273,6 +277,7 @@ def sales(verifier_warehouse):
         graph="entities: [account]\n",
         models=SALES,
         tables={"sales": (SALES_COLUMNS, SALES_ROWS)},
+        metrics=SALES_METRICS,
         name="sales",
     )
     return package, verifier_warehouse.connection
@@ -317,6 +322,16 @@ def test_a_total_that_reads_no_row_of_a_listed_group_is_zero(built):
     asked = _asked(_pair(built), metrics, ["region"], "month", ("2025-02", "2025-04"))
     rows = {key[0].month: row for key, row in _rows_of(asked).items() if key[1] == "south"}
     assert rows == {month: [0, None, 1] for month in rows} and 3 in rows
+
+
+@pytest.mark.parametrize("column", ["two where region != 'south'", "far"])
+def test_a_filter_round_a_total_leaves_its_zero(sales, column):
+    """East has no row in the two months to April or May: 0, wherever the filter is written."""
+    metrics = [{"all": "running(amount over all time)"}, {"total": column}]
+    asked = _asked(sales, metrics, ["region"], "month", ("2026-01", "2026-05"))
+    assert _months(asked, 1)[(5, "east")] == 0
+    inside = [metrics[0], {"total": "rolling((orders where region != 'south'), 2 months)"}]
+    assert asked.rows == _asked(sales, inside, ["region"], "month", ("2026-01", "2026-05")).rows
 
 
 def _rows_of(result) -> dict:

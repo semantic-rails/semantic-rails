@@ -250,6 +250,10 @@ class BigQueryDialect(SqlDialect):
         moment = self.timestamp_cast(date_expr)
         return SqlCall("DATETIME_ADD", [moment, SqlInterval(value_expr, unit)])
 
+    def partition_key(self, key: Any) -> Any:
+        # GoogleSQL groups by a FLOAT64 and refuses to partition a window by one.
+        return SqlCast(key, "STRING")
+
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on BigQuery.
 

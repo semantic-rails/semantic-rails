@@ -111,6 +111,7 @@ _FIRST_ROW = "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
 _WITH_ROW_BEFORE = "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
 _GRAIN_NEEDED = {"previous", "rolling", "ytd", "qtd", "mtd", "running"}
 _TO_DATE = {"ytd": "year", "qtd": "quarter", "mtd": "month"}
+_MOST_DAYS = {"day": 1, "week": 7, "month": 31, "quarter": 92, "year": 366}
 
 
 @dataclass(frozen=True)
@@ -825,6 +826,8 @@ def _calc_layer(
             node.input,
             lambda atom: SqlLiteral(ctx.dialect.zero_sum if layer.additive.get(atom) else None),
             lambda inner: SqlLiteral(None),
+            calc.where,
+            calc.for_,
         )
         computed = SqlCase([SqlCaseWhen(SqlBinary(rows_read, "=", SqlLiteral(0)), none)], computed)
     name = ctx.name("calc")
@@ -948,29 +951,25 @@ def _moved_rows(
 
 
 # ---------------------------------------------------------------- fill
-def _first_read(
-    ctx: Ctx, calc: Calc, period: SqlExpr, grain: str
-) -> list[SqlExpr] | None:  # one per innermost time function; None: every period before
-    """The first period whose rows a calc reads for ``period``, as `_reads_from` finds the day."""
+def _days_read(ctx: Ctx, calc: Calc, grain: str) -> int | None:
+    """At most how many days before a period a calc reads rows; None: every one before it."""
     node = calc.node
+    days = 0
     if isinstance(node, TimeFunction):
         if node.function == "running":  # its window is tested where its rows are counted
             return None
         if node.function in _TO_DATE:
-            period = ctx.dialect.period_start(_TO_DATE[node.function], period)
+            days = _MOST_DAYS[_TO_DATE[node.function]]
         else:
-            unit, count = node.unit or grain, node.count or 1
-            if node.function == "rolling":
-                unit, count = grain, (whole_periods(unit, count, grain) or 1) - 1
-            period = ctx.dialect.date_add(unit, SqlLiteral(-count), period)
-    found: list[SqlExpr] = []
-    for inner in parts(ctx, node.input, calc.where, calc.for_):
-        if isinstance(inner, Calc):
-            earlier = _first_read(ctx, inner, period, grain)
-            if earlier is None:
-                return None
-            found += earlier
-    return found or [period]
+            days = _MOST_DAYS[node.unit or grain] * (node.count or 1)
+    inner = [
+        _days_read(ctx, item, grain)
+        for item in parts(ctx, node.input, calc.where, calc.for_)
+        if isinstance(item, Calc)
+    ]
+    if None in inner:
+        return None
+    return days + max((n for n in inner if n is not None), default=0)
 
 
 def _with_every_group(
@@ -996,9 +995,10 @@ def _with_every_group(
     )
 
     # Each row with the period of its group's next one, or with the last period of all.
+    group = [ctx.dialect.partition_key(key) for key in layer.keys[1:]]
+
     def with_next(call: SqlCall) -> SqlWindow:
-        latest_first = [SqlOrderTerm(own, "DESC")]
-        return SqlWindow(call, list(layer.keys[1:]), latest_first, _WITH_ROW_BEFORE)
+        return SqlWindow(call, group, [SqlOrderTerm(own, "DESC")], _WITH_ROW_BEFORE)
 
     rows = with_next(SqlCall("COUNT", [SqlLiteral(1)]))
     until = SqlCase(
@@ -1015,22 +1015,21 @@ def _with_every_group(
     row, period = before.keys[0], SqlIdentifier([periods, "k0"])
     last = SqlBinary(SqlIdentifier([spans, "n"]), "=", SqlLiteral(1))
     end = SqlIdentifier([spans, "u"])
+
+    def days_before(moment: SqlExpr, days: int) -> SqlExpr:
+        return ctx.dialect.date_add("day", SqlLiteral(-days), moment)
+
     between: list[SqlExpr] = [
         SqlBinary(period, ">", row),
         SqlBinary(period, "<=", end),
         SqlBinary(last, "OR", SqlBinary(period, "<", end)),
         # A group with a row in the very next period has nothing to add: tested on its row alone.
-        SqlBinary(last, "OR", SqlBinary(end, ">", ctx.dialect.date_add(grain, SqlLiteral(1), row))),
+        SqlBinary(last, "OR", SqlBinary(days_before(end, _MOST_DAYS[grain]), ">", row)),
     ]
-    reach: list[SqlExpr] = []
-    for calc in totals:
-        starts = _first_read(ctx, calc, period, grain)
-        if starts is None:
-            break
-        tests = [SqlBinary(row, ">=", start) for start in starts]
-        reach += [test for test in tests if test not in reach]
-    else:
-        between.append(boolean_chain("OR", reach))
+    reach = [_days_read(ctx, calc, grain) for calc in totals]
+    if None not in reach:
+        furthest = max(days for days in reach if days is not None)
+        between.append(SqlBinary(row, ">=", days_before(period, furthest)))
     # The columns of an added row have the types of the row before, and none of its values.
     blank: dict[Atom, SqlExpr] = {
         atom: SqlCase([SqlCaseWhen(SqlIsNull(row), value)]) for atom, value in before.atoms.items()
