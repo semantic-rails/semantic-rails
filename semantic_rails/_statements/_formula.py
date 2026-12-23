@@ -91,6 +91,13 @@ class Converted:
     for_: tuple[ForEntry, ...] = ()
 
 
+@dataclass(frozen=True)
+class RowsRead:
+    """How many periods with a row a sum over earlier periods reads for its group."""
+
+    calc: Calc
+
+
 Atom = Leaf | PerStat | Members | Converted
 
 # What a formula's atoms and calcs read as, in the statement that evaluates it.
@@ -207,6 +214,25 @@ def _statistic(
         )
     extra = where if inner.where is None else (*where, inner.where)
     return Leaf(inner.name, extra, for_, stat=formula.stat, p=formula.p)
+
+
+def running_totals(ctx: Ctx, formula: Any) -> list[Calc]:
+    """The sums over earlier periods that a column shows, alone or in arithmetic, a share or a
+    rank; a ``previous`` around one stands for it."""
+    found: list[Calc] = []
+
+    def calc(item: Calc) -> SqlExpr:
+        node = item.node
+        if isinstance(node, At):
+            return SqlLiteral(0)
+        before = len(found)
+        evaluate(ctx, node.input, lambda _: SqlLiteral(0), calc, item.where, item.for_)
+        if isinstance(node, TimeFunction) and (node.function in _SUMMING or len(found) > before):
+            found[before:] = [item]
+        return SqlLiteral(0)
+
+    evaluate(ctx, formula, lambda _: SqlLiteral(0), calc)
+    return found
 
 
 def parts(

@@ -254,3 +254,7 @@ class SqlDialect:
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "IS NOT DISTINCT FROM", right)
+
+    def partition_key(self, key: Any) -> Any:
+        """A group column as a window is partitioned by it."""
+        return key

@@ -206,6 +206,18 @@ def test_an_executors_rows_are_read_by_the_names_in_the_statement(package_on, wa
     assert ([c.name for c in out.columns], out.rows) == (["account.plan", "emails_sent"], [[1, 1]])
 
 
+def test_bigquery_lists_the_groups_of_a_rolling_total_by_a_column_of_any_type(package_on):
+    """GoogleSQL partitions a window by no FLOAT64: each group column is one as text."""
+    call = {
+        "metrics": [{"total": "rolling(emails_sent, 2 months)"}],
+        "by": ["account.plan"],
+        "time": {"from": "2026-01", "to": "2026-03", "grain": "month"},
+    }
+    sql = query(package_on("bigquery"), call, dry_run=True).sql
+    parts = re.findall(r"PARTITION BY\s+(.*?)\s+ORDER BY", sql, re.S)
+    assert parts and all(re.fullmatch(r"CAST\(\S+ AS STRING\)", part) for part in parts)
+
+
 @pytest.fixture
 def snowflake_native(monkeypatch):
     """The connector's `connect`, and the cursor of the one connection it gives."""

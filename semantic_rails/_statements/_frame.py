@@ -124,6 +124,7 @@ class Relation:
     atoms: dict[Atom, SqlExpr]
     additive: dict[Atom, bool]
     summed: frozenset[Atom] = frozenset()
+    has_row: SqlExpr | None = None  # 1 for a row the read gave, 0 for one a period was added for
 
     @classmethod
     def projected(cls, name: str, source: Grouped | Relation) -> Relation:
@@ -138,6 +139,9 @@ class Relation:
             {atom: column(f"a{j}", value) for j, (atom, value) in enumerate(source.atoms.items())},
             dict(source.additive),
             source.summed,
+            None
+            if isinstance(source, Grouped) or source.has_row is None
+            else column("h", source.has_row),
         )
 
 
