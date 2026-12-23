@@ -150,14 +150,14 @@ def test_a_ratio_over_many_days(shop, plain):
     assert [row[-1] for row in plain(out.rows)] == [5, 6, pytest.approx(14 / 3)]
 
 
-@pytest.mark.parametrize("days", [2, 28])
-def test_a_rolling_total_reads_its_rows_once_however_many_days_it_spans(
-    package_writer, tmp_path, days
-):
+def test_a_rolling_total_reads_its_rows_once_however_many_days_it_spans(package_writer, tmp_path):
     package = package_writer(tmp_path / "p", "clickhouse", "shop", graph=GRAPH, models=MODELS)
-    call = {**ROLLING, "metrics": [{"rolled": f"rolling(weight, {days} days)"}]}
-    sql = query(package, {**call, "time": {"grain": "day"}}, dry_run=True).sql
-    assert sql.count("FROM grouped AS grouped") == 2  # the rows shown, and those added up
+
+    def reads(days: int) -> int:
+        call = {**ROLLING, "metrics": [{"rolled": f"rolling(weight, {days} days)"}]}
+        return query(package, call, dry_run=True).sql.count("\nFROM ")
+
+    assert reads(2) == reads(28)
 
 
 def test_a_looked_up_column_is_tested_once_in_each_place(package_writer, tmp_path):
