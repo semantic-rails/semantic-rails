@@ -448,8 +448,9 @@ print(result.verdict, result.rows_total)
   with it. However the view names a column, `customer.tier`, `tier` or its entity, every spelling
   of it gets one reply, and a measure whose line reads it answers without that line in
   `definitions_used` and `closest`. A table with the keys of two entities gives each of its columns
-  a name for each (`trial.phase`, `sponsor.phase`): hiding one leaves the other. The rows of a table with several clocks are dated by those the caller may use, as if
-  the table listed no other: with one, a measure answers by it without asking, and
+  a name for each (`order.status`, `customer.status`): hiding one leaves the other. The rows of a
+  table with several clocks are dated by those the caller may use, as if the table listed no
+  other: with one, a measure answers by it without asking, and
   `time.measures` names it with `clock_set_by` `only_clock`; with two or more, the reply is
   `more_than_one_meaning` and offers those. A clock the package names itself is not replaced by
   another: a measure's own (`by closed_at`), or the `every` of a `snapshot:` table. A call by
