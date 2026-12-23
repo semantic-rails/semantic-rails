@@ -86,6 +86,8 @@ class _CallRouter:
         self.anchor_of: dict[str, str] = {}
         # (measure, reference as written) -> the package metric or measure whose own text asks it
         self.defined_in: dict[tuple[str, str], str] = {}
+        # by the id of a condition of the call: the ids of the names it compares a column with
+        self.compared: dict[int, frozenset[int]] = {}
 
     # -- collecting the measures
     def fail(self, fail: _Fail, key: tuple[str, int], measure: str, asked_by: str) -> None:
@@ -884,6 +886,13 @@ class _CallRouter:
                     entries.append(entry)
         return readings
 
+    def compared_in(self, condition: Any) -> frozenset[int]:
+        found = self.compared.get(id(condition))
+        if found is None:
+            found = frozenset(id(right) for _, right in column_pairs(condition))
+            self.compared[id(condition)] = found
+        return found
+
     def placed(
         self, fail: _Fail, place: Place, key: tuple[str, int], reference: Reference, condition: Any
     ) -> _Fail:
@@ -896,7 +905,7 @@ class _CallRouter:
         if (
             fail.refusal.reason == "not_defined"
             and len(reference.steps) == 1
-            and any(right is reference for _, right in column_pairs(condition))
+            and id(reference) in self.compared_in(condition)
         ):
             name = reference.steps[0].name.replace("'", "''")
             hint = Instead(

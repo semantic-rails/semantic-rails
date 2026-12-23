@@ -27,10 +27,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pytest
 
-from semantic_rails import QueryResult, query
+from semantic_rails import CallerView, QueryResult, query
 
 SENTINEL = "sentinel-value-7c1e93"
 PYDANTIC_WORDING = (
@@ -656,3 +657,45 @@ def test_a_postgresql_map_whose_host_is_a_socket_folder_needs_no_user(pkg_on_pos
     )
     assert result.verdict == "defined", [(e.at, e.problem) for e in result.errors]
     assert not [e.at for e in result.errors if e.at.startswith("connection")]
+
+
+# Reading a call takes time in step with the length of its texts.
+LONG = 60_000
+LONG_TEXTS = {
+    "letters with no closing quote": {"where": [f"account.plan = '{'a' * LONG}"]},
+    "letters before a word out of place": {"metrics": [{"m": f"{'a' * LONG} !"}]},
+    "a dotted name in by": {"by": ["a." * (LONG // 2) + "a"]},
+    "a dotted name in where": {"where": ["a." * (LONG // 2) + "a = 1"]},
+    "a name that goes round in circles": {"by": ["account.owner." * (LONG // 14) + "country"]},
+    "a condition of many parts": {"where": [" and ".join(["nope = 1"] * (LONG // 13))]},
+    "a dotted name in a formula": {"metrics": [{"m": f"count_distinct({'a.' * (LONG // 2)}a)"}]},
+}
+
+
+@pytest.mark.parametrize("part", LONG_TEXTS.values(), ids=LONG_TEXTS)
+def test_a_long_text_is_refused_in_time_in_step_with_its_length(pkg, part):
+    started = time.process_time()
+    result = query(pkg, {"metrics": ["emails_sent"], **part}, dry_run=True)
+    assert time.process_time() - started < 4
+    assert result.verdict in ("invalid_request", "not_available")
+
+
+def test_many_faults_under_a_view_that_hides_names_are_read_in_time(pkg):
+    view = CallerView(hidden_names=frozenset({"account.plan"}))
+    call = {"metrics": ["emails_sent"], "by": ["nope"] * (LONG // 6)}
+    started = time.process_time()
+    result = query(pkg, call, caller_view=view, dry_run=True)
+    assert time.process_time() - started < 4
+    assert result.verdict == "invalid_request"
+
+
+def test_a_fix_offers_no_hidden_name_the_call_did_not_write(pkg):
+    """The fix for a measure in `where` shows an example with `sms_sent`."""
+    call = {"metrics": ["emails_sent"], "where": ["users = 1"]}
+    assert "sms_sent" in query(pkg, call, dry_run=True).errors[0].fix
+    view = CallerView(hidden_names=frozenset({"sms_sent"}))
+    hidden = query(pkg, call, caller_view=view, dry_run=True)
+    assert "sms_sent" not in hidden.model_dump_json()
+    written = {**call, "where": ["users = 1", "sms_sent = 1"]}
+    errors = query(pkg, written, caller_view=view, dry_run=True).errors
+    assert "sms_sent" in errors[0].fix
