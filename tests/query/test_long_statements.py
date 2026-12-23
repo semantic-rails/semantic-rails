@@ -150,6 +150,21 @@ def test_a_ratio_over_many_days(shop, plain):
     assert [row[-1] for row in plain(out.rows)] == [5, 6, pytest.approx(14 / 3)]
 
 
+def test_a_rolling_total_over_a_unit_longer_than_the_grain(shop, plain):
+    """A week by day is the seven days that end on each day."""
+    package, connection = shop
+    weeks, days = (
+        query(
+            package,
+            {**ROLLING, "metrics": [{"rolled": f"rolling(weight, {span})"}]},
+            connection=connection,
+            caller_view=EU,
+        )
+        for span in ("1 week", "7 days")
+    )
+    assert weeks.rows and plain(weeks.rows) == plain(days.rows)
+
+
 def test_a_rolling_total_reads_its_rows_once_however_many_days_it_spans(package_writer, tmp_path):
     package = package_writer(tmp_path / "p", "clickhouse", "shop", graph=GRAPH, models=MODELS)
 
