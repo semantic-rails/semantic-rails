@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,6 +20,7 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.files.outputs.code }}
     steps:
@@ -32,6 +32,8 @@ jobs:
       # `code` is false only when every changed file is a document that no test reads. The tests are
       # then skipped, here and in the merge queue; lint, docs and security always run, and the docs
       # job runs the documents' examples. CHANGELOG.md is not in the list: a test reads it.
+      # Skipping them in the queue is safe only while the queue requires every entry to pass (ALLGREEN),
+      # not just the last one.
       - name: Is there more than documents?
         id: files
         env:
