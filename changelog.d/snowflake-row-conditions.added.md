@@ -1,2 +1,2 @@
-- On Snowflake, a caller's row conditions work through the standard connector too. Each value is
-  bound beside the statement, as through ADBC. They were refused there.
+- **Snowflake row conditions on the standard connector:** Parameterized caller row conditions now
+  work with the standard Snowflake connector, matching ADBC support.
