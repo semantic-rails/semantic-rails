@@ -17,7 +17,7 @@ the call's window. ``"fill": "zero"`` crosses the window's periods, up to the ea
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -86,7 +86,18 @@ from ._context import (
     written,
 )
 from ._counts import through_period, total_coverage
-from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts, require_numeric
+from ._formula import (
+    Atom,
+    Calc,
+    Leaf,
+    Members,
+    PerStat,
+    RowsRead,
+    evaluate,
+    parts,
+    require_numeric,
+    running_totals,
+)
 from ._frame import Grouped, Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
 from ._lower import condition
 from ._shown import known_first
@@ -235,7 +246,19 @@ def build_answer(
         assert grain is not None
         fill_ctes, layer = fill_periods(ctx, layer, grain, read_window)
         ctes += fill_ctes
-    calc_names: dict[Calc, SqlExpr] = {}
+    start = None
+    if read_window != window and grain is not None and window.start is not None:
+        start = ctx.bucket(grain, ctx.day_literal(window.start))
+    # A running total has a value for a group whose rows are all in earlier periods: with no fill
+    # each period shown lists it, so the groups of a period add up to its total.
+    totals: list[Calc] = []
+    if len(keys) > 1 and grain is not None and not ctx.fill_zero:
+        totals = [calc for column in columns for calc in running_totals(ctx, column.formula)]
+    if totals:
+        assert grain is not None
+        group_ctes, layer = _with_every_group(ctx, layer, _first_shown(ctx, window, grain, totals))
+        ctes += group_ctes
+    calc_names: dict[Calc | RowsRead, SqlExpr] = {}
     for calc in calcs:
         if calc in calc_names or isinstance(calc.node, Rank):
             continue
@@ -259,9 +282,12 @@ def build_answer(
     fields = _fields(keys, columns, layer.keys, values, extra)
     by_name = dict(zip(names, layer.keys + values, strict=False))
     where: list[SqlExpr] = []
-    if read_window != window and grain is not None and window.start is not None:
-        start = ctx.bucket(grain, ctx.day_literal(window.start))
+    if start is not None:
         where.append(SqlBinary(layer.keys[0], ">=", start))
+    if totals:
+        assert layer.has_row is not None
+        counts = [layer.has_row, *(calc_names[RowsRead(calc)] for calc in totals)]
+        where.append(boolean_chain("OR", [SqlBinary(n, ">", SqlLiteral(0)) for n in counts]))
     post = []
     if ordered and ctx.call.having:
         ranks = {
@@ -678,11 +704,21 @@ def _calc_layer(
     layer: Relation,
     keys: tuple[Key, ...],
     calc: Calc,
-    done: dict[Calc, SqlExpr],
+    done: dict[Calc | RowsRead, SqlExpr],
     window: Window,
 ) -> tuple[list[SqlCte], Relation, SqlExpr]:
-    """A CTE that adds one time function's or share's value to every row of ``layer``."""
+    """A CTE that adds one time function's or share's value to every row of ``layer``, and where
+    the layer says which of its rows were added (``has_row``), how many a sum over earlier periods reads."""
     node = calc.node
+    reads: SqlExpr | None = None  # the rows each row of the layer holds for a time function
+    if isinstance(node, TimeFunction) and layer.has_row is not None:
+        inner_reads = [
+            done[RowsRead(inner)]
+            for inner in parts(ctx, node.input, calc.where, calc.for_)
+            if isinstance(inner, Calc) and isinstance(inner.node, TimeFunction)
+        ]
+        reads = inner_reads[-1] if inner_reads else layer.has_row
+    rows_read: SqlExpr | None = None
 
     def value_over(relation: Relation) -> SqlExpr:
         return evaluate(
@@ -756,10 +792,14 @@ def _calc_layer(
         computed = SqlWindow(SqlCall("SUM", [value]), partition, [SqlOrderTerm(period)], _FIRST_ROW)
         if whole_valued(ctx, node.input):  # an integer on every warehouse
             computed = ctx.dialect.whole_sum(computed)
+        if reads is not None:
+            rows_read = SqlWindow(
+                SqlCall("SUM", [reads]), partition, [SqlOrderTerm(period)], _FIRST_ROW
+            )
     else:
         assert period is not None and keys[0].grain is not None
         input_value = value_over(layer)
-        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, input_value)
+        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, input_value, reads)
         ctes.append(moved_cte)
         tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
         tests += [
@@ -770,18 +810,26 @@ def _calc_layer(
         computed = SqlIdentifier([moved, "v"])
         if node.function == "previous":
             computed = ReplayTimestamp.result(computed, input_value)
+        if reads is not None:
+            rows_read = SqlCall("COALESCE", [SqlIdentifier([moved, "r"]), SqlLiteral(0)])
     name = ctx.name("calc")
     fields = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys)]
     order = list(layer.atoms)
     fields += [SqlField(layer.atoms[a], f"a{j}") for j, a in enumerate(order)]
+    if layer.has_row is not None:
+        fields.append(SqlField(layer.has_row, "h"))
     carried = [c for c in done if c != calc]
     fields += [SqlField(_moved(done[c], layer, layer), f"c{i}") for i, c in enumerate(carried)]
     fields.append(SqlField(computed, f"c{len(carried)}"))
+    if rows_read is not None:
+        fields.append(SqlField(rows_read, "r"))
     query = SqlSelect(select=fields, from_table=SqlTableRef(layer.name, layer.name), joins=joins)
     ctes.append(SqlCte(name, query))
     relation = Relation.projected(name, layer)
     for i, c in enumerate(carried):
         done[c] = ReplayTimestamp.result(SqlIdentifier([name, f"c{i}"]), done[c])
+    if rows_read is not None:
+        done[RowsRead(calc)] = SqlIdentifier([name, "r"])
     return (
         ctes,
         relation,
@@ -802,19 +850,29 @@ _MOST_ROLLING_PERIODS = 1_000
 
 
 def _moved_rows(
-    ctx: Ctx, layer: Relation, grain: str, node: TimeFunction, value: SqlExpr
+    ctx: Ctx,
+    layer: Relation,
+    grain: str,
+    node: TimeFunction,
+    value: SqlExpr,
+    reads: SqlExpr | None,
 ) -> tuple[SqlCte, str]:
     """Each row's value carried forward to the period that reads it: one period ``n`` units on
-    for ``previous``; the ``n`` units' periods summed for ``rolling``."""
+    for ``previous``; the ``n`` units' periods summed for ``rolling``. ``reads``, the rows it
+    holds, go with it as ``r``."""
     unit = node.unit or grain
     count = node.count or 1
     groups = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys) if i > 0]
+    carried = [SqlField(value, "v")] + ([] if reads is None else [SqlField(reads, "r")])
     period = layer.keys[0]
     name = ctx.name(node.function)
     if node.function == "previous":
+        if reads is not None:  # blank where the period before holds no row of the group
+            some = SqlBinary(reads, ">", SqlLiteral(0))
+            carried[0] = SqlField(SqlCase([SqlCaseWhen(some, value)]), "v")
         moved = ctx.dialect.date_add(unit, SqlLiteral(count), period)
         query = SqlSelect(
-            select=[SqlField(moved, "k0"), *groups, SqlField(value, "v")],
+            select=[SqlField(moved, "k0"), *groups, *carried],
             from_table=SqlTableRef(layer.name, layer.name),
         )
         return SqlCte(name, query), name
@@ -832,7 +890,7 @@ def _moved_rows(
             select=[
                 SqlField(ctx.dialect.date_add(grain, SqlLiteral(step), period), "k0"),
                 *groups,
-                SqlField(value, "v"),
+                *carried,
             ],
             from_table=SqlTableRef(layer.name, layer.name),
         )
@@ -844,7 +902,11 @@ def _moved_rows(
     if whole_valued(ctx, node.input):  # an integer on every warehouse
         rolled = ctx.dialect.whole_sum(rolled)
     query = SqlSelect(
-        select=[SqlField(k, f"k{i}") for i, k in enumerate(keys)] + [SqlField(rolled, "v")],
+        select=[SqlField(k, f"k{i}") for i, k in enumerate(keys)]
+        + [SqlField(rolled, "v")]
+        + (
+            [] if reads is None else [SqlField(SqlCall("SUM", [SqlIdentifier([spread, "r"])]), "r")]
+        ),
         from_table=SqlTableRef(spread, spread),
         group_by=list(keys),
         ctes=[SqlCte(spread, SqlSetQuery("UNION ALL", branches))],
@@ -853,6 +915,87 @@ def _moved_rows(
 
 
 # ---------------------------------------------------------------- fill
+def _first_shown(ctx: Ctx, window: Window, grain: str, totals: list[Calc]) -> SqlExpr | None:
+    """The first period whose groups a call shows or a ``previous`` around a total reads."""
+    if window.start is None:
+        return None
+    days = [window.start]
+    for calc in totals:
+        node = calc.node
+        if isinstance(node, TimeFunction) and node.function == "previous":
+            days.append(shift(node.unit or grain, -(node.count or 1), window.start))
+    return ctx.bucket(grain, ctx.day_literal(min(days)))
+
+
+def _with_every_group(
+    ctx: Ctx, layer: Relation, first: SqlExpr | None
+) -> tuple[list[SqlCte], Relation]:
+    """The layer's rows and, for each period it shows (from ``first``), a row for every group
+    seen that has none there. ``has_row`` tells the two apart: an added row is kept only where a
+    sum over earlier periods reads a row of its group."""
+    periods, groups, name = ctx.name("periods"), ctx.name("groups"), ctx.name("every_group")
+    period = SqlIdentifier([periods, "k0"])
+    keys = [period, *(SqlIdentifier([groups, f"k{i}"]) for i in range(1, len(layer.keys)))]
+    shown = SqlSelect(
+        select=[SqlField(layer.keys[0], "k0")],
+        from_table=SqlTableRef(layer.name, layer.name),
+        where=[] if first is None else [SqlBinary(layer.keys[0], ">=", first)],
+        distinct=True,
+    )
+    tests = [SqlBinary(layer.keys[0], "=", period)]
+    tests += [
+        ctx.dialect.null_safe_eq(own, key)
+        for own, key in zip(layer.keys[1:], keys[1:], strict=True)
+    ]
+    none = SqlIsNull(layer.keys[0])
+
+    def fields(keys: Sequence[SqlExpr], atoms: Iterable[SqlExpr], has: int) -> list[SqlField]:
+        named = [SqlField(key, f"k{i}") for i, key in enumerate(keys)]
+        named += [SqlField(atom, f"a{j}") for j, atom in enumerate(atoms)]
+        return [*named, SqlField(SqlLiteral(has), "h")]
+
+    own = SqlSelect(
+        select=fields(layer.keys, layer.atoms.values(), 1),
+        from_table=SqlTableRef(layer.name, layer.name),
+    )
+    added = SqlSelect(
+        select=fields(keys, [_filled(ctx, layer, atom, none) for atom in layer.atoms], 0),
+        from_table=SqlTableRef(periods, periods),
+        joins=[
+            SqlJoin("CROSS", SqlTableRef(groups, groups)),
+            SqlJoin("LEFT", SqlTableRef(layer.name, layer.name), boolean_chain("AND", tests)),
+        ],
+        where=[none],
+    )
+    relation = replace(Relation.projected(name, layer), has_row=SqlIdentifier([name, "h"]))
+    ctes = [
+        SqlCte(periods, shown),
+        SqlCte(groups, _groups_seen(layer)),
+        SqlCte(name, SqlSetQuery("UNION ALL", [own, added])),
+    ]
+    return ctes, relation
+
+
+def _groups_seen(layer: Relation) -> SqlSelect:
+    """The different groups of the layer, as ``k1..``."""
+    return SqlSelect(
+        select=[SqlField(k, f"k{i}") for i, k in enumerate(layer.keys) if i > 0],
+        from_table=SqlTableRef(layer.name, layer.name),
+        distinct=True,
+    )
+
+
+def _filled(ctx: Ctx, layer: Relation, atom: Atom, added: SqlExpr) -> SqlExpr:
+    """An atom in a row that may be ``added`` (no row of the layer): 0 there for a count and a sum
+    that may be added up; a period with rows keeps its own value, a blank sum blank."""
+    value = layer.atoms[atom]
+    if atom in layer.summed:
+        return zero_where_no_row(ctx, value, added)
+    if layer.additive.get(atom, False):
+        return SqlCall("COALESCE", [value, SqlLiteral(0)])
+    return value
+
+
 def fill_periods(
     ctx: Ctx,
     layer: Relation,
@@ -889,16 +1032,7 @@ def fill_periods(
     group_keys: list[SqlExpr] = []
     if len(layer.keys) > 1:
         groups = ctx.name("groups")
-        ctes.append(
-            SqlCte(
-                groups,
-                SqlSelect(
-                    select=[SqlField(k, f"k{i}") for i, k in enumerate(layer.keys) if i > 0],
-                    from_table=SqlTableRef(layer.name, layer.name),
-                    distinct=True,
-                ),
-            )
-        )
+        ctes.append(SqlCte(groups, _groups_seen(layer)))
         joins.append(SqlJoin("CROSS", SqlTableRef(groups, groups)))
         group_keys = [SqlIdentifier([groups, f"k{i}"]) for i in range(1, len(layer.keys))]
     tests = [SqlBinary(layer.keys[0], "=", SqlIdentifier([every, "k0"]))]
@@ -916,19 +1050,12 @@ def fill_periods(
         SqlBinary(layer.keys[0], "IS NOT", SqlLiteral(None)),
     )
     name = ctx.name("filled")
-    order = list(layer.atoms)
     fields = [SqlField(SqlIdentifier([every, "k0"]), "k0")]
     fields += [SqlField(g, f"k{i}") for i, g in enumerate(group_keys, start=1)]
-    # A period the spine added (no row of the layer) reads 0 for a count and a sum that may be
-    # added up; a period with rows keeps its own value, a blank sum blank.
     added = SqlIsNull(layer.keys[0])
-    for j, atom in enumerate(order):
-        value = layer.atoms[atom]
-        if atom in layer.summed:
-            value = zero_where_no_row(ctx, value, added)
-        elif layer.additive.get(atom, False):
-            value = SqlCall("COALESCE", [value, SqlLiteral(0)])
-        fields.append(SqlField(value, f"a{j}"))
+    fields += [
+        SqlField(_filled(ctx, layer, atom, added), f"a{j}") for j, atom in enumerate(layer.atoms)
+    ]
     query = SqlSelect(
         select=fields, from_table=SqlTableRef(every, every), joins=joins, where=[kept]
     )
