@@ -660,7 +660,7 @@ class _BigQueryCatalog:
         if self.read[-1].endswith(".TABLES"):
             return [{**place, "name": "letters", "kind": "BASE TABLE"}]
         if self.read[-1].endswith(".COLUMNS"):
-            column = {"table_name": "letters", "column_name": "letter_id", "data_type": "INT64"}
+            column = {"name": "letters", "column": "letter_id", "type": "INT64"}
             return [{**place, **column}]
         return []
 
@@ -680,6 +680,19 @@ def test_bigquery_reads_the_catalog_of_the_package_dataset(pigeon_texts, schema,
     executor = _BigQueryCatalog()
     profile(package, "letters", connection=executor)
     assert executor.read == [*catalog, "`mail-prod`.pigeon.letters"]
+
+
+def test_snowflake_finds_the_columns_of_its_own_catalog(pigeon_texts):
+    """It holds them under names in capitals, which a quoted name in small letters does not find:
+    so only an output name is quoted."""
+    pigeon_texts["package.yml"] = "package: pigeon\nwarehouse: snowflake\nschema: pigeon\n"
+    package = load_package_texts(pigeon_texts).package
+    sent = []
+    executor = SimpleNamespace(execute=lambda sql, params=(): sent.append(sql) or [])
+    profile(package, connection=executor)
+    views = [re.search(r"FROM (\S+)", sql)[1] for sql in sent]
+    assert views == ["information_schema.tables", "information_schema.columns"]
+    assert [re.findall(r'(?<! AS )"\w+"', sql) for sql in sent] == [[], []]
 
 
 def test_a_bigquery_call_reads_a_project_by_its_own_name(pigeon_texts):

@@ -88,6 +88,8 @@ Pending changes live as fragments in [`changelog.d/`](changelog.d/) until the ne
 - On Athena, a statement that ends within a few seconds is noticed sooner. The engine asked once a
   second whether it had ended; now it asks after a fifth of a second and waits a little longer each
   time, up to a second. The time limits of a call and the cancelling of a statement are unchanged.
+- On Snowflake, `check`, `profile` and the authoring tools read the columns in the catalog. They
+  quoted three names in small letters, which Snowflake refuses, so no check could run.
 - On BigQuery, `check`, `profile` and the authoring tools read the catalog of the package's dataset.
   They named no dataset, which BigQuery refuses, so no check could run.
 - A BigQuery package may name its project, `schema: my-project.my_dataset`. A dash in the project's id
