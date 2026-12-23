@@ -135,7 +135,7 @@ def _asked(built, metrics, by, grain, window, **more):
     low, high = window
     view = more.pop("view", None)
     time = {"grain": grain, **({"from": low, "to": high} if low else {})}
-    call = {"metrics": metrics, "by": by, "time": time, "limit": 1000, **more}
+    call = {"metrics": metrics, "by": by, "limit": 1000, "time": time, **more}
     result = query(package, call, connection=connection, caller_view=view)
     assert result.rows is not None, result.message
     return result
@@ -241,3 +241,113 @@ def test_the_reply_counts_the_listed_groups_as_shown(built):
     periods = asked.time.empty_periods
     assert (periods.fill, periods.omitted, periods.filled) == ("none", 0, 0)
     assert asked.rows_total == len(asked.rows)
+
+
+# What a total reads in a row added for it: nothing, never a 0 of its own.
+SALES = {
+    "sales": """table: sales
+clocks: [on_day]
+dimensions: [region]
+measures:
+  amount: sum(amount)
+  orders: count()
+""",
+}
+SALES_ROWS = [
+    ("2026-01-05", "east", None),
+    ("2026-03-05", "east", None),
+    ("2026-01-06", "west", 10),
+    ("2026-02-06", "west", 20),
+    ("2026-03-06", "west", 30),
+    ("2025-02-01", "closed", 99),
+    ("2025-12-05", "north", 5),
+    ("2026-03-05", "north", 7),
+    (None, "west", 1),
+]
+SALES_COLUMNS = [("on_day", "date?"), ("region", "text"), ("amount", "int?")]
+
+
+@pytest.fixture(scope="module")
+def sales(verifier_warehouse):
+    package = verifier_warehouse.build(
+        graph="entities: [account]\n",
+        models=SALES,
+        tables={"sales": (SALES_COLUMNS, SALES_ROWS)},
+        name="sales",
+    )
+    return package, verifier_warehouse.connection
+
+
+def _months(result, value: int = 0) -> dict:
+    return {(key[0].month, key[1]): value for key, value in _table(result, 2, value).items()}
+
+
+@pytest.mark.parametrize("written", ["running(amount)", "rolling(amount / orders, 3 months)"])
+def test_a_total_of_blank_values_stays_blank(sales, written):
+    asked = _asked(sales, [{"total": written}], ["region"], "month", ("2026-01", "2026-03"))
+    read = _months(asked)
+    assert {month: read[(month, "east")] for month in (1, 2, 3)} == {1: None, 2: None, 3: None}
+
+
+def test_a_running_total_lists_no_group_for_rows_before_the_window(sales):
+    """Another column reads further back; what it reads is no row of the running total."""
+    beside = [{"total": "running(amount)"}, {"before": "previous(amount, 1 year)"}]
+    asked = _asked(sales, beside, ["region"], "month", ("2026-01", "2026-03"))
+    assert _months(asked) == {
+        (1, "east"): None,
+        (1, "west"): 10,
+        (2, "east"): None,
+        (2, "west"): 30,
+        (3, "east"): None,
+        (3, "west"): 60,
+        (3, "north"): 7,
+    }
+    earlier = [{"before": "previous(running(orders))"}]
+    asked = _asked(sales, earlier, ["region"], "month", ("2026-01", "2026-03"))
+    assert _months(asked)[(3, "north")] is None
+
+
+def test_a_total_that_reads_no_row_of_a_listed_group_is_zero(built):
+    """South has visits and no moves: its total of moves reads as the column beside it does."""
+    metrics = [
+        {"total": "ytd(change)"},
+        {"rate": "ytd(change / moved)"},
+        {"visits": "running(seen)"},
+    ]
+    asked = _asked(_pair(built), metrics, ["region"], "month", ("2025-02", "2025-04"))
+    rows = {key[0].month: row for key, row in _rows_of(asked).items() if key[1] == "south"}
+    assert rows == {month: [0, None, 1] for month in rows} and 3 in rows
+
+
+def _rows_of(result) -> dict:
+    return {(dt.date.fromisoformat(str(r[0])[:10]), r[1]): r[2:] for r in result.rows}
+
+
+WRAPPED = [
+    "previous(running(change over all time))",
+    "previous(rolling(change, 3 months), 2 months)",
+    "previous(ytd(change), 1 year)",
+    "previous(change - ytd(change))",
+    "previous(share(running(change over all time)))",
+]
+
+
+@pytest.mark.parametrize("window", WINDOWS[:2], ids=lambda window: window[0])
+@pytest.mark.parametrize("written", WRAPPED)
+def test_previous_of_a_total_reads_what_the_period_before_reads(built, written, window):
+    """The value of the inner total `n` periods before, for each group it read a row of there."""
+    asked = _asked(_pair(built), [{"total": written}], ["region"], "month", window)
+    inner, _, moved = written.removeprefix("previous(").removesuffix(")").partition("), ")
+    inner += ")" if moved else ""
+    count = {"": 1, "2 months": 2, "1 year": 12}[moved]
+    before = tuple(
+        _back(dt.date.fromisoformat(f"{end}-01"), count).isoformat()[:7] for end in window
+    )
+    wanted = _table(_asked(_pair(built), [{"total": inner}], ["region"], "month", before), 2)
+    read = _table(asked, 2)
+    shown = {key[0] for key in read}
+    assert {
+        (_back(period, count), group): value
+        for (period, group), value in read.items()
+        if value is not None
+    } == {key: value for key, value in wanted.items() if _back(key[0], -count) in shown}

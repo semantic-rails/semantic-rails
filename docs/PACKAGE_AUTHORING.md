@@ -545,8 +545,9 @@ metric    := formula [ as unit_label ]
 - At day grain, `rolling(emails_sent, 7 days)` sums the current and preceding six days.
   `running(emails_sent)` accumulates from the start of the query window.
   `running(emails_sent over all time)` includes earlier visible history.
-- In each period shown, `rolling`, `running`, `ytd`, `qtd` and `mtd` list every group they read a
-  row of, also one with no row in that period, so the groups add up to the period's total.
+- In each period shown, `rolling`, `running`, `ytd`, `qtd` and `mtd` list every group with a row in
+  a period they read, also one with no row in the period shown, so the groups add up to the
+  period's total.
 - `rolling`, `running`, `ytd`, `qtd` and `mtd` accept additive totals and ratios of two such
   totals. For `delivery_rate: emails_delivered / emails_sent as percent`,
   `rolling(delivery_rate, 7 days)` divides the seven-day deliveries by the seven-day sends.
