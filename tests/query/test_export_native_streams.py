@@ -15,6 +15,15 @@ VALUES = (4219, 4220, 4221, 4222, 4223)
 
 def write_customers(adapter, options, shop_for, tmp_path, monkeypatch):
     monkeypatch.setattr(_connection, "open_adapter", lambda *a, **kw: adapter)
+    # the type of the column that the view compares with its value is read first, by itself
+    exported = adapter.query_prepared
+
+    def sent(*args, limits=None, **options):
+        if "export_sink" in (limits or {}):
+            return exported(*args, limits=limits, **options)
+        return [{"takes0": "BIGINT"}]
+
+    monkeypatch.setattr(adapter, "query_prepared", sent)
     package = shop_for(tmp_path / "package", adapter.engine, "shop")
     target = tmp_path / "customers.csv"
     predicate = RowCondition(where="customer_id > :n", params={"n": 4218})

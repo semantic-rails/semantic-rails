@@ -81,6 +81,7 @@ Purpose = Literal[
     "unmatched",
     "column_summaries",
     "comparison_types",
+    "computed_values",
     "values",
     "export",
     "profile",

@@ -88,7 +88,12 @@ def test_a_statement_with_bound_values_is_marked_and_runs(shop, sent):
     )
     result = query(shop.package, CALL, connection=shop.connection, caller_view=view)
     assert result.rows and "?" in result.sql
-    assert purposes(sent)[0] == "answer"
+    # the types the call relies on, then the values it computes, are read before the answer
+    assert purposes(sent)[:3] == ["comparison_types", "computed_values", "answer"]
+    sent.clear()
+    page = values(shop.package, "customer.level", connection=shop.connection, caller_view=view)
+    assert page.values
+    assert purposes(sent) == ["comparison_types", "values"]
 
 
 def test_the_type_check_values_and_the_export_are_marked(shop, sent, tmp_path):

@@ -341,7 +341,6 @@ class MeasureFacts:  # what check_formula needs to know about one measure
     )  # the entity of its model's primary key line; None when the model has none
     snapshot_of: str | None  # the entity of its model's snapshot:; None when it has none
     snapshot_every: str | None  # that snapshot's every column
-    internal: bool
 
 
 def _tree_depth(tree: Any) -> int:

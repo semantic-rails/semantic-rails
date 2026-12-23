@@ -313,7 +313,7 @@ def test_a_caller_never_sees_the_warehouses_words_or_a_hidden_name(shop):
     execute = executor.execute
 
     def after_the_page(sql, params=()):
-        if executor.sent:
+        if len(executor.sent) >= 3:  # the types, the values computed first, and the page
             executor.sent.append("check")
             raise RuntimeError(f"{SECRET} gold region_id")
         return execute(sql, params)
@@ -325,6 +325,27 @@ def test_a_caller_never_sees_the_warehouses_words_or_a_hidden_name(shop):
     for said in (result.model_dump_json(), render_text(result, verbose=True)):
         for word in (SECRET, "gold region_id", "region"):
             assert word not in said.replace('"gold"', "")
+
+
+# Under a row condition, whatever the page or a check computes is computed before either is sent.
+VIEWED = CallerView(
+    row_conditions={"customer": RowCondition(where="tier = :tier", params={"tier": "gold"})}
+)
+
+
+@pytest.mark.parametrize(
+    ("raised", "kind"),
+    [(RuntimeError(SECRET), "warehouse_error"), (TimeoutError(), "timeout")],
+    ids=["refused", "timeout"],
+)
+@pytest.mark.parametrize("where", [[], CALL["where"]], ids=["page", "check"])
+def test_a_call_whose_values_are_not_computed_is_failed(shop, where, raised, kind):
+    call = {**CALL, "where": where}
+    executor = Executor(shop, call, {"computed_values": raised}, view=VIEWED)
+    result = query(shop.package, call, connection=executor, caller_view=VIEWED)
+    assert (result.verdict, result.rows, result.warehouse_error.kind) == ("failed", None, kind)
+    assert executor.sent[-1] == "computed_values"  # and nothing after it
+    assert SECRET not in result.model_dump_json()
 
 
 # ---------------------------------------------------------------- the checks' time

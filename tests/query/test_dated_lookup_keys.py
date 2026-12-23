@@ -111,6 +111,9 @@ def _check(package, connection, run, schema, derived):
         connection=connection,
         caller_view=view,
     )
+    if derived:  # a key that is computed joins no table under a row condition
+        assert (scoped.verdict, scoped.reason) == ("not_available", "unsupported")
+        return
     assert scoped.verdict == "defined", scoped.message
     assert sorted(scoped.rows, key=lambda row: row[0] or "") == [
         [None, 1],

@@ -19,7 +19,9 @@ view (`ArgumentInvalid`), and refused what the view stops before anything is bui
   condition's values are bound apart from the text from the view's slots. Sorted by
   value; `search` keeps values whose text holds the word, letter case ignored; `limit` and
   `offset` page it; `total` counts the values of every page, from the page's own statement while
-  the page holds a value, else from a count of its own on the same connection.
+  the page holds a value, else from a count of its own on the same connection. Under row
+  conditions the types the page relies on and the values it computes are read first, as `query`
+  reads them (`_statements.before_rows`).
 - **The connection** is `_connection.opened`, so a map of options, `package.yml`'s map or an
   executor all go through one door; a statement with placeholders on a connection that binds none
   is `unsupported`, nothing sent. A statement the warehouse refuses
@@ -30,7 +32,8 @@ view (`ArgumentInvalid`), and refused what the view stops before anything is bui
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from semantic_rails.call import Call, parse_call
@@ -46,12 +49,16 @@ from semantic_rails.seam import BoundView, bind_view, not_permitted_message, ver
 from semantic_rails.sql_ast import (
     SqlBinary,
     SqlCall,
+    SqlCte,
     SqlExpr,
     SqlField,
+    SqlIdentifier,
     SqlLiteral,
     SqlOrder,
     SqlSelect,
+    SqlTableRef,
     SqlWindow,
+    Statement,
     build_filter_condition,
 )
 
@@ -134,13 +141,15 @@ def values_page(
     now = dt.datetime.now(dt.UTC)
     try:
         built = _built(loaded, routed, found, bound, now, search=search)
+    except _NotFirst as stopped:
+        return page(refusal=_not_first(str(stopped)))
     except _Unbuilt:
         return page(refusal=_cannot(name))
     except _Unsearchable:
         return page(refusal=_UNSEARCHABLE)
-    listed_tree, count_tree = built
+    listed_tree, count_tree, first = built
     if bound is not None:
-        for tree in (listed_tree, count_tree):
+        for tree in (listed_tree, count_tree, *(s.tree for s in first)):
             fault = verify_statement(loaded, tree, bound)
             if fault is not None:
                 refusal = ListRefusal(
@@ -151,7 +160,8 @@ def values_page(
                 )
                 return page(refusal=refusal)
     as_of: Literal["now"] | None = "now" if _dated(loaded, found) else None
-    ran = _run(package, view, bound, connection, (listed_tree, count_tree), limit, offset)
+    trees = (listed_tree, count_tree)
+    ran = _run(package, view, bound, connection, trees, first, limit, offset)
     if isinstance(ran, ListRefusal):
         return page(refusal=ran)
     if isinstance(ran, WarehouseError):
@@ -267,6 +277,15 @@ def _cannot(name: str) -> ListRefusal:
     )
 
 
+def _not_first(message: str) -> ListRefusal:
+    """A page that relies on what is not known before the rows are read."""
+    return ListRefusal(
+        code="unsupported",
+        message=message,
+        fix="list the values of a column the table holds, or ask without a row condition",
+    )
+
+
 def _list_refusal(refusal: Refusal) -> ListRefusal:
     """`bind_view`'s refusal as the page's."""
     found = refusal.not_permitted
@@ -291,6 +310,10 @@ class _Unbuilt(Exception):
     """The statement builder cannot read the name from its table on this warehouse."""
 
 
+class _NotFirst(Exception):
+    """Under a row condition, a value of the page cannot be computed before it."""
+
+
 class _Unsearchable(Exception):
     """The `search` word holds a letter whose lower case differs between warehouses, or a
     character no warehouse reads as text, so no text word reads it alike everywhere."""
@@ -304,9 +327,11 @@ def _built(
     now: dt.datetime,
     *,
     search: str | None,
-) -> tuple[SqlSelect, SqlSelect]:
+) -> tuple[SqlSelect, SqlSelect, list[Statement]]:
     """The listing statement (each value, its count of members and the number of values, sorted
-    by value, no `LIMIT` yet) and the count of values on its own, from one build of the reads."""
+    by value, no `LIMIT` yet) and the count of values on its own, from one build of the reads, and
+    the statements that run before them."""
+    from semantic_rails._statements import before_rows
     from semantic_rails._statements._context import Ctx, Unsupported
     from semantic_rails._statements._source import Source
 
@@ -328,6 +353,8 @@ def _built(
                 tests.append(build_filter_condition(value, "contains", search, as_text=True))
             except SemanticLayerError:  # a letter no text word reads alike everywhere
                 raise _Unsearchable from None
+        shown = source.shown()
+        kept = value if shown is None else shown.value(value)
         member = _member(ctx, source, found, moment)
         keyed = None if member is None else SqlBinary(member, "IS NOT", SqlLiteral(None))
         if keyed is not None and keyed not in tests:  # a row with no member's key holds none
@@ -337,18 +364,28 @@ def _built(
     count = SqlCall("COUNT", [member], distinct=True) if member is not None else _rows()
     listed = source.select(
         [
-            SqlField(value, _VALUE),
+            SqlField(kept, _VALUE),
             SqlField(count, _COUNT),
             SqlField(SqlWindow(_rows()), _TOTAL),
         ],
         where=tests,
-        group_by=[value],
+        group_by=[kept],
     )
-    listed = _ordered(listed, value, loaded.warehouse)
+    if kept is not value:  # worked out for the rows shown: sorted once they are grouped
+        name = ctx.name("listed")
+        columns = [SqlField(SqlIdentifier([name, f.alias]), f.alias) for f in listed.select]
+        ctes = [*listed.ctes, SqlCte(name, replace(listed, ctes=[]))]
+        listed = SqlSelect(columns, SqlTableRef(name, name), ctes=ctes)
+        kept = columns[0].expression
+    listed = _ordered(listed, kept, loaded.warehouse)
     counted = source.select(
         [SqlField(SqlCall("COUNT", [value], distinct=True), _TOTAL)], where=tests
     )
-    return listed, counted
+    try:
+        (listed, counted), first = before_rows(ctx, [listed, counted])
+    except Unsupported as fault:
+        raise _NotFirst(fault.message) from None
+    return listed, counted, first
 
 
 def _member(ctx: Any, source: Any, found: _Listing, moment: SqlExpr) -> SqlExpr | None:
@@ -380,8 +417,6 @@ def _ordered(select: SqlSelect, value: SqlExpr, warehouse: str) -> SqlSelect:
     """Sorted by value. On PostgreSQL the key sorts by code point, written as the two keys that
     are right for every column type, as `query` writes a key whose type is not known;
     elsewhere the warehouse's own order already is."""
-    from dataclasses import replace
-
     if warehouse == "postgres":
         return replace(select, order_by=[SqlOrder(value, "ASC", True, "C", text_known=False)])
     if warehouse == "clickhouse":  # an Enum by its text, as every text sorts
@@ -390,8 +425,6 @@ def _ordered(select: SqlSelect, value: SqlExpr, warehouse: str) -> SqlSelect:
 
 
 def _paged(select: SqlSelect, limit: int, offset: int) -> SqlSelect:
-    from dataclasses import replace
-
     return replace(select, limit=limit, offset=offset or None)
 
 
@@ -404,17 +437,27 @@ def _run(
     bound: BoundView | None,
     connection: object,
     trees: tuple[SqlSelect, SqlSelect],
+    first: list[Statement],
     limit: int,
     offset: int,
 ) -> tuple[list[ValueCount], int] | WarehouseError | ListRefusal:
-    """The page on one connection: the listing statement, then the count of values only when a
-    page past the first holds no value. A statement with placeholders on a connection that binds
+    """The page on one connection: what runs `first`, the listing statement, then the count of
+    values only when a page past the first holds no value. A statement with placeholders on a connection that binds
     none sends nothing (`unsupported`)."""
-    from semantic_rails._answer import UNREADABLE_VALUE, Unreadable, _cell, reads_conditioned, whole
+    from semantic_rails._answer import (
+        UNREADABLE_VALUE,
+        Unreadable,
+        _cell,
+        _names,
+        reads_conditioned,
+        whole,
+    )
+    from semantic_rails._comparison_types import probe_problem
     from semantic_rails._connection import no_connection_error, opened
-    from semantic_rails._view_slots import values_for
+    from semantic_rails._view_slots import values_for, written_values
     from semantic_rails._warehouse_errors import ConnectionFailed, StatementFailed
     from semantic_rails.renderer import render_statement
+    from semantic_rails.sql_preparation import Purpose
 
     loaded: LoadedPackage = package._loaded
     listed_tree = _paged(trees[0], limit, offset)
@@ -428,7 +471,9 @@ def _run(
             if not conn.binds_parameters and (page_sql.parameters or count_sql.parameters):
                 return _UNBOUND
 
-            def run(tree: SqlSelect, statement: Any, names: list[str]) -> Any:
+            def run(
+                tree: SqlSelect, statement: Any, names: Sequence[str], purpose: Purpose = "values"
+            ) -> Any:
                 try:
                     values = () if view is None else values_for(view, statement.parameters)
                 except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
@@ -437,7 +482,7 @@ def _run(
                     return conn.run(
                         statement,
                         values,
-                        purpose="values",
+                        purpose=purpose,
                         column_count=len(names),
                         columns=names,
                     )
@@ -447,6 +492,24 @@ def _run(
                         error = error.model_copy(update={"message": None})
                     return error
 
+            for statement in first:
+                types = "comparison_types" in statement.purposes
+                columns = _names(statement.tree)
+                rendered = render_statement(statement.tree, loaded.warehouse)
+                purpose: Purpose = "comparison_types" if types else "computed_values"
+                got = run(statement.tree, rendered, columns, purpose)
+                if not hasattr(got, "rows"):
+                    return got
+                if not types:
+                    continue
+                try:
+                    problem = probe_problem(got.rows, columns, written_values(view, statement))
+                except ValueError:
+                    return WarehouseError(
+                        kind="warehouse_error", message=UNREADABLE_VALUE, code=None
+                    )
+                if problem is not None:
+                    return _not_first(problem.message)
             got = run(listed_tree, page_sql, [_VALUE, _COUNT, _TOTAL])
             if not hasattr(got, "rows"):
                 return got

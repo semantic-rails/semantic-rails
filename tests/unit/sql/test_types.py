@@ -52,6 +52,7 @@ def test_statement_purposes():
         "rows_total",
         "column_summaries",
         "comparison_types",
+        "computed_values",
         "total",
         "data_through",
         "unmatched",

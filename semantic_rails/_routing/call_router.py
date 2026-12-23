@@ -31,7 +31,7 @@ from semantic_rails.package_model import EntityDef, LoadedPackage
 from semantic_rails.refusal import Instead, Option, Refusal, RoutingEntry, Way
 
 from .call_inputs import _call_counts, _formula_names, _swap, _written
-from .clocks import clocks_for, member_clocks_for
+from .clocks import clocks_for, hidden_day, member_clocks_for
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments, _row_moments
 from .references import (
     _NOTHING_REACHES,
@@ -47,6 +47,7 @@ from .references import (
     _replace_refusal,
     _with_options,
     column_readers,
+    left_out,
 )
 from .types import Hop, Place, Reading, RoutedCall, RoutedMeasure
 from .ways import _roles
@@ -352,8 +353,9 @@ class _CallRouter:
         if disallowed is not None:
             self.fail(_not_defined_disallowed(shown, disallowed), key, text, text)
             return None
-        if name not in package.unknown and any(
-            _is_key_column(d, name) for d in package.models.values()
+        if any(
+            _is_key_column(d, name) and not left_out(package, d.name, name)
+            for d in package.models.values()
         ):
             self.fail(
                 _refuse(
@@ -935,8 +937,10 @@ class _CallRouter:
         chosen, set_by = self.chosen_clock(use)
         anchor = self.anchor_of.get(use.name)
         anchored = anchor is not None and package.measures[anchor].pinned_clock is not None
-        # a clock the call names against the anchor's pin is the anchor's refusal, not the count's
-        if set_by == "measure_pin" and not anchored:
+        # a clock the call names against the anchor's pin is the anchor's refusal, not the count's,
+        # and a snapshot kept by a hidden clock is refused for that, whatever the call names
+        kept_by = hidden_day(package.models[use.model], self.call.hidden)
+        if set_by == "measure_pin" and not anchored and (chosen is None or chosen != kept_by):
             assert chosen is not None
             if asked is not None and asked != chosen and asked in clocks:
                 self.fail(self.forbidden(use, chosen, asked), ("time", 0), use.name, "time.clock")
@@ -964,9 +968,10 @@ class _CallRouter:
     ) -> tuple[str | None, Literal["only_clock", "measure_pin", "call"] | None]:
         """The clock that dates a measure, by the first rule that holds: the pin of the measure
         a composed count is anchored by (it counts among that measure's rows, dated as that
-        measure dates them), the measure's own pin, its table's only clock, the clock the call
-        names among its table's. (None, None) when the table has no clock, or several and the
-        call names none of them. Its table's are those the caller may use (`clocks_for`).
+        measure dates them), the measure's own pin, the hidden clock its snapshot table is kept
+        by (`hidden_day`), its table's only clock, the clock the call names among its table's.
+        (None, None) when the table has no clock, or several and the call names none of them. Its
+        table's are those the caller may use (`clocks_for`).
         Nothing is refused here."""
         package = self.package
         clocks = clocks_for(package.models[use.model], self.call.hidden)
@@ -978,6 +983,9 @@ class _CallRouter:
         measure = package.measures.get(use.name)
         if measure is not None and measure.pinned_clock is not None:
             return measure.pinned_clock, "measure_pin"
+        day = hidden_day(package.models[use.model], self.call.hidden)
+        if day is not None:
+            return day, "only_clock"
         if len(clocks) == 1:
             return clocks[0], "only_clock"
         if asked in clocks:

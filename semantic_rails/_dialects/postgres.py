@@ -91,6 +91,14 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
         sql, alias_map = postgres_compat_sql(sql)
         return PreparedQuery(sql, tuple(alias_map.items()))
 
+    settles_range = True
+
+    def settles_literal(self, value: Any) -> bool:
+        # A quoted literal takes the column's type where the statement is parsed, and an operator
+        # between two types that have none is refused there
+        # (postgresql.org/docs/16/typeconv-oper.html).
+        return True
+
     def cast_type_name(self, logical_type: str) -> str:
         return "FLOAT8" if logical_type == "DOUBLE" else super().cast_type_name(logical_type)
 

@@ -89,6 +89,7 @@ from ._counts import through_period, total_coverage
 from ._formula import Atom, Calc, Leaf, Members, PerStat, evaluate, parts, require_numeric
 from ._frame import Grouped, Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
 from ._lower import condition
+from ._shown import known_first
 from ._source import _own_table, conditions_on
 
 if TYPE_CHECKING:
@@ -194,7 +195,13 @@ def build_answer(
     if detail:
         reader = Reader(ctx, shape, ctx.measure(""))
         reader.prepare(())
-        frame = Grouped(reader.source.select([]), reader.keys, {})
+        frame = Grouped(
+            reader.source.select([]),
+            reader.keys,
+            {},
+            shown=reader.source.shown(),
+            guarded=reader.guarded,
+        )
     else:
         frame = grouped(ctx, shape, atoms)
     fill = grain is not None and fill_allowed and ctx.fill_zero
@@ -212,7 +219,7 @@ def build_answer(
         )
     names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
     extra = _member_fields(ctx, columns) if members else []
-    if not calcs and not fill and read_window == window:
+    if not calcs and not fill and read_window == window and not frame.guarded:
         values = [evaluate(ctx, c.formula, lambda atom: frame.atoms[atom]) for c in columns]
         values += [frame.atoms[Members(stat)] for stat, _ in extra]
         fields = _fields(keys, columns, frame.keys, values, extra)
@@ -565,7 +572,12 @@ def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
             raise Unsupported(name, f"having reads a result column; {name} is not one")
         return by_name[name], False
 
-    return condition(ctx, node, resolve, None)
+    test = condition(ctx, node, resolve, None)
+    if ctx.view is None or not ctx.view.conditions:
+        return test
+    # A group column read here is blank for a row the view hides.
+    groups = [by_name[key.name] for key in call_keys(ctx) if key.name in by_name]
+    return known_first(ctx.dialect, test, groups)
 
 
 def _order(

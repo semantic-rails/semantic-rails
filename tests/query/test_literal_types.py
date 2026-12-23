@@ -3,7 +3,9 @@
 What a warehouse compares by an implicit cast differs from one to the next, and with the rows, so
 such a comparison is sent as written. Only when the warehouse refuses it does the engine read the
 column's type and say which literal to change; a call that is answered runs the statements it
-always ran."""
+always ran.
+
+Under a row condition the type is read first, and a literal is written as its column's own type."""
 
 from __future__ import annotations
 
@@ -268,10 +270,11 @@ def test_the_reply_under_a_view_names_only_what_the_call_wrote(verifier_warehous
     assert answered.rows == [[1]]
 
 
-def test_the_type_is_read_through_the_same_row_condition(built, recorder):
+def test_under_a_row_condition_the_type_is_read_first_and_through_it(built, recorder):
     result = query(built.package, SMALL, caller_view=VIEW, connection=recorder)
     assert result.verdict == "invalid_request"
-    assert len(recorder.sent) == 2 and all("electric" in sql for sql in recorder.sent)
+    (types,) = recorder.sent
+    assert "electric" in types and "WHERE" in types and "small_bikes" not in types
 
 
 def test_a_number_tested_on_a_text_maximum_keeps_its_own_refusal(built):

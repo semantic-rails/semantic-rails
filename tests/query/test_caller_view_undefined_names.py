@@ -192,13 +192,19 @@ VISITS = {
     "visit_rows": """\
 table: visit_rows
 keys:
+  visit_id: primary visit
   tenant_id: foreign tenant
 clocks: [seen_at, left_at]
-dimensions: [tenant_id, kind]
+derived:
+  is_long: "if(kind = 'long', 1, 0)"
+dimensions: [tenant_id, kind, note]
 measures:
   visits: count()
   leavers: count() by left_at
   long_visits: count() where kind = 'long'
+  kinds: count_distinct(kind)
+  long_total: sum(is_long)
+  noted: count() where note = 'x'
 """,
     "tenant_rows": """\
 table: tenant_rows
@@ -207,30 +213,29 @@ keys:
 dimensions: [plan]
 measures:
   tenants: count()
+  noted_tenants: count() where note = 'y'
 """,
 }
+READ_KIND = ("long_visits", "kinds", "long_total")  # the measures whose line reads `kind`
 
 
 @pytest.fixture(scope="module")
 def visits(tmp_path_factory, package_writer):
-    """`tenant_id` is a dimension and the key of `tenant`, `long_visits` reads the column `kind`,
-    and `leavers` is always dated by `left_at`."""
+    """`tenant_id` is a dimension and the key of `tenant`, `kind` is an attribute of `visit` that
+    three measures and a derived column read, both tables have a column `note`, and `leavers` is
+    always dated by `left_at`."""
     return package_writer(
         tmp_path_factory.mktemp("visits"),
         "duckdb",
         "main",
-        graph="entities: [tenant]\n",
+        graph="entities: [visit, tenant]\n",
         models=VISITS,
         name="visits",
     )
 
 
-@pytest.mark.parametrize("hidden", ["tenant_id", "kind"])
-@pytest.mark.parametrize("place", PLACES)
-def test_a_hidden_column_the_package_reads_is_answered_as_an_unused_one(
-    visits, one_spelling, place, hidden
-):
-    """The column stays in the warehouse, as a key or in a measure's own condition."""
+def _of_visits(place: str, name: str) -> dict[str, Any]:
+    """The call of one place, asked of the visits package."""
     called = json.dumps(PLACES[place])
     for shops, own in (
         ("orders", "visits"),
@@ -240,18 +245,82 @@ def test_a_hidden_column_the_package_reads_is_answered_as_an_unused_one(
     ):
         called = called.replace(shops, own)
     called = called.replace("customer.country", "tenant.plan").replace("region", "tenant")
-    one_spelling(hidden)
+    return json.loads(called.replace("NAME", name))
+
+
+@pytest.mark.parametrize(
+    ("hidden", "column"),
+    [
+        ("tenant_id", "tenant_id"),
+        ("kind", "kind"),
+        ("visit.kind", "kind"),
+        ("visit", "kind"),
+        ("kind", "is_long"),
+        ("visit.kind", "is_long"),
+        ("visit", "is_long"),
+    ],
+)
+@pytest.mark.parametrize("place", PLACES)
+def test_a_hidden_column_the_package_reads_is_answered_as_an_unused_one(
+    visits, one_spelling, place, hidden, column
+):
+    """The column stays in the warehouse, as a key, in a measure's own condition or in a derived
+    column, whichever way the view names it."""
+    one_spelling(column)
+    replies = [
+        query(visits, _of_visits(place, name), caller_view=_undefined(hidden), dry_run=True)
+        for name in (column, UNUSED)
+    ]
+    assert _dump(replies[0]) == _as(_dump(replies[1]), UNUSED, column)
+    assert replies[0].reason != "raw_column"
+
+
+@pytest.mark.parametrize("hidden_as", ["not_permitted", "not_defined"])
+@pytest.mark.parametrize("column", ["kind", "is_long"])
+@pytest.mark.parametrize("place", PLACES)
+def test_a_column_has_one_reply_however_the_view_names_it(visits, place, column, hidden_as):
+    """`visit.kind` and `kind` are one column, and `is_long` is hidden with it."""
     replies = [
         query(
             visits,
-            json.loads(called.replace("NAME", name)),
-            caller_view=_undefined(hidden),
+            _of_visits(place, column),
+            caller_view=CallerView(hidden_names=frozenset({hidden}), hidden_as=hidden_as),
             dry_run=True,
         )
-        for name in (hidden, UNUSED)
+        for hidden in ("visit.kind", "kind")
     ]
-    assert _dump(replies[0]) == _as(_dump(replies[1]), UNUSED, hidden)
-    assert replies[0].reason != "raw_column"
+    assert _dump(replies[0]) == _dump(replies[1])
+    assert replies[0].verdict not in ("defined", "composed")
+
+
+@pytest.mark.parametrize("hidden_as", ["not_permitted", "not_defined"])
+@pytest.mark.parametrize("hidden", ["kind", "visit.kind", "visit"])
+def test_no_reply_shows_a_line_that_reads_the_hidden_column(visits, hidden, hidden_as):
+    """The measure answers; its line is left out of the answer and of the closest names."""
+    view = CallerView(hidden_names=frozenset({hidden}), hidden_as=hidden_as)
+    seen = {"clock": "seen_at", "now": NOW}
+    for measure in READ_KIND:
+        result = query(visits, {"metrics": [measure], "time": seen}, caller_view=view, dry_run=True)
+        assert result.verdict == "defined"
+        assert result.definitions_used == []
+    for misspelled in ("long_visit", "kindz", "long_totals"):
+        result = query(visits, {"metrics": [misspelled]}, caller_view=view, dry_run=True)
+        assert result.closest
+        assert not {c.name for c in result.closest}.intersection(READ_KIND)
+
+
+@pytest.mark.parametrize("hidden_as", ["not_permitted", "not_defined"])
+def test_a_column_of_that_name_in_another_table_is_another_column(visits, hidden_as):
+    """Both tables have a column `note`. The view hides the one of `visit`."""
+    view = CallerView(hidden_names=frozenset({"visit.note"}), hidden_as=hidden_as)
+    seen = {"clock": "seen_at", "now": NOW}
+    shown = query(visits, {"metrics": ["noted_tenants"]}, caller_view=view, dry_run=True)
+    assert [d.expr for d in shown.definitions_used] == ["count() where note = 'y'"]
+    hidden = query(visits, {"metrics": ["noted"], "time": seen}, caller_view=view, dry_run=True)
+    assert (hidden.verdict, hidden.definitions_used) == ("defined", [])
+    asked = {"metrics": ["visits"], "by": ["note"], "time": seen}
+    refused = query(visits, asked, caller_view=view, dry_run=True)
+    assert (refused.verdict, refused.reason) == ("not_available", hidden_as)
 
 
 # ---------------------------------------------------------------- the package without the name

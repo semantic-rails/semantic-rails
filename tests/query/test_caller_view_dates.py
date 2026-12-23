@@ -383,20 +383,130 @@ def test_the_date_a_measure_names_is_not_replaced(written, hidden_as):
         assert "sent_at" not in reply.model_dump_json()
 
 
+SNAPSHOT = {
+    "members": """\
+table: members
+keys:
+  member_id: primary member
+clocks: [joined_at]
+measures:
+  members: count()
+""",
+    "scores": """\
+table: scores
+keys:
+  member_id: foreign member
+clocks: [as_of, loaded_at, checked_at]
+snapshot: {of: member, every: as_of}
+dimensions: [grade]
+measures:
+  points: last(amount)
+  late_points: last(amount) by loaded_at
+""",
+}
+SCORES = (
+    [("member_id", "int"), ("as_of", "date"), ("loaded_at", "date"), ("checked_at", "date")]
+    + [("grade", "text"), ("amount", "int")],
+    [
+        [10, "2026-01-31", "2026-02-02", "2026-02-03", "a", 3],
+        [10, "2026-02-28", "2026-03-02", "2026-03-02", "b", 4],
+        [12, "2026-02-28", "2026-03-03", "2026-01-04", "a", 9],
+    ],
+)
+
+
+@pytest.fixture(scope="module")
+def scores(tmp_path_factory, duckdb_built):
+    """A snapshot kept by one date of three, with a measure its own line dates by another."""
+    return duckdb_built(
+        tmp_path_factory.mktemp("scores"),
+        graph="entities: [member]\n",
+        models=SNAPSHOT,
+        tables={"members": TABLES["members"], "scores": SCORES},
+        name="harbor",
+    )
+
+
+SNAPSHOT_CALLS: dict[str, dict[str, Any]] = {
+    "the_measure": {"metrics": ["points"]},
+    "beside_another_table": {"metrics": ["members", "points"]},
+    "a_formula": {"metrics": [{"x": "points * 2"}]},
+    "a_statistic": {"metrics": [{"x": "avg(points per member)"}]},
+    "an_entity_filter": {"metrics": ["members"], "for": ["member with points > 1"]},
+    "an_entity_filter_over_a_period": {
+        "metrics": ["members"],
+        "for": ["member with points > 1 over 2026-01"],
+    },
+}
+
+
 @BOTH
+@pytest.mark.parametrize("clock", [None, "loaded_at", "checked_at"])
 @pytest.mark.parametrize("time", [{}, {"grain": "month"}, {"from": "2026-01", "to": "2026-03"}])
-def test_the_date_a_snapshot_is_kept_by_is_not_replaced(written, time, hidden_as):
+@pytest.mark.parametrize("call", SNAPSHOT_CALLS.values(), ids=SNAPSHOT_CALLS)
+def test_the_date_a_snapshot_is_kept_by_is_not_replaced(scores, call, time, clock, hidden_as):
+    """With a window or without, and whichever other date of the table the call names."""
     reply = query(
-        written().package,
-        {"metrics": ["points"], "time": time},
+        scores.package,
+        {**call, "time": time if clock is None else {**time, "clock": clock}},
         caller_view=_view("as_of", hidden_as=hidden_as),
         dry_run=True,
     )
-    asks = hidden_as == "not_permitted"
-    assert reply.verdict == ("more_than_one_meaning" if asks else "not_available")
-    assert reply.reason == (None if asks else "not_permitted")
-    assert reply.rows is None
+    assert (reply.verdict, reply.reason) == ("not_available", "not_permitted")
+    assert reply.message == "points is not available to you."
+    assert reply.not_permitted is not None
+    assert reply.not_permitted.fix == "Ask without points."
+    assert reply.options == []
     assert "as_of" not in reply.model_dump_json()
+
+
+@BOTH
+def test_the_catalog_lists_no_date_for_it(scores, hidden_as):
+    listed = catalog(scores.package, caller_view=_view("as_of", hidden_as=hidden_as))
+    clocks = {e.name: e.clocks for e in listed.entries if e.kind == "measure"}
+    assert clocks["points"] == []
+    assert clocks["late_points"] == ["loaded_at"]
+
+
+@BOTH
+@pytest.mark.parametrize("time", [{}, {"grain": "month"}, {"from": "2026-01", "to": "2026-03"}])
+def test_a_snapshot_answers_what_does_not_read_the_hidden_date(scores, time, hidden_as):
+    """A measure its own line dates by another."""
+    call = {"metrics": ["late_points"], "time": time}
+    replies = [
+        query(scores.package, call, caller_view=view, connection=scores.connection)
+        for view in (_view("as_of", hidden_as=hidden_as), None)
+    ]
+    assert replies[0].verdict == "defined"
+    assert replies[0].rows == replies[1].rows != []
+
+
+@BOTH
+def test_a_listing_of_a_snapshot_is_refused_with_its_hidden_date(scores, hidden_as):
+    view = _view("as_of", hidden_as=hidden_as)
+    call = {"by": ["grade"]}
+    reply = query(scores.package, call, caller_view=view, connection=scores.connection)
+    assert (reply.verdict, reply.reason) == ("not_available", "not_permitted")
+    assert reply.message == "A listing by grade is not available to you."
+    assert "as_of" not in reply.model_dump_json()
+
+
+@BOTH
+@pytest.mark.parametrize("time", [{}, {"grain": "month"}, {"from": "2026-01", "to": "2026-03"}])
+def test_a_snapshot_is_dated_by_its_own_date_when_the_others_are_hidden(scores, time, hidden_as):
+    under = query(
+        scores.package,
+        {"metrics": ["points"], "time": time},
+        caller_view=_view("loaded_at", "checked_at", hidden_as=hidden_as),
+        connection=scores.connection,
+    )
+    named = query(
+        scores.package,
+        {"metrics": ["points"], "time": {**time, "clock": "as_of"}},
+        connection=scores.connection,
+    )
+    assert under.verdict == "defined"
+    assert under.rows == named.rows != []
 
 
 # ---------------------------------------------------------------- what stays as it was

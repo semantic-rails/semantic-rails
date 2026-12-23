@@ -7,7 +7,7 @@ import pytest
 
 from semantic_rails._connection_adapters import binds_parameters
 from semantic_rails._warehouse_errors import warehouse_code
-from semantic_rails.db_parts.clickhouse import ClickHouseAdapter
+from semantic_rails.db_parts.clickhouse import ClickHouseAdapter, _query_in_parts
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.sql_preparation import ParameterSlot, PreparedQuery
 
@@ -135,3 +135,14 @@ def test_a_driver_failure_with_no_bound_value_keeps_the_drivers_error_as_its_cau
         adapter.query_prepared(PreparedQuery("SELECT 1"))
     assert caught.value.__cause__ is client.failure
     assert client.timeout == Timeout(4, 3) and client.form_encode_query_params is False
+
+
+def test_a_long_statement_is_sent_in_fields_the_server_takes():
+    """One field of a form holds at most 128 KiB, and the server joins the `query` fields."""
+    text = "SELECT '" + "é漢🙂x" * 50_000 + "'"
+    form = _query_in_parts({"param_sr_p0": "EU", "query": text})
+    parts = [value for name, value in form if name == "query"]
+    assert "".join(parts) == text and len(parts) > 1
+    assert max(len(part.encode()) for part in parts) <= 128 * 1024
+    assert form[len(parts) :] == [("param_sr_p0", "EU")]
+    assert _query_in_parts({"query": "SELECT 1"}) == [("query", "SELECT 1")]

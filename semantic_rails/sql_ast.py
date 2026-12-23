@@ -943,6 +943,7 @@ def relation_names(query: Any) -> set[str]:
 # What build_statements returns and render_statement gives back.
 Purpose = Literal[
     "comparison_types",
+    "computed_values",
     "answer",
     "page",
     "rows_total",
@@ -966,6 +967,9 @@ class Statement:
     # (the counts of the for entries), gives each part's own query and the
     # columns it feeds; its reads then feed those columns and not ``about``.
     parts: tuple[tuple[Any, tuple[str, ...]], ...] = ()
+    # comparison_types only: under a result column that names a column's type, each literal and
+    # placeholder the call compares that column with.
+    written: tuple[tuple[str, tuple[Any, ...]], ...] = ()
 
 
 @dataclass(frozen=True)

@@ -56,6 +56,11 @@ class AthenaDialect(SqlDialect):
     call_names = PORTABLE_CALL_NAMES | {"DATE_TRUNC", "JSON_EXTRACT", "SPLIT"}
     date_diff_units = ("day",)
 
+    def settles_literal(self, value: Any) -> bool:
+        # Two types with no comparison are refused when the query is analyzed; a fraction is a
+        # DECIMAL, to whose scale a wide decimal column is cast row by row.
+        return not isinstance(value, float)
+
     def call_date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         def day(value: Any) -> Any:
             if isinstance(value, SqlLiteral) and isinstance(value.value, str):

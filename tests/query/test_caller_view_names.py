@@ -945,6 +945,47 @@ def test_the_catalog_and_values_hide_the_derived_column_too(derived, hidden):
     assert [value.value for value in page.values] == ["NO", "PE"]
 
 
+# ---------------------------------------------------------------- a column two entities give
+TRIAL = """\
+table: trials
+keys:
+  trial_id: primary trial
+  sponsor_id: unique sponsor
+dimensions: [phase]
+measures:
+  trials: count()
+"""
+
+
+@pytest.mark.parametrize("hidden_as", ["not_permitted", "not_defined"])
+def test_hiding_a_column_for_one_entity_leaves_its_name_for_the_other(
+    package_writer, tmp_path, hidden_as
+):
+    package = package_writer(
+        tmp_path / "study",
+        "duckdb",
+        "study",
+        graph="entities: [trial, sponsor]\n",
+        models={"trials": TRIAL},
+        name="study",
+    )
+    view = CallerView(hidden_names=frozenset({"sponsor.phase"}), hidden_as=hidden_as)
+
+    def told(name: str) -> list[str]:
+        calls: list[dict[str, Any]] = [
+            {"metrics": ["trials"], "by": [name]},
+            {"metrics": ["trials"], "where": [f"{name} = 'two'"]},
+            {"metrics": ["trials", {"phases": f"count_distinct({name})"}]},
+        ]
+        return [query(package, call, caller_view=view, dry_run=True).verdict for call in calls]
+
+    assert told("trial.phase") == ["defined", "defined", "composed"]
+    for hidden in ("sponsor.phase", "phase"):
+        assert "defined" not in told(hidden) and "composed" not in told(hidden)
+    listed = {entry.name for entry in catalog(package, caller_view=view).entries}
+    assert "trial.phase" in listed and "sponsor.phase" not in listed
+
+
 # ---------------------------------------------------------------- a dated table, outside UTC
 ZONED_GRAPH = """\
 entities: [zone]

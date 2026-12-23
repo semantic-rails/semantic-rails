@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # how many tests a whole run has on one warehouse: raise it with every test that is added
-EVERY_TEST = 12
+EVERY_TEST = 13
 
 
 def problem(results: Path, warehouse: str, least: int) -> str | None:

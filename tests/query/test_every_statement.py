@@ -33,11 +33,12 @@ import datetime as dt
 import json
 import os
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
 
-from semantic_rails import _answer, check_package, query
+from semantic_rails import CallerView, RowCondition, _answer, check_package, query
 from semantic_rails._connection import WarehouseConnection
 from semantic_rails.api import profile
 from semantic_rails.result import OtherStatement, QueryResult
@@ -49,11 +50,14 @@ table: visits
 keys:
   site_id: foreign site
 clocks: [visited_at]
-dimensions: [channel, booked_channel]
+derived:
+  party: cast(party_text, 'integer')
+dimensions: [channel, booked_channel, party]
 measures:
   visits: count()
   spend: sum(amount) as usd
   peak: max(amount)
+  people: sum(party)
 """,
     "sites": """\
 table: sites
@@ -100,14 +104,15 @@ TABLES = {
             ("amount", "money"),
             ("channel", "text"),
             ("booked_channel", "text"),
+            ("party_text", "text"),
         ],
         [
-            (1, 1, "2026-01-05 10:00:00", "1.00", "web", "web"),
-            (2, 1, "2026-01-20 10:00:00", "4.00", "shop", "web"),
-            (3, 1, "2026-02-01 03:00:00", "5.00", "web", "web"),
-            (4, 2, "2026-02-02 10:00:00", "2.50", "web", "web"),
-            (5, None, "2026-02-03 10:00:00", "7.25", "web", "web"),
-            (6, 99, "2026-02-03 11:00:00", "3.00", "shop", "shop"),
+            (1, 1, "2026-01-05 10:00:00", "1.00", "web", "web", "1"),
+            (2, 1, "2026-01-20 10:00:00", "4.00", "shop", "web", "2"),
+            (3, 1, "2026-02-01 03:00:00", "5.00", "web", "web", "2"),
+            (4, 2, "2026-02-02 10:00:00", "2.50", "web", "web", "none"),
+            (5, None, "2026-02-03 10:00:00", "7.25", "web", "web", "none"),
+            (6, 99, "2026-02-03 11:00:00", "3.00", "shop", "shop", "none"),
         ],
     ),
     "sites": (
@@ -454,6 +459,42 @@ def test_every_statement_runs_and_answers(ask, call, expected):
     assert _seen(result) == expected
 
 
+IN_OSLO = CallerView(row_conditions={"site": RowCondition(where="city = :c", params={"c": "Oslo"})})
+
+
+# A value the call tests, lists and adds up, which only the visits of site 1 have.
+PARTIES = {"metrics": ["visits", "people"], "by": ["party"], "where": ["party > 1"]}
+
+
+def test_a_call_under_a_row_condition(hosted_or_duckdb, package):
+    """The types and the values that a call relies on are asked first, and then the call is answered
+    for the rows of site 1 alone. A connection that binds no value refuses it."""
+    call, _ = CASES["month_and_lookup"]
+    result, parties = (
+        query(
+            package,
+            each,
+            connection=hosted_or_duckdb.connection,
+            caller_view=IN_OSLO,
+            timeout_s=120,
+        )
+        for each in (call, PARTIES)
+    )
+    if hosted_or_duckdb.name in {"databricks", "bigquery", "athena"}:
+        for refused in (result, parties):
+            assert (refused.verdict, refused.reason) == ("not_available", "unsupported")
+        return
+    assert parties.warehouse_error is None, parties.warehouse_error
+    assert not parties.not_measured
+    assert _seen(parties)["rows"] == [[2, 2, 4]]
+    assert result.warehouse_error is None, result.warehouse_error
+    assert not result.not_measured
+    assert {"comparison_types", "computed_values"} <= {s.for_ for s in result.sql_also}
+    seen = _seen(result)
+    assert seen["rows"] == [["2026-01-01", "Oslo", 3, 10, 3.333333333333]]
+    assert seen["totals"] == {"visits": 3, "spend": 10, "mean": 3.333333333333}
+
+
 def test_no_reply_goes_without_a_check(ask):
     """A check the warehouse refuses costs its own field and no more, so an answer alone does not
     show that every statement ran. The two calls below, whose sessions differ, say so themselves."""
@@ -599,6 +640,9 @@ def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):
     """With nothing run: a kind of statement added to the engine needs a call here."""
     package = package_writer(tmp_path / "shop", "snowflake", "shop", graph=GRAPH, models=MODELS)
     written = [s for call, _ in CASES.values() for s in query(package, call, dry_run=True).sql_also]
+    call, _ = CASES["month_and_lookup"]
+    binds = SimpleNamespace(supports_parameters=True, execute=lambda sql, params=(): [])
+    written += query(package, call, dry_run=True, caller_view=IN_OSLO, connection=binds).sql_also
     kinds = {statement.for_ for statement in written}
     assert kinds == set(get_args(OtherStatement.model_fields["for_"].annotation))
     # The counts of a `for` entry are a statement of their own among the unmatched counts.

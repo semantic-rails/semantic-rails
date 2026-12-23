@@ -123,11 +123,12 @@ status = 'bounced') / emails_sent`. Its `base_definitions` are the definitions u
 
 A new name that repeats a name given before it in `metrics` is refused as a repeated column; it is
 never read as a new formula for that name. A new name that is a measure's or a metric's name is
-`invalid_request` too (`<name> is the name of a definition.`); under a `caller_view` the measures
-and metrics are those `catalog` lists for that caller, and any other name is free. A new name that
-`graph.yml` lists under an entity's `disallowed_names` is `not_available`, `forbidden_by_rule`, with
-an `instead` to choose another name. A new name may be an entity's or a dimension's name. Whatever
-its name, the column is marked `composed`, with its formula in `composed_columns`.
+`invalid_request` too (`<name> is the name of a definition.`). The measures and metrics are those
+`catalog` lists, under a `caller_view` for that caller, and any other name is free, an `internal`
+one among them. A new name that `graph.yml` lists under an entity's `disallowed_names` is
+`not_available`, `forbidden_by_rule`, with an `instead` to choose another name. A new name may be an
+entity's or a dimension's name. Whatever its name, the column is marked `composed`, with its formula
+in `composed_columns`.
 
 Each of these is `invalid_request` at `metrics[i]`, the entry at fault:
 
@@ -277,7 +278,8 @@ both values to be present. If a required lookup has no matching member, the filt
 quotes too: `frame_size < '56'`. A literal of another type is sent as written, because
 warehouses differ in which ones they cast. When DuckDB, PostgreSQL or ClickHouse refuses it, the
 reply is `invalid_request` with the column, its type and the literal to write. `dry_run` sends
-nothing, so it does not find this.
+nothing, so it does not find this. Under a caller's row conditions a literal is always [written as
+its column's own type](#what-row-conditions-do-not-hide).
 `IS NULL` and `IS NOT NULL` accept any capitalization in `where` and `having`.
 
 **Where the condition sits decides which groups are listed.** A call's `where` drops rows before
@@ -443,15 +445,21 @@ print(result.verdict, result.rows_total)
   as a step, the last step too (`customer.store` reads the key of `store`); hiding a clock hides
   it as another table borrows it (`order.ordered_at`), and hiding an entity hides a clock
   borrowed through it. A `derived:` column that reads a hidden column of its own table is hidden
-  with it. The rows of a table with several clocks are dated by those the caller may use, as if
-  the table listed no other: with one, a measure answers by it without asking, and
+  with it. However the view names a column, `customer.tier`, `tier` or its entity, every spelling
+  of it gets one reply, and a measure whose line reads it answers without that line in
+  `definitions_used` and `closest`. A table with the keys of two entities gives each of its columns
+  a name for each (`order.status`, `customer.status`): hiding one leaves the other. The rows of a
+  table with several clocks are dated by those the caller may use, as if the table listed no
+  other: with one, a measure answers by it without asking, and
   `time.measures` names it with `clock_set_by` `only_clock`; with two or more, the reply is
   `more_than_one_meaning` and offers those. A clock the package names itself is not replaced by
   another: a measure's own (`by closed_at`), or the `every` of a `snapshot:` table. A call by
   time (a window, a grain, a `for` entry over a period) whose measure is dated by a hidden clock
   is `not_permitted` even when it names no clock; with no time the measure answers, and the reply
-  names no clock. A measure of a `snapshot:` table is read at a day of its clock whatever the call
-  asks, so with that clock hidden it is `not_permitted` with no time too. A call that names
+  names no clock. A measure of a `snapshot:` table is read at a day of its `every` clock whatever the
+  call asks, so with that clock hidden it is `not_permitted` with no time too, and when the call
+  names another clock of the table, and so is a listing of the table; a measure whose own line names
+  another clock (`by loaded_at`) is dated by that one and answers. A call that names
   nothing hidden is answered even where a statement reads a column a hidden name stands for (the
   key of a hidden entity on the way): `sql`, `sql_also`, `tables_read` and `physical_lineage` are
   then null with `withheld_from_caller`, as they are with `sees_sql: false`. An answer names
@@ -462,7 +470,8 @@ print(result.verdict, result.rows_total)
   it. Under a row condition, each version of a dated table (`valid:`) the condition applies to is tested on its
   own: what a call reads from a looked-up version is shown only when that version passes the
   condition, not when another version of the same member does. A version the condition hides
-  reads blank, as if it were not in the warehouse. A condition tested through a dated table is
+  reads blank, as if it were not in the warehouse. A reply does not depend on the rows the
+  conditions hide, but for [what they do not hide](#what-row-conditions-do-not-hide). A condition tested through a dated table is
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
 
@@ -544,6 +553,62 @@ No other warehouse has a session setting that moves the start of a week.
 A statement names each table by the package's `schema:`, so the session also needs the database,
 catalog or project that holds that schema as its default.
 
+### What row conditions do not hide
+
+Under row conditions, a reply does not depend on the rows they hide: two warehouses that hold the
+same rows the caller may see give the same verdict, rows, errors and checks, whatever else they
+hold. Where the engine cannot tell, it refuses the call. Five rules follow:
+
+- A value that is computed, by the package or in the call, is computed for the rows the caller may
+  see: the SQL writes it `CASE WHEN <the row passes> THEN <the value> END`.
+- A value that cannot be computed, such as a text cast to a number or a total out of range, fails
+  every call that reads it, whatever else the call asks. Each value that could fail is computed
+  first, in one statement of its own (`computed_values`). A value of a row is computed for every
+  row the caller may see, of the counted table and of each table looked up: neither the call's
+  `time` window nor its other conditions limit it. A value of a group is computed for every group,
+  before `having`, `order` and `limit`. What only a check computes is computed there too. To let
+  such a call answer, give the column a value for every row in the package:
+  `if(kind = 'number', cast(code, 'integer'), null)` is computed where its condition holds
+  (ClickHouse may compute the cast for every row all the same, so there the table itself has to
+  hold a value).
+- What decides which rows there are is compared as the tables hold it, since a join and a row
+  condition are tested on every row. A call is `not_available` (`unsupported`), before a row is
+  read, when a key is computed or has another type than the key it is joined to, when a row
+  condition names a column the package computes, or when a condition or a definition compares a
+  column with a column of another type. Two values that the package computes are compared only
+  where the engine can tell that their types are one.
+- A value beside a column, in a row condition, in the call or in the package, is one that the
+  column's type holds. Any other makes the call `not_available` (`unsupported`), before a row is
+  read: a text beside a number column (unless it is a whole number, as `'42'` is), a number with
+  more digits before the point than a decimal column has, a text that is no UUID beside a UUID
+  column, a day before the year 1700 or after 2199 in quotes beside a date or time column. The
+  types are read in a statement of their own (`comparison_types`). A `time` window may reach any
+  year.
+- A literal is written as its column's own type, which is settled before a row is read: a number
+  without quotes beside a number column (at most 19 digits before the point and 9 after it), a text
+  in quotes beside a text column, `true` or `false` beside a true or false column, and a day or a
+  time such as `'2026-01-31'` or `'2026-01-31 10:30:00'` beside a date or time column. Any other is
+  `invalid_request`, with the comparison to write. Beside a column of a type the engine does not
+  know, such as JSON, a literal is `not_available`, unless the warehouse settles the comparison
+  before it reads a row.
+
+These are not hidden:
+
+- **Time and memory.** How long a call takes follows from every row a table holds, and so does
+  reaching a limit of time or memory.
+- **What follows from the order in which a warehouse reads the rows.** The last digits of a sum or
+  an average of floating-point numbers, whether one whose parts pass the largest number overflows,
+  and which of two equal values a `max` or a `min` returns (`1.0` or `1.00` in a PostgreSQL
+  `numeric` column with no scale). They can differ from one run of a call to the next.
+- **A clock, and the dates of a `valid:` table.** They are read as moments for every row, to decide
+  which rows a window or a dated lookup takes. One that cannot be read as a moment fails the calls
+  that read the table.
+- **A warehouse that computes ahead.** The first two rules rely on a `CASE` computing a result only
+  where its condition holds. PostgreSQL, BigQuery, Databricks and Trino (Athena) document that, and
+  the engine's tests hold DuckDB to it. ClickHouse documents it with exceptions, so there the rows
+  the caller may see are read in a step of their own before a condition of the call computes a
+  value. Snowflake documents the order of the conditions only.
+
 ## What comes back
 
 Every reply has one verdict; `not_available`, one reason.
@@ -559,7 +624,7 @@ Every reply has one verdict; `not_available`, one reason.
 
 | Reason, with `not_available` | Means |
 |---|---|
-| `not_defined` | a name has no definition, or is `internal`, or is one `graph.yml` disallows (its entity first in `closest`) |
+| `not_defined` | a name has no definition, or is `internal` (with no `caller_view` the message says `<name> is not defined for a call.`), or is one `graph.yml` disallows (its entity first in `closest`) |
 | `raw_column` | a column was named where a defined name is required, in a formula with or without its table (`avg(cost_usd)`, `avg(sms_sends.cost_usd)`) |
 | `forbidden_by_rule` | a rule of a definition forbids it, such as adding a balance across days; or a composed column takes a name `graph.yml` disallows |
 | `unsupported` | the engine cannot compute this shape of question, such as a listing given `time`, or a formula of numbers with no measure |
@@ -567,10 +632,10 @@ Every reply has one verdict; `not_available`, one reason.
 | `not_permitted` | the caller's view hides it |
 
 `statement_sent` says whether a statement of the call went to the warehouse. It is `true` beside
-rows, and `false` on a dry run and on a refusal the definitions decide, on which nothing runs. Three
-refusals need the warehouse first, so they come back with `true` and no rows: a literal of a type
-the warehouse refused, two columns whose types do not compare, and on ClickHouse a date before 1900
-or after 2299. A `failed` reply has `true` unless it failed before a statement was sent, as when the
+rows, and `false` on a dry run and on a refusal the definitions decide, on which nothing runs. A
+refusal that needs the warehouse first comes back with `true` and no rows: a literal of a type the
+warehouse refused, columns whose types do not compare, under row conditions a column of a type that
+does not hold the value beside it, and on ClickHouse a date before 1900 or after 2299. A `failed` reply has `true` unless it failed before a statement was sent, as when the
 connection could not be opened.
 
 A refusal is an answer, not an error: `instead` holds calls that are allowed, each as a fragment to
@@ -649,7 +714,8 @@ its purpose. On a run, `sql_also` lists those that ran.
 | Purpose | What it is for | Skipped when |
 |---|---|---|
 | `answer` | the rows | never |
-| `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not. A call the warehouse refused over a type sends one more, to name the literal to change | the package files settle every type |
+| `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not. Under a caller's row conditions it also reads the types of the keys, and of the columns compared with a value. A call the warehouse refused over a type sends one more, to name the literal to change; under a caller's row conditions that one is sent first, whenever the call compares a column with a literal, and `sql_also` does not list it | the package files settle every type |
+| `computed_values` | whether each value the answer and its checks compute can be, for every row the caller may see; it runs before the answer, and the call fails when it does. It reads those columns with no `time` window, so a warehouse that bills by the data read bills them whole, and a table that takes no query without a partition filter refuses it | the caller has no row condition, or nothing the call computes can fail |
 | `rows_total` | how many rows the answer has beyond this page | the page holds every row |
 | `total` | each column over all rows, since a ratio or a distinct count is no sum of its groups | the call is a listing, or no column has a total |
 | `data_through` | the last day with data, one statement per table and clock: which periods are partial | the call has no window and no grain |

@@ -169,7 +169,9 @@ def _composed_name_faults(
     """A composition named like a measure or a metric the caller may use, and a composition whose
     formula names itself under any other name; a name given twice is judged at its first place.
     Any other name is free, and its column is `composed` whatever it is named."""
-    defined = (set(loaded.measures) | set(loaded.metrics)).difference(hidden)
+    defined = {name for name, measure in loaded.measures.items() if not measure.internal}
+    defined |= {name for name, metric in loaded.metrics.items() if not metric.internal}
+    defined -= set(hidden)
     first: dict[str, int] = {}
     for index, metric in enumerate(call.metrics):
         first.setdefault(metric.name, index)
@@ -708,17 +710,6 @@ def _formula_refusal(
                 "another name for the column.",
                 instead=(Instead(send=None, means="choose another name for the composed column"),),
             ), index
-        # an internal metric may be used by a metric, never named by a call
-        hidden = [
-            name
-            for name in names_in(metric.formula)
-            if name in package.metrics and package.metrics[name].internal
-        ]
-        if hidden:
-            name = hidden[0]
-            return Refusal(
-                "not_available", "not_defined", name, f"{name} is not defined for a call."
-            ), index
         refusal = check_formula(
             metric.formula,
             measures=facts,
@@ -732,15 +723,6 @@ def _formula_refusal(
     # a for entry groups its measure by the entry's entity, so the non-additive grouping rule
     # holds there too
     for entry in call.for_:
-        # nor is an internal measure or metric named in a for entry (not_defined)
-        definition = package.metrics.get(entry.measure) or package.measures.get(entry.measure)
-        if definition is not None and definition.internal:
-            return Refusal(
-                "not_available",
-                "not_defined",
-                entry.measure,
-                f"{entry.measure} is not defined for a call.",
-            ), len(call.metrics)
         refusal = check_formula(
             NameRef(entry.measure),
             measures=facts,
@@ -772,7 +754,6 @@ def _facts(package: LoadedPackage) -> dict[str, MeasureFacts]:
             primary,
             None if snapshot is None else snapshot.of,
             None if snapshot is None else snapshot.every,
-            measure.internal,
         )
     return out
 
@@ -845,7 +826,10 @@ def _with_closest(
         if len(out) < 5 and name in entries and name not in [c.name for c in out]:
             offered = _closest(package, name, entries[name].kind)
             # a definition whose own line names a hidden name is not offered
-            if not _hidden.text_hidden(offered.expr or "", hidden):
+            if not (
+                _hidden.text_hidden(offered.expr or "", hidden)
+                or _hidden.line_hidden(package.whole or package, name, hidden)
+            ):
                 out.append(offered)
     return _replace(refusal, closest=tuple(out))
 

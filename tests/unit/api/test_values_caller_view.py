@@ -178,7 +178,8 @@ def test_snowflake_row_filters_use_the_callers_connection_options(
     assert package is not None
     override = {} if package_uses_adbc else adbc
     adapter = Mock(supports_parameters=True)
-    adapter.query_prepared.return_value = []
+    # the type of the column that the view compares with its value, then the values
+    adapter.query_prepared.side_effect = [[{"takes0": "VARCHAR(16777216)[LOB]"}], []]
     open_adapter = Mock(return_value=adapter)
     monkeypatch.setattr("semantic_rails._connection.open_adapter", open_adapter)
 

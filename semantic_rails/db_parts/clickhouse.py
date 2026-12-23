@@ -292,6 +292,22 @@ class ClickHouseAdapter(WarehouseAdapter):
                 self._pool = None
 
 
+# ClickHouse takes at most 128 KiB in one field of a form (http_max_field_value_size), and a
+# character takes at most 4 bytes.
+_FIELD_CHARACTERS = 32_000
+
+
+def _query_in_parts(fields: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The form of a statement with parameters, its text in as many `query` fields as it needs:
+    ClickHouse reads them as one text, in order."""
+    query = fields["query"]
+    parts = [
+        ("query", query[start : start + _FIELD_CHARACTERS])
+        for start in range(0, len(query), _FIELD_CHARACTERS)
+    ]
+    return [*parts, *((name, value) for name, value in fields.items() if name != "query")]
+
+
 def _no_redirect_pool(httputil: Any, parse_connection_params: Any, kwargs: dict[str, Any]) -> Any:
     """Use the driver's TLS/proxy pool options with redirects off from request one."""
     host, _, _, port, _, interface = parse_connection_params(
@@ -312,6 +328,9 @@ def _no_redirect_pool(httputil: Any, parse_connection_params: Any, kwargs: dict[
 
     def without_redirects(*args: Any, **request_kwargs: Any) -> Any:
         request_kwargs["redirect"] = False
+        fields = request_kwargs.get("fields")
+        if isinstance(fields, dict) and isinstance(fields.get("query"), str):
+            request_kwargs["fields"] = _query_in_parts(fields)
         return request(*args, **request_kwargs)
 
     # Keep the original manager identity: the driver keys expiration and

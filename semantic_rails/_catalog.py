@@ -14,11 +14,11 @@ of them on each call.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import get_args
 
 from semantic_rails._hidden import entry_hidden, hidden_names, reference_hidden
 from semantic_rails._ownership import agreed_owner, metric_models
+from semantic_rails._routing.clocks import hidden_day
 from semantic_rails._routing.memo import _once
 from semantic_rails.call import Call, parse_call
 from semantic_rails.caller_view import CallerView
@@ -104,7 +104,7 @@ def catalog_entries(
                 "may_be_added_up": MayBeAddedUp(
                     across_groups=gov.across_groups, across_periods=gov.across_periods
                 ),
-                "clocks": _visible_clocks(reach, measure.name, hidden),
+                "clocks": _visible_clocks(package, reach, measure.name, hidden),
                 "entities": {  # a role of a hidden entity goes with it
                     held: how
                     for held, how in table_holds(package, measure.model).items()
@@ -135,7 +135,7 @@ def catalog_entries(
                 for m in measures
             ]
         )
-        clocks = [set(_visible_clocks(reach, m, hidden)) for m in measures]
+        clocks = [set(_visible_clocks(package, reach, m, hidden)) for m in measures]
         entries[("metric", metric.name)] = MetricEntry.model_validate(
             {
                 "name": metric.name,
@@ -277,8 +277,8 @@ def _grouped_by(
     the call is read with the clock named: a name is listed when it is answered under every one
     of the table's clocks.
 
-    An `internal: true` measure cannot be named alone, yet a metric's list is read from its
-    measures' lists; it is checked as if it could be named, so only its grouping rules count."""
+    An `internal: true` measure has a list too, though no call may name it: a metric's list is
+    read from its measures' lists."""
     defn = package.models[measure.model]
     # A conservative superset of possible destinations. Keep every role and every
     # explicitly routed endpoint. The router still decides all ambiguous paths.
@@ -297,7 +297,6 @@ def _grouped_by(
         candidates += [
             f"{prefix}.{attribute}" for attribute in package.graph.entities[entity].attributes
         ]
-    named = {**reach.facts, measure.name: replace(reach.facts[measure.name], internal=False)}
     clocks: list[str | None] = [None]
     if measure.pinned_clock is None and len(defn.clocks) > 1:
         clocks = [clock.name for clock in defn.clocks]
@@ -312,7 +311,7 @@ def _grouped_by(
             routed = route_call(package, parsed)
             if not isinstance(routed, RoutedCall) or check_formula(
                 parsed.metrics[0].formula,
-                measures=named,
+                measures=reach.facts,
                 metrics=reach.formulas,
                 by=list(parsed.by),
             ):
@@ -336,7 +335,6 @@ def _facts(package: LoadedPackage) -> dict[str, MeasureFacts]:
             primary,
             None if snapshot is None else snapshot.of,
             None if snapshot is None else snapshot.every,
-            measure.internal,
         )
     return out
 
@@ -391,9 +389,14 @@ def _spelled(name: str) -> Reference:
     return Reference(tuple(ChainStep(part) for part in name.split(".")))
 
 
-def _visible_clocks(reach: _Reach, measure: str, hidden: frozenset[str]) -> list[str]:
+def _visible_clocks(
+    package: LoadedPackage, reach: _Reach, measure: str, hidden: frozenset[str]
+) -> list[str]:
     """A hidden clock is left out, and so is a clock borrowed through a hidden entity or role
-    (the names before its last dot)."""
+    (the names before its last dot). A snapshot kept by a hidden clock is dated by no other."""
+    defn = package.measures[measure]
+    if defn.pinned_clock is None and hidden_day(package.models[defn.model], hidden) is not None:
+        return []
     return [
         clock
         for clock, passed in reach.clocks[measure]

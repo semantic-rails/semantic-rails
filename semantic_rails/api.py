@@ -800,6 +800,7 @@ def _query(
     call makes it raise.
     """
     from semantic_rails._answer import answer
+    from semantic_rails._internal_names import as_written, told, unwritten, written_internal
     from semantic_rails._query_route import (
         answerable_only,
         decide,
@@ -834,6 +835,27 @@ def _query(
             errors.extend(call_errors(error))
     errors.extend(_argument_errors(package, connection, timeout_s, query_tag))
     hidden = hidden_names(loaded, caller_view)
+    internal = written_internal(loaded, data, hidden)
+    if internal:  # a word that is no name for a call; an answer to it is given below
+        reply = _query(
+            unwritten(package, internal),
+            call,
+            caller_view=caller_view,
+            dry_run=True,
+            connection=connection,
+            timeout_s=timeout_s,
+            query_tag=query_tag,
+        )
+        if reply.verdict not in ("defined", "composed"):
+            to_author = None
+            if caller_view is None and read is not None:
+                asked = parse_call(read)
+                to_author = told(reply, internal - {m.name for m in asked.metrics if m.composed})
+            if to_author is not None:
+                return refusal_reply(
+                    package, to_author, asked, dry_run=asked_dry_run, view_echo=view_echo
+                )
+            return as_written(reply).model_copy(update={"dry_run": asked_dry_run})
     # The package a refusal speaks of: under a view that answers a hidden name as one nothing
     # defines, the edition of it with those names left out
     said_of = package
@@ -1433,6 +1455,7 @@ _IMPORTED_AT_IMPORT = (
     "semantic_rails._catalog",
     "semantic_rails._connection",
     "semantic_rails._connection_adapters",
+    "semantic_rails._internal_names",
     "semantic_rails._live_checks",
     "semantic_rails._profiler",
     "semantic_rails._query_route",

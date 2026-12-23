@@ -239,7 +239,13 @@ class NotMeasured(Shape):  # a check that gave nothing: its field is null, never
 
 class OtherStatement(Shape):  # one sql_also entry
     for_: Literal[
-        "rows_total", "total", "data_through", "unmatched", "column_summaries", "comparison_types"
+        "rows_total",
+        "total",
+        "data_through",
+        "unmatched",
+        "column_summaries",
+        "comparison_types",
+        "computed_values",
     ] = Field(alias="for")
     sql: str  # its text, bound values kept as parameters, no comment
 

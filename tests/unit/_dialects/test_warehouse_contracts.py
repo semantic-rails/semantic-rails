@@ -108,7 +108,10 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
     package_on, warehouse, regional_view
 ):
     executor = Mock(supports_parameters=True)
-    executor.execute.return_value = []
+    # the first statement reads the types of the columns that the view compares with its values
+    executor.execute.side_effect = lambda sql, values: (
+        [dict.fromkeys(re.findall(r"takes\d+", sql), "STRING")] if "takes0" in sql else []
+    )
     out = query(package_on(warehouse), COUNT, caller_view=regional_view, connection=executor)
     assert out.verdict == "defined" and out.warehouse_error is None
     assert out.caller_view.row_conditions_applied == ["account"]
@@ -424,7 +427,7 @@ def test_governed_ranked_projection_in_each_dialect(package_on, regional_view, w
         package, routed, now=dt.datetime(2026, 6, 1, tzinfo=dt.UTC), view=bound
     )
     assert isinstance(statements, StatementSet)
-    page = statements.statements[0].tree
+    (page,) = (s.tree for s in statements.statements if "page" in s.purposes)
     assert verify_statement(package, page, bound) is None
     rendered = render_statement(page, warehouse)
     sql = rendered.sql
