@@ -39,11 +39,11 @@ PARTS = ("unit", *TOGETHER, *AFTERWARDS)
 
 # How many tests of each folder run without a warehouse server, and how many more with the drivers
 # that CI's Python 3.12 job installs. A pull request that removes a test lowers its number here.
-LEAST = {"unit": 7470, "smoke": 464, "cases": 2308, "query": 3670}
+LEAST = {"unit": 7474, "smoke": 464, "cases": 2308, "query": 3671}
 WITH_DRIVERS = {"query": 40}
 # How many tests run with the two servers, and how many of them name each one.
-LEAST_WITH_SERVERS = 516
-LEAST_ON_SERVER = {"postgres": 255, "clickhouse": 233}
+LEAST_WITH_SERVERS = 518
+LEAST_ON_SERVER = {"postgres": 256, "clickhouse": 234}
 
 
 # ---------------------------------------------------------------- run
