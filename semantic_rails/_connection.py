@@ -23,8 +23,8 @@ The connection rules:
   (`/* semantic-rails: unmatched */`), never part of the reply's `sql` either. An executor is sent
   the text unmarked, exactly as the reply holds it.
 - **Binding.** A statement's values are sent apart from its text, one per placeholder, on a
-  warehouse whose adapter binds (DuckDB, ClickHouse, and the ADBC paths of PostgreSQL and Snowflake). A
-  statement with placeholders is never sent to one that does not. No value is ever written into
+  warehouse whose adapter binds (DuckDB, ClickHouse, PostgreSQL and Snowflake). A
+  statement with placeholders is never sent to one that does not. The engine writes no value into
   SQL text, an error or a log.
 - **An executor**: a `connection=` that is no mapping and has a callable `execute` is used through
   the same door (`_connection_executor.ExecutorAdapter`): no driver is opened, every statement goes

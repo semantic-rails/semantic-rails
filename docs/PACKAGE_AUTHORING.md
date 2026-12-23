@@ -71,9 +71,22 @@ holds its path, read when a call opens the connection and never when the package
 package folder serves each machine's own file. Either path may be absolute; a relative one is
 relative to the package folder. When the connector accepts both forms of a locator, a nonblank
 `<option>_env` variable overrides the written `<option>` default. An unset or whitespace-only
-variable uses the default. On Snowflake, the ADBC connector accepts literal `account` and
-`user` defaults. Packages using native token authentication name them with `account_env`
-and `user_env`.
+variable uses the default.
+
+Snowflake has two connectors, each with its extra: `snowflake` and `snowflake-adbc`. The first of
+these that holds picks one:
+
+1. `token`, `token_env`, `token_file`, `authenticator`, `connect_timeout_seconds`,
+   `read_timeout_seconds` or `cert_revocation_check_mode`: `snowflake`.
+2. `password_file`, `private_key_passphrase_file` or `use_high_precision`: `snowflake-adbc`.
+3. A password, private key or passphrase written as a value in a `connection=` argument:
+   `snowflake`.
+4. `account` or `user` written as a value: `snowflake-adbc`.
+5. Anything else: `snowflake`.
+
+A private key is PEM text, encrypted or not; `snowflake` also takes the base64 text of its DER
+form.
+
 A missing path or a path that names no file gives a `failed` reply with a `warehouse_error`. A
 file named only through `path_env` sits outside the package folder; inside it, it is
 `file_not_read`.
