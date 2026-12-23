@@ -255,11 +255,16 @@ def aggregates(expr: Any) -> bool:
     return any(is_aggregate(n) for n in sql_nodes(expr, descend_into_queries=False))
 
 
-def _worked_out(dialect: SqlDialect, expr: Any, tests_of: Callable[[Any], list[SqlExpr]]) -> Any:
+def _worked_out(
+    dialect: SqlDialect,
+    expr: Any,
+    tests_of: Callable[[Any], list[SqlExpr]],
+    done: Callable[[Any], bool] = lambda part: False,
+) -> Any:
     """``expr`` with each part that can stop worked out only where ``tests_of`` it hold, for tests
     that say the columns read are known: a part blank on a blank column keeps its value, and
-    any other part reads the columns themselves so."""
-    if not can_stop(dialect, expr):
+    any other part reads the columns themselves so. A part that is ``done`` stays as it is."""
+    if done(expr) or not can_stop(dialect, expr):
         return expr
     tests = tests_of(expr)
     if not tests:
@@ -268,7 +273,7 @@ def _worked_out(dialect: SqlDialect, expr: Any, tests_of: Callable[[Any], list[S
         return _case(tests, expr)
 
     def inner(part: Any) -> Any:
-        return _worked_out(dialect, part, tests_of)
+        return _worked_out(dialect, part, tests_of, done)
 
     if isinstance(expr, SqlIsNull) or (
         isinstance(expr, SqlBinary) and (expr.op in _LOGIC | _BLANK_TESTS or _negates(expr))
@@ -278,6 +283,8 @@ def _worked_out(dialect: SqlDialect, expr: Any, tests_of: Callable[[Any], list[S
         return _parts(expr, inner)
 
     def column(part: Any) -> Any:
+        if done(part):
+            return part
         if isinstance(part, SqlIdentifier):
             shown = tests_of(part)
             return _case(shown, part) if shown and shown != [_known(part)] else part
@@ -362,6 +369,13 @@ class Shown:
             and all(test in mine for test in made)
         )
 
+    def _is_done(self, part: Any) -> bool:
+        """Whether ``part`` is a CASE this class wrote with every test its value needs."""
+        if not self._is_guarded(part) or part.else_expr is not None:
+            return False
+        made = conjuncts(part.whens[0].condition)
+        return all(test in made for test in self._tests_of(part.whens[0].result))
+
     def _reads(self, expr: Any) -> bool:
         return not {self.alias, *self.lookups, *self.blank}.isdisjoint(aliases_in(expr))
 
@@ -388,7 +402,7 @@ class Shown:
             tests = self._tests_of(expr)
             made = _case(tests, expr) if tests else expr
         else:
-            made = _worked_out(self.dialect, expr, self._tests_of)
+            made = _worked_out(self.dialect, expr, self._tests_of, self._is_done)
         return _case(self.tests, made) if self.tests else made
 
     def match(self, on: Any) -> Any:
