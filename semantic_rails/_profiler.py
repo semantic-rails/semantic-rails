@@ -439,14 +439,16 @@ def _catalog(
         ),
         rows=MAX_TABLES + 1,
     )
+    # An output name is quoted wherever it is read, and Snowflake holds these columns under names
+    # in capitals: so no output name here is a column's.
     columns = session.run(
         SqlSelect(
             select=[
                 _field(_col("", "table_catalog"), "catalog"),
                 _field(_col("", "table_schema"), "schema"),
-                _field(_col("", "table_name"), "table_name"),
-                _field(_col("", "column_name"), "column_name"),
-                _field(_col("", "data_type"), "data_type"),
+                _field(_col("", "table_name"), "name"),
+                _field(_col("", "column_name"), "column"),
+                _field(_col("", "data_type"), "type"),
             ],
             from_table=_catalog_view(warehouse, catalog, schema, "columns"),
             where=where(""),
@@ -516,8 +518,8 @@ def _catalog(
     complete = len(kinds) <= MAX_TABLES and len(columns) <= MAX_CATALOG_COLUMNS
     by_table: dict[str, list[ColumnTypeOf]] = {}
     for row in columns[:MAX_CATALOG_COLUMNS]:
-        by_table.setdefault(str(row["table_name"]), []).append(
-            ColumnTypeOf(name=str(row["column_name"]), type=str(row["data_type"]))
+        by_table.setdefault(str(row["name"]), []).append(
+            ColumnTypeOf(name=str(row["column"]), type=str(row["type"]))
         )
     listed = [
         TableListing(
