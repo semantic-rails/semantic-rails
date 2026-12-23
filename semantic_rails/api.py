@@ -592,15 +592,14 @@ def _check_page(limit: int, offset: int) -> None:
         raise ArgumentInvalid(faults)
 
 
-def _unhidden(error: CallError, hidden: frozenset[str], written: str) -> CallError:
-    """A fault whose fix offers a name the caller's view hides, one the call did not write,
-    offers the catalog instead: nothing says a hidden name exists (no part of a refusal, every
-    fix included, prints one)."""
+def _unhidden(error: CallError, unnamed: set[str]) -> CallError:
+    """A fault whose fix offers a name the caller's view hides, one the call did not write
+    (``unnamed``), offers the catalog instead: nothing says a hidden name exists (no part of a
+    refusal, every fix included, prints one)."""
     from semantic_rails._hidden import text_hidden
 
-    unwritten = {h for h in hidden if not text_hidden(written, {h})}
-    leaks_fix = text_hidden(error.fix, unwritten)
-    leaks_problem = text_hidden(error.problem, unwritten)
+    leaks_fix = text_hidden(error.fix, unnamed)
+    leaks_problem = text_hidden(error.problem, unnamed)
     if not leaks_fix and not leaks_problem:
         return error
     return CallError(
@@ -867,13 +866,15 @@ def _query(
     if caller_view is not None:  # step 1: the view's own faults, in the same list
         errors.extend(check_view(loaded, caller_view))
     if errors or read is None:
-        written = _written(data)
         # a fault of the view speaks to the embedder who built it; a fault of the call never
         # offers a hidden name the call did not write (an edition has none to offer)
         if not as_undefined:
+            from semantic_rails._hidden import text_hidden
+
+            written = _written(data)
+            unnamed = {h for h in hidden if not text_hidden(written, {h})}
             errors = [
-                e if e.at.startswith("caller_view") else _unhidden(e, hidden, written)
-                for e in errors
+                e if e.at.startswith("caller_view") else _unhidden(e, unnamed) for e in errors
             ]
         return _could_not_read(package, data, errors, asked_dry_run, view_echo)
     if caller_view is not None and said_of is package:  # step 2: what the call may see
