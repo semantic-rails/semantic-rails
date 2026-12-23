@@ -374,21 +374,34 @@ def test_snowflake_native_sends_the_values_of_a_row_condition_beside_the_stateme
     package_on, snowflake_native, regional_view
 ):
     _, cursor = snowflake_native
-    cursor.description = [("takes0",), ("takes1",)]
-    cursor.fetchall.return_value = cursor.fetchmany.return_value = [("VARCHAR(16777216)[LOB]",) * 2]
+
+    def execute(sql, values=()):  # the types of the two columns compared, and else no rows
+        types = [("VARCHAR(16777216)[LOB]",) * 2] if "takes0" in sql else []
+        cursor.description = [("takes0",), ("takes1",)] if types else []
+        cursor.fetchall.return_value = cursor.fetchmany.return_value = types
+
+    cursor.execute.side_effect = execute
     out = query(
         package_on("snowflake"),
         COUNT,
         connection={**WHO, "password": "p"},
         caller_view=regional_view,
     )
-    assert out.reason != "unsupported", out.message
+    assert out.verdict == "defined", out.warehouse_error
     bound = [call.args for call in cursor.execute.call_args_list if len(call.args) == 2]
-    assert bound
+    assert any("/* semantic-rails: answer */" in sql for sql, _ in bound)
     for sql, values in bound:
         assert sql.count("?") == len(values) > 0
         assert set(values) <= {"O'Brien region", "subscriber-plan"}
         assert not any(value in sql for value in values)
+
+
+def test_a_snowflake_map_with_no_login_says_what_it_needs(package_on, snowflake_native):
+    connect, _ = snowflake_native
+    out = query(package_on("snowflake"), COUNT, connection={**WHO, "read_timeout_seconds": 9})
+    assert out.warehouse_error is not None
+    assert "one of password, token, private_key" in out.warehouse_error.message
+    connect.assert_not_called()
 
 
 def test_blanks_around_a_written_account_are_no_part_of_it(package_on, snowflake_native):
