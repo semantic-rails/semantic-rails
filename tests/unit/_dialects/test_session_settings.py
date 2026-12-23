@@ -21,7 +21,10 @@ from semantic_rails.sql_preparation import PreparedQuery
 
 OPENS = {
     "postgres": ("postgres", {"host": "h", "user": "u"}),
-    "snowflake_adbc": ("snowflake", {"account": "a", "user": "u", "password": "p"}),
+    "snowflake_adbc": (
+        "snowflake",
+        {"account": "a", "user": "u", "password": "p", "use_high_precision": True},
+    ),
     "snowflake_native": ("snowflake", {"account": "a", "user": "u", "token": "t"}),
     "databricks": ("databricks", {"host": "h", "http_path": "p", "token": "t"}),
 }

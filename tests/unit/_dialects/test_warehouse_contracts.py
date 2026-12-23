@@ -12,6 +12,7 @@ import pytest
 
 from semantic_rails import CallerView, RowCondition, export, profile, query
 from semantic_rails._compatibility_data import _counts
+from semantic_rails._connection_adapters import binds_parameters, connection_kind
 from semantic_rails._view_slots import values_for
 from semantic_rails.api import check_package
 from semantic_rails.call import Call, parse_call
@@ -126,7 +127,9 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         assert all(value not in sql for value in values)
 
 
-@pytest.mark.parametrize("warehouse", (*WAREHOUSES, "athena", "ducklake", "motherduck"))
+@pytest.mark.parametrize(
+    "warehouse", ("bigquery", "databricks", "athena", "ducklake", "motherduck")
+)
 def test_native_connection_without_binding_refuses_before_open(
     package_on, warehouse, regional_view, monkeypatch
 ):
@@ -314,6 +317,44 @@ def test_snowflake_native_drops_a_session_whose_zone_cannot_be_restored(snowflak
     connect.return_value.close.assert_called_once()
     adapter.query_prepared(PreparedQuery("SELECT 2"))
     assert connect.call_count == 2
+
+
+WHO = {"account": "a", "user": "u"}
+
+
+@pytest.mark.parametrize(
+    ("options", "kind"),
+    [
+        ({**WHO, "password": "p"}, "snowflake_native"),
+        ({**WHO, "private_key": "k", "private_key_passphrase": "p"}, "snowflake_native"),
+        ({**WHO, "token": "t"}, "snowflake_native"),
+        ({**WHO, "password_env": "P", "connect_timeout_seconds": 5}, "snowflake_native"),
+        ({**WHO, "token_env": "T", "authenticator": "oauth"}, "snowflake_native"),
+        ({"account_env": "A", "user_env": "U", "password_env": "P"}, "snowflake_native"),
+        ({}, "snowflake_native"),
+        ({**WHO, "password_env": "P"}, "snowflake_adbc"),
+        ({**WHO, "password": "p", "use_high_precision": True}, "snowflake_adbc"),
+        ({"account_env": "A", "user_env": "U", "password_file": "f"}, "snowflake_adbc"),
+    ],
+)
+def test_the_options_pick_the_snowflake_connector_that_takes_them(options, kind):
+    assert connection_kind("snowflake", options) == kind
+    assert binds_parameters("snowflake", options)
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [{"password": "given"}, {"password_env": "SR_TEST_PASSWORD", "read_timeout_seconds": 9}],
+)
+def test_snowflake_native_logs_in_with_an_account_and_user_as_written(
+    package_on, snowflake_native, monkeypatch, secret
+):
+    connect, _ = snowflake_native
+    monkeypatch.setenv("SR_TEST_PASSWORD", "given")
+    out = query(package_on("snowflake"), COUNT, connection={**WHO, **secret})
+    assert out.verdict == "defined", out.warehouse_error
+    login = connect.call_args.kwargs
+    assert (login["account"], login["user"], login["password"]) == ("a", "u", "given")
 
 
 @pytest.mark.parametrize("with_defaults", [False, True])
