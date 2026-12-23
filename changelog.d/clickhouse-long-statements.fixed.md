@@ -1,6 +1,4 @@
-- On ClickHouse, a listing by a cast column of a dated table that is looked up answers under a
-  caller's row condition. Its statement repeated the condition so often that the server refused it.
-- A `rolling` total reads its rows once, not once for each period it spans. On ClickHouse a ratio by
-  day over 28 days, a total over 28 days by a column of many values, and a total by day with
-  `fill: zero` under a row condition ran out of time, memory or steps; they answer now. The
-  statement is shorter on every warehouse, and the answers are the same.
+- **Shorter, faster rolling and ClickHouse queries:** `rolling` totals now scan their rows once
+  instead of once per spanned period, shrinking generated SQL across all warehouses and fixing
+  timeouts and OOMs on 28-day ClickHouse queries. Lookups by cast columns on dated tables under
+  ClickHouse row conditions also no longer repeat conditions past server limits.

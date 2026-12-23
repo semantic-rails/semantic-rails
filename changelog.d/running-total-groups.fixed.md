@@ -1,7 +1,5 @@
-- A call with `rolling`, `running`, `ytd`, `qtd` or `mtd` and a `by` lists, in each period shown,
-  every group the total reads a row of. Before, a group with no row in the period itself was left
-  out with no mark, so the groups added up to less than the period's total: a balance by region for
-  March missed each region whose last change was in January. Answers change for such calls, which
-  now return more rows. `fill: zero` answered them rightly before, and answers as it did.
-- `previous` around such a total, as in `previous(ytd(amount), 1 year)`, reads the total a group had
-  in the period before also where the group had no row in that period itself. It was blank there.
+- **Complete group coverage in grouped window totals:** Grouped `rolling`, `running`, `ytd`,
+  `qtd`, and `mtd` queries now include every group that contributes to a period's total, even
+  groups with no rows in that exact period, so group rows sum to the period total (answers may now
+  return additional rows). `previous()` around these totals also carries prior-period values
+  for groups with no row in that prior period.

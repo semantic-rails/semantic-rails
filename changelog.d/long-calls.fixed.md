@@ -1,4 +1,3 @@
-- A call with long texts or thousands of entries is read faster: the time grows in step with its
-  length.
-- A name of more than 120 steps, such as `account.owner.account.owner...`, is refused, as a formula
-  that nests as deep is.
+- **Linear-time parsing for large calls:** Calls with long strings or thousands of entries now
+  parse in linear time, and overly deep paths (>120 chain steps) are rejected like deeply nested
+  formulas.
