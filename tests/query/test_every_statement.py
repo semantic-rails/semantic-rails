@@ -39,7 +39,7 @@ from typing import Any, get_args
 import pytest
 
 from semantic_rails import CallerView, RowCondition, _answer, check_package, query
-from semantic_rails._connection import WarehouseConnection
+from semantic_rails._connection import WarehouseConnection, binds_parameters
 from semantic_rails.api import profile
 from semantic_rails.result import OtherStatement, QueryResult
 
@@ -480,14 +480,16 @@ def test_a_call_under_a_row_condition(hosted_or_duckdb, package):
         )
         for each in (call, PARTIES)
     )
-    if hosted_or_duckdb.name in {"databricks", "bigquery", "athena"}:
+    if not binds_parameters(hosted_or_duckdb.name, hosted_or_duckdb.connection):
         for refused in (result, parties):
             assert (refused.verdict, refused.reason) == ("not_available", "unsupported")
         return
     assert parties.warehouse_error is None, parties.warehouse_error
+    assert parties.rows is not None, parties.message
     assert not parties.not_measured
     assert _seen(parties)["rows"] == [[2, 2, 4]]
     assert result.warehouse_error is None, result.warehouse_error
+    assert result.rows is not None, result.message
     assert not result.not_measured
     assert {"comparison_types", "computed_values"} <= {s.for_ for s in result.sql_also}
     seen = _seen(result)
