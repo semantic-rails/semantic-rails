@@ -503,7 +503,7 @@ print(result.verdict, result.rows_total)
     count a row once for each version. `check` reports the overlap as `valid_overlaps`.
 
   The ClickHouse adapter binds typed parameters for both `query` and `values`. DuckDB,
-  PostgreSQL and the Snowflake ADBC connector also support native binding. An injected
+  PostgreSQL and both Snowflake connectors also support native binding. An injected
   executor that declares `supports_parameters = True` receives the SQL and its values
   separately: the SQL marks each value with `?` in the order the values are given (`$1`, `$2`
   on PostgreSQL), on every warehouse. A ClickHouse client takes no `?`, so an executor for

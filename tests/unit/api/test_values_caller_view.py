@@ -176,7 +176,7 @@ def test_snowflake_row_filters_use_the_callers_connection_options(
         manifest += "connection: {account: example, user: reader, password_env: EXAMPLE_PASSWORD}\n"
     package = load_package_texts({**pigeon_texts, "package.yml": manifest}).package
     assert package is not None
-    override = {} if package_uses_adbc else adbc
+    override = {"account": "other", "user": "reader", "token": "t"} if package_uses_adbc else adbc
     adapter = Mock(supports_parameters=True)
     # the type of the column that the view compares with its value, then the values
     adapter.query_prepared.side_effect = [[{"takes0": "VARCHAR(16777216)[LOB]"}], []]
@@ -192,15 +192,11 @@ def test_snowflake_row_filters_use_the_callers_connection_options(
     )
     open_adapter.assert_not_called()
     page = values(package, "account.plan", caller_view=ON_ACCOUNT, connection=override)
-    if package_uses_adbc:
-        assert (out.verdict, out.reason) == ("not_available", "unsupported")
-        assert page.refusal is not None and page.refusal.code == "unsupported"
-        open_adapter.assert_not_called()
-    else:
-        assert out.verdict == "defined" and page.refusal is None and page.warehouse_error is None
-        open_adapter.assert_called_once()
-        call = adapter.query_prepared.call_args
-        assert SECRET in call.kwargs["parameters"] and SECRET not in call.args[0].sql
+    assert out.verdict == "defined" and page.refusal is None and page.warehouse_error is None
+    open_adapter.assert_called_once()
+    assert open_adapter.call_args.args[1]["account"] == override["account"]
+    call = adapter.query_prepared.call_args
+    assert SECRET in call.kwargs["parameters"] and SECRET not in call.args[0].sql
 
 
 @pytest.mark.parametrize(

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .._dialects.registry import SNOWFLAKE_NATIVE_DIRECT_AUTH_OPTIONS
 from ..dialects import (
     SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
     SNOWFLAKE_WEEK_START,
@@ -13,12 +14,11 @@ from ..dialects import (
     snowflake_native_direct_connect_errors,
 )
 from ..errors import SemanticLayerError, query_execution_error
-from ..sql_preparation import PreparedQuery
+from ..sql_preparation import PreparedQuery, check_snowflake_parameters, checked_bound_values
 from .base import (
     WarehouseAdapter,
     _clip_rows,
     _limit_timeout_seconds,
-    reject_parameters,
     restore_column_names,
 )
 from .common import (
@@ -42,6 +42,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
     # Honors statement_timeout_ms via ALTER SESSION on the session-level
     # STATEMENT_TIMEOUT_IN_SECONDS parameter.
     supports_statement_timeout = True
+    supports_parameters = True
     _kept_timeout_s = 0  # the timeout the statement before left; 0: the session's
 
     def __init__(
@@ -72,13 +73,16 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         if credentials is None:
             return {}
         named = all(credentials.get(k) or self.options.get(f"{k}_env") for k in ("account", "user"))
-        secret = any(credentials.get(k) for k in ("password", "token", "private_key"))
+        secret = any(credentials.get(k) for k in ("password", "token", "private_key")) or any(
+            self.options.get(k) for k in SNOWFLAKE_NATIVE_DIRECT_AUTH_OPTIONS
+        )
         if not named or not (
             secret or self.options.get("authenticator", "").lower() == "externalbrowser"
         ):
             raise SemanticLayerError(
                 "INVALID_CONFIG",
-                "Snowflake credential provider returned an incomplete credential set.",
+                "The Snowflake connection needs an account and a user, and one of password, token, "
+                "private_key, private_key_file or authenticator: externalbrowser.",
             )
         kwargs = {key: value for key, value in credentials.items() if value}
         if "private_key_passphrase" in kwargs:
@@ -145,6 +149,10 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             kwargs["private_key_file"] = private_key_file
         if private_key_passphrase:
             kwargs["private_key_file_pwd"] = private_key_passphrase
+        if "private_key" in kwargs and not private_key_file:  # a file is the one that is read
+            kwargs["private_key"] = _der_key(
+                kwargs["private_key"], kwargs.pop("private_key_file_pwd", "")
+            )
         for key in ("authenticator", "database", "schema", "warehouse", "role"):
             if self.options.get(key):
                 kwargs[key] = self.options[key]
@@ -170,6 +178,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         kwargs["socket_timeout"] = read_timeout
         kwargs.update(_revocation_check_kwargs(self.options))
         kwargs["application"] = "semantic-rails"
+        kwargs["paramstyle"] = "qmark"  # a value goes to the server beside the statement
         if self.time_zone:  # sent at login with the session's parameters
             kwargs["timezone"] = self.time_zone
         return kwargs
@@ -191,9 +200,14 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         cursor.execute("alter session set timezone = " + backslash_escaped_string_literal(zone))
 
     def query_prepared(
-        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
+        self,
+        prepared: PreparedQuery,
+        *,
+        limits: dict[str, Any] | None = None,
+        parameters: Sequence[Any] = (),
     ) -> list[dict[str, Any]]:
-        reject_parameters(prepared, self)
+        values = checked_bound_values(prepared, parameters)
+        check_snowflake_parameters(prepared)
         timeout_s = _limit_timeout_seconds(limits)
         try:
             connection = self._connection()
@@ -224,7 +238,10 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
                     cursor.execute("show parameters like 'TIMEZONE' in session")
                     original_zone = str(cursor.fetchone()[1])
                     self._set_zone(cursor, zone)
-                cursor.execute(prepared.sql)
+                if values:
+                    cursor.execute(prepared.sql, values)
+                else:
+                    cursor.execute(prepared.sql)
                 rows = rows_from_cursor(cursor, limits=limits)
                 return restore_column_names(_clip_rows(rows, limits), prepared)
             finally:
@@ -284,6 +301,30 @@ def _normalize_snowflake_native_options(options: dict[str, Any]) -> dict[str, st
                 f"Snowflake native package.connection option '{key}' is not allowed; use env/file indirection instead",
             )
     return normalized
+
+
+def _der_key(key: str, passphrase: str) -> str | bytes:
+    """A private key as the connector takes it. It reads no PEM text, so one is decoded here, with
+    the passphrase that opens it; any other text is the base64 of the key's DER form."""
+    if "-----BEGIN" not in key:
+        return key
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives import serialization
+
+    try:
+        opened = serialization.load_pem_private_key(
+            key.encode(), passphrase.encode() if passphrase else None
+        )
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        raise SemanticLayerError(
+            "INVALID_CONFIG",
+            "The Snowflake private_key is not a PEM private key that its passphrase opens.",
+        ) from None
+    return opened.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
 
 
 # Connector 4.8 leaves certificate revocation checks off unless the caller opts

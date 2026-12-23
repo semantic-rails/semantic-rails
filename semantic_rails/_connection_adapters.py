@@ -45,19 +45,37 @@ from semantic_rails.errors import SemanticLayerError
 if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
 
-# Keys only Snowflake's ADBC path takes (from `dialects.SNOWFLAKE_ADBC_CONNECTION_OPTIONS`).
-_SNOWFLAKE_ADBC_ONLY = frozenset(
-    {"account", "user", "password_file", "private_key_passphrase_file", "use_high_precision"}
+# Keys that only one of Snowflake's two connectors takes, and the secrets given as values, which
+# both take. A literal `account` or `user` alone means the ADBC path.
+_SNOWFLAKE_NATIVE_ONLY = frozenset(
+    {
+        "token",
+        "token_env",
+        "token_file",
+        "authenticator",
+        "connect_timeout_seconds",
+        "read_timeout_seconds",
+        "cert_revocation_check_mode",
+    }
 )
+_SNOWFLAKE_ADBC_ONLY = frozenset(
+    {"password_file", "private_key_passphrase_file", "use_high_precision"}
+)
+_SNOWFLAKE_SECRETS = frozenset({"password", "private_key", "private_key_passphrase"})
 
 
 def connection_kind(warehouse: str, options: Mapping[str, object]) -> str:
-    """The adapter's connection kind: the warehouse's one kind, or for Snowflake the ADBC path
-    when the map uses a key only that path takes, and the native connector otherwise. A literal
-    `token`, which only the native connector takes, picks the native connector."""
+    """The adapter's connection kind: the warehouse's one kind. Snowflake has two, the native
+    connector and the ADBC path: a key only one takes picks it, the native connector before the
+    ADBC path. With no such key, a secret given as a value picks the native connector, and else a
+    literal `account` or `user` the ADBC path."""
     if warehouse == "snowflake":
         keys = set(options)
-        if "token" not in keys and _SNOWFLAKE_ADBC_ONLY & keys:
+        if _SNOWFLAKE_NATIVE_ONLY & keys:
+            return "snowflake_native"
+        if _SNOWFLAKE_ADBC_ONLY & keys:
+            return "snowflake_adbc"
+        if not _SNOWFLAKE_SECRETS & keys and {"account", "user"} & keys:
             return "snowflake_adbc"
         return "snowflake_native"
     if warehouse == "duckdb":
@@ -71,7 +89,13 @@ def connection_kind(warehouse: str, options: Mapping[str, object]) -> str:
 def binds_parameters(warehouse: str, options: Mapping[str, object] | None = None) -> bool:
     """Whether the native connection kind binds values separately from its SQL."""
     kind = connection_kind(warehouse, options or {})
-    return kind in ("duckdb", "postgres_native", "snowflake_adbc", "clickhouse_native")
+    return kind in (
+        "duckdb",
+        "postgres_native",
+        "snowflake_native",
+        "snowflake_adbc",
+        "clickhouse_native",
+    )
 
 
 def open_adapter(
@@ -545,20 +569,17 @@ def _snowflake(
     `user`, and the ADBC path through its own connect options."""
     if query_tag:
         options["query_tag"] = query_tag
-    if not secrets:
-        return _on_options(kind, options)
     if kind == "snowflake_adbc":
-        return _snowflake_adbc(options, secrets)
+        return _snowflake_adbc(options, secrets) if secrets else _on_options(kind, options)
     from semantic_rails.db_parts.common import option_or_env
     from semantic_rails.db_parts.snowflake import SnowflakeNativeAdapter
 
     credentials = {**secrets}
     for key in ("account", "user"):  # literal names, which only the credentials carry
         if options.get(key):
-            credentials[key] = option_or_env(options, key)
+            credentials[key] = option_or_env(options, key).strip()
             del options[key]
-
-    return SnowflakeNativeAdapter(options, credentials=credentials)
+    return SnowflakeNativeAdapter(options, credentials=credentials or None)
 
 
 def _snowflake_adbc(options: dict[str, str], secrets: Mapping[str, str]) -> WarehouseAdapter:

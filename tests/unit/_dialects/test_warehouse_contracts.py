@@ -12,6 +12,7 @@ import pytest
 
 from semantic_rails import CallerView, RowCondition, export, profile, query
 from semantic_rails._compatibility_data import _counts
+from semantic_rails._connection_adapters import binds_parameters, connection_kind
 from semantic_rails._view_slots import values_for
 from semantic_rails.api import check_package
 from semantic_rails.call import Call, parse_call
@@ -126,7 +127,9 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         assert all(value not in sql for value in values)
 
 
-@pytest.mark.parametrize("warehouse", (*WAREHOUSES, "athena", "ducklake", "motherduck"))
+@pytest.mark.parametrize(
+    "warehouse", ("bigquery", "databricks", "athena", "ducklake", "motherduck")
+)
 def test_native_connection_without_binding_refuses_before_open(
     package_on, warehouse, regional_view, monkeypatch
 ):
@@ -326,6 +329,99 @@ def test_snowflake_native_drops_a_session_whose_zone_cannot_be_restored(snowflak
     connect.return_value.close.assert_called_once()
     adapter.query_prepared(PreparedQuery("SELECT 2"))
     assert connect.call_count == 2
+
+
+WHO = {"account": "a", "user": "u"}
+NAMED = {"account_env": "A", "user_env": "U"}
+NATIVE_ONLY = [
+    "token",
+    "token_env",
+    "token_file",
+    "authenticator",
+    "connect_timeout_seconds",
+    "read_timeout_seconds",
+    "cert_revocation_check_mode",
+]
+ADBC_ONLY = ["password_file", "private_key_passphrase_file", "use_high_precision"]
+
+
+@pytest.mark.parametrize(
+    ("options", "kind"),
+    [
+        *(({**WHO, key: "x"}, "snowflake_native") for key in NATIVE_ONLY),
+        *(({**WHO, key: "x", ADBC_ONLY[0]: "f"}, "snowflake_native") for key in NATIVE_ONLY),
+        *(({**NAMED, key: "x"}, "snowflake_adbc") for key in ADBC_ONLY),
+        *(({**WHO, key: "x", "password": "p"}, "snowflake_adbc") for key in ADBC_ONLY),
+        ({**WHO, "password": "p"}, "snowflake_native"),
+        ({**WHO, "private_key": "k"}, "snowflake_native"),
+        ({**WHO, "private_key_file": "f", "private_key_passphrase": "p"}, "snowflake_native"),
+        ({**WHO, "password_env": "P"}, "snowflake_adbc"),
+        ({"account": "a", "user_env": "U", "password_env": "P"}, "snowflake_adbc"),
+        ({"account_env": "A", "user": "u", "password_env": "P"}, "snowflake_adbc"),
+        ({**NAMED, "password_env": "P"}, "snowflake_native"),
+        ({}, "snowflake_native"),
+    ],
+)
+def test_the_options_pick_the_snowflake_connector_that_takes_them(options, kind):
+    assert connection_kind("snowflake", options) == kind
+    assert binds_parameters("snowflake", options)
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [{"password": "given"}, {"password_env": "SR_TEST_PASSWORD", "read_timeout_seconds": 9}],
+)
+def test_snowflake_native_logs_in_with_an_account_and_user_as_written(
+    package_on, snowflake_native, monkeypatch, secret
+):
+    connect, _ = snowflake_native
+    monkeypatch.setenv("SR_TEST_PASSWORD", "given")
+    out = query(package_on("snowflake"), COUNT, connection={**WHO, **secret})
+    assert out.verdict == "defined", out.warehouse_error
+    login = connect.call_args.kwargs
+    assert (login["account"], login["user"], login["password"]) == ("a", "u", "given")
+
+
+def test_snowflake_native_sends_the_values_of_a_row_condition_beside_the_statement(
+    package_on, snowflake_native, regional_view
+):
+    _, cursor = snowflake_native
+
+    def execute(sql, values=()):  # the types of the two columns compared, and else no rows
+        types = [("VARCHAR(16777216)[LOB]",) * 2] if "takes0" in sql else []
+        cursor.description = [("takes0",), ("takes1",)] if types else []
+        cursor.fetchall.return_value = cursor.fetchmany.return_value = types
+
+    cursor.execute.side_effect = execute
+    out = query(
+        package_on("snowflake"),
+        COUNT,
+        connection={**WHO, "password": "p"},
+        caller_view=regional_view,
+    )
+    assert out.verdict == "defined", out.warehouse_error
+    bound = [call.args for call in cursor.execute.call_args_list if len(call.args) == 2]
+    assert any("/* semantic-rails: answer */" in sql for sql, _ in bound)
+    for sql, values in bound:
+        assert sql.count("?") == len(values) > 0
+        assert set(values) <= {"O'Brien region", "subscriber-plan"}
+        assert not any(value in sql for value in values)
+
+
+def test_a_snowflake_map_with_no_login_says_what_it_needs(package_on, snowflake_native):
+    connect, _ = snowflake_native
+    out = query(package_on("snowflake"), COUNT, connection={**WHO, "read_timeout_seconds": 9})
+    assert out.warehouse_error is not None
+    assert "one of password, token, private_key" in out.warehouse_error.message
+    connect.assert_not_called()
+
+
+def test_blanks_around_a_written_account_are_no_part_of_it(package_on, snowflake_native):
+    connect, _ = snowflake_native
+    written = {"account": " a ", "user": " u ", "password": " p "}
+    query(package_on("snowflake"), COUNT, connection=written)
+    login = connect.call_args.kwargs
+    assert (login["account"], login["user"], login["password"]) == ("a", "u", " p ")
 
 
 @pytest.mark.parametrize("with_defaults", [False, True])
