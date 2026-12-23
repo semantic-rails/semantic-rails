@@ -5,7 +5,8 @@ stops a statement with too many parts or too many steps in its plan.
 
 - `city` and a cast column of a dated table looked up through a person, which no line leads from to
   an account: a looked-up version is one of the shown rows by the join's own condition.
-- A rolling sum of a cast column by day and by place, with every day of the data.
+- A rolling sum of a cast column by day and by place, with every day of the data, and a ratio of two
+  sums over 28 days.
 
 Account 1 is in the EU, and the view shows only accounts there.
 """
@@ -58,6 +59,7 @@ clocks: [seen]
 dimensions: [place]
 measures:
   weight: sum(cast(w, 'integer'))
+  came: count()
 """,
 }
 
@@ -138,6 +140,24 @@ def test_a_rolling_sum_of_a_cast_column_on_every_day(shop, plain):
         ("2026-02-03", "b"): 7,
     }
     assert out.not_measured == []
+
+
+def test_a_ratio_over_many_days(shop, plain):
+    package, connection = shop
+    call = {**ROLLING, "metrics": [{"rolled": "rolling(weight / came, 28 days)"}], "by": []}
+    out = query(package, call, connection=connection, caller_view=EU)
+    assert out.warehouse_error is None and out.not_measured == [], out.message
+    assert [row[-1] for row in plain(out.rows)] == [5, 6, pytest.approx(14 / 3)]
+
+
+@pytest.mark.parametrize("days", [2, 28])
+def test_a_rolling_total_reads_its_rows_once_however_many_days_it_spans(
+    package_writer, tmp_path, days
+):
+    package = package_writer(tmp_path / "p", "clickhouse", "shop", graph=GRAPH, models=MODELS)
+    call = {**ROLLING, "metrics": [{"rolled": f"rolling(weight, {days} days)"}]}
+    sql = query(package, {**call, "time": {"grain": "day"}}, dry_run=True).sql
+    assert sql.count("FROM grouped AS grouped") == 2  # the rows shown, and those added up
 
 
 def test_a_looked_up_column_is_tested_once_in_each_place(package_writer, tmp_path):
