@@ -81,7 +81,8 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
         ):
             raise SemanticLayerError(
                 "INVALID_CONFIG",
-                "Snowflake credential provider returned an incomplete credential set.",
+                "The Snowflake connection needs an account and a user, and one of password, token, "
+                "private_key, private_key_file or authenticator: externalbrowser.",
             )
         kwargs = {key: value for key, value in credentials.items() if value}
         if "private_key_passphrase" in kwargs:
@@ -148,7 +149,7 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             kwargs["private_key_file"] = private_key_file
         if private_key_passphrase:
             kwargs["private_key_file_pwd"] = private_key_passphrase
-        if "private_key" in kwargs:
+        if "private_key" in kwargs and not private_key_file:  # a file is the one that is read
             kwargs["private_key"] = _der_key(
                 kwargs["private_key"], kwargs.pop("private_key_file_pwd", "")
             )

@@ -320,21 +320,34 @@ def test_snowflake_native_drops_a_session_whose_zone_cannot_be_restored(snowflak
 
 
 WHO = {"account": "a", "user": "u"}
+NAMED = {"account_env": "A", "user_env": "U"}
+NATIVE_ONLY = [
+    "token",
+    "token_env",
+    "token_file",
+    "authenticator",
+    "connect_timeout_seconds",
+    "read_timeout_seconds",
+    "cert_revocation_check_mode",
+]
+ADBC_ONLY = ["password_file", "private_key_passphrase_file", "use_high_precision"]
 
 
 @pytest.mark.parametrize(
     ("options", "kind"),
     [
+        *(({**WHO, key: "x"}, "snowflake_native") for key in NATIVE_ONLY),
+        *(({**WHO, key: "x", ADBC_ONLY[0]: "f"}, "snowflake_native") for key in NATIVE_ONLY),
+        *(({**NAMED, key: "x"}, "snowflake_adbc") for key in ADBC_ONLY),
+        *(({**WHO, key: "x", "password": "p"}, "snowflake_adbc") for key in ADBC_ONLY),
         ({**WHO, "password": "p"}, "snowflake_native"),
-        ({**WHO, "private_key": "k", "private_key_passphrase": "p"}, "snowflake_native"),
-        ({**WHO, "token": "t"}, "snowflake_native"),
-        ({**WHO, "password_env": "P", "connect_timeout_seconds": 5}, "snowflake_native"),
-        ({**WHO, "token_env": "T", "authenticator": "oauth"}, "snowflake_native"),
-        ({"account_env": "A", "user_env": "U", "password_env": "P"}, "snowflake_native"),
-        ({}, "snowflake_native"),
+        ({**WHO, "private_key": "k"}, "snowflake_native"),
+        ({**WHO, "private_key_file": "f", "private_key_passphrase": "p"}, "snowflake_native"),
         ({**WHO, "password_env": "P"}, "snowflake_adbc"),
-        ({**WHO, "password": "p", "use_high_precision": True}, "snowflake_adbc"),
-        ({"account_env": "A", "user_env": "U", "password_file": "f"}, "snowflake_adbc"),
+        ({"account": "a", "user_env": "U", "password_env": "P"}, "snowflake_adbc"),
+        ({"account_env": "A", "user": "u", "password_env": "P"}, "snowflake_adbc"),
+        ({**NAMED, "password_env": "P"}, "snowflake_native"),
+        ({}, "snowflake_native"),
     ],
 )
 def test_the_options_pick_the_snowflake_connector_that_takes_them(options, kind):
@@ -355,6 +368,35 @@ def test_snowflake_native_logs_in_with_an_account_and_user_as_written(
     assert out.verdict == "defined", out.warehouse_error
     login = connect.call_args.kwargs
     assert (login["account"], login["user"], login["password"]) == ("a", "u", "given")
+
+
+def test_snowflake_native_sends_the_values_of_a_row_condition_beside_the_statement(
+    package_on, snowflake_native, regional_view
+):
+    _, cursor = snowflake_native
+    cursor.description = [("takes0",), ("takes1",)]
+    cursor.fetchall.return_value = cursor.fetchmany.return_value = [("VARCHAR(16777216)[LOB]",) * 2]
+    out = query(
+        package_on("snowflake"),
+        COUNT,
+        connection={**WHO, "password": "p"},
+        caller_view=regional_view,
+    )
+    assert out.reason != "unsupported", out.message
+    bound = [call.args for call in cursor.execute.call_args_list if len(call.args) == 2]
+    assert bound
+    for sql, values in bound:
+        assert sql.count("?") == len(values) > 0
+        assert set(values) <= {"O'Brien region", "subscriber-plan"}
+        assert not any(value in sql for value in values)
+
+
+def test_blanks_around_a_written_account_are_no_part_of_it(package_on, snowflake_native):
+    connect, _ = snowflake_native
+    written = {"account": " a ", "user": " u ", "password": " p "}
+    query(package_on("snowflake"), COUNT, connection=written)
+    login = connect.call_args.kwargs
+    assert (login["account"], login["user"], login["password"]) == ("a", "u", " p ")
 
 
 @pytest.mark.parametrize("with_defaults", [False, True])

@@ -8,6 +8,7 @@ statement binds go beside its text.
 from __future__ import annotations
 
 from importlib.util import find_spec
+from unittest.mock import Mock
 
 import pytest
 
@@ -126,7 +127,8 @@ def test_a_key_its_passphrase_does_not_open_is_refused_without_its_text(passphra
     _, text = _pem("right")
     with pytest.raises(SemanticLayerError, match="PEM private key") as refused:
         _open({"private_key": text, "private_key_passphrase": passphrase})
-    assert refused.value.__cause__ is None and text[40:80] not in str(refused.value)
+    said = str(refused.value)
+    assert refused.value.__cause__ is None and text[40:80] not in said and "wrong" not in said
 
 
 def test_a_bound_value_goes_beside_the_statement_and_into_no_log(monkeypatch, caplog):
@@ -160,7 +162,8 @@ def test_a_bound_value_goes_beside_the_statement_and_into_no_log(monkeypatch, ca
     assert "a_secret" not in caplog.text
 
 
-def test_a_statement_whose_placeholders_and_values_differ_is_not_sent():
+def test_a_statement_whose_placeholders_and_values_differ_is_not_sent(monkeypatch):
+    monkeypatch.setattr("snowflake.connector.connect", Mock(side_effect=AssertionError("dialed")))
     adapter = SnowflakeNativeAdapter(credentials={**ACCOUNT, "password": "p"})
     slot = ParameterSlot("a", "string")
     for sql, slots, values in (
@@ -168,6 +171,31 @@ def test_a_statement_whose_placeholders_and_values_differ_is_not_sent():
         ("SELECT ?", (), ()),
         ("SELECT ?", (slot,), ()),
     ):
-        with pytest.raises(SemanticLayerError):
+        with pytest.raises(SemanticLayerError) as denied:
             adapter.query_prepared(PreparedQuery(sql, parameters=slots), parameters=values)
-    assert adapter._conn is None
+        assert denied.value.code == "POLICY_DENIED"
+
+
+def test_the_base64_text_of_a_key_reaches_the_connector_as_it_is():
+    adapter = SnowflakeNativeAdapter(credentials={**ACCOUNT, "private_key": "TUlJRXZR"})
+    assert adapter._connect_kwargs()["private_key"] == "TUlJRXZR"
+
+
+def test_blank_lines_before_a_pem_key_are_no_part_of_it():
+    _, text = _pem(None)
+    adapter = SnowflakeNativeAdapter(credentials={**ACCOUNT, "private_key": f"\n\n{text}"})
+    assert isinstance(adapter._connect_kwargs()["private_key"], bytes)
+
+
+def test_a_key_file_keeps_its_passphrase_beside_a_key_in_a_variable(monkeypatch):
+    """The connector reads the file before the key, and opens it with the passphrase."""
+    _, text = _pem("a passphrase")
+    monkeypatch.setenv("SR_TEST_KEY", text)
+    monkeypatch.setenv("SR_TEST_KEY_PASSPHRASE", "of the file")
+    options = {
+        "private_key_file": "a_key.p8",
+        "private_key_env": "SR_TEST_KEY",
+        "private_key_passphrase_env": "SR_TEST_KEY_PASSPHRASE",
+    }
+    login = SnowflakeNativeAdapter(options, credentials=ACCOUNT)._connect_kwargs()
+    assert (login["private_key_file"], login["private_key_file_pwd"]) == ("a_key.p8", "of the file")

@@ -577,7 +577,7 @@ def _snowflake(
     credentials = {**secrets}
     for key in ("account", "user"):  # literal names, which only the credentials carry
         if options.get(key):
-            credentials[key] = option_or_env(options, key)
+            credentials[key] = option_or_env(options, key).strip()
             del options[key]
     return SnowflakeNativeAdapter(options, credentials=credentials or None)
 
