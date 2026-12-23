@@ -135,6 +135,16 @@ def _tables(package: LoadedPackage) -> frozenset[str]:
     return found
 
 
+def _longest_table(package: LoadedPackage) -> int:
+    """How many parts the table name with the most has, such as 2 for schema.table."""
+    parts: int = _once(
+        package,
+        ("longest table",),
+        lambda: max((table.count(".") + 1 for table in _tables(package)), default=0),
+    )
+    return parts
+
+
 def _defined_elsewhere(package: LoadedPackage, name: str) -> bool:
     """A name that is something a call may write besides a model: entity, role, measure, metric,
     dimension or clock."""
@@ -157,9 +167,10 @@ def _model_name_fault(
     steps = reference.steps
     names = [step.name for step in steps]
     tables = _tables(package)
+    most = _longest_table(package)
     if not any(step.any for step in steps) and any(
         ".".join(names[:end]) in tables and package.unknown.isdisjoint(names[:end])
-        for end in range(2, len(names) + 1)
+        for end in range(2, min(len(names), most) + 1)
     ):
         return True
     heads = steps if len(steps) == 1 else steps[:-1]

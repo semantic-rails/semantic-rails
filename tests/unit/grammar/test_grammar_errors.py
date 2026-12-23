@@ -18,7 +18,8 @@
 
 - A text whose parsed tree is more than 120 nodes deep (a chain of operators folds one level for
   each operator) is `unknown_word`, whose fix says to write it in shorter parts and name the parts
-  as metrics; so `print_tree` raises nothing on a tree `parse` returns."""
+  as metrics; so `print_tree` raises nothing on a tree `parse` returns. So is a name of more than 120
+  steps."""
 
 from __future__ import annotations
 
@@ -865,3 +866,13 @@ def test_malformed_grouping_call_has_its_own_form(formula):
 
 def test_where_function_points_to_inline_filter():
     assert "(<measure> where <condition>)" in raised("where(sales, qty > 0)", "call_formula").fix
+
+
+@pytest.mark.parametrize("form", ["reference", "call_formula"])
+def test_a_name_of_more_than_120_steps_is_refused(form):
+    write = "{}" if form == "reference" else "count_distinct({})"
+    longest = write.format(".".join(["a"] * 120))
+    assert print_tree(parse(longest, form)) == longest
+    with pytest.raises(GrammarError) as refused:
+        parse(write.format(".".join(["a"] * 121)), form)
+    assert refused.value.code == "unknown_word" and "120 steps" in refused.value.problem

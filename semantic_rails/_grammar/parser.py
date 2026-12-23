@@ -11,7 +11,7 @@ import pyparsing as pp
 from .forms import _OLD_FOR_ENTRIES, _PARSERS
 from .literals import _fail
 from .printer import print_tree
-from .trees import CallNode, Form, GrammarError, Lit, Tree, _tree_depth, _walk
+from .trees import CallNode, Form, GrammarError, Lit, Reference, Tree, _tree_depth, _walk
 from .words import (
     _DIFF_UNITS,
     _DIFF_UNITS_DROPPED,
@@ -27,8 +27,10 @@ from .words import (
 
 # ---------------------------------------------------------------- reading a text the grammar refuses
 _NOT_ADDITIVE = re.compile(r",\s*not\s+additive\b")
-_TIME_WORDS = re.compile(
-    r"(" + _IDENT + r")\s+(year to date|quarter to date|month to date|running total"
+_TIME_WORDS = re.compile(  # each word is read once, from its start
+    r"(?<![A-Za-z0-9_])("
+    + _IDENT
+    + r")\s+(year to date|quarter to date|month to date|running total"
     r"|(?:last|previous|prior|this) (?:day|week|month|quarter|year))\b"
 )
 _SQL_WORDS = re.compile(r"\b(case|when|then|else|end|select|from|join|group|having|union)\b", re.I)
@@ -220,6 +222,16 @@ def _parse_once(text: str, form: Form, warehouse: str | None) -> Tree:
             "unknown_word",
             f"The text chains more than {_MAX_TREE_DEPTH} operators or calls, one inside the other.",
             "write it in shorter parts, and name the parts as metrics",
+            text,
+            0,
+        )
+    if text.count(".") >= _MAX_TREE_DEPTH and any(
+        isinstance(node, Reference) and len(node.steps) > _MAX_TREE_DEPTH for node in _walk(tree)
+    ):
+        raise GrammarError(
+            "unknown_word",
+            f"A name in the text has more than {_MAX_TREE_DEPTH} steps.",
+            "write the shortest way to it, such as account.owner.country",
             text,
             0,
         )
