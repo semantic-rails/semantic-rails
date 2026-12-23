@@ -820,25 +820,25 @@ def _moved_rows(
         return SqlCte(name, query), name
     periods = whole_periods(unit, count, grain) or 1
     if periods > _MOST_ROLLING_PERIODS:
-        # Each period of the span is one stacked read of the grouped rows; past this many the
-        # statement is too large to run, so it is refused rather than sent.
+        # Each row is written once for each period of the span; past this many a call costs too
+        # much to run, so it is refused rather than sent.
         raise Unsupported(
             node.function,
             f"rolling() spans {periods} periods of the grain; at most "
             f"{_MOST_ROLLING_PERIODS} can be summed",
         )
-    branches = [
-        SqlSelect(
-            select=[
-                SqlField(ctx.dialect.date_add(grain, SqlLiteral(step), period), "k0"),
-                *groups,
-                SqlField(value, "v"),
-            ],
-            from_table=SqlTableRef(layer.name, layer.name),
-        )
-        for step in range(periods)
-    ]
-    spread = ctx.name("rolling_rows")
+    # The rows are read once, beside the list of periods ahead: ClickHouse writes a CTE out at each
+    # use, so a read for each period would multiply all that is under it.
+    ahead, spread = ctx.name("periods_ahead"), ctx.name("rolling_rows")
+    numbers = SqlSetQuery(
+        "UNION ALL", [SqlSelect(select=[SqlField(SqlLiteral(n), "n")]) for n in range(periods)]
+    )
+    moved = ctx.dialect.date_add(grain, SqlIdentifier([ahead, "n"]), period)
+    rows = SqlSelect(
+        select=[SqlField(moved, "k0"), *groups, SqlField(value, "v")],
+        from_table=SqlTableRef(layer.name, layer.name),
+        joins=[SqlJoin("CROSS", SqlTableRef(ahead, ahead))],
+    )
     keys = [SqlIdentifier([spread, f"k{i}"]) for i in range(len(layer.keys))]
     rolled: SqlExpr = SqlCall("SUM", [SqlIdentifier([spread, "v"])])
     if whole_valued(ctx, node.input):  # an integer on every warehouse
@@ -847,7 +847,7 @@ def _moved_rows(
         select=[SqlField(k, f"k{i}") for i, k in enumerate(keys)] + [SqlField(rolled, "v")],
         from_table=SqlTableRef(spread, spread),
         group_by=list(keys),
-        ctes=[SqlCte(spread, SqlSetQuery("UNION ALL", branches))],
+        ctes=[SqlCte(ahead, numbers), SqlCte(spread, rows)],
     )
     return SqlCte(name, query), name
 
