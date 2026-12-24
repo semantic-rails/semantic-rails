@@ -350,8 +350,8 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   `to` may differ in size.
 - Write both `from` and `to`, or neither; with a grain and no window, every period that has rows.
 - With `fill: none` a period is shown when it has a row, and lists the groups that have one there.
-  A `rolling`, `running`, `ytd`, `qtd` or `mtd` column also lists each group with a row in an
-  earlier period that it reads. In that row a count or a sum beside it reads `0`, as in a filled
+  A `rolling`, `running`, `ytd`, `qtd` or `mtd` column, and a `share` of a `previous`, also lists
+  each group with a row in an earlier period that it reads. In that row a count or a sum beside it reads `0`, as in a filled
   period.
 - The output period column takes the grain’s name and holds the period’s first day. At month
   grain, order by `month desc` or include `month` in `show`.

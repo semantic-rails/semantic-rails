@@ -300,20 +300,25 @@ def split_calcs(ctx: Ctx, formula: Any) -> list[Calc | Earlier]:
 
 def running_totals(ctx: Ctx, formula: Any) -> list[Calc]:
     """The sums over earlier periods that a column shows, alone or in arithmetic, a share or a
-    rank; a ``previous`` around one stands for it."""
+    rank; a ``previous`` around one stands for it. A share divides by such a sum whatever earlier
+    period it reads, so a ``previous`` inside one is there too."""
     found: list[Calc] = []
 
-    def calc(item: Calc) -> SqlExpr:
-        node = item.node
-        if isinstance(node, At):
+    def visit(formula: Any, shared: bool, where: Any = (), for_: Any = ()) -> None:
+        def calc(item: Calc) -> SqlExpr:
+            node = item.node
+            if isinstance(node, At):
+                return SqlLiteral(0)
+            before = len(found)
+            visit(node.input, shared or isinstance(node, Share), item.where, item.for_)
+            summed = shared or len(found) > before
+            if isinstance(node, TimeFunction) and (node.function in _SUMMING or summed):
+                found[before:] = [item]
             return SqlLiteral(0)
-        before = len(found)
-        evaluate(ctx, node.input, lambda _: SqlLiteral(0), calc, item.where, item.for_)
-        if isinstance(node, TimeFunction) and (node.function in _SUMMING or len(found) > before):
-            found[before:] = [item]
-        return SqlLiteral(0)
 
-    evaluate(ctx, formula, lambda _: SqlLiteral(0), calc)
+        evaluate(ctx, formula, lambda _: SqlLiteral(0), calc, where, for_)
+
+    visit(formula, False)
     return found
 
 

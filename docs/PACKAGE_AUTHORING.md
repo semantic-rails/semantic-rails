@@ -555,6 +555,9 @@ metric    := formula [ as unit_label ]
 - `share(emails_sent across account.plan)` divides each plan's count by the sum across plans
   within the same period and other grouping keys. Include `account.plan` in `by`. The call’s
   `where` changes the denominator. A `having` filter hides groups after computing their shares.
+  A share of an earlier period, `share(previous(emails_sent, 1 month) across account.plan)`, is
+  divided by the sum across every plan of that earlier period, those with no row in the period
+  shown included.
 - At day grain, `rolling(emails_sent, 7 days)` sums the current and preceding six days.
   `running(emails_sent)` accumulates from the start of the query window.
   `running(emails_sent over all time)` includes earlier visible history.

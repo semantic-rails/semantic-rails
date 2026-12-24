@@ -277,20 +277,31 @@ def build_answer(
     # the period of data_through, and none after it.
     # A period the window cuts is kept for a total too, when its only rows lie before the window.
     totals: list[Calc] = []
+    between: list[Calc] = []
     if (len(keys) > 1 or cut) and grain is not None:
         totals = [calc for column in columns for calc in running_totals(ctx, column.formula)]
+        # `previous(previous(x))` reads a group with no row in the period between, and lists none.
+        between = [
+            calc
+            for calc in calcs
+            if isinstance(calc.node, TimeFunction)
+            and calc not in totals
+            and any(isinstance(p, Calc) for p in parts(ctx, calc.node.input, calc.where, calc.for_))
+        ]
     # Without the fill, the rows of the filled answer less those the fill added.
-    unfilled = bool(totals) and ctx.fill_zero and not fill_allowed
+    unfilled = bool(totals or between) and ctx.fill_zero and not fill_allowed
     if fill or unfilled:
         assert grain is not None
-        fill_ctes, layer = fill_periods(ctx, layer, grain, read_window, mark=bool(totals))
+        fill_ctes, layer = fill_periods(
+            ctx, layer, grain, read_window, mark=bool(totals or between)
+        )
         ctes += fill_ctes
     start = None
     if read_window != window and grain is not None and window.start is not None:
         start = ctx.bucket(grain, ctx.day_literal(window.start))
-    if totals:
+    if totals or between:
         assert grain is not None
-        group_ctes, layer = _with_every_group(ctx, layer, grain, totals, window)
+        group_ctes, layer = _with_every_group(ctx, layer, grain, totals + between, window)
         ctes += group_ctes
     calc_names: dict[CalcKey, SqlExpr] = {}
     for item in held:
@@ -320,7 +331,7 @@ def build_answer(
         where.append(SqlBinary(layer.keys[0], ">=", start))
     # With a fill the rows from before the window stay too, as rows of 0.
     own_rows = layer.has_row if fill else layer.atoms.get(WindowRows(), layer.has_row)
-    if own_rows is not None and (totals or not fill):
+    if own_rows is not None and (totals or between or not fill):
         counts = [own_rows, *(calc_names[RowsRead(calc)] for calc in totals)]
         counts += [] if layer.filled is None else [layer.filled]
         where.append(boolean_chain("OR", [SqlBinary(n, ">", SqlLiteral(0)) for n in counts]))
