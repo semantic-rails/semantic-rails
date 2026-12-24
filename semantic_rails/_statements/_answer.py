@@ -286,7 +286,7 @@ def build_answer(
             for calc in calcs
             if isinstance(calc.node, TimeFunction)
             and calc not in totals
-            and any(isinstance(p, Calc) for p in parts(ctx, calc.node.input, calc.where, calc.for_))
+            and _periods_deep(ctx, calc) > 1
         ]
     # Without the fill, the rows of the filled answer less those the fill added.
     unfilled = bool(totals or between) and ctx.fill_zero and not fill_allowed
@@ -304,10 +304,16 @@ def build_answer(
         group_ctes, layer = _with_every_group(ctx, layer, grain, totals + between, window)
         ctes += group_ctes
     calc_names: dict[CalcKey, SqlExpr] = {}
-    for item in held:
+    # Earlier periods are read from the last layer before the first of their depth, which holds all
+    # they need. Read from the layer before it, each would double the work of a call: DuckDB plans a
+    # CTE anew at each use, and ClickHouse, BigQuery and Athena run it anew.
+    base, depth = (layer, calc_names), 0
+    for item in sorted(held, key=lambda item: _periods_deep(ctx, item)):
         if item in calc_names or isinstance(item, Calc) and isinstance(item.node, Rank):
             continue
-        calc_ctes, layer, value = _calc_layer(ctx, layer, keys, item, calc_names, window)
+        if _periods_deep(ctx, item) > depth:
+            base, depth = (layer, dict(calc_names)), _periods_deep(ctx, item)
+        calc_ctes, layer, value = _calc_layer(ctx, layer, keys, item, calc_names, window, base)
         ctes += calc_ctes
         calc_names[item] = value
     for calc in calcs:
@@ -766,6 +772,20 @@ def _reads_from(ctx: Ctx, calc: Calc, start: dt.date, grain: str) -> dt.date | N
     return earliest
 
 
+def _periods_deep(ctx: Ctx, item: Calc | Earlier) -> int:
+    """How many joins to earlier periods a calc's value goes through, one inside the other: 1 for
+    `previous(x)`, 2 for `previous(rolling(x, 3 months))`, 0 for `ytd(x)`."""
+    calc = item.part if isinstance(item, Earlier) else item
+    assert isinstance(calc, Calc)
+    node = calc.node
+    if isinstance(node, At | Rank):
+        return 0  # read in a statement of its own, or after every layer
+    inner = parts(ctx, node.input, calc.where, calc.for_)
+    deep = max((_periods_deep(ctx, each) for each in inner if isinstance(each, Calc)), default=0)
+    moved = isinstance(node, TimeFunction) and node.function in {"previous", "rolling"}
+    return deep + moved
+
+
 def _calc_layer(
     ctx: Ctx,
     layer: Relation,
@@ -773,9 +793,12 @@ def _calc_layer(
     item: Calc | Earlier,
     done: dict[CalcKey, SqlExpr],
     window: Window,
+    base: tuple[Relation, dict[CalcKey, SqlExpr]],
 ) -> tuple[list[SqlCte], Relation, SqlExpr]:
     """A CTE that adds one time function's or share's value to every row of ``layer``, and where
-    the layer says which of its rows were added (``has_row``), how many a sum over earlier periods reads."""
+    the layer says which of its rows were added (``has_row``), how many a sum over earlier periods
+    reads. Earlier periods are read from ``base``: this layer or one before it, and the calcs it
+    holds. A calc adds a column and no row, so their rows are the same."""
     calc = item.part if isinstance(item, Earlier) else item
     assert isinstance(calc, Calc)
     node = calc.node
@@ -792,12 +815,12 @@ def _calc_layer(
         reads = _rows_held(ctx, calc, has_row, done)
     rows_read: SqlExpr | None = None
 
-    def value_over(relation: Relation) -> SqlExpr:
+    def value_over(relation: Relation, known: Mapping[CalcKey, SqlExpr]) -> SqlExpr:
         value = evaluate(
             ctx,
             node.input,
             lambda atom: relation.atoms[read(atom)],
-            lambda inner: _moved(done[read(inner)], layer, relation),
+            lambda inner: known[read(inner)],
             calc.where,
             calc.for_,
         )
@@ -857,11 +880,11 @@ def _calc_layer(
                 for key, expr in zip(keys, layer.keys, strict=True)
                 if key.kind == "by" and across not in {key.name, key.reference}
             ]
-        value = value_over(layer)
+        value = value_over(layer, done)
         computed = divide(ctx.dialect, value, SqlWindow(SqlCall("SUM", [value]), partition))
     elif node.function in {"running", "ytd", "qtd", "mtd"}:
         assert period is not None
-        value = value_over(layer)
+        value = value_over(layer, done)
         partition = list(groups)
         if node.function in _TO_DATE:
             partition.append(ctx.dialect.period_start(_TO_DATE[node.function], period))
@@ -880,8 +903,11 @@ def _calc_layer(
             )
     else:
         assert period is not None and keys[0].grain is not None
-        input_value = value_over(layer)
-        moved_cte, moved = _moved_rows(ctx, layer, keys[0].grain, node, input_value, reads)
+        source, known = base
+        if source.has_row is not None:
+            reads = _rows_held(ctx, calc, source.has_row, known)
+        input_value = value_over(source, known)
+        moved_cte, moved = _moved_rows(ctx, source, keys[0].grain, node, input_value, reads)
         ctes.append(moved_cte)
         tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
         tests += [
@@ -917,7 +943,7 @@ def _calc_layer(
     if layer.filled is not None:
         fields.append(SqlField(layer.filled, "f"))
     carried = [c for c in done if c != item]
-    fields += [SqlField(_moved(done[c], layer, layer), f"c{i}") for i, c in enumerate(carried)]
+    fields += [SqlField(done[c], f"c{i}") for i, c in enumerate(carried)]
     fields.append(SqlField(computed, f"c{len(carried)}"))
     if rows_read is not None:
         fields.append(SqlField(rows_read, "r"))
@@ -952,15 +978,6 @@ def _rows_held(ctx: Ctx, calc: Calc, has_row: SqlExpr, done: Mapping[CalcKey, Sq
 
     evaluate(ctx, calc.node.input, lambda _: add(has_row), held, calc.where, calc.for_)
     return reduce(lambda left, right: SqlBinary(left, "+", right), found or [has_row])
-
-
-def _moved(expr: SqlExpr, layer: Relation, relation: Relation) -> SqlExpr:
-    """A calc column of ``layer``, read from ``relation`` (the same layer under another name)."""
-    if isinstance(expr, ReplayTimestamp):
-        return ReplayTimestamp.result(_moved(expr.expr, layer, relation), expr)
-    if isinstance(expr, SqlIdentifier) and expr.parts[0] == layer.name:
-        return SqlIdentifier([relation.name, *expr.parts[1:]])
-    return expr
 
 
 _MOST_ROLLING_PERIODS = 1_000
