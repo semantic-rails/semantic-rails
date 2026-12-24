@@ -914,7 +914,9 @@ class _Shape:
         if isinstance(node, Arithmetic):
             left, right = self._addable(node.left), self._addable(node.right)
             if node.op in ("+", "-"):
-                return left[0] and right[0], left[1] and right[1]
+                # A side that is blank for a group blanks the row, while the total keeps the other.
+                whole = not self._may_read_blank(node)
+                return whole and left[0] and right[0], whole and left[1] and right[1]
             if isinstance(node.right, Lit):
                 return left if node.op in ("*", "/") else (False, False)
             if isinstance(node.left, Lit) and node.op == "*":
@@ -923,9 +925,20 @@ class _Shape:
         if isinstance(node, TimeFunction):
             inner = self._addable(node.input)
             if node.function == "previous":
-                return inner
+                # A group with earlier rows only is listed when the call fills with zero.
+                time = self.call.time
+                fill = (None if time is None else time.fill) or self.loaded.empty_periods
+                return inner[0] and fill == "zero", inner[1]
             return inner[0], False
         return False, False
+
+    def _may_read_blank(self, formula: Any) -> bool:
+        """Whether a measure under a formula reads blank, not 0, where no row of it matched."""
+        measures = [self.loaded.measures[name] for name in self._names_in(formula)]
+        return any(
+            m.empty == "blank" or (m.empty is None and m.tree.function in ("last", "first"))
+            for m in measures
+        )
 
     def _computed_over(
         self, formula: Any

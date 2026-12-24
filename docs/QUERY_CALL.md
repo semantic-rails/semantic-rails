@@ -649,7 +649,9 @@ send, and `closest` the names nearest an unknown one. Beside the rows, the reply
 and its days, the clock of each measure (and of a listing's rows when it reads a dated table), the
 way each entity was reached (`routing`), the scope of each `for` entry, how many empty periods were
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
-added up (`may_be_added_up`). A column's `unit` is the definition's label: `as percent` is a label
+added up (`may_be_added_up`). A sum or difference is not marked so when a measure in it reads blank
+where no row matched: its row is blank there, while the total counts the other side. Nor is `previous`
+across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50). `render_text(result)` prints it as text,
 compact by default; `include` adds the definitions used, the tables read and the SQL: the
 answer's, and that of each [statement beside it](#the-statements-a-call-runs).
