@@ -81,7 +81,7 @@ class ValueColumn(Shape):
     # from the ungrouped total statement; a decimal as a string;
     # null for a column that needs a grain (previous, rolling, ytd,
     # qtd, mtd, running) and for share
-    read_on: list[ReadOnDay] | None  # on a snapshot column
+    read_on: list[ReadOnDay] | None  # on a snapshot column; null when it reads only previous(...)
     marks: list[Literal["overlapping_groups", "window_not_applied", "snapshot"]]
 
 

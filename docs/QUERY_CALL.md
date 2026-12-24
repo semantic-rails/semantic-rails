@@ -395,7 +395,9 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
 - A snapshot measure is read on each period's closing day, the last day in the period on which
   its table holds any row. A `where` on anything but the snapshot's own clock chooses rows on that
   day and never moves it ([the rule](PACKAGE_AUTHORING.md#snapshot)); `unmatched` counts the
-  members with no row that day.
+  members with no row that day. A column's `read_on` lists those days. What `previous` reads of a
+  balance was read on an earlier period's closing day, which `read_on` doesn't list: a column that
+  reads nothing else has a null `read_on`.
 - A clock is named by its own name, never with a table; a borrowed clock as the table lists it.
   A measure that pins its clock (`count() by paid_at`) keeps it: a call naming another clock of
   that table is refused, and the reply offers the call with no `clock`. Several clocks, none pinned

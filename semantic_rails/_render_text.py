@@ -339,9 +339,13 @@ def _moments(r: QueryResult) -> list[str]:
                 lines.append(f"{m.measure}: {said}" if m.measure else said)
     day = "calendar closing day" if r.dry_run else "closing day"
     for c in _value_columns(r.columns):
+        earlier = c.computed_over == "earlier_period" and "snapshot" in c.marks
         if c.read_on:
             days = ", ".join(entry.day.isoformat() for entry in c.read_on)
-            lines.append(f"{c.name}: the balance on each period's {day} ({days}).")
+            also = ", and on an earlier period's" if earlier else ""
+            lines.append(f"{c.name}: the balance on each period's {day} ({days}){also}.")
+        elif earlier:
+            lines.append(f"{c.name}: the balance on an earlier period's {day}.")
     return lines
 
 

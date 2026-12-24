@@ -47,6 +47,7 @@ from semantic_rails.grammar import (
     Share,
     Statistic,
     TimeFunction,
+    _children,
     names_in,
     print_tree,
 )
@@ -726,6 +727,7 @@ class _Shape:
         if any(m.window_applied is False for m in measures if m.name not in self._converted_only):
             marks.append("window_not_applied")
         snapshot = self._snapshot_measure(formula)
+        own_balance = self._own_balance(formula)
         if snapshot is not None:
             marks.append("snapshot")
         across_groups = None if not call.by else addable[0] and "overlapping_groups" not in marks
@@ -749,7 +751,7 @@ class _Shape:
                 across_groups=across_groups, across_periods=across_periods
             ),
             total=got.total(metric.name, kind),
-            read_on=None if snapshot is None else got.read_on(snapshot),
+            read_on=None if own_balance is None else got.read_on(own_balance),
             marks=marks,
         )
 
@@ -952,6 +954,17 @@ class _Shape:
             if self.loaded.models[measure.model].snapshot is not None:
                 return measure
         return None
+
+    def _own_balance(self, formula: Any) -> RoutedMeasure | None:
+        """The snapshot measure a column reads in the period of its row, if any. What `previous`
+        reads is left out: its closing days are an earlier period's, and are not measured."""
+        node = self._expanded(formula)
+        if isinstance(node, TimeFunction) and node.function == "previous":
+            return None
+        below = _children(node)
+        if not below:
+            return self._snapshot_measure(node)
+        return next((m for m in map(self._own_balance, below) if m is not None), None)
 
     # ------------------------------------------------------------ time
     def _time(self, got: _Read) -> ResultTime:
