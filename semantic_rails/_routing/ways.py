@@ -44,10 +44,12 @@ def _plain_ways(package: LoadedPackage, model: str, entity: str) -> tuple[Entity
     plain = _plain_keys(defn)
     if entity in plain:
         return (EntityWay(model, entity, (_own_hop(model, entity, plain[entity]),)),)
+    links = _links(package)
+    leading = _leading_to(links, entity, frozenset(plain))
     ways: dict[tuple[tuple[str, tuple[str, ...]], ...], EntityWay] = {}
     for start, key in plain.items():
         first = _own_hop(model, start, key)
-        for hops in _along_links(package, (first,), frozenset(plain), entity):
+        for hops in _along_links(links, (first,), leading, entity):
             ways.setdefault(
                 tuple((h.model, h.columns) for h in hops), EntityWay(model, entity, hops)
             )
@@ -72,47 +74,87 @@ def _roles(defn: ModelDef) -> dict[str, KeyLine]:
     return {key.role: key for key in defn.keys if key.role is not None}
 
 
-def _link_step(
-    package: LoadedPackage, at: str, step: str
-) -> tuple[Literal["many_to_one", "one_to_one"], LinkDef] | None:
-    """The `->` link that goes from `at` to `step` forwards, if there is one."""
+@dataclass(frozen=True)
+class _Links:
+    """A package's links by the entities they join, so that no step reads all of them again."""
+
+    # The hop over the first `->` link that goes from one entity to another forwards; None where
+    # the link's table carries no plain key of the other.
+    hops: dict[tuple[str, str], Hop | None]
+    after: dict[str, dict[str, Hop]]  # from an entity, by the next one, in graph.yml's order
+    before: dict[str, list[str]]  # the entities from which a link goes to an entity
+    hanging: dict[tuple[str, str], LinkDef]  # see `_hangs_off`
+
+
+def _links(package: LoadedPackage) -> _Links:
+    """The package's links; see `_read_links`. Read once."""
+    found: _Links = _once(package, ("links",), lambda: _read_links(package))
+    return found
+
+
+def _read_links(package: LoadedPackage) -> _Links:
+    """Between two entities the first line of graph.yml that goes the way asked for counts."""
+    plain = {name: _plain_keys(defn) for name, defn in package.models.items()}
+    links = _Links({}, {}, {}, {})
     for link in package.graph.links:
+        there, back = (link.source, link.target), (link.target, link.source)
         if link.arrow != "->":
+            if link.source != link.target:
+                links.hanging.setdefault(there, link)
+                links.hanging.setdefault(back, link)
             continue
-        if link.source == at and link.target == step:
-            return ("one_to_one" if link.cardinality == "one_to_one" else "many_to_one"), link
-        if link.target == at and link.source == step and link.cardinality == "one_to_one":
-            return "one_to_one", link
-    return None
+        both = link.cardinality == "one_to_one"
+        if not both:
+            links.hanging.setdefault(there, link)
+        for at, step in (there, back) if both else (there,):
+            if (at, step) in links.hops:
+                continue
+            key = plain.get(link.model, {}).get(step)
+            kind: Literal["one_to_one", "many_to_one"] = "one_to_one" if both else "many_to_one"
+            links.hops[at, step] = (
+                None if key is None else Hop(step, step, kind, link.model, key.columns, link.dated)
+            )
+            links.before.setdefault(step, []).append(at)
+    for link in package.graph.links:
+        for at, step in ((link.source, link.target), (link.target, link.source)):
+            hop = links.hops.get((at, step))
+            if hop is not None and hop.model == link.model:
+                links.after.setdefault(at, {}).setdefault(step, hop)
+    return links
+
+
+def _leading_to(links: _Links, entity: str, held: frozenset[str]) -> set[str]:
+    """The entity and those from which links lead to it past no entity in `held`. A search enters
+    no other, so it never walks a corner of the graph that has no way to the entity."""
+    leading, left = {entity}, [entity]
+    while left:
+        for at in links.before.get(left.pop(), ()):
+            if at not in leading and at not in held:
+                leading.add(at)
+                left.append(at)
+    return leading
 
 
 def _along_links(
-    package: LoadedPackage, hops: tuple[Hop, ...], held: frozenset[str], entity: str
+    links: _Links, hops: tuple[Hop, ...], leading: set[str], entity: str
 ) -> Iterator[tuple[Hop, ...]]:
     at = hops[-1].entity
     if at == entity:
         yield hops
         return
     passed = {hop.entity for hop in hops}
-    for link in package.graph.links:
-        step = link.target if link.source == at else link.source if link.target == at else None
-        if step is None or step in passed or step in held:
-            continue
-        hop = _link_hop(package, at, step)
-        if hop is not None and hop.model == link.model:
-            yield from _along_links(package, (*hops, hop), held, entity)
+    for step, hop in links.after.get(at, {}).items():
+        if step in leading and step not in passed:
+            yield from _along_links(links, (*hops, hop), leading, entity)
+
+
+def _link_step(package: LoadedPackage, at: str, step: str) -> bool:
+    """Whether a `->` link goes from `at` to `step` forwards."""
+    return (at, step) in _links(package).hops
 
 
 def _link_hop(package: LoadedPackage, at: str, step: str) -> Hop | None:
-    found = _link_step(package, at, step)
-    if found is None:
-        return None
-    kind, link = found
-    holder = package.models.get(link.model)
-    carried = _plain_keys(holder).get(step) if holder is not None else None
-    if holder is None or carried is None:
-        return None
-    return Hop(step, step, kind, link.model, carried.columns, link.dated)
+    return _links(package).hops.get((at, step))
 
 
 # ---------------------------------------------------------------- the default way
@@ -256,18 +298,9 @@ def _reached_from(
 
 
 def _hangs_off(package: LoadedPackage, member: str, entity: str) -> LinkDef | None:
-    """The link by which members of `member` hang off one `entity` in a many relation."""
-    for link in package.graph.links:
-        if link.arrow == "->" and link.source == member and link.target == entity:
-            if link.cardinality != "one_to_one":
-                return link
-        elif (
-            link.arrow == "<->"
-            and {link.source, link.target} == {member, entity}
-            and member != entity
-        ):
-            return link
-    return None
+    """The link by which members of `member` hang off one `entity` in a many relation: the first
+    `->` link to it that is not one-to-one, or bridge between the two."""
+    return _links(package).hanging.get((member, entity))
 
 
 def _any_hop(package: LoadedPackage, link: LinkDef, member: str) -> Hop | None:
@@ -304,11 +337,14 @@ def _suggested(package: LoadedPackage, model: str, entity: str) -> list[_Suggest
     defn = package.models[model]
     held = frozenset(_plain_keys(defn))
     own = _roles(defn)
+    links = _links(package)
+    leading = _leading_to(links, entity, held)
+    steps = tuple(e for e in package.graph.entities if e in leading)
     found: list[_Suggestion] = []
     for role, key in own.items():
         if key.entity in held:
             continue
-        for path in _onward(package, key.entity, entity, held | {key.entity}):
+        for path in _onward(links, steps, key.entity, entity, held | {key.entity}):
             route = f"as {role}" if not path else None
             found.append(_Suggestion(".".join((role, *path)), "role", route))
     reached = _reached(package, model, plain_only=False)
@@ -328,7 +364,7 @@ def _suggested(package: LoadedPackage, model: str, entity: str) -> list[_Suggest
             if hop.entity in passed:
                 continue  # a role cycle such as account, owner, account is pruned
             prefix = f"{start}.{role}" if long else role
-            for path in _onward(package, hop.entity, entity, passed | {hop.entity}):
+            for path in _onward(links, steps, hop.entity, entity, passed | {hop.entity}):
                 found.append(
                     _Suggestion(".".join((prefix, *path)), "role", _role_route(way, role, path))
                 )
@@ -340,7 +376,7 @@ def _suggested(package: LoadedPackage, model: str, entity: str) -> list[_Suggest
         for start, way in starts:
             prefix = f"any({member})" if len(starts) == 1 else f"{start}.any({member})"
             passed = held | {h.entity for h in way.hops} | {member}
-            for path in _onward(package, member, entity, passed):
+            for path in _onward(links, steps, member, entity, passed):
                 found.append(_Suggestion(".".join((prefix, *path)), "any", None))
     unique: dict[str, _Suggestion] = {}
     for suggestion in found:
@@ -361,16 +397,21 @@ def _role_route(way: EntityWay, role: str, path: tuple[str, ...]) -> str | None:
 
 
 def _onward(
-    package: LoadedPackage, start: str, target: str, passed: frozenset[str]
+    links: _Links,
+    steps: tuple[str, ...],
+    start: str,
+    target: str,
+    passed: frozenset[str],
 ) -> list[tuple[str, ...]]:
-    """The plain-link paths from `start` to `target` that pass no entity in `passed`."""
+    """The plain-link paths from `start` to `target` over entities of `steps`, in their order,
+    that pass no entity in `passed`."""
     if start == target:
         return [()]
     out: list[tuple[str, ...]] = []
-    for step in package.graph.entities:
-        if step in passed or _link_step(package, start, step) is None:
+    for step in steps:
+        if step in passed or (start, step) not in links.hops:
             continue
-        out += [(step, *rest) for rest in _onward(package, step, target, passed | {step})]
+        out += [(step, *rest) for rest in _onward(links, steps, step, target, passed | {step})]
     return out
 
 
