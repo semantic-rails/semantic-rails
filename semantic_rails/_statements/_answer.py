@@ -272,19 +272,22 @@ def build_answer(
             tree = replace(tree, group_by=[])
         return Answer(tree, names + tuple(f"{n}#members" for _, n in extra), frame.additive)
     ctes, layer = materialize(ctx, frame, "grouped")
-    if fill:
+    # A running total has a value for a group whose rows are all in earlier periods: each period
+    # shown lists it, so the groups of a period add up to its total. A fill lists every group up to
+    # the period of data_through, and none after it.
+    # A period the window cuts is kept for a total too, when its only rows lie before the window.
+    totals: list[Calc] = []
+    if (len(keys) > 1 or cut) and grain is not None:
+        totals = [calc for column in columns for calc in running_totals(ctx, column.formula)]
+    # Without the fill, the rows of the filled answer less those the fill added.
+    unfilled = bool(totals) and ctx.fill_zero and not fill_allowed
+    if fill or unfilled:
         assert grain is not None
-        fill_ctes, layer = fill_periods(ctx, layer, grain, read_window)
+        fill_ctes, layer = fill_periods(ctx, layer, grain, read_window, mark=bool(totals))
         ctes += fill_ctes
     start = None
     if read_window != window and grain is not None and window.start is not None:
         start = ctx.bucket(grain, ctx.day_literal(window.start))
-    # A running total has a value for a group whose rows are all in earlier periods: with no fill
-    # each period shown lists it, so the groups of a period add up to its total.
-    # A period the window cuts is kept for a total too, when its only rows lie before the window.
-    totals: list[Calc] = []
-    if (len(keys) > 1 or cut) and grain is not None and not ctx.fill_zero:
-        totals = [calc for column in columns for calc in running_totals(ctx, column.formula)]
     if totals:
         assert grain is not None
         group_ctes, layer = _with_every_group(ctx, layer, grain, totals, window)
@@ -315,10 +318,15 @@ def build_answer(
     where: list[SqlExpr] = []
     if start is not None:
         where.append(SqlBinary(layer.keys[0], ">=", start))
-    own_rows = layer.atoms.get(WindowRows(), layer.has_row)
-    if own_rows is not None and not fill:
+    # With a fill the rows from before the window stay too, as rows of 0.
+    own_rows = layer.has_row if fill else layer.atoms.get(WindowRows(), layer.has_row)
+    if own_rows is not None and (totals or not fill):
         counts = [own_rows, *(calc_names[RowsRead(calc)] for calc in totals)]
+        counts += [] if layer.filled is None else [layer.filled]
         where.append(boolean_chain("OR", [SqlBinary(n, ">", SqlLiteral(0)) for n in counts]))
+    if unfilled:
+        assert layer.filled is not None
+        where.append(SqlBinary(layer.filled, "=", SqlLiteral(0)))
     post = []
     if ordered and ctx.call.having:
         ranks = {
@@ -786,6 +794,8 @@ def _calc_layer(
             return value
         # An added row holds nothing to add up: it reads 0 beside a total, and blank inside one.
         some = SqlBinary(reads, ">", SqlLiteral(0))
+        if relation.filled is not None:  # a filled one holds the 0 it shows
+            some = SqlBinary(some, "OR", SqlBinary(relation.filled, ">", SqlLiteral(0)))
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(some, value)]), value)
 
     groups = layer.keys[1:] if keys and keys[0].kind == "period" else layer.keys
@@ -893,6 +903,8 @@ def _calc_layer(
     fields += [SqlField(layer.atoms[a], f"a{j}") for j, a in enumerate(order)]
     if layer.has_row is not None:
         fields.append(SqlField(layer.has_row, "h"))
+    if layer.filled is not None:
+        fields.append(SqlField(layer.filled, "f"))
     carried = [c for c in done if c != item]
     fields += [SqlField(_moved(done[c], layer, layer), f"c{i}") for i, c in enumerate(carried)]
     fields.append(SqlField(computed, f"c{len(carried)}"))
@@ -1062,6 +1074,11 @@ def _with_every_group(
     )
     carried = [SqlField(key, f"k{i}") for i, key in enumerate(layer.keys)]
     carried += [SqlField(atom, f"a{j}") for j, atom in enumerate(layer.atoms.values())]
+    held = [SqlField(layer.has_row or SqlLiteral(1), "h")]
+    none = [SqlField(SqlLiteral(0), "h")]
+    if layer.filled is not None:
+        held.append(SqlField(layer.filled, "f"))
+        none.append(SqlField(SqlLiteral(0), "f"))
     spanned = SqlSelect(
         select=[*carried, SqlField(rows, "n"), SqlField(until, "u")],
         from_table=SqlTableRef(layer.name, layer.name),
@@ -1100,11 +1117,11 @@ def _with_every_group(
         "UNION ALL",
         [
             SqlSelect(
-                select=[*carried, SqlField(SqlLiteral(1), "h")],
+                select=[*carried, *held],
                 from_table=SqlTableRef(layer.name, layer.name),
             ),
             SqlSelect(
-                select=[*added, SqlField(SqlLiteral(0), "h")],
+                select=[*added, *none],
                 from_table=SqlTableRef(spans, spans),
                 joins=[SqlJoin("CROSS", SqlTableRef(periods, periods))],
                 where=between,
@@ -1142,9 +1159,11 @@ def fill_periods(
     window: Window,
     *,
     period_key: Callable[[SqlExpr], SqlExpr] | None = None,
+    mark: bool = False,
 ) -> tuple[list[SqlCte], Relation]:
     """Every period of the window up to the earliest data_through, crossed with the groups seen,
-    each count and sum 0 where the group has no rows."""
+    each count and sum 0 where the group has no rows. ``mark`` tells the rows read (``has_row``)
+    from those added (``filled``)."""
     periods = ctx.name("periods")
     through_ctes, through = through_period(ctx, grain)
     spine_ctes, spine = _spine(ctx, layer, grain, window, through)
@@ -1195,11 +1214,19 @@ def fill_periods(
     fields += [
         SqlField(_filled(ctx, layer, atom, added), f"a{j}") for j, atom in enumerate(layer.atoms)
     ]
+    if mark:
+        one, zero = SqlLiteral(1), SqlLiteral(0)
+        fields.append(SqlField(SqlCase([SqlCaseWhen(added, zero)], one), "h"))
+        fields.append(SqlField(SqlCase([SqlCaseWhen(added, one)], zero), "f"))
     query = SqlSelect(
         select=fields, from_table=SqlTableRef(every, every), joins=joins, where=[kept]
     )
     ctes.append(SqlCte(name, query))
     relation = Relation.projected(name, layer)
+    if mark:
+        relation = replace(
+            relation, has_row=SqlIdentifier([name, "h"]), filled=SqlIdentifier([name, "f"])
+        )
     return ctes, relation
 
 

@@ -125,6 +125,7 @@ class Relation:
     additive: dict[Atom, bool]
     summed: frozenset[Atom] = frozenset()
     has_row: SqlExpr | None = None  # 1 for a row the read gave, 0 for one a period was added for
+    filled: SqlExpr | None = None  # 1 for a row that ``fill`` added, shown whatever it holds
 
     @classmethod
     def projected(cls, name: str, source: Grouped | Relation) -> Relation:
@@ -142,6 +143,9 @@ class Relation:
             None
             if isinstance(source, Grouped) or source.has_row is None
             else column("h", source.has_row),
+            None
+            if isinstance(source, Grouped) or source.filled is None
+            else column("f", source.filled),
         )
 
 
