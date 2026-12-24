@@ -489,7 +489,7 @@ the list is `unknown_function`; `try_cast` names `cast`.
 | `date_diff('<unit>', start, end)` | a unit (`minute` to `year`), then two values. Athena supports `day`, counting crossed midnight boundaries. |
 | `date_trunc('<grain>', x)` | a grain (`day` to `year`), then one value; a week starts on `week_start` |
 | `date_add('<unit>', n, date)` | a unit, a number, then a value |
-| `cast(x, '<type>')` | `double`, `integer`, `bigint`, `varchar`, `decimal(p,s)` |
+| `cast(x, '<type>')` | `double`, `integer`, `bigint`, `varchar`, `decimal(p,s)`. A cast to `integer` or `bigint` rounds to the nearest whole number on every warehouse; `floor(x)` gives the one below. |
 | `if(condition, a, b)` | a condition, then two values; nest it for more branches |
 
 ### Conditions
