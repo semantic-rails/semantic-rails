@@ -98,8 +98,16 @@ def _in_window(sql: str) -> list[list]:
     return [[v.isoformat() if isinstance(v, dt.date) else v for v in row] for row in rows]
 
 
-@pytest.mark.parametrize("grain", ["week", "month", "quarter", "year"])
-@pytest.mark.parametrize("written", READS_BACK)
+@pytest.mark.parametrize(
+    "written, grain",
+    [
+        (written, grain)
+        for written in READS_BACK
+        for grain in ("week", "month", "quarter", "year")
+        # Year to date by week is refused: see test_to_date_grains.py.
+        if not ("ytd(" in written and grain == "week")
+    ],
+)
 def test_the_columns_beside_it_count_the_window_only(built, written, grain):
     asked = _asked(built, [*PLAIN, {"beside": written.format(grain=grain)}], grain)
     expected = _in_window(

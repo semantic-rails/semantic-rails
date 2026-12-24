@@ -565,6 +565,10 @@ metric    := formula [ as unit_label ]
 - In each period shown, `rolling`, `running`, `ytd`, `qtd` and `mtd` list every group with a row in
   a period they read, also one with no row in the period shown, so the groups add up to the
   period's total.
+- `ytd`, `qtd` and `mtd` start again on the first day of each year, quarter or month, and end with
+  each period shown. By a period that can hold such a first day anywhere but at its start they are
+  refused, and the refusal offers the same question by day: all three by week, `mtd` by quarter,
+  `qtd` and `mtd` by year.
 - `rolling`, `running`, `ytd`, `qtd` and `mtd` accept additive totals and ratios of two such
   totals. For `delivery_rate: emails_delivered / emails_sent as percent`,
   `rolling(delivery_rate, 7 days)` divides the seven-day deliveries by the seven-day sends.

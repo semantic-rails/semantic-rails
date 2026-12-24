@@ -74,6 +74,7 @@ _MEASURE_FORMS = (
 _STATS = ("sum", "avg", "min", "max", "median")  # the statistics written stat(...)
 _POINT_STATS = ("avg", "min", "max", "median", "percentile")  # "stat" in the class table
 _SUMMING = ("ytd", "qtd", "mtd", "running", "rolling")  # the summing time functions
+_TO_DATE = {"ytd": "year", "qtd": "quarter", "mtd": "month"}  # what each one starts again with
 _TIME_FUNCTIONS = ("ytd", "qtd", "mtd", "running", "previous", "rolling")
 FORMULA_FUNCTIONS: tuple[str, ...] = (
     *_STATS,

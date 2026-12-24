@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import TYPE_CHECKING, Any, Literal
 
+from semantic_rails._grammar.words import _TO_DATE
 from semantic_rails.dialects import (
     BigQueryDialect,
     ClickHouseDialect,
@@ -125,7 +126,6 @@ if TYPE_CHECKING:
 _FIRST_ROW = "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
 _WITH_ROW_BEFORE = "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
 _GRAIN_NEEDED = {"previous", "rolling", "ytd", "qtd", "mtd", "running"}
-_TO_DATE = {"ytd": "year", "qtd": "quarter", "mtd": "month"}
 _MOST_DAYS = {"day": 1, "week": 7, "month": 31, "quarter": 92, "year": 366}
 CalcKey = Calc | Earlier | RowsRead  # what a computed column of the layer is held as
 

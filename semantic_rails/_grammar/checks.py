@@ -32,7 +32,7 @@ from .trees import (
     TimeFunction,
     _walk,
 )
-from .words import _GRAIN_RANK, _SUMMING
+from .words import _GRAIN_RANK, _SUMMING, _TO_DATE
 
 # ---------------------------------------------------------------- check_formula
 _DISTINCT_GOVERNANCE = Governance("distinct", _class_allows("distinct", False), False, False)
@@ -542,6 +542,19 @@ class _Checker:
                     ],
                 )
             if (
+                isinstance(node, TimeFunction)
+                and node.function in _TO_DATE
+                and self.grain is not None
+                and not _divides(_TO_DATE[node.function], self.grain)
+            ):
+                self.refuse(
+                    "unsupported",
+                    print_tree(node),
+                    f"{node.function}() starts again with each {_TO_DATE[node.function]}, which is "
+                    f"not a whole number of the call's {self.grain}s.",
+                    [Instead(send={"time": {"grain": "day"}}, means="ask at the grain day")],
+                )
+            if (
                 isinstance(node, Share)
                 and node.across is not None
                 and node.across not in (self.by or ())
@@ -646,6 +659,7 @@ class _Checker:
                 and cells[cell] == "A"
                 # a time function needs a grain: offered to a call only when it has one
                 and (op == "share" or not self.at_call or self.grain is not None)
+                and (op not in _TO_DATE or not self.grain or _divides(_TO_DATE[op], self.grain))
             ]
         stats = [s for s in ("avg", "max", "min", "median", "sum") if s in governance.advertised]
         if not stats:
