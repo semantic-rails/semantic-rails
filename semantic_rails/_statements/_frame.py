@@ -717,7 +717,8 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     alias = ctx.name("converted")
     at = SqlIdentifier([alias, "t"])
     starts = _event_time(ctx, reader.clock)
-    ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), starts)
+    count = SqlLiteral(node.count)
+    ends = ctx.dialect.later(node.unit, count, starts, ctx.zone, compared=True)
     # Joined on every key, the time test inside the count: ClickHouse takes no inequality
     # between two tables in a join's ON under join_use_nulls.
     on = boolean_chain(

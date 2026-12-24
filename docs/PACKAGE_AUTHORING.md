@@ -583,7 +583,8 @@ metric    := formula [ as unit_label ]
   define the filtered measure and convert to it: `paid_orders: count() where status = 'paid'`,
   then `conversion(sessions, paid_orders per customer, within 7 days)`. A paid order at the
   session start qualifies. One exactly seven days later falls outside the window
-  ([what a call's `where` reaches](QUERY_CALL.md#where)).
+  ([what a call's `where` reaches](QUERY_CALL.md#where)). A window in minutes or hours lasts that
+  long where the clocks change too.
   Each name after `per` must resolve on both measures. Use
   `conversion(actions, logins per user + account, within 7 days)` to match the same user in
   the same account. Each name appears once. A single dimension such as `per region` matches

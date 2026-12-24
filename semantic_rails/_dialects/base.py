@@ -268,6 +268,12 @@ class SqlDialect:
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         return SqlCall("DATE_ADD", [date_expr, SqlInterval(value_expr, unit)])
 
+    def later(self, unit: str, count: Any, moment: Any, zone: str, *, compared: bool) -> Any:
+        """``date_add`` in a package of ``zone``, where a day may have 23 or 25 hours: an instant
+        moves by the hours and minutes that are named, whatever the clocks do. ``compared`` says
+        that the result only stands beside moments of the type ``moment`` has."""
+        return self.date_add(unit, count, moment)
+
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "IS NOT DISTINCT FROM", right)
 
