@@ -160,7 +160,7 @@ def grouped(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     built = [_part(ctx, shape, group) for group in _groups(ctx, atoms)]
     if len(built) == 1:
         return built[0]
-    return _stack(ctx, shape, built)
+    return side_by_side(ctx, shape, built)
 
 
 def zero_where_no_row(ctx: Ctx, value: SqlExpr, none: SqlExpr) -> SqlExpr:
@@ -201,6 +201,7 @@ def _groups(ctx: Ctx, atoms: list[Atom]) -> list[list[Atom]]:
         if isinstance(atom, Converted):
             groups.setdefault(("conversion", atom), []).append(atom)
             continue
+        assert isinstance(atom, Leaf)
         measure = ctx.measure(atom.measure)
         own = ctx.package.measures.get(atom.measure)
         cut = (measure.model, measure.clock, _pick(ctx, atom), own and own.gaps, atom.for_)
@@ -222,6 +223,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         return _per_part(ctx, shape, atoms)
     if isinstance(first, Converted):
         return _conversion_part(ctx, shape, first)
+    assert isinstance(first, Leaf)
     lead = ctx.measure(first.measure)
     if ctx.model(lead.model).snapshot is not None:
         return _snapshot_part(ctx, shape, lead, [a for a in atoms if isinstance(a, Leaf)])
@@ -1097,7 +1099,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
 
 
 # ---------------------------------------------------------------- side by side
-def _stack(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
+def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
     """Several grouped reads side by side: UNION ALL, then one GROUP BY on the group columns."""
     ctes: list[SqlCte] = []
     order: list[Atom] = []

@@ -10,8 +10,9 @@ With no time function, no fill and one table, the grouped SELECT is the answer i
 Time functions and ``share`` are computed over the grouped values: running sums by window, an
 earlier period by a join on the period moved forward, a rolling sum by adding each period to the
 periods it trails. A function that reads earlier periods widens the read back, and the answer keeps
-the call's window. ``"fill": "zero"`` crosses the window's periods, up to the earliest
-``data_through``, with the groups seen, and reads 0 for counts and sums there.
+the call's window; where that window cuts its first period, the function has a read of its own, so
+no other column counts a day before the window. ``"fill": "zero"`` crosses the window's periods, up
+to the earliest ``data_through``, with the groups seen, and reads 0 for counts and sums there.
 """
 
 from __future__ import annotations
@@ -90,16 +91,30 @@ from ._counts import through_period, total_coverage
 from ._formula import (
     Atom,
     Calc,
+    Earlier,
     Leaf,
     Members,
     PerStat,
     RowsRead,
+    WindowRows,
     evaluate,
     parts,
+    reads_back,
     require_numeric,
     running_totals,
+    split_calcs,
 )
-from ._frame import Grouped, Key, Reader, Relation, Shape, grouped, materialize, zero_where_no_row
+from ._frame import (
+    Grouped,
+    Key,
+    Reader,
+    Relation,
+    Shape,
+    grouped,
+    materialize,
+    side_by_side,
+    zero_where_no_row,
+)
 from ._lower import condition
 from ._shown import known_first
 from ._source import _own_table, conditions_on
@@ -112,6 +127,7 @@ _WITH_ROW_BEFORE = "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
 _GRAIN_NEEDED = {"previous", "rolling", "ytd", "qtd", "mtd", "running"}
 _TO_DATE = {"ytd": "year", "qtd": "quarter", "mtd": "month"}
 _MOST_DAYS = {"day": 1, "week": 7, "month": 31, "quarter": 92, "year": 366}
+CalcKey = Calc | Earlier | RowsRead  # what a computed column of the layer is held as
 
 
 @dataclass(frozen=True)
@@ -205,6 +221,15 @@ def build_answer(
     for calc in calcs:
         _check_calc(ctx, calc, grain, keys)
     read_window = _widened(ctx, window, grain, calcs)
+    cut = (
+        read_window != window
+        and grain is not None
+        and window.start is not None
+        and period_start(grain, window.start, ctx.package.week_start) != window.start
+    )
+    held: list[Calc | Earlier] = (
+        [p for c in columns for p in split_calcs(ctx, c.formula)] if cut else list(calcs)
+    )
     shape = Shape(keys, read_window, grain, ctx.call.for_, fill_members=fill_allowed)
     if detail:
         reader = Reader(ctx, shape, ctx.measure(""))
@@ -216,6 +241,8 @@ def build_answer(
             shown=reader.source.shown(),
             guarded=reader.guarded,
         )
+    elif cut:
+        frame = _beside_earlier(ctx, shape, window, atoms)
     else:
         frame = grouped(ctx, shape, atoms)
     fill = grain is not None and fill_allowed and ctx.fill_zero
@@ -254,20 +281,21 @@ def build_answer(
         start = ctx.bucket(grain, ctx.day_literal(window.start))
     # A running total has a value for a group whose rows are all in earlier periods: with no fill
     # each period shown lists it, so the groups of a period add up to its total.
+    # A period the window cuts is kept for a total too, when its only rows lie before the window.
     totals: list[Calc] = []
-    if len(keys) > 1 and grain is not None and not ctx.fill_zero:
+    if (len(keys) > 1 or cut) and grain is not None and not ctx.fill_zero:
         totals = [calc for column in columns for calc in running_totals(ctx, column.formula)]
     if totals:
         assert grain is not None
         group_ctes, layer = _with_every_group(ctx, layer, grain, totals, window)
         ctes += group_ctes
-    calc_names: dict[Calc | RowsRead, SqlExpr] = {}
-    for calc in calcs:
-        if calc in calc_names or isinstance(calc.node, Rank):
+    calc_names: dict[CalcKey, SqlExpr] = {}
+    for item in held:
+        if item in calc_names or isinstance(item, Calc) and isinstance(item.node, Rank):
             continue
-        calc_ctes, layer, value = _calc_layer(ctx, layer, keys, calc, calc_names, window)
+        calc_ctes, layer, value = _calc_layer(ctx, layer, keys, item, calc_names, window)
         ctes += calc_ctes
-        calc_names[calc] = value
+        calc_names[item] = value
     for calc in calcs:
         if isinstance(calc.node, Rank):
             value = evaluate(ctx, calc.node.input, layer.atoms.__getitem__, calc_names.__getitem__)
@@ -287,9 +315,9 @@ def build_answer(
     where: list[SqlExpr] = []
     if start is not None:
         where.append(SqlBinary(layer.keys[0], ">=", start))
-    if totals:
-        assert layer.has_row is not None
-        counts = [layer.has_row, *(calc_names[RowsRead(calc)] for calc in totals)]
+    own_rows = layer.atoms.get(WindowRows(), layer.has_row)
+    if own_rows is not None and not fill:
+        counts = [own_rows, *(calc_names[RowsRead(calc)] for calc in totals)]
         where.append(boolean_chain("OR", [SqlBinary(n, ">", SqlLiteral(0)) for n in counts]))
     post = []
     if ordered and ctx.call.having:
@@ -326,6 +354,23 @@ def build_answer(
     if post:
         tree = project(ctx, tree, names, post)
     return Answer(tree, names + tuple(f"{n}#members" for _, n in extra), layer.additive)
+
+
+def _beside_earlier(ctx: Ctx, shape: Shape, window: Window, atoms: list[Atom]) -> Grouped:
+    """The atoms over the call's own window, as a call with no time function reads them, beside
+    the same ones over the wider window of ``shape``, for the time functions. The first read counts
+    its rows: a group it has none of is there for a time function only."""
+    own = grouped(ctx, replace(shape, window=window), atoms)
+    own.atoms[WindowRows()] = SqlCall("COUNT", [SqlLiteral(1)])
+    own.additive[WindowRows()] = True
+    wide = grouped(ctx, shape, atoms)
+    wide = replace(
+        wide,
+        atoms={Earlier(atom): value for atom, value in wide.atoms.items()},
+        additive={Earlier(atom): additive for atom, additive in wide.additive.items()},
+        summed=frozenset(Earlier(atom) for atom in wide.summed),
+    )
+    return side_by_side(ctx, shape, [own, wide])
 
 
 def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Answer:
@@ -706,24 +751,34 @@ def _calc_layer(
     ctx: Ctx,
     layer: Relation,
     keys: tuple[Key, ...],
-    calc: Calc,
-    done: dict[Calc | RowsRead, SqlExpr],
+    item: Calc | Earlier,
+    done: dict[CalcKey, SqlExpr],
     window: Window,
 ) -> tuple[list[SqlCte], Relation, SqlExpr]:
     """A CTE that adds one time function's or share's value to every row of ``layer``, and where
     the layer says which of its rows were added (``has_row``), how many a sum over earlier periods reads."""
+    calc = item.part if isinstance(item, Earlier) else item
+    assert isinstance(calc, Calc)
     node = calc.node
+    early = isinstance(item, Earlier) or reads_back(calc)
+
+    def read(part: Any) -> Any:
+        """What the calc reads for a part of its input: the one held for time functions, if any."""
+        wide = Earlier(part)
+        return wide if early and (wide in layer.atoms or wide in done) else part
+
     reads: SqlExpr | None = None  # the rows each row of the layer holds for a time function
     if isinstance(node, TimeFunction) and layer.has_row is not None:
-        reads = _rows_held(ctx, calc, layer.has_row, done)
+        has_row = layer.has_row if early else layer.atoms.get(WindowRows(), layer.has_row)
+        reads = _rows_held(ctx, calc, has_row, done)
     rows_read: SqlExpr | None = None
 
     def value_over(relation: Relation) -> SqlExpr:
         value = evaluate(
             ctx,
             node.input,
-            lambda atom: relation.atoms[atom],
-            lambda inner: _moved(done[inner], layer, relation),
+            lambda atom: relation.atoms[read(atom)],
+            lambda inner: _moved(done[read(inner)], layer, relation),
             calc.where,
             calc.for_,
         )
@@ -824,7 +879,9 @@ def _calc_layer(
         none = evaluate(
             ctx,
             node.input,
-            lambda atom: SqlLiteral(ctx.dialect.zero_sum if layer.additive.get(atom) else None),
+            lambda atom: SqlLiteral(
+                ctx.dialect.zero_sum if layer.additive.get(read(atom)) else None
+            ),
             lambda inner: SqlLiteral(None),
             calc.where,
             calc.for_,
@@ -836,7 +893,7 @@ def _calc_layer(
     fields += [SqlField(layer.atoms[a], f"a{j}") for j, a in enumerate(order)]
     if layer.has_row is not None:
         fields.append(SqlField(layer.has_row, "h"))
-    carried = [c for c in done if c != calc]
+    carried = [c for c in done if c != item]
     fields += [SqlField(_moved(done[c], layer, layer), f"c{i}") for i, c in enumerate(carried)]
     fields.append(SqlField(computed, f"c{len(carried)}"))
     if rows_read is not None:
@@ -855,9 +912,7 @@ def _calc_layer(
     )
 
 
-def _rows_held(
-    ctx: Ctx, calc: Calc, has_row: SqlExpr, done: Mapping[Calc | RowsRead, SqlExpr]
-) -> SqlExpr:
+def _rows_held(ctx: Ctx, calc: Calc, has_row: SqlExpr, done: Mapping[CalcKey, SqlExpr]) -> SqlExpr:
     """How many rows the input of a time function reads in one row of the layer: the row itself
     for a measure, and what an inner time function reads for its value."""
     found: list[SqlExpr] = []

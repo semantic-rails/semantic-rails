@@ -98,7 +98,21 @@ class RowsRead:
     calc: Calc
 
 
-Atom = Leaf | PerStat | Members | Converted
+@dataclass(frozen=True)
+class Earlier:
+    """An atom or a share as a time function reads it over the periods before the call's window,
+    held apart where that window cuts its first period: there the function reads the days before
+    the window too, and a column beside it does not."""
+
+    part: Atom | Calc
+
+
+@dataclass(frozen=True)
+class WindowRows:
+    """How many rows of a group the call's own window holds, where ``Earlier`` ones are read."""
+
+
+Atom = Leaf | PerStat | Members | Converted | Earlier | WindowRows
 
 # What a formula's atoms and calcs read as, in the statement that evaluates it.
 AtomSql = Callable[[Atom], SqlExpr]
@@ -214,6 +228,35 @@ def _statistic(
         )
     extra = where if inner.where is None else (*where, inner.where)
     return Leaf(inner.name, extra, for_, stat=formula.stat, p=formula.p)
+
+
+def reads_back(calc: Calc) -> bool:
+    """Whether a calc reads its input before the call's window; ``running`` starts with it."""
+    node = calc.node
+    return isinstance(node, TimeFunction) and (node.function != "running" or node.over_all_time)
+
+
+def split_calcs(ctx: Ctx, formula: Any) -> list[Calc | Earlier]:
+    """The calcs of ``parts``, a share that a time function reads before the window held as
+    ``Earlier``. A time function sets what its own input reads, so it is one calc wherever it
+    stands."""
+    found: dict[Calc | Earlier, None] = {}
+
+    def visit(
+        formula: Any, earlier: bool, where: tuple[Any, ...], for_: tuple[ForEntry, ...]
+    ) -> None:
+        def calc(item: Calc) -> SqlExpr:
+            alone = isinstance(item.node, TimeFunction | At)
+            if not isinstance(item.node, At):
+                inner = reads_back(item) if alone else earlier
+                visit(item.node.input, inner, item.where, item.for_)
+            found[Earlier(item) if earlier and not alone else item] = None
+            return SqlLiteral(0)
+
+        evaluate(ctx, formula, lambda _: SqlLiteral(0), calc, where, for_)
+
+    visit(formula, False, (), ())
+    return list(found)
 
 
 def running_totals(ctx: Ctx, formula: Any) -> list[Calc]:
