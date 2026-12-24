@@ -57,7 +57,7 @@ Changelog = "https://github.com/semantic-rails/semantic-rails/blob/main/CHANGELO
 
 [project.optional-dependencies]
 snowflake = [
-  "snowflake-connector-python>=4.6.0,<5",
+  "snowflake-connector-python>=4.7.4,<5",
 ]
 # Opt-in connection kind; install its native driver separately with dbc.
 snowflake-adbc = [
@@ -84,7 +84,7 @@ clickhouse = [
 # MotherDuck and DuckLake ride on the core duckdb dependency — no extra
 # driver needed (DuckLake's extension is fetched by duckdb at ATTACH time).
 all = [
-  "snowflake-connector-python>=4.6.0,<5",
+  "snowflake-connector-python>=4.7.4,<5",
   "adbc-driver-manager==1.13.0",
   "adbc-driver-postgresql==1.12.0",
   "pyarrow>=25.0.1",
