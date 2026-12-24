@@ -17,7 +17,9 @@ through a LEFT join on the counted row's key for that entity.
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Any, Literal
 
 from semantic_rails.dialects import BigQueryDialect
@@ -57,7 +59,17 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._formula import Atom, Converted, Leaf, Members, PerStat, evaluate, parts, require_numeric
+from ._formula import (
+    Atom,
+    Converted,
+    Leaf,
+    Members,
+    PerStat,
+    evaluate,
+    over_no_rows,
+    parts,
+    require_numeric,
+)
 from ._lower import condition, row_value
 from ._shown import Shown
 from ._source import Source
@@ -791,12 +803,11 @@ def for_cte(ctx: Ctx, shape: Shape, entry: ForEntry) -> tuple[SqlCte, bool, bool
     inner = grouped(ctx, Shape(keys, window, shape.grain, (), filters=False), list(leaves))
     value = evaluate(ctx, formula, lambda atom: inner.atoms[atom])
     test = SqlBinary(value, entry.op, SqlLiteral(_number(entry.number)))
-    # An entity with no rows reads as a group with no rows: a
-    # count, a sum that may be added up and a distinct count read 0, and anything else, a metric
-    # made of others among them, reads blank, which passes no test. Where it reads 0 and 0
-    # passes, the members pass less the ones that fail.
-    reads_zero = entry.measure in ctx.package.measures and all(inner.additive.values())
-    passing = not (_zero_passes(entry) and reads_zero)
+    # An entity with no rows reads as a group with no rows: a count, a sum that may be added up
+    # and a distinct count read 0, anything else reads blank, and a metric reads what its formula
+    # makes of those. A blank passes no test. Where the value passes, the members pass less the
+    # ones that fail.
+    passing = not _passes(over_no_rows(ctx, formula, inner.additive), entry)
     if not passing:
         test = SqlBinary(SqlLiteral(False), "=", test)
         test = SqlBinary(test, "OR", SqlIsNull(value))
@@ -818,16 +829,14 @@ def for_scope(ctx: Ctx, shape: Shape, scope: Any) -> tuple[Window, bool]:
     return shape.window, ctx.grain is not None
 
 
-def _zero_passes(entry: ForEntry) -> bool:
-    number = entry.number
-    return {
-        "=": number == 0,
-        "!=": number != 0,
-        "<": number > 0,
-        "<=": number >= 0,
-        ">": number < 0,
-        ">=": number <= 0,
-    }[entry.op]
+def _passes(value: Fraction | None, entry: ForEntry) -> bool:
+    return value is not None and _COMPARED[entry.op](value, Fraction(entry.number))
+
+
+_COMPARED = {
+    "=": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt,
+    ">=": operator.ge,
+}  # fmt: skip
 
 
 def _number(value: Any) -> int | float:

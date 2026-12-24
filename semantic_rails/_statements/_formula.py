@@ -10,9 +10,11 @@ read through its own formula, its ``where`` and ``for:`` carried to every measur
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import operator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from semantic_rails._grammar.checks import window_form
@@ -209,6 +211,43 @@ def evaluate(
                 raise Unsupported(name, "a conversion's operands are measures")
         return atom(Converted(formula, where, for_))
     raise Unsupported(None, "a part of this formula cannot be read here")
+
+
+def over_no_rows(
+    ctx: Ctx,
+    formula: Any,
+    additive: Mapping[Atom, bool],
+    where: tuple[Any, ...] = (),
+    for_: tuple[ForEntry, ...] = (),
+) -> Fraction | None:
+    """The number ``evaluate`` gives where no row is read: 0 for each ``additive`` atom, blank
+    (None) for any other, and blank for arithmetic with a blank part or a division by 0."""
+    if isinstance(formula, Lit) and isinstance(formula.value, int | Decimal):
+        return Fraction(formula.value)
+    if isinstance(formula, Negative):
+        value = over_no_rows(ctx, formula.operand, additive, where, for_)
+        return None if value is None else -value
+    if isinstance(formula, Arithmetic):
+        left = over_no_rows(ctx, formula.left, additive, where, for_)
+        right = over_no_rows(ctx, formula.right, additive, where, for_)
+        if left is None or right is None or (formula.op == "/" and right == 0):
+            return None
+        return _ARITHMETIC[formula.op](left, right)
+    metric = ctx.package.metrics.get(formula.name) if isinstance(formula, NameRef) else None
+    if metric is not None:
+        extra = where if formula.where is None else (*where, formula.where)
+        return over_no_rows(ctx, metric.tree, additive, extra, (*for_, *metric.for_))
+    zero = SqlLiteral(0)
+    blank = SqlLiteral(None)
+    read = evaluate(
+        ctx, formula, lambda atom: zero if additive.get(atom) else blank, where=where, for_=for_
+    )
+    return Fraction(0) if read is zero else None
+
+
+_ARITHMETIC: dict[str, Callable[[Fraction, Fraction], Fraction]] = {
+    "+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv,
+}  # fmt: skip
 
 
 def _distinct(formula: DistinctCount, where: tuple[Any, ...], for_: tuple[ForEntry, ...]) -> Leaf:
