@@ -52,7 +52,8 @@ keys:
 clocks: [visited_at]
 derived:
   party: cast(party_text, 'integer')
-dimensions: [channel, booked_channel, party]
+  stop: concat(channel, '-', site_id)
+dimensions: [channel, booked_channel, party, stop]
 measures:
   visits: count()
   spend: sum(amount) as usd
@@ -220,6 +221,19 @@ CASES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             "data_through": {},
             "unmatched": {"visits": NO_SITE},
             "summaries": {"site.is_open": 2, "visits": (1, 3, 2)},
+            "for": [],
+        },
+    ),
+    # One part of the text is a number, and it is blank for visit 5.
+    "joined_text": (
+        {"metrics": ["visits"], "by": ["stop"]},
+        {
+            "rows": [["shop-1", 1], ["shop-99", 1], ["web-", 1], ["web-1", 2], ["web-2", 1]],
+            "rows_total": 5,
+            "totals": {"visits": 6},
+            "data_through": {},
+            "unmatched": {},
+            "summaries": {"stop": 5, "visits": (1, 2, 1)},
             "for": [],
         },
     ),

@@ -58,6 +58,7 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     folds_unquoted_to_lower = True
     label = "Postgres"
     round_ties_to_even = True
+    concat_skips_blank = True
     # In quotes a 0 takes the type of the sum beside it in the CASE; a bare one is an integer,
     # which PostgreSQL puts beside no money and no interval.
     zero_sum = "0"

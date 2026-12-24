@@ -65,6 +65,9 @@ class SqlDialect:
     # Whether ROUND of a float breaks a tie to even (PostgreSQL), where DuckDB rounds a half away
     # from zero: a call's round(x) is then written to give DuckDB's value.
     round_ties_to_even = False
+    # Whether CONCAT skips a blank part (DuckDB, PostgreSQL); elsewhere one blank part makes the
+    # whole text blank.
+    concat_skips_blank = False
     # What a sum reads where its measure counted no row.
     zero_sum: ClassVar[int | str] = 0
     # The type a call's date_trunc(...) is cast to: a date.
@@ -107,7 +110,20 @@ class SqlDialect:
 
     def concat(self, args: list[Any]) -> Any:
         """A call's ``concat(...)``: a blank part reads as no text, as DuckDB reads it."""
+        if not self.concat_skips_blank:
+            args = [
+                arg
+                if isinstance(arg, SqlLiteral) and isinstance(arg.value, str)
+                else SqlCall("COALESCE", [self.concat_text(arg), SqlLiteral("")])
+                for arg in args
+            ]
         return SqlCall("CONCAT", args)
+
+    def concat_text(self, part: Any) -> Any:
+        """The text CONCAT makes of one part of any type, blank where the part is."""
+        # Not a cast, which on Snowflake drops a column's own collation: texts that the collation
+        # holds equal would come apart (docs.snowflake.com/en/sql-reference/functions/cast).
+        return SqlCall("CONCAT", [part, SqlLiteral("")])
 
     def cast_call(self, value: Any, logical_type: str) -> Any:
         """A call's ``cast(x, '<type>')``."""

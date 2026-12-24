@@ -61,6 +61,10 @@ class AthenaDialect(SqlDialect):
         # DECIMAL, to whose scale a wide decimal column is cast row by row.
         return not isinstance(value, float)
 
+    def concat_text(self, part: Any) -> Any:
+        # Trino's concat takes nothing but texts, and it has no collations to lose.
+        return SqlCast(part, "VARCHAR")
+
     def call_date_diff(self, unit: str, start_expr: Any, end_expr: Any) -> Any:
         def day(value: Any) -> Any:
             if isinstance(value, SqlLiteral) and isinstance(value.value, str):

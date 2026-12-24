@@ -481,7 +481,8 @@ the list is `unknown_function`; `try_cast` names `cast`.
 | `abs`, `ceil`, `ceiling`, `floor`, `exp`, `ln`, `log`, `sqrt`, `length`, `lower`, `upper`, `trim` | one value; `log` is to base 10, `ln` natural; `trim` is not on ClickHouse |
 | `round(x[, n])` | a value, and optionally a whole number |
 | `power(x, y)`, `nullif(a, b)` | two values |
-| `coalesce(a, b, ...)`, `concat(a, b, ...)` | two or more values |
+| `coalesce(a, b, ...)` | two or more values |
+| `concat(a, b, ...)` | two or more values. A blank one reads as no text: `concat(first_name, ' ', last_name)` still names a person with no last name. Where all are blank, the text is empty and not blank. A value that is no text is written as the warehouse writes it: a whole number and, by default, a date (`2026-01-31`) the same on every one, but not always a decimal or a float (`1.50` or `1.5`), a time, or true and false (`true` or `t`). On Snowflake, BigQuery and Athena a value can't hold bytes (`BINARY`, `BYTES`, `VARBINARY`). |
 | `replace(t, from, to)` | three values |
 | `substr(t, start[, length])`, `substring` the same | `start` counts from 1 |
 | `now()` | the call's UTC timestamp, fixed once per call. Set `time.now` to replay it. For a package-local calendar day use `date_trunc('day', now())`. On Databricks, comparisons with zoned timestamps use UTC microseconds, so values within the same microsecond compare equal. |
