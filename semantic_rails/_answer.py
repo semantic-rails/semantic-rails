@@ -582,8 +582,8 @@ class _Shape:
         verdict = "composed" if any(m.composed for m in call.metrics) else "defined"
         statements = self.built.statements
         got = _Read(self, ran)
-        columns = self._columns(got)
         time = self._time(got)
+        columns = self._columns(got, time)
         for_entries = self._for(got, time)
         rows = got.page_rows(columns)
         rows_total = got.rows_total()
@@ -695,11 +695,12 @@ class _Shape:
         return out
 
     # ------------------------------------------------------------ columns
-    def _columns(self, got: _Read) -> list[Column]:
+    def _columns(self, got: _Read, time: ResultTime) -> list[Column]:
         call = self.call
         out: list[Column] = []
         keys = self._key_names()
         grain = None if call.time is None else call.time.grain
+        filled_every_period = self._filled_every_period(got, time)
         for index, name in enumerate(keys):
             if grain is not None and index == 0:
                 out.append(TimeColumn(name=name, kind="time", type="date", grain=grain))
@@ -707,20 +708,26 @@ class _Shape:
                 kind = got.type_of(index) or got.named_type(index)
                 out.append(GroupColumn(name=name, kind="group", type=kind))
         for offset, metric in enumerate(call.metrics):
-            out.append(self._value_column(metric, len(keys) + offset, got))
+            out.append(self._value_column(metric, len(keys) + offset, got, filled_every_period))
         if call.show is not None:
             by_name = {column.name: column for column in out}
             return [by_name[name] for name in self.built.column_names]
         return out
 
-    def _value_column(self, metric: ParsedMetric, index: int, got: _Read) -> ValueColumn:
+    def _value_column(
+        self,
+        metric: ParsedMetric,
+        index: int,
+        got: _Read,
+        filled_every_period: bool,
+    ) -> ValueColumn:
         formula = metric.formula
         measures = self._measures_of(formula)
         call = self.call
         grain = None if call.time is None else call.time.grain
         fixed = self._fixed_type(formula)
         kind = got.type_of(index) or fixed or got.type_of_input(formula) or got.named_type(index)
-        addable = self._addable(formula)
+        addable = self._addable(formula, filled_every_period=filled_every_period)
         marks: list[Literal["overlapping_groups", "window_not_applied", "snapshot"]] = []
         if any(self._overlapping(r) for m in measures for r in m.readings if r.place == "by"):
             marks.append("overlapping_groups")
@@ -900,7 +907,25 @@ class _Shape:
             return self._fixed_type(node.input)
         return None
 
-    def _addable(self, formula: Any) -> tuple[bool, bool]:
+    def _filled_every_period(self, got: _Read, time: ResultTime) -> bool:
+        """Whether every period of the answer is covered by fill: zero (at or before the fill
+        horizon), so no group with earlier rows only can be dropped past data_through."""
+        grain = None if self.call.time is None else self.call.time.grain
+        if grain is None or time.empty_periods.fill != "zero":
+            return False
+        declared = any(m.declared_through is not None for m in time.measures)
+        through = time.coverage_through if declared else time.data_through
+        if through is None:
+            return False
+        last_period = got.latest_period()
+        if last_period is None:
+            return got.answer_empty()
+        week_start = self.loaded.week_start
+        return _period_start(grain, last_period, week_start) <= _period_start(
+            grain, through, week_start
+        )
+
+    def _addable(self, formula: Any, *, filled_every_period: bool = False) -> tuple[bool, bool]:
         """Whether a column may be added up across groups and across periods, from its
         definition."""
         node = self._expanded(formula)
@@ -910,9 +935,10 @@ class _Shape:
                 return False, False
             return measure.governance.across_groups, measure.governance.across_periods
         if isinstance(node, Negative):
-            return self._addable(node.operand)
+            return self._addable(node.operand, filled_every_period=filled_every_period)
         if isinstance(node, Arithmetic):
-            left, right = self._addable(node.left), self._addable(node.right)
+            left = self._addable(node.left, filled_every_period=filled_every_period)
+            right = self._addable(node.right, filled_every_period=filled_every_period)
             if node.op in ("+", "-"):
                 # A side that is blank for a group blanks the row, while the total keeps the other.
                 whole = not self._may_read_blank(node)
@@ -923,12 +949,11 @@ class _Shape:
                 return right
             return False, False
         if isinstance(node, TimeFunction):
-            inner = self._addable(node.input)
+            inner = self._addable(node.input, filled_every_period=filled_every_period)
             if node.function == "previous":
-                # A group with earlier rows only is listed when the call fills with zero.
-                time = self.call.time
-                fill = (None if time is None else time.fill) or self.loaded.empty_periods
-                return inner[0] and fill == "zero", inner[1]
+                # A group with earlier rows only is listed only in periods covered by fill: zero;
+                # past data_through the fill stops and can drop groups with non-zero earlier values.
+                return inner[0] and filled_every_period, inner[1]
             return inner[0], False
         return False, False
 
@@ -1631,6 +1656,22 @@ class _Read:
     @cached_property
     def _summary_row(self) -> dict[str, Any] | None:
         return self._one_row("column_summaries")
+
+    @_reads("column_summaries")
+    def latest_period(self) -> dt.date | None:
+        """The latest period across the whole answer (from column_summaries), if measured."""
+        row = self._summary_row
+        if row is None or self.missed("column_summaries"):
+            return None
+        return _day(row.get("c0_max"))
+
+    @_reads("column_summaries")
+    def answer_empty(self) -> bool:
+        """Whether column_summaries confirmed that the answer has zero rows."""
+        row = self._summary_row
+        if row is None or self.missed("column_summaries") or row.get("c0_values") is None:
+            return False
+        return whole(row.get("c0_values")) == 0
 
     @_reads("column_summaries")
     def summaries(self, columns: Sequence[Column]) -> dict[str, Any] | None:

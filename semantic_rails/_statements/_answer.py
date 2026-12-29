@@ -310,13 +310,46 @@ def build_answer(
     # Earlier periods are read from the last layer before the first of their depth, which holds all
     # they need. Read from the layer before it, each would double the work of a call: DuckDB plans a
     # CTE anew at each use, and ClickHouse, BigQuery and Athena run it anew.
+    # Shares not read by a time function run after the time functions so rows kept only for time
+    # calculations (hidden by the final WHERE) are excluded from share denominators.
+    inside_time: set[Calc | Earlier] = set()
+    for item in held:
+        part = item.part if isinstance(item, Earlier) else item
+        if isinstance(part, Calc) and isinstance(part.node, TimeFunction):
+            early = isinstance(item, Earlier) or reads_back(part)
+            for inner in parts(ctx, part.node.input, part.where, part.for_):
+                if isinstance(inner, Calc):
+                    if early and Earlier(inner) in held:
+                        inside_time.add(Earlier(inner))
+                    inside_time.add(inner)
+    outer_shares = [
+        item
+        for item in held
+        if isinstance(item, Calc) and isinstance(item.node, Share) and item not in inside_time
+    ]
     base, depth = (layer, calc_names), 0
     for item in sorted(held, key=lambda item: _periods_deep(ctx, item)):
-        if item in calc_names or isinstance(item, Calc) and isinstance(item.node, Rank):
+        if (
+            item in calc_names
+            or item in outer_shares
+            or isinstance(item, Calc)
+            and isinstance(item.node, Rank)
+        ):
             continue
         if _periods_deep(ctx, item) > depth:
             base, depth = (layer, dict(calc_names)), _periods_deep(ctx, item)
         calc_ctes, layer, value = _calc_layer(ctx, layer, keys, item, calc_names, window, base)
+        ctes += calc_ctes
+        calc_names[item] = value
+    for item in outer_shares:
+        if item in calc_names:
+            continue
+        visible = _shown_rows(
+            layer, calc_names, fill=fill, unfilled=unfilled, totals=totals, between=between
+        )
+        calc_ctes, layer, value = _calc_layer(
+            ctx, layer, keys, item, calc_names, window, base, visible=visible
+        )
         ctes += calc_ctes
         calc_names[item] = value
     for calc in calcs:
@@ -338,15 +371,11 @@ def build_answer(
     where: list[SqlExpr] = []
     if start is not None:
         where.append(SqlBinary(layer.keys[0], ">=", start))
-    # With a fill the rows from before the window stay too, as rows of 0.
-    own_rows = layer.has_row if fill else layer.atoms.get(WindowRows(), layer.has_row)
-    if own_rows is not None and (totals or between or not fill):
-        counts = [own_rows, *(calc_names[RowsRead(calc)] for calc in totals)]
-        counts += [] if layer.filled is None else [layer.filled]
-        where.append(boolean_chain("OR", [SqlBinary(n, ">", SqlLiteral(0)) for n in counts]))
-    if unfilled:
-        assert layer.filled is not None
-        where.append(SqlBinary(layer.filled, "=", SqlLiteral(0)))
+    shown = _shown_rows(
+        layer, calc_names, fill=fill, unfilled=unfilled, totals=totals, between=between
+    )
+    if shown is not None:
+        where.append(shown)
     post = []
     if ordered and ctx.call.having:
         ranks = {
@@ -789,6 +818,30 @@ def _periods_deep(ctx: Ctx, item: Calc | Earlier) -> int:
     return deep + moved
 
 
+def _shown_rows(
+    layer: Relation,
+    calc_names: Mapping[CalcKey, SqlExpr],
+    *,
+    fill: bool,
+    unfilled: bool,
+    totals: list[Calc],
+    between: list[Calc],
+) -> SqlExpr | None:
+    """Which rows of ``layer`` belong in the answer: real rows, filled rows, and rows read by a
+    total, excluding rows kept only to feed earlier-period calculations."""
+    # With a fill the rows from before the window stay too, as rows of 0.
+    own_rows = layer.has_row if fill else layer.atoms.get(WindowRows(), layer.has_row)
+    tests: list[SqlExpr] = []
+    if own_rows is not None and (totals or between or not fill):
+        counts = [own_rows, *(calc_names[RowsRead(calc)] for calc in totals)]
+        counts += [] if layer.filled is None else [layer.filled]
+        tests.append(boolean_chain("OR", [SqlBinary(n, ">", SqlLiteral(0)) for n in counts]))
+    if unfilled:
+        assert layer.filled is not None
+        tests.append(SqlBinary(layer.filled, "=", SqlLiteral(0)))
+    return boolean_chain("AND", tests) if tests else None
+
+
 def _calc_layer(
     ctx: Ctx,
     layer: Relation,
@@ -797,6 +850,8 @@ def _calc_layer(
     done: dict[CalcKey, SqlExpr],
     window: Window,
     base: tuple[Relation, dict[CalcKey, SqlExpr]],
+    *,
+    visible: SqlExpr | None = None,
 ) -> tuple[list[SqlCte], Relation, SqlExpr]:
     """A CTE that adds one time function's or share's value to every row of ``layer``, and where
     the layer says which of its rows were added (``has_row``), how many a sum over earlier periods
@@ -813,7 +868,9 @@ def _calc_layer(
         return wide if early and (wide in layer.atoms or wide in done) else part
 
     reads: SqlExpr | None = None  # the rows each row of the layer holds for a time function
-    if isinstance(node, TimeFunction) and layer.has_row is not None:
+    if (
+        isinstance(node, TimeFunction) or (isinstance(node, Share) and visible is None)
+    ) and layer.has_row is not None:
         has_row = layer.has_row if early else layer.atoms.get(WindowRows(), layer.has_row)
         reads = _rows_held(ctx, calc, has_row, done)
     rows_read: SqlExpr | None = None
@@ -884,6 +941,8 @@ def _calc_layer(
                 if key.kind == "by" and across not in {key.name, key.reference}
             ]
         value = value_over(layer, done)
+        if visible is not None:
+            value = SqlCase([SqlCaseWhen(visible, value)])
         computed = divide(ctx.dialect, value, SqlWindow(SqlCall("SUM", [value]), partition))
     elif node.function in {"running", "ytd", "qtd", "mtd"}:
         assert period is not None

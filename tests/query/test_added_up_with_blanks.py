@@ -133,3 +133,72 @@ def test_a_difference_with_a_blank_period_is_not_added_up_across_periods(ask):
     result = ask("sold - planned_or_blank", BY_MONTH)
     assert result.columns[-1].may_be_added_up.across_periods is False
     assert ask("sold - planned", BY_MONTH).columns[-1].may_be_added_up.across_periods is True
+
+
+def test_previous_past_data_through_is_not_added_up_across_groups(ask, verifier_warehouse):
+    """Past data_through, fill: zero stops and can drop groups with non-zero earlier values."""
+    past = {
+        "from": "2026-01",
+        "to": "2026-02",
+        "grain": "month",
+        "fill": "zero",
+        "now": "2026-01-31T00:00:00Z",
+    }
+    grouped = ask("previous(sold, 1 month)", past)
+    ungrouped = ask("previous(sold, 1 month)", past, ())
+    assert grouped.columns[-1].may_be_added_up.across_groups is False
+    feb_grouped = sum(row[-1] for row in grouped.rows if str(row[0])[:7] == "2026-02" and row[-1])
+    feb_ungrouped = next(row[-1] for row in ungrouped.rows if str(row[0])[:7] == "2026-02")
+    assert feb_grouped == 7 and feb_ungrouped == 27 and feb_grouped != feb_ungrouped
+
+    sparse = verifier_warehouse.build(
+        graph="entities: [sale]\n",
+        models={
+            "sparse_sales": (
+                "table: sparse_sales\n"
+                "keys: {id: primary sale}\n"
+                "clocks: [sold_on]\n"
+                "dimensions: [region]\n"
+                "measures:\n"
+                "  amount: sum(amount)\n"
+            )
+        },
+        tables={
+            "sparse_sales": (
+                [("id", "int"), ("region", "text"), ("sold_on", "date"), ("amount", "int")],
+                [(1, "North", "2025-01-05", 10), (2, "East", "2025-03-05", 30)],
+            )
+        },
+    )
+    window = {
+        "from": "2025-01",
+        "to": "2025-03",
+        "grain": "month",
+        "fill": "zero",
+        "now": "2025-01-31T00:00:00Z",
+    }
+    by_region = query(
+        sparse,
+        {"metrics": [{"x": "previous(amount, 2 months)"}], "by": ["region"], "time": window},
+        connection=verifier_warehouse.connection,
+    )
+    whole = query(
+        sparse,
+        {"metrics": [{"x": "previous(amount, 2 months)"}], "by": [], "time": window},
+        connection=verifier_warehouse.connection,
+    )
+    assert by_region.columns[-1].may_be_added_up.across_groups is False
+    mar_grouped = sum(row[-1] for row in by_region.rows if str(row[0])[:7] == "2025-03" and row[-1])
+    mar_whole = next(row[-1] for row in whole.rows if str(row[0])[:7] == "2025-03")
+    assert mar_grouped == 0 and mar_whole == 10
+
+    within = query(
+        sparse,
+        {
+            "metrics": [{"x": "previous(amount, 2 months)"}],
+            "by": ["region"],
+            "time": {**window, "to": "2025-01"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert within.columns[-1].may_be_added_up.across_groups is True

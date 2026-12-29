@@ -7,6 +7,7 @@ reads the earlier rows of every group. The expected rows are worked out here in 
 
 import datetime as dt
 
+import duckdb
 import pytest
 
 from semantic_rails import query
@@ -154,3 +155,72 @@ def test_a_column_of_a_table_that_ends_earlier_leaves_no_group_out(built):
     assert [row[1:] for row in beside] == [["east", 12, 0], ["north", 2, 0], ["west", 0, 0]]
     unfilled = _asked(built, [*total, "refunded"], ["region.name"], fill="none", **june).rows
     assert beside == unfilled
+
+
+def test_a_share_beside_rolling_past_data_through_excludes_hidden_groups(duckdb_built, tmp_path):
+    """Groups absent in a period past data_through are not counted in a share's denominator."""
+    sparse = duckdb_built(
+        tmp_path / "sparse",
+        graph="entities: [sale]\n",
+        models={
+            "sales": (
+                "table: sales\n"
+                "keys: {id: primary sale}\n"
+                "clocks: [sold_on]\n"
+                "dimensions: [region]\n"
+                "measures:\n"
+                "  amount: sum(amount)\n"
+            )
+        },
+        tables={
+            "sales": (
+                [("id", "int"), ("region", "text"), ("sold_on", "date"), ("amount", "int")],
+                [(1, "North", "2025-01-05", 10), (2, "East", "2025-03-05", 30)],
+            )
+        },
+    )
+    time = {
+        "from": "2025-01",
+        "to": "2025-03",
+        "grain": "month",
+        "fill": "zero",
+        "now": "2025-01-31T00:00:00Z",
+    }
+    share = {"s": "share(amount + 1 across region)"}
+    with duckdb.connect(sparse.connection["path"], read_only=True) as plain:
+        march_sql = plain.execute(
+            "WITH m AS ("
+            "  SELECT region, SUM(amount) + 1 AS v"
+            "  FROM shop.sales"
+            "  WHERE sold_on >= DATE '2025-03-01' AND sold_on < DATE '2025-04-01'"
+            "  GROUP BY region"
+            ") SELECT region, v * 1.0 / SUM(v) OVER () FROM m ORDER BY region"
+        ).fetchall()
+    expected_march = {region: float(val) for region, val in march_sql}
+    assert expected_march == {"East": 1.0}
+
+    alone = query(
+        sparse.package,
+        {"metrics": [share], "by": ["region"], "time": time},
+        connection=sparse.connection,
+    )
+    beside_rolling = query(
+        sparse.package,
+        {"metrics": [{"r": "rolling(amount, 1 month)"}, share], "by": ["region"], "time": time},
+        connection=sparse.connection,
+    )
+    beside_nested_prev = query(
+        sparse.package,
+        {
+            "metrics": [{"p": "previous(previous(amount, 1 month), 1 month)"}, share],
+            "by": ["region"],
+            "time": time,
+        },
+        connection=sparse.connection,
+    )
+    for result in (alone, beside_rolling, beside_nested_prev):
+        assert result.rows is not None and result.not_measured == [], result.message
+        march = {row[1]: float(row[-1]) for row in result.rows if str(row[0])[:7] == "2025-03"}
+        assert march == pytest.approx(expected_march)
+        jan = {row[1]: float(row[-1]) for row in result.rows if str(row[0])[:7] == "2025-01"}
+        assert jan == pytest.approx({"East": 1 / 12, "North": 11 / 12})
