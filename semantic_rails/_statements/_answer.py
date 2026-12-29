@@ -289,6 +289,9 @@ def build_answer(
             and _periods_deep(ctx, calc) > 1
         ]
     # Without the fill, the rows of the filled answer less those the fill added.
+    # fill_periods already crosses every period with every group, so with mark=True it holds the
+    # post-data_through rows a running total or nested previous needs without stacking
+    # _with_every_group on top of filled.
     unfilled = bool(totals or between) and ctx.fill_zero and not fill_allowed
     if fill or unfilled:
         assert grain is not None
@@ -296,13 +299,13 @@ def build_answer(
             ctx, layer, grain, read_window, mark=bool(totals or between)
         )
         ctes += fill_ctes
-    start = None
-    if read_window != window and grain is not None and window.start is not None:
-        start = ctx.bucket(grain, ctx.day_literal(window.start))
-    if totals or between:
+    elif totals or between:
         assert grain is not None
         group_ctes, layer = _with_every_group(ctx, layer, grain, totals + between, window)
         ctes += group_ctes
+    start = None
+    if read_window != window and grain is not None and window.start is not None:
+        start = ctx.bucket(grain, ctx.day_literal(window.start))
     calc_names: dict[CalcKey, SqlExpr] = {}
     # Earlier periods are read from the last layer before the first of their depth, which holds all
     # they need. Read from the layer before it, each would double the work of a call: DuckDB plans a
@@ -1190,8 +1193,9 @@ def fill_periods(
     mark: bool = False,
 ) -> tuple[list[SqlCte], Relation]:
     """Every period of the window up to the earliest data_through, crossed with the groups seen,
-    each count and sum 0 where the group has no rows. ``mark`` tells the rows read (``has_row``)
-    from those added (``filled``)."""
+    each count and sum 0 where the group has no rows. ``mark`` keeps every period-group pair
+    (including those after data_through) and tells the rows read (``has_row``) from those the
+    fill added up to data_through (``filled``)."""
     periods = ctx.name("periods")
     through_ctes, through = through_period(ctx, grain)
     spine_ctes, spine = _spine(ctx, layer, grain, window, through)
@@ -1229,12 +1233,10 @@ def fill_periods(
     joins.append(SqlJoin("LEFT", SqlTableRef(layer.name, layer.name), boolean_chain("AND", tests)))
     joins.append(SqlJoin("CROSS", SqlTableRef(through, through)))
     # A (group, period) pair after data_through's period is shown only when it has rows, never
-    # as 0.
-    kept = SqlBinary(
-        SqlBinary(SqlIdentifier([every, "k0"]), "<=", SqlIdentifier([through, "p"])),
-        "OR",
-        SqlBinary(layer.keys[0], "IS NOT", SqlLiteral(None)),
-    )
+    # as 0. With ``mark``, those pairs stay with has_row = 0 and filled = 0 so running totals and
+    # nested previous can read earlier rows of every group without another pass over ``filled``.
+    within = SqlBinary(SqlIdentifier([every, "k0"]), "<=", SqlIdentifier([through, "p"]))
+    kept = SqlBinary(within, "OR", SqlBinary(layer.keys[0], "IS NOT", SqlLiteral(None)))
     name = ctx.name("filled")
     fields = [SqlField(SqlIdentifier([every, "k0"]), "k0")]
     fields += [SqlField(g, f"k{i}") for i, g in enumerate(group_keys, start=1)]
@@ -1244,10 +1246,14 @@ def fill_periods(
     ]
     if mark:
         one, zero = SqlLiteral(1), SqlLiteral(0)
+        filled_row = SqlBinary(added, "AND", within)
         fields.append(SqlField(SqlCase([SqlCaseWhen(added, zero)], one), "h"))
-        fields.append(SqlField(SqlCase([SqlCaseWhen(added, one)], zero), "f"))
+        fields.append(SqlField(SqlCase([SqlCaseWhen(filled_row, one)], zero), "f"))
     query = SqlSelect(
-        select=fields, from_table=SqlTableRef(every, every), joins=joins, where=[kept]
+        select=fields,
+        from_table=SqlTableRef(every, every),
+        joins=joins,
+        where=[] if mark else [kept],
     )
     ctes.append(SqlCte(name, query))
     relation = Relation.projected(name, layer)
