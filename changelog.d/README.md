@@ -14,9 +14,17 @@ the placeholder line sits under `## Unreleased` in `CHANGELOG.md`.
 - Only this README and fragments live here: dotfiles, editor backups and subdirectories fail
   `check`.
 
-Entries are user-facing: say what changed for people using Semantic Rails, not how it was
-implemented. Write paths and links as they will read from `CHANGELOG.md`. `security`
-fragments use neutral wording (what changed, not how to exploit it) until any advisory is public.
+## Writing style
+
+Write for someone deciding whether to upgrade, not as a commit log:
+
+- Lead with a short bold topic and user impact (1–2 crisp sentences), not implementation details.
+- Call out breaking or answer-changing behavior clearly.
+- Write paths and links as they will read from `CHANGELOG.md`.
+- Keep `security` fragments neutral (what changed, not how to exploit it) until any advisory is
+  public.
+
+## Releasing
 
 ```bash
 uv run python scripts/changelog_fragments.py check    # validate fragments (CI runs this)
@@ -30,3 +38,8 @@ uv run python scripts/changelog_fragments.py release --version 0.4.0 --date 2026
 fragments. Bullets keep file-name order compared as text (`142-…` sorts before `99-…`), so
 zero-pad a numeric prefix if the order matters. `--version` also takes a pre-release such as
 `0.4.0rc1`.
+
+After running `release`, do a quick editorial pass on the new section in `CHANGELOG.md`: group
+related items (for example, by warehouse or feature area), merge overlapping bullets, and tighten
+wording so the release notes stay punchy and scannable rather than reading like a raw fragment
+dump.
