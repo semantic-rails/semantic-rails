@@ -71,6 +71,7 @@ FORMAT_CODES = frozenset(
         "gaps_not_snapshot",
         "empty_not_summable",
         "measure_where_reads_other_table",
+        "measure_where_names_entity",
         "count_distinct_key_column",
         "count_distinct_undeclared_column",
         "allow_cannot_widen",

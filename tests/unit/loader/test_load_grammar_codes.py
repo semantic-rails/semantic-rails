@@ -474,6 +474,24 @@ CASES = [
         "for",
     ),
     (
+        "a measure where on an entity in place of its key column",
+        (ES, "where status = 'delivered'", "where user is not null"),
+        "measure_where_names_entity",
+        "emails_delivered:",
+        "sender_user_id in place of user",
+    ),
+    (
+        "a measure where on an entity inside or and not",
+        (
+            ES,
+            "where status = 'delivered'",
+            "where status = 'delivered' or not campaign in ('a', 'b')",
+        ),
+        "measure_where_names_entity",
+        "emails_delivered:",
+        "campaign_id in place of campaign",
+    ),
+    (
         "count_distinct of a key column",
         (ES, "count_distinct(account)", "count_distinct(sender_user_id)"),
         "count_distinct_key_column",
@@ -789,6 +807,13 @@ LOADS = [
         "count_distinct of a role",
         [(ACC, "accounts: count()", "accounts: count()\n  owners: count_distinct(owner)")],
     ),
+    (
+        "a measure where on a dimension named like an entity",
+        [
+            (ES, "dimensions: [status]", "dimensions: [status, user]"),
+            (ES, "where status = 'delivered'", "where user is not null"),
+        ],
+    ),
     ("by the one clock", [(SMS, "sum(cost_usd) as usd", "sum(cost_usd) by sent_at as usd")]),
     (
         "where, by and as in that order",
@@ -902,6 +927,54 @@ def test_a_form_the_spec_allows_loads_with_no_finding(pigeon_texts, load, edit, 
     result = load(pigeon_texts)
     assert result.findings == (), show(result)
     assert result.loaded is not None
+
+
+# A key column with the name of its entity or role is that entity to count_distinct, and a column
+# to a measure's where.
+@pytest.mark.parametrize("key", ["foreign code", "foreign batch as code"], ids=["entity", "role"])
+def test_a_key_column_named_like_what_it_carries_is_counted_and_read(load, show, key):
+    entity = key.split()[1]
+    files = {
+        "package.yml": "warehouse: duckdb\nschema: main\n",
+        "graph.yml": f"entities: [{entity}]\n",
+        "models/uses.yml": f"table: uses\nkeys: {{code: {key}}}\nmeasures:\n"
+        "  codes: count_distinct(code)\n  coded: count() where code is not null\n",
+        "models/members.yml": f"table: members\nkeys: {{id: primary {entity}}}\n",
+    }
+    result = load(files)
+    assert result.findings == (), show(result)
+
+
+def test_a_key_column_named_like_another_entity_is_still_refused(load, has, show):
+    files = {
+        "package.yml": "warehouse: duckdb\nschema: main\n",
+        "graph.yml": "entities: [batch, code]\n",
+        "models/uses.yml": "table: uses\nkeys:\n  code: foreign batch\n  code_id: foreign code\n"
+        "measures:\n  codes: count_distinct(code)\n",
+    }
+    result = load(files)
+    assert has(result, "count_distinct_key_column", "models/uses.yml", 6), show(result)
+
+
+@pytest.mark.parametrize(
+    "key, name, fix",
+    [
+        ("agent_user_id: foreign user as agent", "agent", "agent_user_id in place of agent"),
+        ("site_no + user_no: foreign user", "user", "site_no and user_no in place of user"),
+        ("user_id: primary user", "user", "user_id in place of user"),
+    ],
+    ids=["role", "several columns", "primary"],
+)
+def test_a_measure_where_on_what_a_key_carries_names_the_key_column(load, show, key, name, fix):
+    files = {
+        "package.yml": "warehouse: duckdb\nschema: main\n",
+        "graph.yml": "entities: [user]\n",
+        "models/uses.yml": f"table: uses\nkeys:\n  {key}\nmeasures:\n"
+        f"  uses: count() where {name} is not null and {name} != 3\n",
+    }
+    (finding,) = [f for f in load(files).findings if f.severity == "error"]
+    assert (finding.code, finding.line) == ("measure_where_names_entity", 5), finding
+    assert fix in finding.fix
 
 
 # ---------------------------------------------------------------- what the forms that load become

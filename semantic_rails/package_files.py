@@ -846,9 +846,31 @@ class ModelRules:
                         "(<measure> where ...) > 0]",
                     )
                     break
+            self.where_names_entity(name, at, line)
             if line.function == "count_distinct" and isinstance(line.argument, Reference):
                 self.count_distinct(name, at, line.argument)
         return governance
+
+    def where_names_entity(self, name: str, loc: Loc, line: MeasureLine) -> None:
+        """A measure's where reads columns, so the name of an entity or a role this table holds a
+        key of is refused, unless the file also names a column that way, whatever its case."""
+        m = self.m
+        listed = [*m.dimensions, *m.derived, *m.clocks, *m.unique, *(m.valid or [])]
+        listed += [column for key in self.keys for column in key.columns]
+        columns = {column.lower() for column in listed}
+        for target in columns_read(line.where):
+            held = [k for k in self.keys if target == (k.spec.role or k.spec.entity)]
+            if target.lower() in columns or not held:
+                continue
+            what = "role" if held[0].spec.role else "entity"
+            keys = " and ".join(held[0].columns)
+            self.add(
+                "measure_where_names_entity",
+                loc,
+                f"The where of {name} names the {what} {target}; it reads columns of this table only.",
+                f"{keys} in place of {target}; or, if the table has a column "
+                f"{target}, list it under dimensions:",
+            )
 
     def classify_issue(self, name: str, line: MeasureLine, fault: GrammarError, at: Loc) -> Issue:
         loc: Loc = ("measures", name)
@@ -890,16 +912,17 @@ class ModelRules:
         if len(argument.steps) != 1:
             return  # a chain: a prefix pins the way
         target = argument.steps[0].name
-        for key in self.keys:
-            if target in key.columns:
-                counted = key.spec.role or key.spec.entity
-                self.add(
-                    "count_distinct_key_column",
-                    loc,
-                    f"{name} counts the key column {target}; a distinct count names the entity it carries.",
-                    f"{name}: count_distinct({counted})",
-                )
-                return
+        carried = [key.spec.role or key.spec.entity for key in self.keys if target in key.columns]
+        if target in carried:
+            return  # the column has the name of what it carries, which is what the line counts
+        if carried:
+            self.add(
+                "count_distinct_key_column",
+                loc,
+                f"{name} counts the key column {target}; a distinct count names the entity it carries.",
+                f"{name}: count_distinct({carried[0]})",
+            )
+            return
         if target in self.m.dimensions or target in self.m.derived:
             return
         roles = {k.spec.role for k in self.keys if k.spec.role} | set(self.context.roles)
