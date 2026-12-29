@@ -60,13 +60,18 @@ _READS_ALSO: dict[str, tuple[str, ...]] = {
         "two_plain_keys",
         "allow_cannot_widen",
     ),
-    "clocks": ("unknown_clock", "snapshot_every_not_clock"),
-    "dimensions": ("count_distinct_undeclared_column", "rollup_not_in_model"),
+    "clocks": ("unknown_clock", "snapshot_every_not_clock", "measure_where_names_entity"),
+    "dimensions": (
+        "count_distinct_undeclared_column",
+        "measure_where_names_entity",
+        "rollup_not_in_model",
+    ),
     "derived": (
         "derived_not_allowed_here",
         "count_distinct_undeclared_column",
         "rollup_not_in_model",
         "measure_where_reads_other_table",
+        "measure_where_names_entity",
     ),
     "snapshot": (
         "last_needs_snapshot",
@@ -77,7 +82,8 @@ _READS_ALSO: dict[str, tuple[str, ...]] = {
         "allow_cannot_widen",
     ),
     "measures": ("rollup_not_in_model", "rollup_measure_not_summable"),
-    "valid": ("primary_with_valid", "derived_not_allowed_here"),
+    "unique": ("measure_where_names_entity",),
+    "valid": ("primary_with_valid", "derived_not_allowed_here", "measure_where_names_entity"),
 }
 
 

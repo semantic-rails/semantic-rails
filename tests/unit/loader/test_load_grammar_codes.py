@@ -3,6 +3,8 @@ with what its fix names; and the one-file forms that load."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from semantic_rails.grammar import CallNode, ChainStep, If, Lit, Reference, TextMatch
@@ -474,6 +476,24 @@ CASES = [
         "for",
     ),
     (
+        "a measure where on an entity in place of its key column",
+        (ES, "where status = 'delivered'", "where user is not null"),
+        "measure_where_names_entity",
+        "emails_delivered:",
+        "sender_user_id in place of user",
+    ),
+    (
+        "a measure where on an entity inside or and not",
+        (
+            ES,
+            "where status = 'delivered'",
+            "where status = 'delivered' or not campaign in ('a', 'b')",
+        ),
+        "measure_where_names_entity",
+        "emails_delivered:",
+        "campaign_id in place of campaign",
+    ),
+    (
         "count_distinct of a key column",
         (ES, "count_distinct(account)", "count_distinct(sender_user_id)"),
         "count_distinct_key_column",
@@ -789,6 +809,13 @@ LOADS = [
         "count_distinct of a role",
         [(ACC, "accounts: count()", "accounts: count()\n  owners: count_distinct(owner)")],
     ),
+    (
+        "a measure where on a dimension named like an entity",
+        [
+            (ES, "dimensions: [status]", "dimensions: [status, user]"),
+            (ES, "where status = 'delivered'", "where user is not null"),
+        ],
+    ),
     ("by the one clock", [(SMS, "sum(cost_usd) as usd", "sum(cost_usd) by sent_at as usd")]),
     (
         "where, by and as in that order",
@@ -902,6 +929,125 @@ def test_a_form_the_spec_allows_loads_with_no_finding(pigeon_texts, load, edit, 
     result = load(pigeon_texts)
     assert result.findings == (), show(result)
     assert result.loaded is not None
+
+
+# A key column with the name of its entity or role is that entity to count_distinct, and a column
+# to a measure's where.
+@pytest.mark.parametrize("key", ["foreign code", "foreign batch as code"], ids=["entity", "role"])
+def test_a_key_column_named_like_what_it_carries_is_counted_and_read(load, show, key):
+    entity = key.split()[1]
+    files = {
+        "package.yml": "warehouse: duckdb\nschema: main\n",
+        "graph.yml": f"entities: [{entity}]\n",
+        "models/uses.yml": f"table: uses\nkeys: {{code: {key}}}\nmeasures:\n"
+        "  codes: count_distinct(code)\n  coded: count() where code is not null\n",
+        "models/members.yml": f"table: members\nkeys: {{id: primary {entity}}}\n",
+    }
+    result = load(files)
+    assert result.findings == (), show(result)
+
+
+def test_a_key_column_named_like_another_entity_is_still_refused(load, has, show):
+    files = {
+        "package.yml": "warehouse: duckdb\nschema: main\n",
+        "graph.yml": "entities: [batch, code]\n",
+        "models/uses.yml": "table: uses\nkeys:\n  code: foreign batch\n  code_id: foreign code\n"
+        "measures:\n  codes: count_distinct(code)\n",
+    }
+    result = load(files)
+    assert has(result, "count_distinct_key_column", "models/uses.yml", 6), show(result)
+
+
+def uses(keys: list[str], where: str, extra: str = "") -> dict[str, str]:
+    """A package with one table of these key lines, and one measure with this where."""
+    lines = "".join(f"  {key}\n" for key in keys)
+    return {
+        "package.yml": "warehouse: duckdb\nschema: main\n",
+        "graph.yml": "entities: [user]\n",
+        "models/uses.yml": f"table: uses\nkeys:\n{lines}measures:\n  uses: count() where {where}\n"
+        + extra,
+    }
+
+
+# the key lines, the name in the where, and what the fix starts with
+IN_A_WHERE = {
+    "plain": (["user_id: foreign user"], "user", "user_id in place of user;"),
+    "primary": (["user_id: primary user"], "user", "user_id in place of user;"),
+    "role": (["agent_id: foreign user as agent"], "agent", "agent_id in place of agent;"),
+    "entity behind its one role": (
+        ["agent_id: foreign user as agent"],
+        "user",
+        "agent_id in place of user;",
+    ),
+    "entity with a plain key beside a role": (
+        ["agent_id: foreign user as agent", "user_id: foreign user"],
+        "user",
+        "user_id in place of user;",
+    ),
+    "entity behind two roles": (
+        ["agent_id: foreign user as agent", "site_no + owner_no: foreign user as owner"],
+        "user",
+        "the key of the role meant, in place of user: agent_id (the agent) or "
+        "site_no + owner_no (the owner);",
+    ),
+}
+
+
+@pytest.mark.parametrize("keys, name, fix", IN_A_WHERE.values(), ids=IN_A_WHERE)
+def test_a_measure_where_on_what_a_key_carries_names_the_key_column(load, show, keys, name, fix):
+    result = load(uses(keys, f"{name} is not null and {name} != 3"))
+    (finding,) = [f for f in result.findings if f.code == "measure_where_names_entity"]
+    assert (finding.severity, finding.line) == ("error", 4 + len(keys)), show(result)
+    assert finding.fix.startswith(fix), finding.fix
+    replacement = fix.split(" in place of ")[0]
+    if " " not in replacement:
+        written = f"{replacement} is not null and {replacement} != 3"
+        assert not has_errors(load(uses(keys, written)))
+
+
+def has_errors(result) -> bool:
+    return any(finding.severity == "error" for finding in result.findings)
+
+
+@pytest.mark.parametrize(
+    "keys, name",
+    [
+        (["site_no + user_no: foreign user"], "user"),
+        (["site_no + user_no: foreign user as agent"], "agent"),
+        (["site_no + user_no: foreign user as agent"], "user"),
+    ],
+    ids=["entity", "role", "entity behind its role"],
+)
+def test_the_tests_offered_for_a_key_of_several_columns_load(load, show, keys, name):
+    result = load(uses(keys, f"{name} is not null"))
+    (finding,) = [f for f in result.findings if f.code == "measure_where_names_entity"]
+    offered = re.findall(r"\([^()]* null\)", finding.fix)
+    assert offered == [
+        "(site_no is not null and user_no is not null)",
+        "(site_no is null or user_no is null)",
+    ], finding.fix
+    for test in offered:
+        for written in (test, f"not {test} or site_no = 3"):
+            rewritten = load(uses(keys, written))
+            assert not has_errors(rewritten), show(rewritten)
+
+
+@pytest.mark.parametrize(
+    "derived",
+    ["user_id: user", "user_id: upper(user)", "user_id: coalesce(User, 'none')"],
+    ids=["a rename", "an expression", "in another case"],
+)
+def test_a_measure_where_may_read_a_column_that_a_derived_line_reads(load, show, derived):
+    extra = f"derived:\n  {derived}\n"
+    result = load(uses(["user_id: foreign user"], "user is not null", extra))
+    assert not has_errors(result), show(result)
+
+
+def test_a_derived_line_that_cannot_be_read_is_the_one_fault(load, show):
+    extra = "derived:\n  user_id: upper(user\n"
+    result = load(uses(["user_id: foreign user"], "user is not null", extra))
+    codes = [finding.code for finding in result.findings if finding.severity == "error"]
+    assert codes and "measure_where_names_entity" not in codes, show(result)
 
 
 # ---------------------------------------------------------------- what the forms that load become

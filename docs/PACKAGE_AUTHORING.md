@@ -292,9 +292,10 @@ measures:
 | Written | Finding | Instead |
 |---|---|---|
 | `count(x)`, `count(*)`, `count(distinct x)` | `count_takes_nothing` | `count()`, or `count_distinct(account)` |
-| `count_distinct(account_id)`, a key column | `count_distinct_key_column` | `count_distinct(account)` |
+| `count_distinct(account_id)`, a key column whose entity or role has another name | `count_distinct_key_column` | `count_distinct(account)` |
 | `count_distinct` of a column not listed | `count_distinct_undeclared_column` | an entity, a role, a chain that pins a way (`campaign.account`) or a listed dimension |
 | a dotted name in a measure's `where`, which reads only this table's columns | `measure_where_reads_other_table` | filter in a call's `for` or a metric's `for:` |
+| `sum(x) where account is not null`, an entity or a role of this table's keys | `measure_where_names_entity` | the key column, `account_id`, or a test of each column of a longer key; a column named `account` is listed under `dimensions`, unless a `derived` line reads it |
 | `emails_sent year to date` | `time_word` | `ytd(emails_sent)` in a metric or a call |
 | `additive:` or `caveat:` | `unknown_key` | `allow:` without `sum`; meaning goes in `description` |
 | `empty:` on a measure that is not a `sum`, `last` or `first` | `empty_not_summable` | remove `empty:` |
@@ -652,8 +653,9 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `allow_unknown`.
 - **Lines**: `bad_key_line`, `bad_arrow`, `unknown_function`, `bad_call`, `unknown_word`,
   `count_takes_nothing`, `like_refused`, `text_word_letter`, `time_word`, `unknown_unit`,
-  `reserved_word`, `unknown_clock`, `measure_where_reads_other_table`, `count_distinct_key_column`,
-  `count_distinct_undeclared_column`, `derived_reads_derived`, `derived_not_allowed_here`.
+  `reserved_word`, `unknown_clock`, `measure_where_reads_other_table`, `measure_where_names_entity`,
+  `count_distinct_key_column`, `count_distinct_undeclared_column`, `derived_reads_derived`,
+  `derived_not_allowed_here`.
 - **Tables**: `primary_with_valid`, `role_on_primary`, `two_plain_keys`, `snapshot_sum`,
   `snapshot_bare_statistic`, `snapshot_count`, `last_needs_snapshot`, `snapshot_of_not_held`,
   `snapshot_composite_key`, `snapshot_every_not_clock`, `gaps_not_snapshot`, `empty_not_summable`, `allow_cannot_widen`.
