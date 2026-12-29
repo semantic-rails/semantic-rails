@@ -8,6 +8,7 @@ engine's, it writes over nobody's files, and the SQL it translates reads the sam
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import random
 import subprocess
@@ -243,6 +244,8 @@ def everything(folder: Path) -> dict[str, bytes]:
         "link to a folder",
         "package is a link",
         "bad record",
+        "another tool's record",
+        "a record of other files",
     ],
 )
 def test_a_folder_with_other_work_in_it_is_left_alone(change: str, tmp_path: Path) -> None:
@@ -274,11 +277,90 @@ def test_a_folder_with_other_work_in_it_is_left_alone(change: str, tmp_path: Pat
         (out / "package").rename(tmp_path / "moved")
         (out / "package").symlink_to(tmp_path / "moved", target_is_directory=True)
     else:
-        (out / "converted.json").write_text(json.dumps({"files": {"../other/orders.yml": "0"}}))
+        record = json.loads((out / "converted.json").read_text())
+        if change == "bad record":
+            record["files"]["../other/orders.yml"] = hashlib.sha256(b"mine: 1").hexdigest()
+        else:  # every hash is right
+            (out / "notes.txt").write_text("my notes")
+            record["files"]["notes.txt"] = hashlib.sha256(b"my notes").hexdigest()
+            if change == "another tool's record":
+                record["written_by"] = "another tool"
+        (out / "converted.json").write_text(json.dumps(record))
     before = everything(tmp_path)
     with pytest.raises(NotOurs):
         conversion.write(out)
     assert everything(tmp_path) == before
+
+
+@pytest.mark.parametrize("writer", [None, "another tool", "tools/metricflow_converter/convert.py"])
+def test_a_folder_of_another_tool_is_left_alone(writer: str | None, tmp_path: Path) -> None:
+    """Its `converted.json` has our form and lists `notes.txt` with the right hash."""
+    from mfconv.files import NotOurs
+
+    record: dict[str, Any] = {"files": {"notes.txt": hashlib.sha256(b"my notes").hexdigest()}}
+    if writer:
+        record["written_by"] = writer
+    (tmp_path / "notes.txt").write_text("my notes")
+    (tmp_path / "converted.json").write_text(json.dumps(record))
+    before = everything(tmp_path)
+    with pytest.raises(NotOurs, match="converted.json"):
+        report.Conversion(EDGE).write(tmp_path)
+    assert everything(tmp_path) == before
+
+
+def with_metric(name: str, base: str, where: str, **parts: Any) -> report.Conversion:
+    """The edge project with one more metric: a copy of `base` with a filter of its own."""
+    manifest = copy.deepcopy(EDGE)
+    metric = copy.deepcopy(next(m for m in manifest["metrics"] if m["name"] == base))
+    metric |= {"name": name, "filter": {"where_filters": [{"where_sql_template": where}]}}
+    metric["type_params"] |= parts
+    manifest["metrics"].append(metric)
+    return report.Conversion(manifest)
+
+
+PAID = "{{ Dimension('order_id__status') }} = 'paid'"
+REVENUE = {"name": "revenue", "filter": None, "alias": None}
+
+
+def test_or_zero_over_a_filtered_metric_is_declined_with_its_filter() -> None:
+    """The engine's formulas have no coalesce, and the measure that reads 0 has no filter."""
+    conversion = with_metric(
+        "paid_or_zero", "net_revenue", PAID, expr="coalesce(revenue, 0)", metrics=[REVENUE]
+    )
+    assert "coalesce" in conversion.builder.failed["paid_or_zero"]
+    assert "paid_or_zero" not in conversion.builder.metric_lines
+    parts = conversion.manifest.ledger.under("metric:paid_or_zero")
+    assert "metric:paid_or_zero/filter[0]" in [p.path for p in parts]
+    assert {p.status for p in parts} == {"unsupported"}
+
+
+def test_a_share_keeps_the_brackets_of_its_filter() -> None:
+    share = {"expr": "revenue / sum(revenue) over ()"}
+    where = f"{PAID} and ({PAID} or {{{{ Dimension('order_id__is_test') }}}})"
+    lines = with_metric(
+        "paid_share", "net_revenue", where, **share, metrics=[REVENUE]
+    ).builder.metric_lines
+    assert lines["paid_share"]["is"] == (
+        "share(revenue where status = 'paid' and (status = 'paid' or is_test = true))"
+    )
+    earlier = REVENUE | {"offset_window": {"count": 1, "granularity": "month"}}
+    failed = with_metric(
+        "earlier_share", "net_revenue", PAID, **share, metrics=[earlier]
+    ).builder.failed
+    assert "earlier_share" in failed
+
+
+def test_a_filter_on_a_balance_points_to_the_check_beside_a_call() -> None:
+    """The closing day depends on the periods asked for, so the report offers no query of its own."""
+    where = "{{ Entity('account') }} = 3"
+    entry = with_metric("balance_of_3", "balance", where).manifest.ledger.entries[
+        "metric:balance_of_3"
+    ]
+    notes = " ".join(entry.notes)
+    assert entry.status == "assumed" and "`check` beside each call" in notes
+    assert "select " not in notes
+    where = "{{ Metric('balance', group_by=['account']) }} > 3"
+    assert "large_balance" in with_metric("large_balance", "balance", where).builder.failed
 
 
 def test_a_second_run_replaces_its_own_files_and_removes_its_stale_ones(tmp_path: Path) -> None:

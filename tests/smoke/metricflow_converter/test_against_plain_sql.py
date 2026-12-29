@@ -8,6 +8,7 @@ call, the engine answers it, and the rows must be those of the question's own SQ
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import math
@@ -248,8 +249,15 @@ def in_order(rows: list[Any]) -> list[list[Any]]:
     return sorted(([cell(v) for v in row] for row in rows), key=lambda row: str(row[0]))
 
 
-def package_of(name: str, requests: dict[str, Any], folder: Path) -> tuple[Any, dict[str, Any]]:
+def package_of(
+    name: str, requests: dict[str, Any], folder: Path, more: Any = ()
+) -> tuple[Any, dict[str, Any]]:
+    """The converted package and calls. `more` holds a new metric's name, the one it copies and its filter."""
     manifest = json.loads((HERE / "manifests" / f"{name}.json").read_text(encoding="utf-8"))
+    for new, base, where in more:
+        metric = copy.deepcopy(next(m for m in manifest["metrics"] if m["name"] == base))
+        metric |= {"name": new, "filter": {"where_filters": [{"where_sql_template": where}]}}
+        manifest["metrics"].append(metric)
     conversion = Conversion(manifest, name=name)
     calls = convert_requests(conversion.builder, requests)
     conversion.write(folder, {"calls.yml": dump(calls)})
@@ -301,22 +309,32 @@ def test_a_conversion_metric_is_declined_with_the_reason(tmp_path: Path) -> None
     assert "count conversions differently" in declined(calls)["rate"]
 
 
+@pytest.mark.parametrize("filtered", ["the request", "the metric"])
 def test_a_check_query_names_the_period_where_an_assumption_fails(
-    shop: tuple[Path, Any, dict[str, Any]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    filtered: str,
+    shop: tuple[Path, Any, dict[str, Any]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """MetricFlow filters a balance and then finds the closing day, the engine the other way round.
     Account 3 has no row on the last day of January and of March, and has one on that of February."""
     from run_checks import main
 
     folder = shop[0]
-    asked = {
+    account_3 = "{{ Entity('account') }} = 3"
+    asked: dict[str, Any] = {
         "metrics": ["balance"],
         "group_by": ["metric_time__month"],
-        "where": ["{{ Entity('account') }} = 3"],
         "start": "2026-01-01",
         "end": "2026-03-31",
     }
-    _, calls = package_of("edge", {"account_3": asked}, tmp_path)
+    more = []
+    if filtered == "the request":
+        asked["where"] = [account_3]
+    else:
+        asked["metrics"] = ["balance_of_3"]
+        more = [("balance_of_3", "balance", account_3)]
+    _, calls = package_of("edge", {"account_3": asked}, tmp_path, more)
     assert calls["account_3"]["check"]
     assert main(str(tmp_path / "calls.yml"), str(folder / "shop.duckdb")) == 1
     said = capsys.readouterr().out

@@ -1487,6 +1487,9 @@ class Builder:
             self.ledger.set(
                 metric.path, UNSUPPORTED, str(error), action=self._advice(metric, str(error))
             )
+            for part in self.ledger.under(metric.path):
+                if part.path != metric.path:  # one may have been set before the reason was found
+                    self.ledger.set(part.path, UNSUPPORTED, f"as {metric.path}")
             return None
         finally:
             self._busy.pop()
@@ -1627,11 +1630,15 @@ class Builder:
                     "a filter on a balance read per member: MetricFlow filters first and reads each member's last row that passes, "
                     "the engine reads the last row and then filters it"
                 )
-            check = self.closing_day_check(agg, host, [tree for tree, _ in rows], "day")
+            if cohorts:
+                raise Untranslatable("a Metric(...) filter on a balance read on a closing day")
+            # declines a balance whose day no query can read, as the check beside a call must
+            self.closing_day_check(agg, host, [tree for tree, _ in rows], None)
             result.note(
                 ASSUMED,
-                "MetricFlow filters first and then finds the last day; the engine finds the last day of the whole table. "
-                f"The two agree when that day has a row that passes the filter. They agree for every period when this returns no row: {check}",
+                "MetricFlow filters first and then finds the closing day; the engine finds the closing day of the whole table. "
+                "The two agree in a period whose closing day has a row that passes the filter. Which day closes depends on the periods a call asks for, "
+                "so no one query settles it: give your requests to --requests and run the query under `check` beside each call",
             )
         if cohorts or any(t.path for t in targets):
             base = self.base(agg, fill, result)
@@ -1726,7 +1733,7 @@ class Builder:
         if entries:
             helper = self._internal_name(f"{result.name}_{name}_cohort")
             self.metric_lines[helper] = {
-                "is": text.strip("()") if cond else text,
+                "is": _bare(text),
                 "for": entries,
                 "internal": True,
             }
@@ -1769,7 +1776,8 @@ class Builder:
         factors: dict[str, str] = {}
         inputs: dict[str, tuple[Input, Result]] = {}
         for item in metric.inputs:
-            text, inner = self._factor(self._with_metric_filter(metric, item), result)
+            item = self._with_metric_filter(metric, item)
+            text, inner = self._factor(item, result)
             alias = (item.alias or item.name).lower()
             if factors.get(alias, text) != text:
                 raise Untranslatable(f"two inputs named {alias}")
@@ -1889,6 +1897,11 @@ class Builder:
         )
 
 
+def _bare(factor: str) -> str:
+    """A factor without the brackets around a filtered one. A bracket of the filter itself stays."""
+    return factor[1:-1] if factor.startswith("(") else factor
+
+
 class _Formula:
     """Writes a derived metric's SQL as a formula over its inputs."""
 
@@ -1968,8 +1981,8 @@ class _Formula:
                 "a window function other than a metric over its own total, for all rows or by metric_time"
             )
         alias = self._alias(top)
-        inner = self.inputs[alias][1]
-        if not inner.additive or inner.time:
+        item, inner = self.inputs[alias]
+        if not inner.additive or inner.time or item.offset_window:
             raise Untranslatable("a share of a metric that does not add up")
         grain = found[0][1] if found and found[0] else None
         self.result.time.append(("share", grain))
@@ -1981,7 +1994,7 @@ class _Formula:
                 else "the total is that of the whole answer: ask it with no time grain, since the engine takes the total of each period"
             ),
         )
-        return f"share({self.factors[alias].strip('()')})"
+        return f"share({_bare(self.factors[alias])})"
 
     def _or_zero(self, node: Node) -> str:
         """coalesce(m, 0) over a plain sum or count is the same measure that reads 0 where it is blank."""

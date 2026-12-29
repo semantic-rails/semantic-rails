@@ -30,8 +30,9 @@ It exits 0 when it wrote the files, 1 when `--check` found a fault, and 2 when i
 - `calls.yml`, with `--requests`: a call for each request, or `not_expressible` with the reason. A
   `note` states how the rows can differ. The queries under `check` return the periods where an
   assumption doesn't hold; on a DuckDB file `run_checks.py` runs them all.
-- `converted.json`: the hash of each file. The next run replaces only files that still have it. A
-  folder that holds anything else, or a file edited since, is left as it is.
+- `converted.json`: the converter's name and the hash of each file. The next run replaces only files
+  that still have it. A folder that holds anything else, another tool's `converted.json` or a file
+  edited since is left as it is.
 
 The same input gives the same bytes.
 
@@ -61,6 +62,9 @@ These are the differences to know:
   set `timezone:` in `package.yml`.
 - **Attributes that change over time.** MetricFlow cuts an event's time to its day before it looks up
   the version; the package uses the exact time. They differ on the day of a change.
+- **A filter on a balance.** MetricFlow filters and then finds the closing day; the package finds the
+  closing day of the whole table. The day depends on the periods you ask for, so the query that shows
+  where they differ is in `calls.yml`, under `check` beside each call.
 - **A date filter on a balance** can read blank where MetricFlow finds an earlier closing day. Use
   `start` and `end`.
 - **`semantic-rails check` on a balance.** A balance that MetricFlow reads on the last day with any row
@@ -70,7 +74,7 @@ These are the differences to know:
 - **Empty groups and periods.** Rows that are blank in every metric are left out, and periods before
   the first or after the last day with data can differ. The call's `note` says so.
 - **Unknown keys** of a model, a metric or the manifest are reported. Those inside a filter, a time
-  spine or an export are not. Some lines on the parts of a metric that was left out can read exact.
+  spine or an export are not.
 
 It leaves out conversion metrics, since the two tools count conversions differently, and declines
 requests that the engine has no form for: a metric that moves along the clock over two tables, or a

@@ -1,17 +1,24 @@
 """Writes the converter's files into a folder without touching anything it did not write itself.
 
-`converted.json` in that folder holds the SHA-256 of every file of the last run. A new run replaces or
-removes a file only when it still has those bytes. Anything else in the way (a file written by hand, one
-edited since, a link) stops the run before the first byte is written.
+`converted.json` in that folder holds the converter's name and the SHA-256 of every file of the last run.
+A new run replaces or removes a file only when that record is the converter's own, names no path but those
+the converter writes, and the file still has those bytes. Anything else in the way (another tool's record,
+a file written by hand, one edited since, a link) stops the run before the first byte is written.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+import re
+from pathlib import Path
 
 RECORD = "converted.json"
+WRITER = "tools/metricflow_converter/convert.py"
+OUTPUTS = re.compile(
+    r"report\.md|report\.json|saved_queries\.yml|calls\.yml"
+    r"|package/(package|graph|metrics/metrics|models/[a-z][a-z0-9_]*)\.yml"
+)
 
 
 class NotOurs(Exception):
@@ -22,32 +29,24 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _inside(relative: str) -> bool:
-    path = PurePosixPath(relative)
-    return (
-        bool(path.parts)
-        and not path.is_absolute()
-        and "\\" not in relative
-        and "\0" not in relative
-        and not {"..", "."} & set(path.parts)
-    )
-
-
 def _record(out: Path) -> dict[str, str]:
+    """The files of the last run, or none when any part of the record is not the converter's."""
     path = out / RECORD
     if path.is_symlink() or not path.exists():
         return {}
     try:
-        found = json.loads(path.read_text(encoding="utf-8"))["files"]
-        return {str(k): str(v) for k, v in found.items() if _inside(str(k))}
-    except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        files = {str(k): str(v) for k, v in record["files"].items()}
+        ours = record["written_by"] == WRITER and all(OUTPUTS.fullmatch(name) for name in files)
+    except (ValueError, KeyError, TypeError, AttributeError):
         return {}
+    return files if ours else {}
 
 
 def write_all(out: Path, files: dict[str, str]) -> None:
     for relative in files:
-        if not _inside(relative) or relative == RECORD:
-            raise NotOurs(f"{relative!r} is no path inside the output folder")
+        if not OUTPUTS.fullmatch(relative):
+            raise NotOurs(f"{relative!r} is no path the converter writes")
     before = _record(out)
     held = (
         {p.relative_to(out).as_posix(): p for p in sorted((out / "package").rglob("*"))}
@@ -94,7 +93,7 @@ def write_all(out: Path, files: dict[str, str]) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(text.encode("utf-8"))
     record = {
-        "written_by": "tools/metricflow_converter/convert.py",
+        "written_by": WRITER,
         "files": {k: _hash(v.encode("utf-8")) for k, v in sorted(files.items())},
     }
     (out / RECORD).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
