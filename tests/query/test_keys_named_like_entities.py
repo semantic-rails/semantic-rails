@@ -88,3 +88,65 @@ def test_the_same_measures_by_an_attribute_of_the_entity(shop, plain_sql):
         f"select c.kind, {PLAIN} from shop.redemptions r left join shop.codes c on c.code = r.code group by 1"
     )
     assert sorted(map(list, reply.rows), key=str) == sorted(expected, key=str)
+
+
+# A table whose key is derived from the column `account`, and one whose key has two columns.
+BALANCES = {
+    "derived": """\
+table: balances
+derived:
+  account_id: account
+keys:
+  account_id: foreign account
+measures:
+  kept: sum(balance) where account is not null
+""",
+    "several": """\
+table: balances
+keys:
+  site_no + account_no: foreign account
+measures:
+  kept: sum(balance) where (site_no is not null and account_no is not null)
+  left: sum(balance) where (site_no is null or account_no is null)
+""",
+}
+BALANCE_ROWS = (
+    [("account", "text?"), ("site_no", "int?"), ("account_no", "int?"), ("balance", "int")],
+    [
+        ("a", 1, 1, 2),
+        ("b", 1, None, 3),
+        (None, 2, 1, 7),
+        (None, None, 4, 11),
+        (None, None, None, 13),
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "model, call, plain",
+    [
+        ("derived", ["kept"], "select sum(balance) from shop.balances where account is not null"),
+        (
+            "several",
+            ["kept", "left"],
+            "select sum(case when site_no is not null and account_no is not null then balance end), "
+            "sum(case when site_no is null or account_no is null then balance end) "
+            "from shop.balances",
+        ),
+    ],
+    ids=["the column a derived key reads", "a key of several columns"],
+)
+def test_a_where_beside_an_entity_reads_the_columns(tmp_path, duckdb_built, model, call, plain):
+    import duckdb
+
+    built = duckdb_built(
+        tmp_path,
+        graph="entities: [account]\n",
+        models={"balances": BALANCES[model]},
+        tables={"balances": BALANCE_ROWS},
+    )
+    reply = query(built.package, {"metrics": call}, connection=built.connection)
+    assert reply.verdict == "defined", reply.message
+    with duckdb.connect(built.connection["path"], read_only=True) as connection:
+        expected = connection.execute(plain).fetchall()
+    assert [list(row) for row in reply.rows] == [list(row) for row in expected]

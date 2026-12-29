@@ -501,6 +501,22 @@ class KeyRead:
     spec: KeySpec
 
 
+def _key_in_a_where(target: str, keys: list[KeyRead]) -> str:
+    """What a where tests in place of the entity or role that these keys carry."""
+    if len(keys) > 1:
+        meant = " or ".join(f"{key.raw} (the {key.spec.role})" for key in keys)
+        return f"the key of the role meant, in place of {target}: {meant}"
+    columns = keys[0].columns
+    if len(columns) == 1:
+        return f"{columns[0]} in place of {target}"
+    present = " and ".join(f"{column} is not null" for column in columns)
+    blank = " or ".join(f"{column} is null" for column in columns)
+    return (
+        f"test each column of the key in place of {target}, such as ({present}) for a row with a "
+        f"key, or ({blank}) for a row without one"
+    )
+
+
 class ModelRules:
     """The grammar step of one model file: every one-line string read by the grammar, and the rules
     that read several keys of the file."""
@@ -855,21 +871,27 @@ class ModelRules:
         """A measure's where reads columns, so the name of an entity or a role this table holds a
         key of is refused, unless the file also names a column that way, whatever its case."""
         m = self.m
+        if len(self.derived_trees) < len(m.derived):
+            return  # a derived line that could not be read may name the column
         listed = [*m.dimensions, *m.derived, *m.clocks, *m.unique, *(m.valid or [])]
         listed += [column for key in self.keys for column in key.columns]
+        listed += [column for tree in self.derived_trees.values() for column in columns_read(tree)]
         columns = {column.lower() for column in listed}
         for target in columns_read(line.where):
-            held = [k for k in self.keys if target == (k.spec.role or k.spec.entity)]
-            if target.lower() in columns or not held:
+            if target.lower() in columns:
                 continue
-            what = "role" if held[0].spec.role else "entity"
-            keys = " and ".join(held[0].columns)
+            roles = [key for key in self.keys if key.spec.role == target]
+            held = roles or [key for key in self.keys if key.spec.entity == target]
+            if not held:
+                continue
+            plain = [key for key in held if key.spec.role is None]
             self.add(
                 "measure_where_names_entity",
                 loc,
-                f"The where of {name} names the {what} {target}; it reads columns of this table only.",
-                f"{keys} in place of {target}; or, if the table has a column "
-                f"{target}, list it under dimensions:",
+                f"The where of {name} names the {'role' if roles else 'entity'} {target}; it reads "
+                "columns of this table only.",
+                f"{_key_in_a_where(target, plain or held)}; or, if the table has a column {target}, "
+                "list it under dimensions:",
             )
 
     def classify_issue(self, name: str, line: MeasureLine, fault: GrammarError, at: Loc) -> Issue:

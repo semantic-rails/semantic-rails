@@ -295,7 +295,7 @@ measures:
 | `count_distinct(account_id)`, a key column whose entity or role has another name | `count_distinct_key_column` | `count_distinct(account)` |
 | `count_distinct` of a column not listed | `count_distinct_undeclared_column` | an entity, a role, a chain that pins a way (`campaign.account`) or a listed dimension |
 | a dotted name in a measure's `where`, which reads only this table's columns | `measure_where_reads_other_table` | filter in a call's `for` or a metric's `for:` |
-| `sum(x) where account is not null`, an entity or a role of this table's keys | `measure_where_names_entity` | the key column, `account_id`; a column named `account` is listed under `dimensions` |
+| `sum(x) where account is not null`, an entity or a role of this table's keys | `measure_where_names_entity` | the key column, `account_id`, or a test of each column of a longer key; a column named `account` is listed under `dimensions`, unless a `derived` line reads it |
 | `emails_sent year to date` | `time_word` | `ytd(emails_sent)` in a metric or a call |
 | `additive:` or `caveat:` | `unknown_key` | `allow:` without `sum`; meaning goes in `description` |
 | `empty:` on a measure that is not a `sum`, `last` or `first` | `empty_not_summable` | remove `empty:` |
