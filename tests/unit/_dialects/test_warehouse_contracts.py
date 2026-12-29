@@ -17,7 +17,7 @@ from semantic_rails._view_slots import values_for
 from semantic_rails.api import check_package
 from semantic_rails.call import Call, parse_call
 from semantic_rails.compiler import build_statements
-from semantic_rails.dialects import supported_warehouses
+from semantic_rails.dialects import dialect_for_warehouse, supported_warehouses
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.loader import load_package_texts
 from semantic_rails.renderer import render_statement
@@ -722,6 +722,39 @@ def test_summaries_try_cast_only_text(warehouse):
     if warehouse == "bigquery":
         refused = r"TRY_CAST|\bDOUBLE\b"
     assert not any(re.search(refused, sql) for sql in [out.sql, *(s.sql for s in out.sql_also)])
+
+
+# `concat(name, ' ', floor)`. DuckDB and PostgreSQL skip a blank part. Elsewhere CONCAT is blank when a
+# part is, so a blank part is written as ''. A part's text is CONCAT's own, since a cast drops a
+# column's collation on Snowflake. Athena's CONCAT takes nothing but texts, and has no collations.
+_SKIPS_A_BLANK = "CONCAT(s.name, ' ', s.floor)"
+_BLANK_WITH_A_PART = (
+    "CONCAT(COALESCE(CONCAT(s.name, ''), ''), ' ', COALESCE(CONCAT(s.floor, ''), ''))"
+)
+JOINED = {
+    "duckdb": _SKIPS_A_BLANK,
+    "motherduck": _SKIPS_A_BLANK,
+    "ducklake": _SKIPS_A_BLANK,
+    "postgres": _SKIPS_A_BLANK,
+    "snowflake": _BLANK_WITH_A_PART,
+    "bigquery": _BLANK_WITH_A_PART,
+    "databricks": _BLANK_WITH_A_PART,
+    "athena": (
+        "CONCAT(COALESCE(CAST(s.name AS VARCHAR), ''), ' ', COALESCE(CAST(s.floor AS VARCHAR), ''))"
+    ),
+    "clickhouse": (
+        "CONCAT(COALESCE(toString(s.name), ''), COALESCE(toString(' '), ''), "
+        "COALESCE(toString(s.floor), ''))"
+    ),
+}
+
+
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+def test_a_joined_text_reads_a_blank_part_as_no_text(warehouse):
+    parts = [SqlIdentifier(["s", "name"]), SqlLiteral(" "), SqlIdentifier(["s", "floor"])]
+    joined = dialect_for_warehouse(warehouse).scalar_call("CONCAT", parts)
+    read = SqlSelect([SqlField(joined, "door")], SqlTableRef("mail.stays", "s"))
+    assert JOINED[warehouse] in render_statement(read, warehouse).sql
 
 
 def test_compared_routes_number_their_rows_in_an_order():

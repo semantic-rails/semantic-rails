@@ -92,6 +92,8 @@ SQL_FUNCTION_NAMES = frozenset(
         # (dialects.SnowflakeDialect.number_or_blank).
         "AS_DOUBLE",
         "AVG",
+        # Databricks: a half to the even number (dialects.DatabricksDialect.cast_call).
+        "BROUND",
         "CEIL",
         "CEILING",
         "COALESCE",

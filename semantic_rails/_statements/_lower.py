@@ -159,7 +159,8 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     if name == "date_add":
         amount = row_value(ctx, node.args[1], column)
         start = row_value(ctx, node.args[2], column)
-        return ReplayTimestamp.result(dialect.date_add(_word(node.args[0]), amount, start), start)
+        moved = dialect.later(_word(node.args[0]), amount, start, ctx.zone, compared=False)
+        return ReplayTimestamp.result(moved, start)
     if name == "date_diff":
         start = row_value(ctx, node.args[1], column)
         end = row_value(ctx, node.args[2], column)

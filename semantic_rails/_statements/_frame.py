@@ -17,7 +17,9 @@ through a LEFT join on the counted row's key for that entity.
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Any, Literal
 
 from semantic_rails.dialects import BigQueryDialect
@@ -57,7 +59,17 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._formula import Atom, Converted, Leaf, Members, PerStat, evaluate, parts, require_numeric
+from ._formula import (
+    Atom,
+    Converted,
+    Leaf,
+    Members,
+    PerStat,
+    evaluate,
+    over_no_rows,
+    parts,
+    require_numeric,
+)
 from ._lower import condition, row_value
 from ._shown import Shown
 from ._source import Source
@@ -125,6 +137,7 @@ class Relation:
     additive: dict[Atom, bool]
     summed: frozenset[Atom] = frozenset()
     has_row: SqlExpr | None = None  # 1 for a row the read gave, 0 for one a period was added for
+    filled: SqlExpr | None = None  # 1 for a row that ``fill`` added, shown whatever it holds
 
     @classmethod
     def projected(cls, name: str, source: Grouped | Relation) -> Relation:
@@ -142,6 +155,9 @@ class Relation:
             None
             if isinstance(source, Grouped) or source.has_row is None
             else column("h", source.has_row),
+            None
+            if isinstance(source, Grouped) or source.filled is None
+            else column("f", source.filled),
         )
 
 
@@ -160,7 +176,7 @@ def grouped(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     built = [_part(ctx, shape, group) for group in _groups(ctx, atoms)]
     if len(built) == 1:
         return built[0]
-    return _stack(ctx, shape, built)
+    return side_by_side(ctx, shape, built)
 
 
 def zero_where_no_row(ctx: Ctx, value: SqlExpr, none: SqlExpr) -> SqlExpr:
@@ -201,6 +217,7 @@ def _groups(ctx: Ctx, atoms: list[Atom]) -> list[list[Atom]]:
         if isinstance(atom, Converted):
             groups.setdefault(("conversion", atom), []).append(atom)
             continue
+        assert isinstance(atom, Leaf)
         measure = ctx.measure(atom.measure)
         own = ctx.package.measures.get(atom.measure)
         cut = (measure.model, measure.clock, _pick(ctx, atom), own and own.gaps, atom.for_)
@@ -222,6 +239,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         return _per_part(ctx, shape, atoms)
     if isinstance(first, Converted):
         return _conversion_part(ctx, shape, first)
+    assert isinstance(first, Leaf)
     lead = ctx.measure(first.measure)
     if ctx.model(lead.model).snapshot is not None:
         return _snapshot_part(ctx, shape, lead, [a for a in atoms if isinstance(a, Leaf)])
@@ -699,7 +717,8 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     alias = ctx.name("converted")
     at = SqlIdentifier([alias, "t"])
     starts = _event_time(ctx, reader.clock)
-    ends = ctx.dialect.date_add(node.unit, SqlLiteral(node.count), starts)
+    count = SqlLiteral(node.count)
+    ends = ctx.dialect.later(node.unit, count, starts, ctx.zone, compared=True)
     # Joined on every key, the time test inside the count: ClickHouse takes no inequality
     # between two tables in a join's ON under join_use_nulls.
     on = boolean_chain(
@@ -785,12 +804,11 @@ def for_cte(ctx: Ctx, shape: Shape, entry: ForEntry) -> tuple[SqlCte, bool, bool
     inner = grouped(ctx, Shape(keys, window, shape.grain, (), filters=False), list(leaves))
     value = evaluate(ctx, formula, lambda atom: inner.atoms[atom])
     test = SqlBinary(value, entry.op, SqlLiteral(_number(entry.number)))
-    # An entity with no rows reads as a group with no rows: a
-    # count, a sum that may be added up and a distinct count read 0, and anything else, a metric
-    # made of others among them, reads blank, which passes no test. Where it reads 0 and 0
-    # passes, the members pass less the ones that fail.
-    reads_zero = entry.measure in ctx.package.measures and all(inner.additive.values())
-    passing = not (_zero_passes(entry) and reads_zero)
+    # An entity with no rows reads as a group with no rows: a count, a sum that may be added up
+    # and a distinct count read 0, anything else reads blank, and a metric reads what its formula
+    # makes of those. A blank passes no test. Where the value passes, the members pass less the
+    # ones that fail.
+    passing = not _passes(over_no_rows(ctx, formula, inner.additive), entry)
     if not passing:
         test = SqlBinary(SqlLiteral(False), "=", test)
         test = SqlBinary(test, "OR", SqlIsNull(value))
@@ -812,16 +830,14 @@ def for_scope(ctx: Ctx, shape: Shape, scope: Any) -> tuple[Window, bool]:
     return shape.window, ctx.grain is not None
 
 
-def _zero_passes(entry: ForEntry) -> bool:
-    number = entry.number
-    return {
-        "=": number == 0,
-        "!=": number != 0,
-        "<": number > 0,
-        "<=": number >= 0,
-        ">": number < 0,
-        ">=": number <= 0,
-    }[entry.op]
+def _passes(value: Fraction | None, entry: ForEntry) -> bool:
+    return value is not None and _COMPARED[entry.op](value, Fraction(entry.number))
+
+
+_COMPARED = {
+    "=": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt,
+    ">=": operator.ge,
+}  # fmt: skip
 
 
 def _number(value: Any) -> int | float:
@@ -1097,7 +1113,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
 
 
 # ---------------------------------------------------------------- side by side
-def _stack(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
+def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
     """Several grouped reads side by side: UNION ALL, then one GROUP BY on the group columns."""
     ctes: list[SqlCte] = []
     order: list[Atom] = []

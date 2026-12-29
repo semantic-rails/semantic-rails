@@ -481,14 +481,15 @@ the list is `unknown_function`; `try_cast` names `cast`.
 | `abs`, `ceil`, `ceiling`, `floor`, `exp`, `ln`, `log`, `sqrt`, `length`, `lower`, `upper`, `trim` | one value; `log` is to base 10, `ln` natural; `trim` is not on ClickHouse |
 | `round(x[, n])` | a value, and optionally a whole number |
 | `power(x, y)`, `nullif(a, b)` | two values |
-| `coalesce(a, b, ...)`, `concat(a, b, ...)` | two or more values |
+| `coalesce(a, b, ...)` | two or more values |
+| `concat(a, b, ...)` | two or more values. A blank one reads as no text: `concat(first_name, ' ', last_name)` still names a person with no last name. Where all are blank, the text is empty and not blank. A value that is no text is written as the warehouse writes it: a whole number and, by default, a date (`2026-01-31`) the same on every one, but not always a decimal or a float (`1.50` or `1.5`), a time, or true and false (`true` or `t`). On Snowflake, BigQuery and Athena a value can't hold bytes (`BINARY`, `BYTES`, `VARBINARY`). |
 | `replace(t, from, to)` | three values |
 | `substr(t, start[, length])`, `substring` the same | `start` counts from 1 |
 | `now()` | the call's UTC timestamp, fixed once per call. Set `time.now` to replay it. For a package-local calendar day use `date_trunc('day', now())`. On Databricks, comparisons with zoned timestamps use UTC microseconds, so values within the same microsecond compare equal. |
 | `date_diff('<unit>', start, end)` | a unit (`minute` to `year`), then two values. Athena supports `day`, counting crossed midnight boundaries. |
 | `date_trunc('<grain>', x)` | a grain (`day` to `year`), then one value; a week starts on `week_start` |
 | `date_add('<unit>', n, date)` | a unit, a number, then a value |
-| `cast(x, '<type>')` | `double`, `integer`, `bigint`, `varchar`, `decimal(p,s)` |
+| `cast(x, '<type>')` | `double`, `integer`, `bigint`, `varchar`, `decimal(p,s)`. A cast to `integer` or `bigint` rounds to the nearest whole number on every warehouse; `floor(x)` gives the one below. |
 | `if(condition, a, b)` | a condition, then two values; nest it for more branches |
 
 ### Conditions
@@ -555,12 +556,19 @@ metric    := formula [ as unit_label ]
 - `share(emails_sent across account.plan)` divides each plan's count by the sum across plans
   within the same period and other grouping keys. Include `account.plan` in `by`. The call’s
   `where` changes the denominator. A `having` filter hides groups after computing their shares.
+  A share of an earlier period, `share(previous(emails_sent, 1 month) across account.plan)`, is
+  divided by the sum across every plan of that earlier period, those with no row in the period
+  shown included.
 - At day grain, `rolling(emails_sent, 7 days)` sums the current and preceding six days.
   `running(emails_sent)` accumulates from the start of the query window.
   `running(emails_sent over all time)` includes earlier visible history.
 - In each period shown, `rolling`, `running`, `ytd`, `qtd` and `mtd` list every group with a row in
   a period they read, also one with no row in the period shown, so the groups add up to the
   period's total.
+- `ytd`, `qtd` and `mtd` start again on the first day of each year, quarter or month, and end with
+  each period shown. By a period that can hold such a first day anywhere but at its start they are
+  refused, and the refusal offers the same question by day: all three by week, `mtd` by quarter,
+  `qtd` and `mtd` by year.
 - `rolling`, `running`, `ytd`, `qtd` and `mtd` accept additive totals and ratios of two such
   totals. For `delivery_rate: emails_delivered / emails_sent as percent`,
   `rolling(delivery_rate, 7 days)` divides the seven-day deliveries by the seven-day sends.
@@ -579,7 +587,8 @@ metric    := formula [ as unit_label ]
   define the filtered measure and convert to it: `paid_orders: count() where status = 'paid'`,
   then `conversion(sessions, paid_orders per customer, within 7 days)`. A paid order at the
   session start qualifies. One exactly seven days later falls outside the window
-  ([what a call's `where` reaches](QUERY_CALL.md#where)).
+  ([what a call's `where` reaches](QUERY_CALL.md#where)). A window in minutes or hours lasts that
+  long where the clocks change too.
   Each name after `per` must resolve on both measures. Use
   `conversion(actions, logins per user + account, within 7 days)` to match the same user in
   the same account. Each name appears once. A single dimension such as `per region` matches

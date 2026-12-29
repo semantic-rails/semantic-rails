@@ -350,8 +350,8 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   `to` may differ in size.
 - Write both `from` and `to`, or neither; with a grain and no window, every period that has rows.
 - With `fill: none` a period is shown when it has a row, and lists the groups that have one there.
-  A `rolling`, `running`, `ytd`, `qtd` or `mtd` column also lists each group with a row in an
-  earlier period that it reads. In that row a count or a sum beside it reads `0`, as in a filled
+  A `rolling`, `running`, `ytd`, `qtd` or `mtd` column, and a `share` of a `previous`, also lists
+  each group with a row in an earlier period that it reads. In that row a count or a sum beside it reads `0`, as in a filled
   period.
 - The output period column takes the grain’s name and holds the period’s first day. At month
   grain, order by `month desc` or include `month` in `show`.
@@ -395,7 +395,9 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
 - A snapshot measure is read on each period's closing day, the last day in the period on which
   its table holds any row. A `where` on anything but the snapshot's own clock chooses rows on that
   day and never moves it ([the rule](PACKAGE_AUTHORING.md#snapshot)); `unmatched` counts the
-  members with no row that day.
+  members with no row that day. A column's `read_on` lists those days. What `previous` reads of a
+  balance was read on an earlier period's closing day, which `read_on` doesn't list: a column that
+  reads nothing else has a null `read_on`.
 - A clock is named by its own name, never with a table; a borrowed clock as the table lists it.
   A measure that pins its clock (`count() by paid_at`) keeps it: a call naming another clock of
   that table is refused, and the reply offers the call with no `clock`. Several clocks, none pinned
@@ -647,7 +649,9 @@ send, and `closest` the names nearest an unknown one. Beside the rows, the reply
 and its days, the clock of each measure (and of a listing's rows when it reads a dated table), the
 way each entity was reached (`routing`), the scope of each `for` entry, how many empty periods were
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
-added up (`may_be_added_up`). A column's `unit` is the definition's label: `as percent` is a label
+added up (`may_be_added_up`). A sum or difference is not marked so when a measure in it reads blank
+where no row matched: its row is blank there, while the total counts the other side. Nor is `previous`
+across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50). `render_text(result)` prints it as text,
 compact by default; `include` adds the definitions used, the tables read and the SQL: the
 answer's, and that of each [statement beside it](#the-statements-a-call-runs).

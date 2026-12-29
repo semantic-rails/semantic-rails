@@ -2484,8 +2484,8 @@ requires-dist = [
     { name = "pyparsing", specifier = ">=3.3.3" },
     { name = "pytz", specifier = ">=2026.1.post1" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "snowflake-connector-python", marker = "extra == 'all'", specifier = ">=4.6.0,<5" },
-    { name = "snowflake-connector-python", marker = "extra == 'snowflake'", specifier = ">=4.6.0,<5" },
+    { name = "snowflake-connector-python", marker = "extra == 'all'", specifier = ">=4.7.4,<5" },
+    { name = "snowflake-connector-python", marker = "extra == 'snowflake'", specifier = ">=4.7.4,<5" },
     { name = "tzdata", specifier = ">=2026.2" },
 ]
 provides-extras = ["snowflake", "snowflake-adbc", "postgres", "bigquery", "databricks", "athena", "clickhouse", "all"]

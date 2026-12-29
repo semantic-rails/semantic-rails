@@ -58,6 +58,7 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     folds_unquoted_to_lower = True
     label = "Postgres"
     round_ties_to_even = True
+    concat_skips_blank = True
     # In quotes a 0 takes the type of the sum beside it in the CASE; a bare one is an integer,
     # which PostgreSQL puts beside no money and no interval.
     zero_sum = "0"
@@ -347,6 +348,22 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
                 time_of_day,
             )
         return super().date_add(unit, value_expr, date_expr)
+
+    def later(self, unit: str, count: Any, moment: Any, zone: str, *, compared: bool) -> Any:
+        # `date_add` reads an instant as its wall time in the session's zone, and 48 hours added to
+        # that end 47 or 49 hours later where the clocks change in between. So hours and minutes
+        # are added to the instant. A cast or a text says its own type, which is never an instant's.
+        moved = self.date_add(unit, count, moment)
+        known = isinstance(moment, SqlCast | SqlLiteral)
+        if zone == "UTC" or unit not in ("hour", "minute") or known:
+            return moved
+        span = SqlBinary(count, "*", self._one_unit_interval(unit))
+        if compared:
+            return SqlBinary(moment, "+", span)
+        # Then its wall time, since `date_add` gives a TIMESTAMP for a clock of every type.
+        aware = SqlBinary(_pg_type_name(moment), "=", SqlLiteral("timestamp with time zone"))
+        instant = SqlBinary(SqlCast(moment, "TIMESTAMPTZ"), "+", span)
+        return SqlCase([SqlCaseWhen(aware, SqlCast(instant, "TIMESTAMP"))], moved)
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on PG.

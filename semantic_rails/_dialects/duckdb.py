@@ -13,6 +13,7 @@ from .mixins import _NestedTimezone
 class DuckDbDialect(_NestedTimezone, SqlDialect):
     name: str = "duckdb"
     quoted_identifiers_case_sensitive = False
+    concat_skips_blank = True
     call_names = PORTABLE_CALL_NAMES | {
         "DATE_PART",
         "DATE_TRUNC",

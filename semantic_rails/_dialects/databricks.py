@@ -120,6 +120,35 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def cast_type_name(self, logical_type: str) -> str:
         return "STRING" if logical_type == "VARCHAR" else super().cast_type_name(logical_type)
 
+    def cast_call(self, value: Any, logical_type: str) -> Any:
+        # A cast to a whole number cuts the fraction off here, and refuses a text that has one
+        # (docs.databricks.com/aws/en/sql/language-manual/functions/cast), where DuckDB rounds: a
+        # float's half to the even number, a decimal's or a text's away from zero. The type is
+        # tested where the statement runs, so each branch must compile for every type: a float is
+        # read by its text, which gives the same DOUBLE, since an interval has no cast to one. A
+        # whole number keeps the plain cast, so a filter on it still reads as one on the column,
+        # and an instant keeps its own second.
+        if logical_type not in ("INTEGER", "BIGINT"):
+            return super().cast_call(value, logical_type)
+        kind = self._type_name(value)
+
+        def one_of(*names: str) -> Any:
+            return SqlIn(kind, [SqlLiteral(name) for name in names])
+
+        even = SqlCall("BROUND", [SqlCast(SqlCast(value, "STRING"), "DOUBLE")])
+        # DECIMAL(38,18) holds every whole number that a BIGINT does.
+        away_from_zero = SqlCall("ROUND", [SqlCast(value, "DECIMAL(38,18)")])
+        return SqlCase(
+            [
+                SqlCaseWhen(one_of("float", "double"), SqlCast(even, "BIGINT")),
+                SqlCaseWhen(
+                    one_of("tinyint", "smallint", "int", "bigint", "timestamp"),
+                    SqlCast(value, "BIGINT"),
+                ),
+            ],
+            SqlCast(away_from_zero, "BIGINT"),
+        )
+
     def quote_string_literal(self, value: str) -> str:
         return backslash_quoted_string_literal(value)
 

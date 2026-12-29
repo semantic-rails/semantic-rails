@@ -10,9 +10,11 @@ read through its own formula, its ``where`` and ``for:`` carried to every measur
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import operator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from semantic_rails._grammar.checks import window_form
@@ -98,7 +100,21 @@ class RowsRead:
     calc: Calc
 
 
-Atom = Leaf | PerStat | Members | Converted
+@dataclass(frozen=True)
+class Earlier:
+    """An atom or a share as a time function reads it over the periods before the call's window,
+    held apart where that window cuts its first period: there the function reads the days before
+    the window too, and a column beside it does not."""
+
+    part: Atom | Calc
+
+
+@dataclass(frozen=True)
+class WindowRows:
+    """How many rows of a group the call's own window holds, where ``Earlier`` ones are read."""
+
+
+Atom = Leaf | PerStat | Members | Converted | Earlier | WindowRows
 
 # What a formula's atoms and calcs read as, in the statement that evaluates it.
 AtomSql = Callable[[Atom], SqlExpr]
@@ -197,6 +213,43 @@ def evaluate(
     raise Unsupported(None, "a part of this formula cannot be read here")
 
 
+def over_no_rows(
+    ctx: Ctx,
+    formula: Any,
+    additive: Mapping[Atom, bool],
+    where: tuple[Any, ...] = (),
+    for_: tuple[ForEntry, ...] = (),
+) -> Fraction | None:
+    """The number ``evaluate`` gives where no row is read: 0 for each ``additive`` atom, blank
+    (None) for any other, and blank for arithmetic with a blank part or a division by 0."""
+    if isinstance(formula, Lit) and isinstance(formula.value, int | Decimal):
+        return Fraction(formula.value)
+    if isinstance(formula, Negative):
+        value = over_no_rows(ctx, formula.operand, additive, where, for_)
+        return None if value is None else -value
+    if isinstance(formula, Arithmetic):
+        left = over_no_rows(ctx, formula.left, additive, where, for_)
+        right = over_no_rows(ctx, formula.right, additive, where, for_)
+        if left is None or right is None or (formula.op == "/" and right == 0):
+            return None
+        return _ARITHMETIC[formula.op](left, right)
+    metric = ctx.package.metrics.get(formula.name) if isinstance(formula, NameRef) else None
+    if metric is not None:
+        extra = where if formula.where is None else (*where, formula.where)
+        return over_no_rows(ctx, metric.tree, additive, extra, (*for_, *metric.for_))
+    zero = SqlLiteral(0)
+    blank = SqlLiteral(None)
+    read = evaluate(
+        ctx, formula, lambda atom: zero if additive.get(atom) else blank, where=where, for_=for_
+    )
+    return Fraction(0) if read is zero else None
+
+
+_ARITHMETIC: dict[str, Callable[[Fraction, Fraction], Fraction]] = {
+    "+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv,
+}  # fmt: skip
+
+
 def _distinct(formula: DistinctCount, where: tuple[Any, ...], for_: tuple[ForEntry, ...]) -> Leaf:
     name = written(formula.dimension)
     return Leaf(f"count_distinct({name})", where, for_, distinct=name)
@@ -216,22 +269,56 @@ def _statistic(
     return Leaf(inner.name, extra, for_, stat=formula.stat, p=formula.p)
 
 
+def reads_back(calc: Calc) -> bool:
+    """Whether a calc reads its input before the call's window; ``running`` starts with it."""
+    node = calc.node
+    return isinstance(node, TimeFunction) and (node.function != "running" or node.over_all_time)
+
+
+def split_calcs(ctx: Ctx, formula: Any) -> list[Calc | Earlier]:
+    """The calcs of ``parts``, a share that a time function reads before the window held as
+    ``Earlier``. A time function sets what its own input reads, so it is one calc wherever it
+    stands."""
+    found: dict[Calc | Earlier, None] = {}
+
+    def visit(
+        formula: Any, earlier: bool, where: tuple[Any, ...], for_: tuple[ForEntry, ...]
+    ) -> None:
+        def calc(item: Calc) -> SqlExpr:
+            alone = isinstance(item.node, TimeFunction | At)
+            if not isinstance(item.node, At):
+                inner = reads_back(item) if alone else earlier
+                visit(item.node.input, inner, item.where, item.for_)
+            found[Earlier(item) if earlier and not alone else item] = None
+            return SqlLiteral(0)
+
+        evaluate(ctx, formula, lambda _: SqlLiteral(0), calc, where, for_)
+
+    visit(formula, False, (), ())
+    return list(found)
+
+
 def running_totals(ctx: Ctx, formula: Any) -> list[Calc]:
     """The sums over earlier periods that a column shows, alone or in arithmetic, a share or a
-    rank; a ``previous`` around one stands for it."""
+    rank; a ``previous`` around one stands for it. A share divides by such a sum whatever earlier
+    period it reads, so a ``previous`` inside one is there too."""
     found: list[Calc] = []
 
-    def calc(item: Calc) -> SqlExpr:
-        node = item.node
-        if isinstance(node, At):
+    def visit(formula: Any, shared: bool, where: Any = (), for_: Any = ()) -> None:
+        def calc(item: Calc) -> SqlExpr:
+            node = item.node
+            if isinstance(node, At):
+                return SqlLiteral(0)
+            before = len(found)
+            visit(node.input, shared or isinstance(node, Share), item.where, item.for_)
+            summed = shared or len(found) > before
+            if isinstance(node, TimeFunction) and (node.function in _SUMMING or summed):
+                found[before:] = [item]
             return SqlLiteral(0)
-        before = len(found)
-        evaluate(ctx, node.input, lambda _: SqlLiteral(0), calc, item.where, item.for_)
-        if isinstance(node, TimeFunction) and (node.function in _SUMMING or len(found) > before):
-            found[before:] = [item]
-        return SqlLiteral(0)
 
-    evaluate(ctx, formula, lambda _: SqlLiteral(0), calc)
+        evaluate(ctx, formula, lambda _: SqlLiteral(0), calc, where, for_)
+
+    visit(formula, False)
     return found
 
 
