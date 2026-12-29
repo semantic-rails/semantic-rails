@@ -1,0 +1,535 @@
+# Questions on a small shop with untidy data (`build_shop` in test_against_plain_sql.py), each with a
+# MetricFlow request on manifests/edge.json and an answer in plain SQL, written from the data and
+# not from what either tool returns. Revenue is the sum of an order's amount, whatever its status.
+# An order without an amount adds nothing to revenue and still is an order. All moments are UTC.
+revenue_by_region:
+  question: What is revenue of all orders (dated or not) by the customer's region, where orders without
+    a customer, with a customer missing from dim_customer, or with a customer without a region together
+    form one blank group (a region without orders is not listed)?
+  request:
+    metrics: [revenue]
+    group_by: [customer__region]
+    columns: {customer__region: region, revenue: revenue}
+  sql: |
+    -- The left join sends a blank, an unknown and a region-less customer to one blank group. LATAM has no orders.
+    select
+        c.region,
+        sum(o.amount) as revenue
+    from fct_order as o
+    left join dim_customer as c on o.customer_id = c.customer_id
+    group by c.region
+    order by c.region nulls last
+
+revenue_outside_eu:
+  question: What is revenue of all orders (dated or not) that are not known to come from an EU customer?
+    An order whose region is unknown for any reason counts.
+  request:
+    metrics: [revenue]
+    where:
+      - "{{ Dimension('customer__region') }} is distinct from 'EU'"
+    columns: {revenue: revenue}
+  sql: |
+    -- "is distinct from" keeps the unknown regions, which "<> 'EU'" would drop.
+    select sum(o.amount) as revenue
+    from fct_order as o
+    left join dim_customer as c on o.customer_id = c.customer_id
+    where c.region is distinct from 'EU'
+
+total_revenue_including_undated:
+  question: What is total revenue of all orders, the ones without an order date included?
+  request:
+    metrics: [revenue]
+    columns: {revenue: revenue}
+  sql: |
+    select sum(amount) as revenue
+    from fct_order
+
+revenue_january_by_calendar_day_end:
+  question: What is revenue of orders placed from 2026-01-01 through 2026-01-31, the whole of 31 January
+    included?
+  request:
+    metrics: [revenue]
+    start: 2026-01-01
+    end: 2026-01-31
+    columns: {revenue: revenue}
+  sql: |
+    -- A half-open range, so 31 January counts to its last second and 1 February 00:00 does not.
+    select sum(amount) as revenue
+    from fct_order
+    where ordered_at >= timestamp '2026-01-01 00:00:00'
+        and ordered_at < timestamp '2026-02-01 00:00:00'
+
+average_amount_by_month:
+  question: What is the average amount of orders by order month, over the orders whose amount is known?
+  request:
+    metrics: [average_amount]
+    group_by: [metric_time__month]
+    where:
+      - "{{ TimeDimension('metric_time', 'day') }} is not null"
+    columns: {metric_time__month: order_month, average_amount: average_amount}
+  sql: |
+    select
+        cast(date_trunc('month', ordered_at) as date) as order_month,
+        sum(amount) / count(amount) as average_amount
+    from fct_order
+    where ordered_at is not null
+    group by 1
+    order by 1
+
+revenue_per_order_by_month:
+  question: What is revenue divided by the number of all orders, those with an unknown amount included,
+    by order month?
+  request:
+    metrics: [revenue_per_order]
+    group_by: [metric_time__month]
+    where:
+      - "{{ TimeDimension('metric_time', 'day') }} is not null"
+    columns: {metric_time__month: order_month, revenue_per_order: revenue_per_order}
+  sql: |
+    -- count(*) keeps the nine May orders whose amount is unknown.
+    select
+        cast(date_trunc('month', ordered_at) as date) as order_month,
+        sum(amount) / count(*) as revenue_per_order
+    from fct_order
+    where ordered_at is not null
+    group by 1
+    order by 1
+
+revenue_every_month:
+  question: What is revenue in each month from January through June 2026, with 0 for a month without
+    orders?
+  request:
+    metrics: [revenue_or_zero]
+    group_by: [metric_time__month]
+    start: 2026-01-01
+    end: 2026-06-30
+    columns: {metric_time__month: order_month, revenue_or_zero: revenue}
+  sql: |
+    with months as (
+        select m as month_start
+        from generate_series(timestamp '2026-01-01', timestamp '2026-06-01', interval 1 month) as t(m)
+    )
+    select
+        cast(months.month_start as date) as order_month,
+        coalesce(sum(o.amount), 0) as revenue
+    from months
+    left join fct_order as o on date_trunc('month', o.ordered_at) = months.month_start
+    group by 1
+    order by 1
+
+net_revenue_by_region:
+  question: What is revenue minus refunds (all orders and refunds, dated or not) by the customer's region,
+    where a side with no rows counts as 0 and the blank group is defined as in revenue_by_region?
+  request:
+    metrics: [net_revenue_or_zero]
+    group_by: [customer__region]
+    columns: {customer__region: region, net_revenue_or_zero: net_revenue}
+  sql: |
+    -- Orders and refunds are stacked, not joined: a join on region would lose LATAM (refunds only) or multiply rows.
+    with movements as (
+        select customer_id, amount from fct_order
+        union all
+        select customer_id, -amount from fct_refund
+    )
+    select
+        c.region,
+        sum(movements.amount) as net_revenue
+    from movements
+    left join dim_customer as c on movements.customer_id = c.customer_id
+    group by c.region
+    order by c.region nulls last
+
+net_revenue_by_month:
+  question: What is revenue minus refunds by month from January through June 2026 (orders by order date,
+    refunds by refund date), where a side with no rows counts as 0?
+  request:
+    metrics: [net_revenue_or_zero]
+    group_by: [metric_time__month]
+    start: 2026-01-01
+    end: 2026-06-30
+    columns: {metric_time__month: month, net_revenue_or_zero: net_revenue}
+  sql: |
+    with movements as (
+        select ordered_at as moment, amount from fct_order
+        union all
+        select refunded_at, -amount from fct_refund
+    )
+    select
+        cast(date_trunc('month', moment) as date) as month,
+        sum(amount) as net_revenue
+    from movements
+    where moment >= timestamp '2026-01-01' and moment < timestamp '2026-07-01'
+    group by 1
+    order by 1
+
+refund_rate_by_month:
+  question: What are refunds divided by revenue by month from January through June 2026, 0 for a month
+    with revenue and no refunds, and blank for a month without revenue?
+  request:
+    metrics: [refund_rate_or_zero]
+    group_by: [metric_time__month]
+    start: 2026-01-01
+    end: 2026-06-30
+    columns: {metric_time__month: month, refund_rate_or_zero: refund_rate}
+  sql: |
+    -- April: refunds and no revenue, so blank. May and June: revenue and no refunds, so 0.
+    with months as (
+        select m as month_start
+        from generate_series(timestamp '2026-01-01', timestamp '2026-06-01', interval 1 month) as t(m)
+    ),
+    both_sides as (
+        select
+            month_start,
+            coalesce((select sum(amount) from fct_order where date_trunc('month', ordered_at) = month_start), 0) as revenue,
+            coalesce((select sum(amount) from fct_refund where date_trunc('month', refunded_at) = month_start), 0) as refunds
+        from months
+    )
+    select
+        cast(month_start as date) as month,
+        case when revenue <> 0 then refunds / revenue end as refund_rate
+    from both_sides
+    order by 1
+
+growth_from_previous_month:
+  question: For each month from February through June 2026, by what fraction did revenue change from
+    the previous calendar month, where a month without orders has revenue 0 (so April is -1), and the
+    fraction is blank when the previous month's revenue is 0 (May)?
+  request:
+    metrics: [revenue_growth_or_zero]
+    group_by: [metric_time__month]
+    start: 2026-02-01
+    end: 2026-06-30
+    columns: {metric_time__month: month, revenue_growth_or_zero: growth}
+  sql: |
+    with months as (
+        select m as month_start
+        from generate_series(timestamp '2026-01-01', timestamp '2026-06-01', interval 1 month) as t(m)
+    ),
+    monthly as (
+        select
+            month_start,
+            coalesce((select sum(amount) from fct_order where date_trunc('month', ordered_at) = month_start), 0) as revenue
+        from months
+    )
+    select
+        cast(this.month_start as date) as month,
+        case when previous.revenue <> 0 then (this.revenue - previous.revenue) / previous.revenue end as growth
+    from monthly as this
+    inner join monthly as previous on previous.month_start = this.month_start - interval 1 month
+    order by 1
+
+balance_on_last_day_of_month:
+  question: What was the total balance on the last day of data (fct_balance_day) in each month from
+    January through March 2026, counting only accounts with a row on that very day?
+  request:
+    metrics: [balance]
+    group_by: [metric_time__month]
+    start: 2026-01-01
+    end: 2026-03-31
+    columns: {metric_time__month: month, balance: balance}
+  sql: |
+    -- Account 3 has no row on 31 January and 31 March; account 6 has a blank balance on 28 February. Neither adds.
+    with closing as (
+        select date_trunc('month', balance_day) as month_start, max(balance_day) as last_day
+        from fct_balance_day
+        group by 1
+    )
+    select
+        cast(closing.month_start as date) as month,
+        sum(b.balance) as balance
+    from closing
+    inner join fct_balance_day as b on b.balance_day = closing.last_day
+    group by 1
+    order by 1
+
+balance_last_known_of_each_account:
+  question: What was the total over accounts of each account's last recorded balance row within the
+    month, for January through March 2026 (an account with no row in the month adds nothing, and so
+    does a last row whose balance is blank)?
+  request:
+    metrics: [balance_last_known]
+    group_by: [metric_time__month]
+    start: 2026-01-01
+    end: 2026-03-31
+    columns: {metric_time__month: month, balance_last_known: balance}
+  sql: |
+    -- Reads "last recorded balance row" as the last row, even when its balance is blank: account 6 adds nothing in
+    -- February, because its row of 28 February is blank.
+    with last_rows as (
+        select
+            date_trunc('month', balance_day) as month_start,
+            account_id,
+            max(balance_day) as last_day
+        from fct_balance_day
+        group by 1, 2
+    )
+    select
+        cast(last_rows.month_start as date) as month,
+        sum(b.balance) as balance
+    from last_rows
+    inner join fct_balance_day as b
+        on b.account_id = last_rows.account_id
+        and b.balance_day = last_rows.last_day
+    group by 1
+    order by 1
+
+trailing_3_day_orders:
+  question: For each calendar day from 2026-03-26 through 2026-04-03, how many orders were placed on
+    that day and the two calendar days before it, 0 where there were none?
+  request:
+    metrics: [trailing_3_day_orders_or_zero]
+    group_by: [metric_time__day]
+    start: 2026-03-26
+    end: 2026-04-03
+    columns: {metric_time__day: day, trailing_3_day_orders_or_zero: orders}
+  sql: |
+    with days as (
+        select d as day_start
+        from generate_series(timestamp '2026-03-26', timestamp '2026-04-03', interval 1 day) as t(d)
+    )
+    select
+        cast(days.day_start as date) as day,
+        count(o.order_id) as orders
+    from days
+    left join fct_order as o
+        on o.ordered_at >= days.day_start - interval 2 day
+        and o.ordered_at < days.day_start + interval 1 day
+    group by 1
+    order by 1
+
+running_revenue_by_month:
+  question: What was revenue of all dated orders from the start of the data through the end of each
+    month from January through June 2026 (April, without orders, shows the total through March)?
+  request:
+    metrics: [revenue_to_date_at_period_end]
+    group_by: [metric_time__month]
+    start: 2026-01-01
+    end: 2026-06-30
+    columns: {metric_time__month: month, revenue_to_date_at_period_end: revenue_to_date}
+  sql: |
+    with months as (
+        select m as month_start
+        from generate_series(timestamp '2026-01-01', timestamp '2026-06-01', interval 1 month) as t(m)
+    )
+    select
+        cast(months.month_start as date) as month,
+        sum(o.amount) as revenue_to_date
+    from months
+    left join fct_order as o on o.ordered_at < months.month_start + interval 1 month
+    group by 1
+    order by 1
+
+visit_to_signup_rate:
+  question: What fraction of all visits, those without a known visitor included, was followed by a signup
+    of the same known visitor at the same moment or later, but less than 7 days (168 hours) after the
+    visit? Each visit counts once, on its own.
+  request:
+    metrics: [visits_signed_up_rate]
+    columns: {visits_signed_up_rate: rate}
+  sql: |
+    -- exists() counts a visit once whatever the number of signups; a blank visitor never equals another.
+    select
+        count(*) filter (
+            where exists (
+                select 1
+                from fct_signup as s
+                where s.visitor_id = v.visitor_id
+                    and s.signed_up_at >= v.visited_at
+                    and s.signed_up_at < v.visited_at + interval 168 hour
+            )
+        ) / count(*) as rate
+    from fct_visit as v
+
+visit_to_signup_rate_by_source:
+  question: The rate of visit_to_signup_rate by the visit's source, with visits without a source as
+    the blank group.
+  request:
+    metrics: [visits_signed_up_rate]
+    group_by: [visit_outcome__source]
+    columns: {visit_outcome__source: source, visits_signed_up_rate: rate}
+  sql: |
+    select
+        v.source,
+        count(*) filter (
+            where exists (
+                select 1
+                from fct_signup as s
+                where s.visitor_id = v.visitor_id
+                    and s.signed_up_at >= v.visited_at
+                    and s.signed_up_at < v.visited_at + interval 168 hour
+            )
+        ) / count(*) as rate
+    from fct_visit as v
+    group by v.source
+    order by v.source nulls last
+
+orders_by_plan_at_order_time:
+  question: How many dated orders were placed by the plan the customer was on at that moment (dim_customer_plan;
+    valid_from included, valid_to excluded), with orders without a customer or without a plan at that
+    moment as the blank group?
+  request:
+    metrics: [orders]
+    group_by: [customer__plan]
+    where:
+      - "{{ TimeDimension('metric_time', 'day') }} is not null"
+    columns: {customer__plan: plan, orders: orders}
+  sql: |
+    -- Blank: no customer, customer 99, customers 25 and 26 (no plan history), and customer 8 from 1 to 10 March.
+    select
+        p.plan,
+        count(*) as orders
+    from fct_order as o
+    left join dim_customer_plan as p
+        on o.customer_id = p.customer_id
+        and o.ordered_at >= p.valid_from
+        and (p.valid_to is null or o.ordered_at < p.valid_to)
+    where o.ordered_at is not null
+    group by p.plan
+    order by p.plan nulls last
+
+ordering_customers_by_month:
+  question: How many distinct known customers (a customer_id that is not blank, whether or not dim_customer
+    has it) placed an order in each order month that has orders?
+  request:
+    metrics: [ordering_customers_count]
+    group_by: [metric_time__month]
+    where:
+      - "{{ TimeDimension('metric_time', 'day') }} is not null"
+    columns: {metric_time__month: order_month, ordering_customers_count: customers}
+  sql: |
+    select
+        cast(date_trunc('month', ordered_at) as date) as order_month,
+        count(distinct customer_id) as customers
+    from fct_order
+    where ordered_at is not null
+    group by 1
+    order by 1
+
+orders_not_marked_as_test:
+  question: How many orders (dated or not) are not marked as a test, where an order whose is_test is
+    unknown counts as not marked?
+  request:
+    metrics: [orders]
+    where:
+      - "{{ Dimension('order_id__is_test') }} is not true"
+    columns: {orders: orders}
+  sql: |
+    select count(*) as orders
+    from fct_order
+    where is_test is not true
+
+share_of_revenue_by_region:
+  question: What fraction of revenue of all orders (dated or not) does each customer region have, the
+    blank group as in revenue_by_region included (a region without orders is not listed)?
+  request:
+    metrics: [revenue_share]
+    group_by: [customer__region]
+    columns: {customer__region: region, revenue_share: share}
+  sql: |
+    -- Regions with orders only: LATAM has none and is not listed.
+    select
+        c.region,
+        sum(o.amount) / (select sum(amount) from fct_order) as share
+    from fct_order as o
+    left join dim_customer as c on o.customer_id = c.customer_id
+    group by c.region
+    order by c.region nulls last
+
+paid_revenue_share_by_day_in_june:
+  question: For each day of June 2026 with at least one order, what fraction of revenue came from orders
+    with status paid, 0 when none was paid, and blank when the day's revenue is 0?
+  request:
+    metrics: [paid_revenue_share_or_zero]
+    group_by: [metric_time__day]
+    start: 2026-06-01
+    end: 2026-06-30
+    columns: {metric_time__day: day, paid_revenue_share_or_zero: paid_share}
+  sql: |
+    select
+        cast(date_trunc('day', ordered_at) as date) as day,
+        case
+            when sum(amount) <> 0
+                then coalesce(sum(amount) filter (where status = 'paid'), 0) / sum(amount)
+        end as paid_share
+    from fct_order
+    where ordered_at >= timestamp '2026-06-01' and ordered_at < timestamp '2026-07-01'
+    group by 1
+    order by 1
+
+average_orders_per_customer:
+  question: What is the average number of orders (dated or not) per customer in dim_customer, counting
+    customers without any order as 0?
+  request:
+    metrics: [orders_per_known_customer]
+    columns: {orders_per_known_customer: average_orders}
+  sql: |
+    select count(o.order_id) / count(distinct c.customer_id) as average_orders
+    from dim_customer as c
+    left join fct_order as o on o.customer_id = c.customer_id
+
+median_amount_by_status:
+  question: What is the median known order amount (all orders, dated or not) by status, the mean of
+    the middle two when their number is even?
+  request:
+    metrics: [median_amount_exact]
+    group_by: [order_id__status]
+    columns: {order_id__status: status, median_amount_exact: median_amount}
+  sql: |
+    with ranked as (
+        select
+            status,
+            amount,
+            row_number() over (partition by status order by amount) as position,
+            count(*) over (partition by status) as orders
+        from fct_order
+        where amount is not null
+    )
+    select
+        status,
+        sum(amount) / count(*) as median_amount
+    from ranked
+    where position in ((orders + 1) // 2, (orders + 2) // 2)
+    group by status
+    order by status
+
+revenue_of_big_customers:
+  question: What is revenue of all orders (dated or not) from customers in dim_customer whose own revenue
+    over all their orders is at least 4,000?
+  request:
+    metrics: [revenue]
+    where:
+      - "{{ Metric('revenue', group_by=['customer']) }} >= 4000"
+      - "{{ Dimension('customer__customer_name') }} is not null"
+    columns: {revenue: revenue}
+  sql: |
+    select sum(revenue) as revenue
+    from (
+        select c.customer_id, sum(o.amount) as revenue
+        from dim_customer as c
+        inner join fct_order as o on o.customer_id = c.customer_id
+        group by c.customer_id
+        having sum(o.amount) >= 4000
+    ) as big
+
+orders_by_region_and_month_with_empty:
+  question: How many orders were placed in March 2026 by the customer's region, listing every region
+    of dim_customer (0 where there were none) and the blank group as in revenue_by_region?
+  request:
+    metrics: [orders_march_2026_every_region]
+    group_by: [customer__region]
+    columns: {customer__region: region, orders_march_2026_every_region: orders}
+  sql: |
+    with regions as (
+        select distinct region from dim_customer
+    ),
+    march as (
+        select c.region
+        from fct_order as o
+        left join dim_customer as c on o.customer_id = c.customer_id
+        where o.ordered_at >= timestamp '2026-03-01' and o.ordered_at < timestamp '2026-04-01'
+    )
+    select
+        regions.region,
+        (select count(*) from march where march.region is not distinct from regions.region) as orders
+    from regions
+    order by regions.region nulls last

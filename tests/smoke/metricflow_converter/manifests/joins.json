@@ -1,0 +1,1248 @@
+{
+ "semantic_models": [
+  {
+   "name": "customers",
+   "defaults": {
+    "agg_time_dimension": "signup_date"
+   },
+   "description": "One row per customer.",
+   "node_relation": {
+    "alias": "customers",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.customers"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "customer",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "region",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "region_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [
+    {
+     "name": "customer_rows",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "1",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "score_total",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "score",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "country",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "vip",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "score_band",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": "case when score >= 50 then 'high' when score > 0 then 'low' end",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "signup_date",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "regions",
+   "defaults": null,
+   "description": null,
+   "node_relation": {
+    "alias": "regions",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.regions"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "region",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "region_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [],
+   "dimensions": [
+    {
+     "name": "region_name",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "zone",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "orders",
+   "defaults": {
+    "agg_time_dimension": "order_date"
+   },
+   "description": null,
+   "node_relation": {
+    "alias": "orders",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.orders"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "order_id",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "customer",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [
+    {
+     "name": "amount",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": null,
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_by_month",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": "order_month",
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_paid",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": "paid_date",
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "order_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": null,
+     "expr": "order_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "order_rows",
+     "agg": "count",
+     "description": null,
+     "create_metric": null,
+     "expr": "1",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "buyers",
+     "agg": "count_distinct",
+     "description": null,
+     "create_metric": null,
+     "expr": "customer_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "codes",
+     "agg": "count_distinct",
+     "description": null,
+     "create_metric": null,
+     "expr": "code",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_avg",
+     "agg": "average",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_min",
+     "agg": "min",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_max",
+     "agg": "max",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_median",
+     "agg": "median",
+     "description": null,
+     "create_metric": null,
+     "expr": "cast(amount as double)",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "decimal_median",
+     "agg": "median",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "amount_p90",
+     "agg": "percentile",
+     "description": null,
+     "create_metric": null,
+     "expr": "cast(amount as double)",
+     "agg_params": {
+      "percentile": 0.9,
+      "use_discrete_percentile": false,
+      "use_approximate_percentile": false
+     },
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "gifts",
+     "agg": "sum_boolean",
+     "description": null,
+     "create_metric": null,
+     "expr": "is_gift",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "line_value",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "amount * coalesce(qty, 1)",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "order_date",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "created_at",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "paid_date",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "order_month",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "month",
+      "validity_params": null
+     },
+     "expr": "date_trunc('month', order_date)",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "status",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "is_gift",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "code",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "size",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": "case when amount >= 50 then 'big' when amount is null then 'unknown' else 'small' end",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "is_web",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": "lower(status) = 'web'",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "order_lines",
+   "defaults": {
+    "agg_time_dimension": "line_date"
+   },
+   "description": null,
+   "node_relation": {
+    "alias": "order_lines",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.order_lines"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "line",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "line_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "order_id",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [
+    {
+     "name": "price_total",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "price",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "orders_seen",
+     "agg": "count_distinct",
+     "description": null,
+     "create_metric": null,
+     "expr": "order_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "line_date",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "product",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "refunds",
+   "defaults": {
+    "agg_time_dimension": "refund_date"
+   },
+   "description": null,
+   "node_relation": {
+    "alias": "refunds",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.refunds"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "refund",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "refund_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "order_id",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "customer",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [
+    {
+     "name": "refund_total",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "refund_amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "refund_date",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "visits",
+   "defaults": {
+    "agg_time_dimension": "visit_date"
+   },
+   "description": null,
+   "node_relation": {
+    "alias": "visits",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.visits"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "visit",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "visit_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "customer",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [
+    {
+     "name": "visit_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": null,
+     "expr": "visit_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "visit_date",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "source",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "balances",
+   "defaults": {
+    "agg_time_dimension": "balance_day"
+   },
+   "description": null,
+   "node_relation": {
+    "alias": "balances",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.balances"
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "balance_row",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "balance_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "account",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "account_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "customer",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [
+    {
+     "name": "balance_eop",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "balance",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": {
+      "name": "balance_day",
+      "window_choice": "max",
+      "window_groupings": []
+     },
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "balance_bop",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "balance",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": {
+      "name": "balance_day",
+      "window_choice": "min",
+      "window_groupings": []
+     },
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "balance_per_account",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "balance",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": {
+      "name": "balance_day",
+      "window_choice": "max",
+      "window_groupings": [
+       "account"
+      ]
+     },
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "balance_first_per_account",
+     "agg": "sum",
+     "description": null,
+     "create_metric": null,
+     "expr": "balance",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": {
+      "name": "balance_day",
+      "window_choice": "min",
+      "window_groupings": [
+       "account"
+      ]
+     },
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "balance_rows",
+     "agg": "count",
+     "description": null,
+     "create_metric": null,
+     "expr": "balance_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "balance_day",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": "day",
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "kind",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  },
+  {
+   "name": "customer_tiers",
+   "defaults": null,
+   "description": null,
+   "node_relation": {
+    "alias": "customer_tiers",
+    "schema_name": "main",
+    "database": null,
+    "relation_name": "main.customer_tiers"
+   },
+   "primary_entity": "tier_version",
+   "entities": [
+    {
+     "name": "customer",
+     "description": null,
+     "type": "natural",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "measures": [],
+   "dimensions": [
+    {
+     "name": "tier",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "valid_from",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": {
+       "is_start": true,
+       "is_end": false
+      }
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    },
+    {
+     "name": "valid_to",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": {
+       "is_start": false,
+       "is_end": true
+      }
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": null
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": null
+  }
+ ],
+ "metrics": [
+  {
+   "name": "total",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": null,
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": false
+   },
+   "filter": null,
+   "metadata": null,
+   "label": null,
+   "config": null,
+   "time_granularity": null
+  },
+  {
+   "name": "orders",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": null,
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": false
+   },
+   "filter": null,
+   "metadata": null,
+   "label": null,
+   "config": null,
+   "time_granularity": null
+  },
+  {
+   "name": "refunded",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "refund_total",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": null,
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": false
+   },
+   "filter": null,
+   "metadata": null,
+   "label": null,
+   "config": null,
+   "time_granularity": null
+  },
+  {
+   "name": "price",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "price_total",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": null,
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": false
+   },
+   "filter": null,
+   "metadata": null,
+   "label": null,
+   "config": null,
+   "time_granularity": null
+  },
+  {
+   "name": "customers_all",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "customer_rows",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": null,
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": false
+   },
+   "filter": null,
+   "metadata": null,
+   "label": null,
+   "config": null,
+   "time_granularity": null
+  }
+ ],
+ "project_configuration": {
+  "time_spine_table_configurations": [],
+  "metadata": null,
+  "dsi_package_version": {
+   "major_version": "0",
+   "minor_version": "213",
+   "patch_version": "0"
+  },
+  "time_spines": [
+   {
+    "node_relation": {
+     "alias": "time_spine",
+     "schema_name": "main",
+     "database": null,
+     "relation_name": "main.time_spine"
+    },
+    "primary_column": {
+     "name": "ds",
+     "time_granularity": "day"
+    },
+    "custom_granularities": []
+   }
+  ]
+ },
+ "saved_queries": []
+}
