@@ -1,0 +1,2572 @@
+{
+ "semantic_models": [
+  {
+   "name": "customers",
+   "defaults": {
+    "agg_time_dimension": "signed_up_on"
+   },
+   "description": "One row per known customer. region is blank for some.",
+   "node_relation": {
+    "alias": "dim_customer",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"dim_customer\""
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "customer",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "customer_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": false,
+     "expr": "customer_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "signed_up_on",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "customer_name",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "region",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "customer_plans",
+   "defaults": null,
+   "description": "The plan of each customer over time, valid_from included and valid_to excluded.",
+   "node_relation": {
+    "alias": "dim_customer_plan",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"dim_customer_plan\""
+   },
+   "primary_entity": "customer_plan",
+   "entities": [
+    {
+     "name": "customer",
+     "description": null,
+     "type": "natural",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [],
+   "dimensions": [
+    {
+     "name": "valid_from",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": {
+       "is_start": true,
+       "is_end": false
+      }
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "valid_to",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": {
+       "is_start": false,
+       "is_end": true
+      }
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "plan",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "orders",
+   "defaults": {
+    "agg_time_dimension": "ordered_at"
+   },
+   "description": "One row per order. customer_id, ordered_at, amount and is_test can be blank.",
+   "node_relation": {
+    "alias": "fct_order",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"fct_order\""
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "order_id",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "customer",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "order_amount",
+     "agg": "sum",
+     "description": null,
+     "create_metric": false,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "order_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": false,
+     "expr": "order_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "order_amount_avg",
+     "agg": "average",
+     "description": null,
+     "create_metric": false,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "order_amount_median",
+     "agg": "median",
+     "description": null,
+     "create_metric": false,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "ordering_customers",
+     "agg": "count_distinct",
+     "description": null,
+     "create_metric": false,
+     "expr": "customer_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "order_amount_median_exact",
+     "agg": "median",
+     "description": "On doubles, because DuckDB rounds an interpolated percentile of a DECIMAL to its scale.",
+     "create_metric": false,
+     "expr": "cast(amount as double)",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "ordered_at",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "status",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "is_test",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "refunds",
+   "defaults": {
+    "agg_time_dimension": "refunded_at"
+   },
+   "description": "One row per refund, on its own date.",
+   "node_relation": {
+    "alias": "fct_refund",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"fct_refund\""
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "refund",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "refund_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "customer",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "customer_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "refund_amount",
+     "agg": "sum",
+     "description": null,
+     "create_metric": false,
+     "expr": "amount",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "refunded_at",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "balances",
+   "defaults": {
+    "agg_time_dimension": "balance_day"
+   },
+   "description": "One closing balance per account and day. Accounts can miss days.",
+   "node_relation": {
+    "alias": "fct_balance_day",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"fct_balance_day\""
+   },
+   "primary_entity": "account_day",
+   "entities": [
+    {
+     "name": "account",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "account_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "closing_balance",
+     "agg": "sum",
+     "description": "Balance on the last day any account has a row in the period.",
+     "create_metric": false,
+     "expr": "balance",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": {
+      "name": "balance_day",
+      "window_choice": "max",
+      "window_groupings": []
+     },
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "last_known_balance",
+     "agg": "sum",
+     "description": "Balance on each account's own last day in the period.",
+     "create_metric": false,
+     "expr": "balance",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": {
+      "name": "balance_day",
+      "window_choice": "max",
+      "window_groupings": [
+       "account"
+      ]
+     },
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "balance_day",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "visits",
+   "defaults": {
+    "agg_time_dimension": "visited_at"
+   },
+   "description": "One row per website visit. visitor_id and source can be blank.",
+   "node_relation": {
+    "alias": "fct_visit",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"fct_visit\""
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "visit",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "visit_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "visitor",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "visitor_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "visit_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": false,
+     "expr": "visit_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "visited_at",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "source",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "signups",
+   "defaults": {
+    "agg_time_dimension": "signed_up_at"
+   },
+   "description": "One row per signup. visitor_id can be blank.",
+   "node_relation": {
+    "alias": "fct_signup",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"fct_signup\""
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "signup",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "signup_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "visitor",
+     "description": null,
+     "type": "foreign",
+     "role": null,
+     "expr": "visitor_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "signup_count",
+     "agg": "count",
+     "description": null,
+     "create_metric": false,
+     "expr": "signup_id",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "signed_up_at",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  },
+  {
+   "name": "visit_outcomes",
+   "defaults": {
+    "agg_time_dimension": "visited_at"
+   },
+   "description": "One row per visit, with whether the visitor signed up within 7 days.",
+   "node_relation": {
+    "alias": "fct_visit_outcome",
+    "schema_name": "main",
+    "database": "edge",
+    "relation_name": "\"edge\".\"main\".\"fct_visit_outcome\""
+   },
+   "primary_entity": null,
+   "entities": [
+    {
+     "name": "visit_outcome",
+     "description": null,
+     "type": "primary",
+     "role": null,
+     "expr": "visit_id",
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "measures": [
+    {
+     "name": "signed_up_share",
+     "agg": "average",
+     "description": null,
+     "create_metric": false,
+     "expr": "case when is_signed_up_within_7_days then 1.0 else 0.0 end",
+     "agg_params": null,
+     "metadata": null,
+     "non_additive_dimension": null,
+     "agg_time_dimension": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "dimensions": [
+    {
+     "name": "visited_at",
+     "description": null,
+     "type": "time",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": {
+      "time_granularity": "day",
+      "validity_params": null
+     },
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    },
+    {
+     "name": "source",
+     "description": null,
+     "type": "categorical",
+     "datatype": null,
+     "is_partition": false,
+     "type_params": null,
+     "expr": null,
+     "metadata": null,
+     "label": null,
+     "config": {
+      "meta": {}
+     }
+    }
+   ],
+   "label": null,
+   "metadata": null,
+   "config": {
+    "meta": {}
+   }
+  }
+ ],
+ "metrics": [
+  {
+   "name": "customers",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "customer_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "customer_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Customers",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue",
+   "description": "Sum of the order amount, whatever the status.",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "orders",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Orders",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "average_amount",
+   "description": "Average over the orders whose amount is known.",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount_avg",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount_avg",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Average order amount",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_per_order",
+   "description": "Revenue over all orders, the ones with an unknown amount included.",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "revenue",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "orders",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue per order",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "refunds",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "refund_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "refund_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Refunds",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "net_revenue",
+   "description": "",
+   "type": "derived",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": "revenue - refunds",
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [
+     {
+      "name": "revenue",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     },
+     {
+      "name": "refunds",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     }
+    ],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     {
+      "name": "refund_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Net revenue",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "refund_rate",
+   "description": "",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "refunds",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "revenue",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "refund_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Refund rate",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_growth",
+   "description": "",
+   "type": "derived",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": "(revenue - revenue_1m_ago) / revenue_1m_ago",
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [
+     {
+      "name": "revenue",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     },
+     {
+      "name": "revenue",
+      "filter": null,
+      "alias": "revenue_1m_ago",
+      "offset_window": {
+       "count": 1,
+       "granularity": "month"
+      },
+      "offset_to_grain": null
+     }
+    ],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue growth, month over month",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "trailing_3_day_orders",
+   "description": "",
+   "type": "cumulative",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": {
+     "window": {
+      "count": 3,
+      "granularity": "day"
+     },
+     "grain_to_date": null,
+     "period_agg": "first",
+     "metric": null
+    },
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Orders, trailing 3 days",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_to_date",
+   "description": "",
+   "type": "cumulative",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": {
+     "window": null,
+     "grain_to_date": null,
+     "period_agg": "first",
+     "metric": null
+    },
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue to date",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "ordering_customers_count",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "ordering_customers",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "ordering_customers",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Ordering customers",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_share",
+   "description": "Share of the total of all rows in the answer.",
+   "type": "derived",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": "revenue / sum(revenue) over ()",
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [
+     {
+      "name": "revenue",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     }
+    ],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Share of revenue",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "paid_revenue",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": {
+    "where_filters": [
+     {
+      "where_sql_template": "{{ Dimension('order_id__status') }} = 'paid'"
+     }
+    ]
+   },
+   "metadata": null,
+   "label": "Paid revenue",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "paid_revenue_share",
+   "description": "",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "paid_revenue",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "revenue",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Share of revenue that is paid",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "median_amount",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount_median",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount_median",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Median order amount",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "orders_per_customer",
+   "description": "",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "orders",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "customers",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     {
+      "name": "customer_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Orders per customer",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_or_zero",
+   "description": "0 for a group that only the other side of a calculation has, and for a period without orders.",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": true,
+     "fill_nulls_with": 0
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue, 0 where there is none",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "refunds_or_zero",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "refund_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": true,
+     "fill_nulls_with": 0
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "refund_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Refunds, 0 where there are none",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "paid_revenue_or_zero",
+   "description": "Not joined to the time spine, so that a day without orders stays out of the answer.",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": 0
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": {
+    "where_filters": [
+     {
+      "where_sql_template": "{{ Dimension('order_id__status') }} = 'paid'"
+     }
+    ]
+   },
+   "metadata": null,
+   "label": "Paid revenue, 0 where there is none",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "net_revenue_or_zero",
+   "description": "",
+   "type": "derived",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": "revenue_or_zero - refunds_or_zero",
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [
+     {
+      "name": "revenue_or_zero",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     },
+     {
+      "name": "refunds_or_zero",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     }
+    ],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     },
+     {
+      "name": "refund_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Net revenue, a missing side counts as 0",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "refund_rate_or_zero",
+   "description": "Blank for a period without revenue.",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "refunds_or_zero",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "revenue_or_zero",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "refund_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     },
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Refund rate, 0 without refunds",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_growth_or_zero",
+   "description": "Blank when the previous month's revenue is 0.",
+   "type": "derived",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": "(revenue_or_zero - revenue_1m_ago) / nullif(revenue_1m_ago, 0)",
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [
+     {
+      "name": "revenue_or_zero",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     },
+     {
+      "name": "revenue_or_zero",
+      "filter": null,
+      "alias": "revenue_1m_ago",
+      "offset_window": {
+       "count": 1,
+       "granularity": "month"
+      },
+      "offset_to_grain": null
+     }
+    ],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue growth, an empty month counts as 0",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "trailing_3_day_orders_or_zero",
+   "description": "",
+   "type": "cumulative",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": true,
+     "fill_nulls_with": 0
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": {
+     "window": {
+      "count": 3,
+      "granularity": "day"
+     },
+     "grain_to_date": null,
+     "period_agg": "first",
+     "metric": null
+    },
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": true,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Orders, trailing 3 days, 0 where there are none",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "revenue_to_date_at_period_end",
+   "description": "",
+   "type": "cumulative",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": {
+     "window": null,
+     "grain_to_date": null,
+     "period_agg": "last",
+     "metric": null
+    },
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Revenue to date, at the end of the period",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "paid_revenue_share_or_zero",
+   "description": "",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "paid_revenue_or_zero",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "revenue",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": 0
+     },
+     {
+      "name": "order_amount",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Share of revenue that is paid, 0 when none is",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "median_amount_exact",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_amount_median_exact",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_amount_median_exact",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Median order amount, not rounded",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "known_customer_orders",
+   "description": "Orders whose customer dim_customer has.",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": {
+    "where_filters": [
+     {
+      "where_sql_template": "{{ Dimension('customer__customer_name') }} is not null"
+     }
+    ]
+   },
+   "metadata": null,
+   "label": "Orders of known customers",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "orders_per_known_customer",
+   "description": "Customers without an order count as 0.",
+   "type": "ratio",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": {
+     "name": "known_customer_orders",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "denominator": {
+     "name": "customers",
+     "filter": null,
+     "alias": null,
+     "offset_window": null,
+     "offset_to_grain": null
+    },
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     {
+      "name": "customer_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Orders per known customer",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "orders_march_2026",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "order_count",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": 0
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": 0
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": {
+    "where_filters": [
+     {
+      "where_sql_template": "{{ TimeDimension('order_id__ordered_at', 'month') }} = '2026-03-01'"
+     }
+    ]
+   },
+   "metadata": null,
+   "label": "Orders, March 2026",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "orders_march_2026_every_region",
+   "description": "The customer count adds the groups that have customers and no orders.",
+   "type": "derived",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": "orders_march_2026 + 0 * coalesce(customers, 0)",
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [
+     {
+      "name": "orders_march_2026",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     },
+     {
+      "name": "customers",
+      "filter": null,
+      "alias": null,
+      "offset_window": null,
+      "offset_to_grain": null
+     }
+    ],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "order_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": 0
+     },
+     {
+      "name": "customer_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Orders, March 2026, for every group of customers",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "balance",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "closing_balance",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "closing_balance",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Balance at the end of the period",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "balance_last_known",
+   "description": "",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "last_known_balance",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "last_known_balance",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Last known balance of each account",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "visit_to_signup_rate",
+   "description": "MetricFlow's conversion metric. It counts signups, on whole days.",
+   "type": "conversion",
+   "datatype": null,
+   "type_params": {
+    "measure": null,
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": {
+     "base_measure": {
+      "name": "visit_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     "base_metric": null,
+     "conversion_measure": {
+      "name": "signup_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     "conversion_metric": null,
+     "entity": "visitor",
+     "calculation": "conversion_rate",
+     "window": {
+      "count": 7,
+      "granularity": "day"
+     },
+     "constant_properties": null
+    },
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "visit_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     },
+     {
+      "name": "signup_count",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Visit to signup rate, 7 days",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  },
+  {
+   "name": "visits_signed_up_rate",
+   "description": "Each visit counts once, to the second.",
+   "type": "simple",
+   "datatype": null,
+   "type_params": {
+    "measure": {
+     "name": "signed_up_share",
+     "filter": null,
+     "alias": null,
+     "join_to_timespine": false,
+     "fill_nulls_with": null
+    },
+    "numerator": null,
+    "denominator": null,
+    "expr": null,
+    "window": null,
+    "grain_to_date": null,
+    "metrics": [],
+    "conversion_type_params": null,
+    "cumulative_type_params": null,
+    "input_measures": [
+     {
+      "name": "signed_up_share",
+      "filter": null,
+      "alias": null,
+      "join_to_timespine": false,
+      "fill_nulls_with": null
+     }
+    ],
+    "metric_aggregation_params": null,
+    "join_to_timespine": false,
+    "fill_nulls_with": null,
+    "is_private": null
+   },
+   "filter": null,
+   "metadata": null,
+   "label": "Share of visits followed by a signup within 7 days",
+   "config": {
+    "meta": {}
+   },
+   "time_granularity": null
+  }
+ ],
+ "project_configuration": {
+  "time_spine_table_configurations": [],
+  "metadata": null,
+  "dsi_package_version": {
+   "major_version": "0",
+   "minor_version": "213",
+   "patch_version": "0"
+  },
+  "time_spines": [
+   {
+    "node_relation": {
+     "alias": "dim_date",
+     "schema_name": "main",
+     "database": "edge",
+     "relation_name": "\"edge\".\"main\".\"dim_date\""
+    },
+    "primary_column": {
+     "name": "date_day",
+     "time_granularity": "day"
+    },
+    "custom_granularities": []
+   }
+  ]
+ },
+ "saved_queries": []
+}

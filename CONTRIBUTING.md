@@ -12,6 +12,7 @@ This repository holds the Semantic Rails engine, its command line and its two MC
 - `examples/`: example packages, each loading with no finding, and the script that writes
   Pigeon's data
 - `tools/check_agent_surfaces.py`: the check of what an agent reads and of every example in the docs
+- `tools/metricflow_converter/`: converts a dbt project's MetricFlow definitions to a package
 - `scripts/`: maintenance scripts (changelog fragments, the dependency audit)
 
 Keep application identity, credential storage, billing and deployment

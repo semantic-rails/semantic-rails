@@ -8,6 +8,8 @@
 - [The Architect MCP](ARCHITECT_MCP.md): the server that builds and checks a package, its eight
   tools, and the Query server an asking agent uses.
 - [Public contracts](CONTRACTS.md): the v1 contract JSON that dbt and SQLMesh read.
+- [First 48 hours](FIRST-48-HOURS.md): moving a dbt project with MetricFlow definitions, step by step,
+  with the [converter](../tools/metricflow_converter/README.md).
 
 The worked package of every page is [`examples/pigeon`](../examples/pigeon). Install, the command
 line and the two servers are in the top-level [README](../README.md).
