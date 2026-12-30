@@ -176,6 +176,15 @@ class Fill(StrictShape):  # package.yml, fill:
     snapshot_gaps: Gaps = "none"
 
 
+class Loads(StrictShape):  # package.yml, loads:
+    """The warehouse table that says which days each model's table holds: one row per table."""
+
+    table: WarehouseName  # a table or a view
+    name: ColumnName  # the column that holds a model's `table:`, as the model writes it
+    from_: ColumnName | None = Field(default=None, alias="from")  # DATE: the first covered day
+    through: ColumnName  # DATE: the last complete day
+
+
 class Connection(RootModel[dict[str, str | int | bool]]):
     """package.yml, connection:, and the connection= argument.
     A map from option name to value. Which names are accepted depends on the warehouse,
@@ -241,6 +250,7 @@ class PackageFile(OwnerFields):  # package.yml
     )
     # unknown_key, its fix naming <key>_env
     fill: Fill = Fill()
+    loads: Loads | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -408,7 +418,7 @@ ColumnList = Annotated[list[ColumnName], Field(min_length=1)]
 
 class ModelFile(OwnerFields):  # models/<name>.yml
     table: WarehouseName  # a name
-    as_of: dt.date | None = None
+    as_of: dt.date | Literal["loads"] | None = None  # "loads": read from package.yml's loads:
     unique: ColumnList = []
     distinct: ColumnList = []
     derived: dict[Name, str] = {}  # new column -> row value (validator: parse row_value)
@@ -426,9 +436,11 @@ class ModelFile(OwnerFields):  # models/<name>.yml
 
     @field_validator("as_of", mode="before")
     @classmethod
-    def coverage_day(cls, value: object) -> dt.date | None:
+    def coverage_day(cls, value: object) -> dt.date | Literal["loads"] | None:
         if value is None or type(value) is dt.date:
             return value
+        if value == "loads":
+            return "loads"
         if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
             try:
                 return dt.date.fromisoformat(value)
@@ -438,8 +450,9 @@ class ModelFile(OwnerFields):  # models/<name>.yml
             "bad_value",
             "{problem}",
             {
-                "problem": "as_of needs a calendar date.",
-                "fix": "write the last covered day as YYYY-MM-DD, such as 2026-01-31",
+                "problem": "as_of needs a calendar date, or the word loads.",
+                "fix": "write the last covered day as YYYY-MM-DD, such as 2026-01-31, or "
+                "as_of: loads to read it from the loads: table of package.yml",
             },
         )
 

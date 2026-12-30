@@ -48,6 +48,7 @@ from semantic_rails.reports import (
     CatalogEntry,
     CheckReport,
     ListRefusal,
+    LoadsTable,
     MeasureEntry,
     MetricEntry,
     Profile,
@@ -475,9 +476,27 @@ def catalog(
     return Catalog(
         package=package.name,
         revision=package.revision,
+        loads=_loads_shown(loaded, caller_view),
         entries=entries,
         total=len(entries),
         refusal=None,
+    )
+
+
+def _loads_shown(loaded: LoadedPackage, view: CallerView | None) -> LoadsTable | None:
+    """The package's loads table as the catalog lists it; None to a caller who sees no SQL."""
+    from semantic_rails._load_dates import loads_table
+
+    loads = loaded.loads
+    if loads is None or (view is not None and not view.sees_sql):
+        return None
+    return LoadsTable.model_validate(
+        {
+            "table": loads_table(loaded, loads),
+            "name": loads.name,
+            "from": loads.from_,
+            "through": loads.through,
+        }
     )
 
 
@@ -781,7 +800,7 @@ def _query(
     connection: Mapping[str, Any] | SqlExecutor | None = None,
     timeout_s: float | None = None,
     query_tag: str | None = None,
-    prepare_export: Callable[[Call, Any, Any], None] | None = None,
+    prepare_export: Callable[[Call, Any, Any, Any], None] | None = None,
 ) -> QueryResult:
     """What query does, in order.
 

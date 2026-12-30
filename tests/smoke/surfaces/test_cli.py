@@ -50,6 +50,7 @@ CHECKS = {
     "snapshot_grain",
     "snapshot_gaps",
     "valid_overlaps",
+    "load_dates",
 }
 
 

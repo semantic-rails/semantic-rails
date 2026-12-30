@@ -22,6 +22,14 @@ from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, get_args
 from zoneinfo import ZoneInfo
 
 from semantic_rails._literal_faults import LiteralFaults
+from semantic_rails._load_dates import (
+    LoadDates,
+    dated_by_loads,
+    loads_statement,
+    read_load_dates,
+    table_of_a_model,
+    with_load_dates,
+)
 from semantic_rails._local_summaries import local_summaries
 from semantic_rails._statements._counts import coverage_sources
 from semantic_rails._statements._for_counts import (
@@ -57,6 +65,8 @@ from semantic_rails.package_model import LoadedPackage, Package
 from semantic_rails.refusal import Refusal
 from semantic_rails.renderer import render_statement
 from semantic_rails.result import (
+    COVERAGE_FROM,
+    COVERAGE_THROUGH,
     Check,
     ColumnSummary,
     ComposedColumn,
@@ -111,6 +121,7 @@ _ALSO: tuple[
         "column_summaries",
         "comparison_types",
         "computed_values",
+        "coverage",
     ],
     ...,
 ] = (
@@ -121,6 +132,7 @@ _ALSO: tuple[
     "column_summaries",
     "comparison_types",
     "computed_values",
+    "coverage",
 )
 # The most warehouse time a call's checks take together, in seconds, when the page took less: they
 # get as long as the page took when that was longer, and never more than the call has left.
@@ -128,11 +140,21 @@ _CHECKS_S = 10.0
 _ATHENA_CHECKS = 2  # times as long there: Athena takes a second or two to start each statement
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
 _CANNOT = "This call cannot be built on this warehouse."
+_LOADS_NOT_APART = (
+    "The loads table must be a separate table from model tables, so no covered day is read from it."
+)
+_DATES_NOT_READ = (
+    "; the loads table was not read, so the covered days are not known and the SQL of a run is "
+    "written with them"
+)
 _UNBOUND = (
     "A row condition needs a connection that binds parameters, and this one binds none, so "
     "nothing ran."
 )
 
+# What an export is handed instead of a run: the call, its statements, the literal checks, and
+# the checks its own reads left out.
+PrepareExport = Callable[[Call, Any, LiteralFaults, dict[Check, NotMeasuredReason]], None]
 ColumnType = Literal["integer", "decimal", "float", "string", "boolean", "date", "timestamp"]
 Column = TimeColumn | GroupColumn | ValueColumn
 
@@ -148,7 +170,9 @@ class _OutOfDays(Exception):
     refused, never answered with a day wrapped or clamped."""
 
 
-class _IncompatibleTypes(Exception):
+class _Refused(Exception):
+    """The call is refused for what a statement sent before the page found."""
+
     def __init__(self, refusal: Refusal) -> None:
         self.refusal = refusal
 
@@ -186,7 +210,7 @@ def answer(
     query_tag: str | None,
     view: CallerView | None = None,
     bound: BoundView | None = None,
-    prepare_export: Callable[[Call, Any, LiteralFaults], None] | None = None,
+    prepare_export: PrepareExport | None = None,
 ) -> QueryResult | Refusal:
     """The reply to a routed call: a dry run's, a run's, or `failed`; a `Refusal` when the
     statement builder cannot build the call.
@@ -196,9 +220,69 @@ def answer(
     statement that fails, or a tree the check cannot read, refuses the whole call as
     `unchecked_read`), and each statement's values are bound apart from its text, in the order of
     its placeholders."""
+    now = now_of(routed.call)
+    shape = _compiled(package, call, routed, now, bound, view_echo)
+    if isinstance(shape, Refusal):
+        return shape
+    dry = shape.reply(None)
+    ran = _Ran()
+    if prepare_export is not None and not dry_run and shape.loads is not None:
+        # The export's statement is written with the covered days, so they are read before it.
+        try:
+            shape = _dated_for_export(ran, shape, connection, timeout_s, query_tag, bound)
+        except _Refused as fault:
+            return replace(fault.refusal, statement_sent=ran.reached)
+        except _Failed as fault:
+            return failed_result(dry, fault.error, statement_sent=ran.reached)
+        dry = shape.reply(None)
+    if prepare_export is not None:
+        faults = LiteralFaults(shape.loaded, routed, now, view, bound)
+        prepare_export(call, shape.built, faults, dict(ran.missed))
+    if dry_run or prepare_export is not None:
+        # a dry run gives the verdict a run would: an executor that binds nothing is read for
+        # it, and `execute` is never called
+        if _unbound_executor(connection) and any(
+            render_statement(s.tree, shape.loaded.warehouse).parameters
+            for s in shape.built.statements
+        ):
+            return Refusal("not_available", "unsupported", None, _UNBOUND)
+        return dry
+    try:
+        shape = _run(ran, shape, timeout_s, query_tag, connection, view, bound)
+    except _Refused as fault:
+        return replace(fault.refusal, statement_sent=ran.reached)
+    except _Unbound:
+        return Refusal("not_available", "unsupported", None, _UNBOUND, statement_sent=ran.reached)
+    except _OutOfDays:
+        said = CLICKHOUSE_OUT_OF_DAYS + "."
+        return Refusal("not_available", "unsupported", None, said, statement_sent=ran.reached)
+    except _Failed as fault:
+        # with the covered days read, the reply shows the statements written with them
+        said_dry = dry if ran.shape is None else ran.shape.reply(None)
+        failed = failed_result(said_dry, fault.error, statement_sent=ran.reached)
+        return message_withheld(failed) if fault.conditioned else failed
+    while True:
+        try:
+            return shape.reply(ran)
+        except _UnreadableCheck as fault:  # its rows are dropped, so no check comes here twice
+            ran.drop(fault.check, shape.built)
+        except Unreadable:
+            error = WarehouseError(kind="warehouse_error", message=UNREADABLE_VALUE, code=None)
+            return failed_result(shape.reply(None), error, statement_sent=ran.reached)
+
+
+def _compiled(
+    package: Package,
+    call: Call,
+    routed: RoutedCall,
+    now: dt.datetime,
+    bound: BoundView | None,
+    view_echo: dict[str, Any] | None,
+) -> _Shape | Refusal:
+    """The call's statements for a package, each checked against the caller's view, and what the
+    reply is put together from. With models dated by loads it is made twice on a run: as written,
+    before anything is sent, and with the covered days read."""
     loaded: LoadedPackage = package._loaded
-    parsed = routed.call
-    now = now_of(parsed)
     built = build_statements(loaded, routed, now=now, view=bound)
     if isinstance(built, Refusal):
         return built
@@ -214,56 +298,16 @@ def answer(
                     not_permitted_message(found),
                     not_permitted=found,
                 )
-    try:
-        lineage = call_lineage(built)
+    models = dated_by_loads(loaded, routed)
+    if models and table_of_a_model(loaded) is not None:  # no package loads so; nor is it read
+        return Refusal("not_available", "unsupported", None, _LOADS_NOT_APART)
+    loads = loads_statement(loaded, models) if models else None
+    try:  # the loads table is among the tables read, and decides what every column shows
+        read = built if loads is None else replace(built, statements=(*built.statements, loads))
+        lineage = call_lineage(read)
     except ValueError:
         return Refusal("not_available", "unsupported", None, _CANNOT)
-    shape = _Shape(package, loaded, call, routed, built, now, lineage, view_echo)
-    dry = shape.reply(None)
-    faults = LiteralFaults(loaded, routed, now, view, bound)
-    if prepare_export is not None:
-        prepare_export(call, built, faults)
-    if dry_run or prepare_export is not None:
-        # a dry run gives the verdict a run would: an executor that binds nothing is read for
-        # it, and `execute` is never called
-        if _unbound_executor(connection) and any(
-            render_statement(s.tree, loaded.warehouse).parameters for s in built.statements
-        ):
-            return Refusal("not_available", "unsupported", None, _UNBOUND)
-        return dry
-    ran = _Ran()
-    try:
-        _run(
-            ran,
-            package,
-            loaded,
-            built,
-            timeout_s,
-            query_tag,
-            connection,
-            parsed,
-            view,
-            bound,
-            faults,
-        )
-    except _IncompatibleTypes as fault:
-        return replace(fault.refusal, statement_sent=ran.reached)
-    except _Unbound:
-        return Refusal("not_available", "unsupported", None, _UNBOUND)
-    except _OutOfDays:
-        said = CLICKHOUSE_OUT_OF_DAYS + "."
-        return Refusal("not_available", "unsupported", None, said, statement_sent=ran.reached)
-    except _Failed as fault:
-        failed = failed_result(dry, fault.error, statement_sent=ran.reached)
-        return message_withheld(failed) if fault.conditioned else failed
-    while True:
-        try:
-            return shape.reply(ran)
-        except _UnreadableCheck as fault:  # its rows are dropped, so no check comes here twice
-            ran.drop(fault.check, built)
-        except Unreadable:
-            error = WarehouseError(kind="warehouse_error", message=UNREADABLE_VALUE, code=None)
-            return failed_result(dry, error, statement_sent=ran.reached)
+    return _Shape(package, loaded, call, routed, built, now, lineage, view_echo, loads)
 
 
 def _unbound_executor(connection: object) -> bool:
@@ -337,15 +381,18 @@ class _Ran:
 
     rows: dict[int, _Rows] = field(default_factory=dict)
     connection: WarehouseConnection | None = None
+    loads_sent: bool = False  # the statement that reads the loads table went to the warehouse
     sent: set[int] = field(default_factory=set)
     ended: bool = False  # every statement was run or listed in `missed`
+    dates: LoadDates | None = None  # the covered days read, once they were asked for
+    shape: _Shape | None = None  # the call as written with them
     # the checks with a statement that gave nothing, and why the first of them did not
     missed: dict[Check, NotMeasuredReason] = field(default_factory=dict)
 
     @property
     def reached(self) -> bool:
         """Whether a statement of the call went to the warehouse."""
-        return self.connection is not None and self.connection.sent
+        return self.loads_sent or (self.connection is not None and self.connection.sent)
 
     def drop(self, check: Check, built: StatementSet) -> None:
         """A check with a value that cannot be read: not measured, and none of its rows kept."""
@@ -372,116 +419,218 @@ def _checks_s(warehouse: str) -> float:
 
 def _run(
     ran: _Ran,
-    package: Package,
-    loaded: LoadedPackage,
-    built: StatementSet,
+    shape: _Shape,
     timeout_s: float | None,
     query_tag: str | None,
     connection: object,
-    call: ParsedCall,
     view: CallerView | None,
     bound: BoundView | None,
-    faults: LiteralFaults,
-) -> None:
-    """Every statement of the call in order, on one connection. The row count runs only when the
-    page does not hold every row. A statement's values are its placeholders' values, from the
-    view, sent apart from its text; on a connection that binds nothing no statement of the call
-    is sent. Once the page is read, a statement that fails is a check not measured, and so is
-    each one the checks' time, or the connection, does not last for."""
+) -> _Shape:
+    """Every statement of the call in order, on one connection, and the shape its reply is read
+    by. A call with models dated by loads reads their days first and is then written with them;
+    where that read cost the call its connection, a second one runs the rest in the time left."""
     from semantic_rails._connection import no_connection_error, opened
-    from semantic_rails._view_slots import values_for, written_values
-    from semantic_rails._warehouse_errors import (
-        ConnectionFailed,
-        StatementFailed,
-        StatementLimited,
+    from semantic_rails._warehouse_errors import ConnectionFailed, StatementFailed
+
+    waiting = shape.loads is not None
+    while True:
+        try:
+            with opened(
+                shape.package,
+                connection,
+                timeout_s=timeout_s,
+                query_tag=query_tag,
+                time_zone=shape.loaded.timezone,
+            ) as conn:
+                if conn is None:
+                    raise _Failed(no_connection_error())
+                if waiting:
+                    # Refused before anything is sent, as without a loads table.
+                    _check_binding(conn, shape)
+                    waiting = False
+                    fault = _read_loads(ran, conn, shape)
+                    shape = ran.shape = _with_days(ran, shape, bound)
+                    if fault is not None and not conn.usable:
+                        if conn.time_left <= 0:
+                            raise _Failed(fault)
+                        timeout_s = None if timeout_s is None else conn.time_left
+                        continue
+                ran.connection = conn
+                _run_statements(ran, conn, shape, view, bound)
+                ran.ended = True
+        except (ConnectionFailed, StatementFailed) as fault:
+            if not ran.ended:  # else the close outlasted the call's deadline: the rows are read
+                raise _Failed(fault.error) from None
+        if ran.ended:
+            return shape
+
+
+def _check_binding(conn: WarehouseConnection, shape: _Shape) -> None:
+    rendered = (render_statement(s.tree, shape.loaded.warehouse) for s in shape.built.statements)
+    if not conn.binds_parameters and any(r.parameters for r in rendered):
+        raise _Unbound
+
+
+def _read_loads(ran: _Ran, conn: WarehouseConnection, shape: _Shape) -> WarehouseError | None:
+    """The covered days of the call's models, read into ``ran.dates``. A read that fails leaves
+    every one of them unknown, is listed in ``missed`` and gives its error."""
+    from semantic_rails._warehouse_errors import StatementFailed
+
+    loaded, loads = shape.loaded, shape.loads
+    assert loads is not None
+    models = dated_by_loads(loaded, shape.routed)
+    names = _names(loads.tree)
+    ran.loads_sent = True
+    try:
+        got = conn.run(
+            render_statement(loads.tree, loaded.warehouse),
+            purpose="coverage",
+            column_count=len(names),
+            columns=names,
+        )
+    except StatementFailed as fault:
+        ran.dates = read_load_dates(loaded, models, names, (), text_days=False)
+        ran.missed["coverage"] = fault.error.kind
+        return fault.error
+    ran.dates = read_load_dates(loaded, models, names, got.rows, text_days=conn.is_executor)
+    if ran.dates.unknown:
+        ran.missed["coverage"] = "unusable_dates"
+    return None
+
+
+def _with_days(ran: _Ran, shape: _Shape, bound: BoundView | None) -> _Shape:
+    """The call written again with the covered days read; the package itself is not changed."""
+    assert ran.dates is not None
+    if not ran.dates.covered:
+        return shape
+    dated = _compiled(
+        with_load_dates(shape.package, ran.dates),
+        shape.raw,
+        shape.routed,
+        shape.now,
+        bound,
+        shape.view_echo,
     )
+    if isinstance(dated, Refusal):
+        raise _Refused(dated)
+    return dated
+
+
+def _dated_for_export(
+    ran: _Ran,
+    shape: _Shape,
+    connection: object,
+    timeout_s: float | None,
+    query_tag: str | None,
+    bound: BoundView | None,
+) -> _Shape:
+    """An export's call written with the covered days, read on a connection of their own."""
+    from semantic_rails._connection import no_connection_error, opened
+    from semantic_rails._warehouse_errors import ConnectionFailed, StatementFailed
 
     try:
         with opened(
-            package,
+            shape.package,
             connection,
             timeout_s=timeout_s,
             query_tag=query_tag,
-            time_zone=loaded.timezone,
+            time_zone=shape.loaded.timezone,
         ) as conn:
             if conn is None:
                 raise _Failed(no_connection_error())
-            ran.connection = conn
-            rendered_all = [render_statement(s.tree, loaded.warehouse) for s in built.statements]
-            if not conn.binds_parameters and any(r.parameters for r in rendered_all):
-                raise _Unbound
-            try:
-                bound_values = [
-                    () if view is None else values_for(view, rendered.parameters)
-                    for rendered in rendered_all
-                ]
-            except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
-                raise _Unbound from None
-            try:
-                refusal = faults.before(conn)
-            except StatementFailed as fault:
-                raise _Failed(fault.error, conditioned=True) from None
-            if refusal is not None:
-                raise _IncompatibleTypes(refusal)
-            page_rows = 0
-            until = 0.0  # the warehouse time of the call at which its checks stop
-            for index, statement in enumerate(built.statements):
-                check = _check(statement)
-                if check == "rows_total" and not _needs_count(call, page_rows):
-                    continue
-                if check == "column_summaries" and (
-                    read := None if conn.is_executor else _read_summaries(loaded, call, built, ran)
-                ):
-                    ran.rows[index] = read
-                    continue
-                if check and (reason := _not_sent(conn, until)):
-                    ran.missed.setdefault(check, reason)
-                    continue
-                names = _names(statement.tree)
-                ran.sent.add(index)
-                try:
-                    got = conn.run(
-                        rendered_all[index],
-                        bound_values[index],
-                        purpose=_purpose(statement) or "answer",
-                        column_count=len(names) or None,
-                        columns=names or None,
-                        limit_s=until - conn.seconds if check else None,
-                    )
-                except StatementFailed as fault:
-                    if loaded.warehouse == "clickhouse" and CLICKHOUSE_OUT_OF_DAYS in (
-                        fault.error.message or ""
-                    ):
-                        raise _OutOfDays from None
-                    if check:
-                        limited = isinstance(fault, StatementLimited)
-                        ran.missed.setdefault(check, "out_of_time" if limited else fault.error.kind)
-                        continue
-                    if refusal := faults.of_error(conn, fault.error):
-                        raise _IncompatibleTypes(refusal) from None
-                    conditioned = reads_conditioned(loaded, statement.tree, bound)
-                    raise _Failed(fault.error, conditioned=conditioned) from None
-                if "comparison_types" in statement.purposes:
-                    from semantic_rails._comparison_types import probe_problem
-
-                    try:
-                        problem = probe_problem(got.rows, names, written_values(view, statement))
-                    except ValueError:
-                        raise _Failed(
-                            WarehouseError(
-                                kind="warehouse_error", message=UNREADABLE_VALUE, code=None
-                            )
-                        ) from None
-                    if problem:
-                        raise _IncompatibleTypes(problem)
-                ran.rows[index] = (names, got.rows)
-                if "page" in statement.purposes:
-                    page_rows = len(got.rows)
-                    until = conn.seconds + max(_checks_s(loaded.warehouse), got.seconds)
-            ran.ended = True
+            _read_loads(ran, conn, shape)
     except (ConnectionFailed, StatementFailed) as fault:
-        if not ran.ended:  # else the close outlasted the call's deadline: the rows are read
+        if ran.dates is None:
             raise _Failed(fault.error) from None
+    return replace(_with_days(ran, shape, bound), loads_read=True)
+
+
+def _run_statements(
+    ran: _Ran,
+    conn: WarehouseConnection,
+    shape: _Shape,
+    view: CallerView | None,
+    bound: BoundView | None,
+) -> None:
+    """Every statement in order. The row count runs only when the page does not hold every row. A
+    statement's values are its placeholders' values, from the view, sent apart from its text; on
+    a connection that binds nothing no statement of the call is sent. Once the page is read, a
+    statement that fails is a check not measured, and so is each one the checks' time, or the
+    connection, does not last for."""
+    from semantic_rails._view_slots import values_for, written_values
+    from semantic_rails._warehouse_errors import StatementFailed, StatementLimited
+
+    loaded, built, call = shape.loaded, shape.built, shape.call
+    faults = LiteralFaults(loaded, shape.routed, shape.now, view, bound)
+    rendered_all = [render_statement(s.tree, loaded.warehouse) for s in built.statements]
+    if not conn.binds_parameters and any(r.parameters for r in rendered_all):
+        raise _Unbound
+    try:
+        bound_values = [
+            () if view is None else values_for(view, rendered.parameters)
+            for rendered in rendered_all
+        ]
+    except Exception:  # noqa: BLE001 - a slot the view cannot fill: nothing is sent
+        raise _Unbound from None
+    try:
+        refusal = faults.before(conn)
+    except StatementFailed as fault:
+        raise _Failed(fault.error, conditioned=True) from None
+    if refusal is not None:
+        raise _Refused(refusal)
+    page_rows = 0
+    until = 0.0  # the warehouse time of the call at which its checks stop
+    for index, statement in enumerate(built.statements):
+        check = _check(statement)
+        if check == "rows_total" and not _needs_count(call, page_rows):
+            continue
+        if check == "column_summaries" and (
+            read := None if conn.is_executor else _read_summaries(loaded, call, built, ran)
+        ):
+            ran.rows[index] = read
+            continue
+        if check and (reason := _not_sent(conn, until)):
+            ran.missed.setdefault(check, reason)
+            continue
+        names = _names(statement.tree)
+        ran.sent.add(index)
+        try:
+            got = conn.run(
+                rendered_all[index],
+                bound_values[index],
+                purpose=_purpose(statement) or "answer",
+                column_count=len(names) or None,
+                columns=names or None,
+                limit_s=until - conn.seconds if check else None,
+            )
+        except StatementFailed as fault:
+            if loaded.warehouse == "clickhouse" and CLICKHOUSE_OUT_OF_DAYS in (
+                fault.error.message or ""
+            ):
+                raise _OutOfDays from None
+            if check:
+                limited = isinstance(fault, StatementLimited)
+                ran.missed.setdefault(check, "out_of_time" if limited else fault.error.kind)
+                continue
+            if refusal := faults.of_error(conn, fault.error):
+                raise _Refused(refusal) from None
+            conditioned = reads_conditioned(loaded, statement.tree, bound)
+            raise _Failed(fault.error, conditioned=conditioned) from None
+        if "comparison_types" in statement.purposes:
+            from semantic_rails._comparison_types import probe_problem
+
+            try:
+                problem = probe_problem(got.rows, names, written_values(view, statement))
+            except ValueError:
+                raise _Failed(
+                    WarehouseError(kind="warehouse_error", message=UNREADABLE_VALUE, code=None)
+                ) from None
+            if problem:
+                raise _Refused(problem)
+        ran.rows[index] = (names, got.rows)
+        if "page" in statement.purposes:
+            page_rows = len(got.rows)
+            until = conn.seconds + max(_checks_s(loaded.warehouse), got.seconds)
 
 
 def _read_summaries(
@@ -562,6 +711,41 @@ class _Shape:
     now: dt.datetime
     lineage: Any
     view_echo: dict[str, Any] | None
+    loads: Statement | None = None  # what reads the covered days of the models dated by loads
+    loads_read: bool = False  # it was run, whatever it gave
+
+    @cached_property
+    def _undated(self) -> frozenset[str]:
+        """The models whose covered days are in the loads table and not known: on a dry run, or
+        when the table gave none that can be used."""
+        models = self.loaded.models
+        read = dated_by_loads(self.loaded, self.routed)
+        return frozenset(name for name in read if models[name].as_of is None)
+
+    @cached_property
+    def _coverage_paths(self) -> tuple[str, ...]:
+        """The reply's fields the loads table would have filled."""
+        if not self._undated:
+            return ()
+        time = self.call.time
+        asked = time is not None and (time.start is not None or time.grain is not None)
+        loads = self.loaded.loads
+        paths = COVERAGE_THROUGH + (COVERAGE_FROM if loads and loads.from_ else ())
+        return tuple(p for p in paths if asked or p.startswith("time.measures"))
+
+    def _declares_coverage(self) -> bool:
+        """Whether a model of the call states its covered days, known or not: they then say how
+        far the answer is filled, and the last row does not."""
+        routed = (*self.routed.measures, *((self.routed.listing,) if self.routed.listing else ()))
+        models = [self.loaded.models[measure.model] for measure in routed]
+        return any(model.as_of is not None or model.from_loads for model in models)
+
+    def may_read_no_coverage(self, formula: Any) -> bool:
+        """Whether a column can read blank because days it reads are not covered, or, for a table
+        the call reads anywhere, not known."""
+        return bool(self._undated) or any(
+            self.loaded.models[m.model].covered_from is not None for m in self._measures_of(formula)
+        )
 
     @property
     def call(self) -> ParsedCall:
@@ -604,6 +788,9 @@ class _Shape:
             text = render_statement(statement.tree, loaded.warehouse).sql
             also.append((_ALSO.index(purpose), index, {"for": purpose, "sql": text}))
         sql_also = [entry for _, _, entry in sorted(also, key=lambda item: item[:2])]
+        if self.loads is not None and (ran is None or ran.loads_sent):
+            text = render_statement(self.loads.tree, loaded.warehouse).sql
+            sql_also.append({"for": "coverage", "sql": text})
         null_reasons: dict[str, str] = {}
         if ran is None:
             null_reasons = dict(
@@ -613,13 +800,17 @@ class _Shape:
                     for_entries,
                     "dry_run",
                     ungrouped_total=bool(call.metrics and not call.by),
+                    coverage=self._coverage_paths,
                 )
             )
         result = QueryResult.model_validate(
             {
                 "verdict": verdict,
                 "reason": None,
-                "message": _MESSAGES[verdict],
+                "message": _MESSAGES[verdict]
+                + (
+                    _DATES_NOT_READ if ran is None and self._undated and not self.loads_read else ""
+                ),
                 "subject": None,
                 "computed": self._computed(),
                 "package": self.package.name,
@@ -657,7 +848,9 @@ class _Shape:
         )
         if result.not_measured:
             total = bool(call.metrics and not call.by)
-            result = unmeasured_null_reasons(result, ungrouped_total=total)
+            result = unmeasured_null_reasons(
+                result, ungrouped_total=total, coverage=self._coverage_paths
+            )
         if self.view_echo is not None and not self.view_echo["sees_sql"]:
             return withhold_from_caller(result)
         return result
@@ -738,7 +931,7 @@ class _Shape:
         if snapshot is not None:
             marks.append("snapshot")
         across_groups = None if not call.by else addable[0] and "overlapping_groups" not in marks
-        across_periods = None if grain is None else addable[1]
+        across_periods = None if grain is None else addable[1] and not self._blank_before(formula)
         per = self._per(formula)
         per_value = None
         if per is not None:
@@ -913,8 +1106,7 @@ class _Shape:
         grain = None if self.call.time is None else self.call.time.grain
         if grain is None or time.empty_periods.fill != "zero":
             return False
-        declared = any(m.declared_through is not None for m in time.measures)
-        through = time.coverage_through if declared else time.data_through
+        through = time.coverage_through if self._declares_coverage() else time.data_through
         if through is None:
             return False
         last_period = got.latest_period()
@@ -960,9 +1152,29 @@ class _Shape:
     def _may_read_blank(self, formula: Any) -> bool:
         """Whether a measure under a formula reads blank, not 0, where no row of it matched."""
         measures = [self.loaded.measures[name] for name in self._names_in(formula)]
+        if any(m.model in self._undated for m in measures):
+            return True
         return any(
             m.empty == "blank" or (m.empty is None and m.tree.function in ("last", "first"))
             for m in measures
+        )
+
+    def _blank_before(self, formula: Any) -> bool:
+        """Whether an answer period can lie before the first covered day of one of its measures.
+        It is blank there, while the total counts every row of the window: those of a measure
+        beside it that is covered, and any the table holds of days before its coverage."""
+        time = self.call.time
+        if time is None or time.grain is None:
+            return False
+        starts = [self.loaded.models[m.model].covered_from for m in self._measures_of(formula)]
+        latest = max((day for day in starts if day is not None), default=None)
+        if latest is None:
+            return False
+        if time.start is None:
+            return True
+        week_start = self.loaded.week_start
+        return _period_start(time.grain, time.start.first_day, week_start) < _period_start(
+            time.grain, latest, week_start
         )
 
     def _computed_over(
@@ -1020,7 +1232,11 @@ class _Shape:
         )
         measures = [self._measure_time(m, got) for m in self.routed.measures]
         listed = self.routed.listing
-        if listed is not None and (listed.moments or self.loaded.models[listed.model].as_of):
+        if listed is not None and (
+            listed.moments
+            or self.loaded.models[listed.model].as_of
+            or self.loaded.models[listed.model].from_loads
+        ):
             measures.append(self._measure_time(listed, got))
         dated = [m.data_through for m in measures if m.data_through is not None]
         asked = first is not None or grain is not None
@@ -1034,7 +1250,7 @@ class _Shape:
                 as_of = self.loaded.models[listed.model].as_of
             elif len(declarations) == 1:
                 as_of = next(iter(declarations))
-        coverage = None
+        coverage = covered_from = None
         through = data_through
         names = {m.name for m in answer_measures(self.loaded, self.routed) if m.clock}
         today = self.now.astimezone(ZoneInfo(self.loaded.timezone)).date()
@@ -1055,11 +1271,22 @@ class _Shape:
                 if entry.scope in (None, "window"):
                     also.update(self._names_in(NameRef(entry.measure)))
             marked = through_of(names | also)
-        if asked and any(declarations):
-            if bounds and None not in bounds.values():
+        if asked and self._declares_coverage():
+            if bounds and None not in bounds.values() and not self._undated:
                 coverage = min(day for day in bounds.values() if day is not None)
             through = coverage
-        partial = got.partial_periods(first, last, grain, through, marked)
+        read = {m.name for m in answer_measures(self.loaded, self.routed, converted=True)}
+        starts = {
+            m.measure: m.declared_from
+            for route, m in zip(self.routed.measures, measures, strict=False)
+            if route.name in read
+            and route.clock
+            and route.window_applied is not False
+            and m.declared_from is not None
+        }
+        if asked:
+            covered_from = max(starts.values(), default=None)
+        partial = got.partial_periods(first, last, grain, through, marked, starts)
         omitted, filled = got.empty_periods(fill, first, last, grain, through)
         return ResultTime.model_validate(
             {
@@ -1075,6 +1302,7 @@ class _Shape:
                 "data_through": data_through,
                 "as_of": as_of,
                 "coverage_through": coverage,
+                "coverage_from": covered_from,
                 "partial_periods": partial,
                 "empty_periods": EmptyPeriods(
                     fill=fill, set_by=set_by, omitted=omitted, filled=filled
@@ -1090,13 +1318,15 @@ class _Shape:
         # a listing (no measure name) counts nothing, so no statement reads its last row
         dated = measure.clock is not None and bool(measure.name)
         through = got.data_through(measure.name) if dated else None
-        declared = self.loaded.models[measure.model].as_of
+        model = self.loaded.models[measure.model]
+        declared = model.as_of
         # A listing can carry its model's declaration without using a clock to read its rows.
         clock = measure.clock if measure.name or measure.moments else None
         return MeasureTime(
             measure=self._shown(measure.name),
             declared_through=declared,
-            coverage_model=measure.model if declared is not None else None,
+            declared_from=model.covered_from,
+            coverage_model=measure.model if declared is not None or model.from_loads else None,
             clock=clock,
             clock_set_by=measure.clock_set_by if clock else None,
             window_applied=window_applied,
@@ -1137,6 +1367,7 @@ class _Shape:
             names = self._names_in(NameRef(entry.measure))
             clock = next((routed[n].clock for n in names if n in routed and routed[n].clock), None)
             per_period = entry.scope is None and grain is not None
+            known = not any(n in routed and routed[n].model in self._undated for n in names)
             out.append(
                 ForResult(
                     entry=sent if sent is not None else print_tree(entry),
@@ -1147,7 +1378,7 @@ class _Shape:
                     scope=scope_word,
                     scope_text=text,
                     clock=clock,
-                    passing=got.passing(index, per_period, result_time),
+                    passing=got.passing(index, per_period, result_time, known=known),
                     of=got.for_of(index),
                 )
             )
@@ -1288,6 +1519,7 @@ def _purpose(
         "column_summaries",
         "comparison_types",
         "computed_values",
+        "coverage",
     ]
     | None
 ):
@@ -1555,9 +1787,13 @@ class _Read:
         periods = [isinstance(c, TimeColumn) for c in columns]
         width = len(columns)
         counts = {i for i, c in enumerate(columns) if self._counted_column(c.name, composed=True)}
+        formulas = self._formulas_by_name
+        blank = {i for i in counts if self.shape.may_read_no_coverage(formulas[columns[i].name])}
         return [
             [
-                whole(v) if i in counts else _cell(v, period=periods[i])
+                whole(v)
+                if i in counts and not (v is None and i in blank)
+                else _cell(v, period=periods[i])
                 for i, v in enumerate(row[:width])
             ]
             for row in rows
@@ -1714,6 +1950,10 @@ class _Read:
             if name in about:
                 value = row.get(name)
                 if self._counted_column(name):
+                    if value is None and self.shape.may_read_no_coverage(
+                        self._formulas_by_name[name]
+                    ):
+                        return None
                     return whole(value)
                 if kind == "decimal" and isinstance(value, float):
                     value = Decimal(str(value))
@@ -1904,12 +2144,14 @@ class _Read:
         grain: str | None,
         data_through: dt.date | None,
         bounds: Mapping[str, dt.date | None],
+        starts: Mapping[str, dt.date],
     ) -> list[PartialPeriod] | None:
-        """The periods not wholly covered: cut by the window, or past data_through. Null when a
-        check they rest on is not measured: a list would read as every such period."""
+        """The periods not wholly covered: cut by the window, past data_through, or begun before
+        the first covered day of a measure (``starts``). Null when a check they rest on is not
+        measured: a list would read as every such period."""
         if self.ran is None:
             return None
-        if (first is not None or grain is not None) and self.missed("data_through"):
+        if (first is not None or grain is not None) and self.missed("data_through", "coverage"):
             return None
         sources = not self.shape.call.by if grain is None else first is None
         if sources and self.missed("column_summaries"):
@@ -1928,6 +2170,10 @@ class _Read:
                 ]
                 if affected:
                     out.append(PartialPeriod(period=first, why=reason, measures=affected))
+            if first is not None or last is not None:
+                begun = [name for name, day in starts.items() if first is None or first < day]
+                if begun:
+                    out.append(PartialPeriod(period=first, why="before_coverage", measures=begun))
             if first is None:
                 return out or None
             if last is not None:
@@ -1945,6 +2191,12 @@ class _Read:
         candidates = {start, _period_start(grain, end_day, week_start)}
         if data_through is not None and start <= data_through <= end_day:
             candidates.add(_period_start(grain, data_through, week_start))
+        # Beside them, the period that holds the first covered day of a measure.
+        candidates |= {
+            _period_start(grain, day, week_start)
+            for day in starts.values()
+            if start <= day <= end_day
+        }
         for period in sorted(candidates):
             end = _period_end(grain, period)
             # a Sunday week read from 0001-01-01 began the day before (see _period_start)
@@ -1955,6 +2207,11 @@ class _Read:
                 out.append(PartialPeriod(period=period, why="window_cuts_it"))
             elif data_through is not None and period <= data_through < end:
                 out.append(PartialPeriod(period=period, why="data_not_through"))
+            opens = period if first is None else max(period, first)
+            closes = end if last is None else min(end, last)
+            begun = [name for name, day in starts.items() if opens < day <= closes]
+            if begun:
+                out.append(PartialPeriod(period=period, why="before_coverage", measures=begun))
         return out
 
     @_reads("column_summaries")
@@ -2012,6 +2269,8 @@ class _Read:
             return None, None
         if self.missed("data_through") and (fill == "zero" or first is None):
             return None, None  # the range counted over ends at that day
+        if self.missed("coverage") and first is None:
+            return None, None  # nor is it known where declared coverage ends
         summary = self._summary_row or {}
         grouped = len(self.shape.call.by) > 0
         groups = (_int(summary.get("e_groups")) or 0) if grouped else 1
@@ -2063,9 +2322,12 @@ class _Read:
         return None
 
     @_reads("for")
-    def passing(self, index: int, per_period: bool, time: ResultTime) -> list[ForPassing] | None:
+    def passing(
+        self, index: int, per_period: bool, time: ResultTime, *, known: bool
+    ) -> list[ForPassing] | None:
         """How many entities pass, per period of the window in order, or once with period
-        null; where an entity with no row passes, the members less those that fail."""
+        null; where an entity with no row passes, the members less those that fail. ``known``:
+        the covered days of the tables the entry counts are; else a 0 may be rows not loaded."""
         rows = self._for_rows(index)
         whole = next(
             (r for r in rows if r["for_start"] is None and _int(r["for_part"]) != MEMBERS), None
@@ -2079,9 +2341,11 @@ class _Read:
         if (
             per_period
             and time.first_day is None
-            and self.missed("data_through", "column_summaries")
+            and self.missed("data_through", "column_summaries", "coverage")
         ):
             return None  # the periods with nobody to pass are not known
+        if not known and (per_period or (part != FAILING and not _int(whole["for_count"]))):
+            return None
 
         def passed(count: Any) -> int:
             counted = _int(count) or 0
@@ -2095,11 +2359,8 @@ class _Read:
             if day is not None and _int(row["for_part"]) == part:
                 counts[day] = row["for_count"]
         assert time.grain is not None
-        through = (
-            time.coverage_through
-            if any(m.declared_through for m in time.measures)
-            else time.data_through
-        )
+        declares = self.shape._declares_coverage()
+        through = time.coverage_through if declares else time.data_through
         periods = self._answer_periods(
             time.first_day, time.last_day, time.grain, through
         ) or sorted(counts)

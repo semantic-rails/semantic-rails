@@ -185,7 +185,16 @@ def data_through(ctx: Ctx) -> list[Statement]:
 def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
     """The common coverage for filling periods, declared per model or read from its clock."""
     reads: list[SqlSelect] = []
-    declared_coverage = any(ctx.model(m.model).as_of for m in ctx.routed.measures)
+    models = [ctx.model(m.model) for m in ctx.routed.measures]
+    if any(model.from_loads and model.as_of is None for model in models):
+        # The covered days of a table the call reads, a cohort's or a conversion's among them, are
+        # not known, so the last period to fill is not: a blank of a period's type.
+        never = SqlBinary(SqlLiteral(1), "=", SqlLiteral(0))
+        some = ctx.bucket(grain, ctx.day_literal(ctx.now_local().date()))
+        blank = SqlField(SqlCase([SqlCaseWhen(never, some)]), "p")
+        name = ctx.name("data_through")
+        return [SqlCte(name, SqlSelect(select=[blank]))], name
+    declared_coverage = any(model.as_of for model in models)
     dated = _dated(
         answer_measures(ctx.package, ctx.routed) if declared_coverage else ctx.routed.measures
     )
@@ -203,11 +212,11 @@ def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
         return [SqlCte(name, reads[0])], name
     each = ctx.name("data_through_each")
     name = ctx.name("data_through")
-    period = SqlIdentifier([each, "p"])
-    bound: SqlExpr = SqlCall("MIN", [period])
+    last = SqlIdentifier([each, "p"])
+    bound: SqlExpr = SqlCall("MIN", [last])
     if declared_coverage:
         # With a declared horizon, an undeclared empty source cannot vouch for any period.
-        known = SqlBinary(SqlCall("COUNT", [period]), "=", SqlLiteral(len(reads)))
+        known = SqlBinary(SqlCall("COUNT", [last]), "=", SqlLiteral(len(reads)))
         bound = SqlCase([SqlCaseWhen(known, bound)])
     earliest = SqlSelect(
         select=[SqlField(bound, "p")],

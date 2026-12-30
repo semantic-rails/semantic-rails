@@ -89,6 +89,7 @@ from ._context import (
     written,
 )
 from ._counts import through_period, total_coverage
+from ._coverage import Covering
 from ._formula import (
     Atom,
     Calc,
@@ -260,7 +261,11 @@ def build_answer(
         )
     names = tuple(k.name for k in keys) + tuple(c.name for c in columns)
     extra = _member_fields(ctx, columns) if members else []
-    if not calcs and not fill and read_window == window and not frame.guarded:
+    # What lies before the covered days reads blank once every period is there, a filled one too.
+    covering = Covering(ctx, read_window, grain)
+    late = any(covering.by_period(atom) for atom in frame.atoms)
+    if not calcs and not fill and read_window == window and not frame.guarded and not late:
+        frame.atoms = {a: covering.value(a, v, None) for a, v in frame.atoms.items()}
         values = [evaluate(ctx, c.formula, lambda atom: frame.atoms[atom]) for c in columns]
         values += [frame.atoms[Members(stat)] for stat, _ in extra]
         fields = _fields(keys, columns, frame.keys, values, extra)
@@ -303,6 +308,8 @@ def build_answer(
         assert grain is not None
         group_ctes, layer = _with_every_group(ctx, layer, grain, totals + between, window)
         ctes += group_ctes
+    period = layer.keys[0] if grain is not None else None
+    layer = replace(layer, atoms={a: covering.value(a, v, period) for a, v in layer.atoms.items()})
     start = None
     if read_window != window and grain is not None and window.start is not None:
         start = ctx.bucket(grain, ctx.day_literal(window.start))
@@ -338,7 +345,9 @@ def build_answer(
             continue
         if _periods_deep(ctx, item) > depth:
             base, depth = (layer, dict(calc_names)), _periods_deep(ctx, item)
-        calc_ctes, layer, value = _calc_layer(ctx, layer, keys, item, calc_names, window, base)
+        calc_ctes, layer, value = _calc_layer(
+            ctx, layer, keys, item, calc_names, window, base, covering
+        )
         ctes += calc_ctes
         calc_names[item] = value
     for item in outer_shares:
@@ -348,7 +357,7 @@ def build_answer(
             layer, calc_names, fill=fill, unfilled=unfilled, totals=totals, between=between
         )
         calc_ctes, layer, value = _calc_layer(
-            ctx, layer, keys, item, calc_names, window, base, visible=visible
+            ctx, layer, keys, item, calc_names, window, base, covering, visible=visible
         )
         ctes += calc_ctes
         calc_names[item] = value
@@ -850,6 +859,7 @@ def _calc_layer(
     done: dict[CalcKey, SqlExpr],
     window: Window,
     base: tuple[Relation, dict[CalcKey, SqlExpr]],
+    covering: Covering,
     *,
     visible: SqlExpr | None = None,
 ) -> tuple[list[SqlCte], Relation, SqlExpr]:
@@ -892,6 +902,11 @@ def _calc_layer(
             some = SqlBinary(some, "OR", SqlBinary(relation.filled, ">", SqlLiteral(0)))
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(some, value)]), value)
 
+    def covered_rows(rows: SqlExpr, period: SqlExpr) -> SqlExpr:
+        """The rows a sum over periods counts as read: none of a period before the covered days."""
+        held = covering.test(calc, period)
+        return rows if held is None else SqlCase([SqlCaseWhen(held, rows)], SqlLiteral(0))
+
     groups = layer.keys[1:] if keys and keys[0].kind == "period" else layer.keys
     period = layer.keys[0] if keys and keys[0].kind == "period" else None
     ctes: list[SqlCte] = []
@@ -922,7 +937,11 @@ def _calc_layer(
             none = evaluate(
                 ctx,
                 node.input,
-                lambda atom: SqlLiteral(0 if parent.additive.get(atom) else None),
+                lambda atom: (
+                    Covering(ctx, window, None).value(atom, SqlLiteral(0), None)
+                    if parent.additive.get(atom)
+                    else SqlLiteral(None)
+                ),
                 lambda inner: SqlLiteral(None),
             )
             missing = SqlIsNull(SqlIdentifier([name, "at#row"]))
@@ -947,6 +966,7 @@ def _calc_layer(
     elif node.function in {"running", "ytd", "qtd", "mtd"}:
         assert period is not None
         value = value_over(layer, done)
+        reads = None if reads is None else covered_rows(reads, period)
         partition = list(groups)
         if node.function in _TO_DATE:
             partition.append(ctx.dialect.period_start(_TO_DATE[node.function], period))
@@ -968,6 +988,8 @@ def _calc_layer(
         source, known = base
         if source.has_row is not None:
             reads = _rows_held(ctx, calc, source.has_row, known)
+            if node.function == "rolling":
+                reads = covered_rows(reads, source.keys[0])
         input_value = value_over(source, known)
         moved_cte, moved = _moved_rows(ctx, source, keys[0].grain, node, input_value, reads)
         ctes.append(moved_cte)
@@ -995,7 +1017,13 @@ def _calc_layer(
             calc.where,
             calc.for_,
         )
-        computed = SqlCase([SqlCaseWhen(SqlBinary(rows_read, "=", SqlLiteral(0)), none)], computed)
+        no_rows = SqlBinary(rows_read, "=", SqlLiteral(0))
+        cases = [SqlCaseWhen(no_rows, none)]
+        if (held := covering.test(calc, period)) is not None:  # nor is a period before coverage 0
+            # a case of its own: PostgreSQL takes the literal's type from the cases beside it
+            covered = SqlCaseWhen(SqlBinary(no_rows, "AND", held), none)
+            cases = [covered, SqlCaseWhen(no_rows, SqlLiteral(None))]
+        computed = SqlCase(cases, computed)
     name = ctx.name("calc")
     fields = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys)]
     order = list(layer.atoms)

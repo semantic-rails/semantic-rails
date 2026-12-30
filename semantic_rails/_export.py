@@ -27,8 +27,11 @@ from semantic_rails.package_model import Package
 from semantic_rails.refusal import Refusal
 from semantic_rails.renderer import render_statement
 from semantic_rails.reports import ExportColumn, ExportReport
+from semantic_rails.result import Check, NotMeasured, NotMeasuredReason
 from semantic_rails.sql_ast import RenderedStatement, StatementSet
 from semantic_rails.sql_identifiers import quote_identifier
+
+_TIMED_OUT = "The export timed out."
 
 
 def export(
@@ -73,8 +76,16 @@ def export(
     dry_run = False
     faults: LiteralFaults | None = None
 
-    def prepare(read: Call, built: StatementSet, literals: LiteralFaults) -> None:
+    missed: dict[Check, NotMeasuredReason] = {}
+
+    def prepare(
+        read: Call,
+        built: StatementSet,
+        literals: LiteralFaults,
+        not_read: dict[Check, NotMeasuredReason],
+    ) -> None:
         nonlocal statement, type_check, type_columns, written, computed, dry_run, faults
+        missed.update(not_read)
         dry_run = read.dry_run
         faults = literals
         limits = [read.limit] if "limit" in read.model_fields_set else []
@@ -108,6 +119,7 @@ def export(
         dry_run=dry_run if statement is not None else result.dry_run,
         sql=statement.sql if statement is not None and result.sql is not None else None,
         columns=[ExportColumn(name=c.name, type=c.type) for c in result.columns],
+        not_measured=[NotMeasured(check=check, reason=why) for check, why in missed.items()],
         seconds=time.monotonic() - started,
     )
     if statement is None or dry_run or result.verdict not in ("defined", "composed"):
@@ -130,11 +142,16 @@ def export(
         if timeout_s is not None and time.monotonic() - started >= timeout_s:
             raise TimeoutError
 
+    left = timeout_s
+    if timeout_s is not None and package._loaded.loads is not None:
+        left = timeout_s - (time.monotonic() - started)  # reading the covered days took some
+        if left <= 0:
+            return report.model_copy(update={"verdict": "failed", "message": _TIMED_OUT})
     with ExitStack() as stack:
         sink = _Sink(path, report, row_chunk_size, stack, package.warehouse, check_time)
         try:
             with opened(
-                package, connection, timeout_s=timeout_s, time_zone=package._loaded.timezone
+                package, connection, timeout_s=left, time_zone=package._loaded.timezone
             ) as conn:
                 if conn is None:
                     raise ValueError("no warehouse connection")
@@ -188,7 +205,7 @@ def export(
                 isinstance(fault, (StatementFailed, ConnectionFailed))
                 and fault.error.kind == "timeout"
             ):
-                message = "The export timed out."
+                message = _TIMED_OUT
             elif caller_view is None and isinstance(fault, (StatementFailed, ConnectionFailed)):
                 message = fault.error.message or message
             return report.model_copy(

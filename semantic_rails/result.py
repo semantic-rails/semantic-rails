@@ -97,7 +97,13 @@ class ColumnSummary(Shape):
 
 class PartialPeriod(Shape):
     period: dt.date | None  # no period on an unwindowed total over an empty source
-    why: Literal["data_not_through", "window_cuts_it", "empty_source", "before_first_row"]
+    why: Literal[
+        "data_not_through",
+        "window_cuts_it",
+        "empty_source",
+        "before_first_row",
+        "before_coverage",  # it holds days before the first covered day of a measure
+    ]
     measures: list[str] = Field(default_factory=list, exclude_if=lambda names: not names)
 
 
@@ -118,6 +124,8 @@ class Moment(Shape):
 class MeasureTime(Shape):
     measure: str
     declared_through: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The first covered day, from the package's loads table: blank before it, never 0.
+    declared_from: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
     coverage_model: str | None = Field(default=None, exclude_if=lambda v: v is None)
     clock: str | None
     clock_set_by: Literal["only_clock", "measure_pin", "call"] | None
@@ -127,13 +135,18 @@ class MeasureTime(Shape):
     moments: list[Moment]
 
     def effective_through(self, today: dt.date) -> dt.date | None:
-        """Last day covered for this measure at the call's local day."""
+        """Last day covered for this measure at the call's local day; None when it was to be read
+        from the loads table and is not known, whatever the last row says."""
+        if self.coverage_model is not None and self.declared_through is None:
+            return None
         return min(self.declared_through, today) if self.declared_through else self.data_through
 
 
 class ResultTime(Shape):
     as_of: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
     coverage_through: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The latest `declared_from` of the measures the answer reads in its window or periods.
+    coverage_from: dt.date | None = Field(default=None, exclude_if=lambda v: v is None)
     from_: str | None = Field(alias="from")
     to: str | None
     grain: Grain | None
@@ -223,13 +236,17 @@ class WarehouseError(Shape):
 
 
 # A statement run beside the answer, by the reply's field it fills; `for` is `for[].passing` and
-# `for[].of`.
-Check = Literal["unmatched", "rows_total", "data_through", "for", "total", "column_summaries"]
+# `for[].of`, and `coverage` the covered days of the models written `as_of: loads`.
+Check = Literal[
+    "unmatched", "rows_total", "data_through", "for", "total", "column_summaries", "coverage"
+]
 
 
 # A kind of `warehouse_error` (`connection_failed`: the connection closed after an earlier check
-# failed, so this one was not sent), or `out_of_time`: the time the checks share ran out.
-NotMeasuredReason = WarehouseErrorKind | Literal["out_of_time"]
+# failed, so this one was not sent), `out_of_time`: the time the checks share ran out, or, for
+# `coverage`, `unusable_dates`: the loads table was read and does not give a model one usable pair
+# of days.
+NotMeasuredReason = WarehouseErrorKind | Literal["out_of_time", "unusable_dates"]
 
 
 class NotMeasured(Shape):  # a check that gave nothing: its field is null, never empty or 0
@@ -246,6 +263,7 @@ class OtherStatement(Shape):  # one sql_also entry
         "column_summaries",
         "comparison_types",
         "computed_values",
+        "coverage",
     ] = Field(alias="for")
     sql: str  # its text, bound values kept as parameters, no comment
 
@@ -317,6 +335,7 @@ def run_null_reasons(
     why: Literal["dry_run", "failed"],
     *,
     ungrouped_total: bool,
+    coverage: Sequence[str] = (),
 ) -> dict[str, NullReason]:
     """The paths of every field that needs the warehouse, for a reply the warehouse did not fill.
 
@@ -326,7 +345,8 @@ def run_null_reasons(
     do not apply are left out: `data_through` with no window or grain, and empty-period counts
     with no grain. An unwindowed total can report an empty source under `partial_periods`. A listing (no value column) checks no lookup, so its
     `unmatched` is `[]` with or without a run, and its own `time.measures` entry (`measure: ""`)
-    has no `data_through`.
+    has no `data_through`. `coverage` names the fields the loads table fills, for a call that
+    reads it.
     """
     values = [c for c in columns if isinstance(c, ValueColumn)]
     paths = ["rows", "rows_total", "next_offset", "column_summaries"]
@@ -349,12 +369,15 @@ def run_null_reasons(
         paths += ["for[].passing", "for[].of"]
     if values:
         paths.append("unmatched")
+    paths += coverage
     return dict.fromkeys(paths, why)
 
 
 # The fields each check fills, by the path `null_reasons` names. `time.data_through` and the
 # summaries also decide what the reply says of its periods.
 _PERIODS = ("time.partial_periods", "time.empty_periods.omitted", "time.empty_periods.filled")
+COVERAGE_THROUGH = ("time.measures[].declared_through", "time.coverage_through")
+COVERAGE_FROM = ("time.measures[].declared_from", "time.coverage_from")
 _FILLED_BY: dict[Check, tuple[str, ...]] = {
     "unmatched": ("unmatched", "columns[].read_on"),
     "rows_total": ("rows_total", "next_offset"),
@@ -368,14 +391,22 @@ _FILLED_BY: dict[Check, tuple[str, ...]] = {
     "for": ("for[].passing", "for[].of"),
     "total": ("columns[].total", "columns[].per.members"),
     "column_summaries": ("column_summaries", "columns[].type", *_PERIODS, "for[].passing"),
+    "coverage": (*COVERAGE_THROUGH, *COVERAGE_FROM, *_PERIODS, "for[].passing"),
 }
 
 
-def unmeasured_null_reasons(result: QueryResult, *, ungrouped_total: bool) -> QueryResult:
+def unmeasured_null_reasons(
+    result: QueryResult, *, ungrouped_total: bool, coverage: Sequence[str] = ()
+) -> QueryResult:
     """An answer with each field an unmeasured check left null listed in `null_reasons` as
     `failed`, the word for a field the warehouse did not fill."""
     applicable = run_null_reasons(
-        result.columns, result.time, result.for_, "failed", ungrouped_total=ungrouped_total
+        result.columns,
+        result.time,
+        result.for_,
+        "failed",
+        ungrouped_total=ungrouped_total,
+        coverage=coverage,
     )
     values = [c for c in result.columns if isinstance(c, ValueColumn)]
     if any("snapshot" in c.marks and c.read_on is None for c in values):
@@ -385,7 +416,8 @@ def unmeasured_null_reasons(result: QueryResult, *, ungrouped_total: bool) -> Qu
     reasons = {
         path: why
         for path, why in applicable.items()
-        if path in filled and _holds_null(data, path.split("."))
+        # a day of the loads table that is not known has no key in the reply at all
+        if path in filled and (path in coverage or _holds_null(data, path.split(".")))
     }
     return result.model_copy(update={"null_reasons": {**reasons, **result.null_reasons}})
 

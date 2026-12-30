@@ -18,7 +18,7 @@ from pydantic import (
 from semantic_rails._report_text import check_text
 from semantic_rails.findings import Finding
 from semantic_rails.refusal import CallError, NotPermitted
-from semantic_rails.result import MayBeAddedUp, WarehouseError
+from semantic_rails.result import MayBeAddedUp, NotMeasured, WarehouseError
 from semantic_rails.shapes import Cell, DeclaredMetadata, MeasureClass, Reason, Shape, Verdict
 
 
@@ -40,6 +40,9 @@ class ExportReport(Shape):
     rows: int = 0
     bytes: int = 0
     sha256: str | None = None
+    # `coverage`, when the covered days of a model written `as_of: loads` are not known: the file
+    # then holds no filled period. Left out when there is nothing to say.
+    not_measured: list[NotMeasured] = Field(default_factory=list, exclude_if=lambda v: not v)
     columns: list[ExportColumn]
     preview: list[list[Cell]] = Field(default_factory=list)
     seconds: float = 0.0
@@ -117,9 +120,21 @@ class MetricEntry(_CatalogEntry):
     label: str | None = None
 
 
+class LoadsTable(Shape):
+    """Where the covered days of the models written `as_of: loads` are read: `loads:` of
+    package.yml. No condition of a caller's view applies to it."""
+
+    table: str  # as the SQL names it
+    name: str  # the column that holds a model's table
+    from_: str | None = Field(alias="from")  # the column of the first covered day
+    through: str  # the column of the last complete day
+
+
 class Catalog(Shape):
     package: str
     revision: str
+    # Left out when the package declares none, or a caller's view does not see SQL.
+    loads: LoadsTable | None = Field(default=None, exclude_if=lambda v: v is None)
     entries: list[Annotated[MeasureEntry | MetricEntry | CatalogEntry, Field(discriminator="kind")]]
     total: int
     refusal: ListRefusal | None
@@ -191,6 +206,7 @@ CheckName = Literal[
     "snapshot_grain",
     "snapshot_gaps",
     "valid_overlaps",
+    "load_dates",
 ]
 
 

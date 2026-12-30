@@ -953,6 +953,7 @@ Purpose = Literal[
     "total",
     "data_through",
     "unmatched",
+    "coverage",
 ]
 
 

@@ -56,6 +56,7 @@ def test_statement_purposes():
         "total",
         "data_through",
         "unmatched",
+        "coverage",
     }
 
 

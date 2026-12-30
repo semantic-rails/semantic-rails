@@ -377,6 +377,8 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   With declared coverage, this bound follows the selected metrics' period clocks.
   A cohort filter can read its own interval, and a conversion follows the base events'
   clock. Check the converted model's date separately when judging follow-up completeness.
+  A model written `as_of: loads` takes its day from the warehouse on each run
+  ([below](#the-covered-days)).
 - For a window with no grain, `time.partial_periods` lists the window's first day with
   `why: "data_not_through"` when the window ends after coverage (by default, `data_through`). If the window
   starts after that day, the text gives the coverage date for each affected measure. The mark
@@ -402,6 +404,50 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   A measure that pins its clock (`count() by paid_at`) keeps it: a call naming another clock of
   that table is refused, and the reply offers the call with no `clock`. Several clocks, none pinned
   and none named: `more_than_one_meaning`, listing the clocks.
+
+### The covered days
+
+A model written `as_of: loads` has its covered days in
+[a warehouse table](PACKAGE_AUTHORING.md#covered-days-from-a-warehouse-table), which each run reads
+before it writes the answer's statement. The last day is `declared_through`, as a date in `as_of`
+is. The first day, when the table gives one, is `time.measures[].declared_from`, and the latest of
+them is `time.coverage_from`. Both fields are left out when no first day is known.
+
+**A period or a window that ends before a measure's first covered day reads blank for that measure,
+never `0`**, with or without `fill: zero`, and even if the table holds a few rows there. With orders
+covered from 2026-01-10, visits with no first day, and `fill: zero`:
+
+| month | orders | visits |
+|---|---|---|
+| 2025-12-01 | blank | 0 |
+| 2026-01-01 | 2 | 1 |
+| 2026-02-01 | 0 | 1 |
+
+- The period that holds the first covered day keeps the value of the days it has, and
+  `time.partial_periods` lists it with `why: "before_coverage"` and the `measures` it is partial
+  for. With no grain, a window that starts before the first covered day is listed the same way.
+- `running`, `ytd`, `qtd`, `mtd` and `rolling` add up the covered periods only. They read blank up
+  to the first of them, and a `rolling` window that reaches back past it adds up the part it has.
+- `previous` reads blank when the earlier period ends before the first covered day, and so does any
+  change worked out from it. A `share` reads blank in such a period.
+- `avg(orders per day)` divides by the covered days: earlier ones are not days with 0 orders.
+- A formula over several measures is covered from the latest of their first days, and a conversion
+  from the later of its two events'.
+- A column's `total` still counts every row of the window. If periods of the answer may lie before
+  the first covered day, `may_be_added_up.across_periods` is `false`.
+- A call with no window and no grain counts every row, as before.
+
+If the days of any table the call reads cannot be used, `not_measured` lists `coverage` with its
+reason, and the call fills no period. That holds for a table read only by a `for` entry or as the
+event a conversion matches, too. A value of such a table reads blank where it has no rows, and so
+does one counted over a cohort that the table picks, and a conversion rate with no match in it. A
+row whose own value is blank is still a row: `count_distinct` reads `0` there. The table's
+`declared_through`, and `coverage_through` and `partial_periods`, are null, with `failed` in
+`null_reasons`. So is `for[].passing`, where a period or a 0 could be rows not loaded.
+
+`dry_run` does not connect, so it does not read the days either. Its `message` says so, the days are
+null with `dry_run` in `null_reasons`, and `sql_also` lists the statement that would read them. The
+SQL it shows for the answer is written without them, and a run's SQL differs.
 
 ## The arguments of query() beside the call
 
@@ -686,6 +732,7 @@ Rows may be missing from this answer.`
 | `data_through` | `time.data_through`, `time.partial_periods` and the missing `time.measures[].data_through`: the last period may be incomplete |
 | `for` | `for[].passing` and `for[].of` |
 | `total` | each column's `total`, and `per.members` |
+| `coverage` | the covered days of a model written `as_of: loads`: `time.measures[].declared_through`, `time.coverage_through` and `time.partial_periods`. No period is filled, and no value with no rows reads 0 ([above](#the-covered-days)) |
 | `column_summaries` | `column_summaries`, the counts of `time.empty_periods`, `time.partial_periods` of a total with no grain, and a column's `type` when every value on the page is blank |
 
 Each of these fields is then null, never an empty list or 0, and `null_reasons` gives its path as
@@ -696,9 +743,10 @@ need the data's last day when periods are filled or the call has no window.
 |---|---|
 | `warehouse_error` | the warehouse refused the statement, or returned a value that cannot be read; `sql_also` holds the statement, to run by hand |
 | `memory_limit_exceeded` | DuckDB could not allocate memory, or its temporary files filled the disk |
+| `unusable_dates` | for `coverage`: the loads table was read, and a model of the call has no row there, more than one, or days that cannot be used |
 | `timeout` | the call reached its `timeout_s`, or an executor raised `TimeoutError` |
 | `out_of_time` | the checks' own time ran out |
-| `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL's closes after a check that was stopped or lost its server, not after one the server refused; Snowflake's ADBC driver closes it after any error. A call never opens a second |
+| `connection_failed` | the connection closed after an earlier check failed, so this one was not sent. PostgreSQL's closes after a check that was stopped or lost its server, not after one the server refused; Snowflake's ADBC driver closes it after any error. A call opens a second only when reading the covered days closed the first |
 
 The column summaries of a grouped call or a listing with no grain are read from the rows, and
 their statement is not sent (nor listed in `sql_also`), when the page holds every row of the
@@ -722,6 +770,7 @@ its purpose. On a run, `sql_also` lists those that ran.
 | Purpose | What it is for | Skipped when |
 |---|---|---|
 | `answer` | the rows | never |
+| `coverage` | the covered days of the models written `as_of: loads`, read before the statements that depend on them | no model of the call is written so |
 | `comparison_types` | whether two compared columns, or a value a formula calculates with, have types that allow it; it reads types and no rows, before the answer, and the call is refused when they do not. Under a caller's row conditions it also reads the types of the keys, and of the columns compared with a value. A call the warehouse refused over a type sends one more, to name the literal to change; under a caller's row conditions that one is sent first, whenever the call compares a column with a literal, and `sql_also` does not list it | the package files settle every type |
 | `computed_values` | whether each value the answer and its checks compute can be, for every row the caller may see; it runs before the answer, and the call fails when it does. It reads those columns with no `time` window, so a warehouse that bills by the data read bills them whole, and a table that takes no query without a partition filter refuses it | the caller has no row condition, or nothing the call computes can fail |
 | `rows_total` | how many rows the answer has beyond this page | the page holds every row |
@@ -768,7 +817,9 @@ A name that parses but has no definition is not `invalid_request`; it is `not_av
 
 `catalog` lists the names a call may use: measures (with the operations each allows, what it can
 be grouped and dated by), metrics, dimensions, `entity.attribute`, roles, entities and clocks, each
-with its `description`. It reads the files only.
+with its `description`. It reads the files only. For a package that declares a
+[loads table](PACKAGE_AUTHORING.md#covered-days-from-a-warehouse-table), it names the table and the
+models whose covered days come from it, unless the caller's view withholds SQL.
 
 `catalog(search="cost_usd")` also finds measures and dimensions that read that column, including
 through a derived value. A source match or exact `name` may add short `details` lines. Use

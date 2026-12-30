@@ -82,6 +82,7 @@ Purpose = Literal[
     "column_summaries",
     "comparison_types",
     "computed_values",
+    "coverage",
     "values",
     "export",
     "profile",

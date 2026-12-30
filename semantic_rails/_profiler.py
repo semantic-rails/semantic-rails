@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from semantic_rails._connection_executor import UNREADABLE_ROWS, ExecutorAdapter
+from semantic_rails._load_dates import covered_days, entries_of, entries_select
 from semantic_rails._warehouse_errors import driver_kind
 from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
 from semantic_rails.renderer import names_as_written, render_select_for_profile
@@ -2292,6 +2293,85 @@ def check_snapshot_gaps(
     return _table_counts(session, names, {table: [*key, date]}, run)
 
 
+_CLICKHOUSE_FIRST_DAY = dt.date(1900, 1, 1)  # the first day its dates hold
+LOAD_DATE_COUNTS = (
+    "entries",
+    "usable",
+    "first_day",
+    "last_day",
+    "rows",
+    "rows_before",
+    "rows_after",
+)
+
+
+def check_load_dates(
+    adapter: WarehouseAdapter,
+    warehouse: str,
+    *,
+    loads: SqlTableRef,
+    name: SqlExpr,
+    first: SqlExpr | None,
+    through: SqlExpr,
+    written: str,
+    today: dt.date,
+    table: SqlTableRef,
+    clocks: Mapping[str, SqlExpr],
+    full: bool = False,
+    timeout_s: float = 30.0,
+    max_rows: int = 1_000_000,
+    time_zone: str | None = None,
+) -> TableCounts:
+    """`load_dates` of one model: the entries the loads table has for the table as `written`,
+    whether a query can use them, their first and last covered day and, when it can and the last
+    day is not after today, the model's rows and, by clock, those dated before the first day and after the last one. Read whole."""
+    session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
+    reads: dict[SqlTableRef, Sequence[SqlExpr]] = {
+        loads: [name, through, *([] if first is None else [first])]
+    }
+
+    def day(value: dt.date) -> SqlLiteral:
+        return SqlLiteral(value.isoformat(), temporal=True)
+
+    def run(counts: dict[str, Any], examples: list[dict[str, Any]]) -> int | None:
+        # The statement a query sends, its rows read as a query reads them, so that no entry
+        # passes here that a query does not take.
+        sent = entries_select(loads, name, first, through, [written])
+        entries = entries_of(written, session.run(sent, rows=EXAMPLES))
+        text_days = isinstance(adapter, ExecutorAdapter)
+        days = covered_days(entries, warehouse, text_days=text_days)
+        counts.update(
+            entries=sum(_int(entry.rows) for entry in entries),
+            usable=days is not None,
+            first_day=_day(entries[0].first) if entries else None,
+            last_day=_day(entries[0].through) if entries else None,
+        )
+        if days is None or days[1] > today or not clocks:
+            return None
+        _whole_table(session, table, full, max_rows)
+        start, end = days
+        if warehouse == "clickhouse" and start is not None and start < _CLICKHOUSE_FIRST_DAY:
+            start = None  # it holds no day before that one
+        reads[table] = list(clocks.values())
+        fields = [_field(_count_all(), "row_total")]
+        for index, clock in enumerate(clocks.values()):
+            if start is not None:
+                early = _sum_when(SqlBinary(clock, "<", day(start)), SqlLiteral(1))
+                fields.append(_field(early, f"before_{index}"))
+            late = SqlBinary(clock, ">=", day(end + dt.timedelta(days=1)))
+            fields.append(_field(_sum_when(late, SqlLiteral(1)), f"after_{index}"))
+        found = session.one(SqlSelect(select=fields, from_table=table))
+        rows = _int(found["row_total"])
+        counts.update(
+            rows=rows,
+            rows_before={c: _int(found.get(f"before_{i}")) for i, c in enumerate(clocks)},
+            rows_after={c: _int(found[f"after_{i}"]) for i, c in enumerate(clocks)},
+        )
+        return rows
+
+    return _table_counts(session, LOAD_DATE_COUNTS, reads, run)
+
+
 def check_overlaps(
     adapter: WarehouseAdapter,
     warehouse: str,
@@ -2907,6 +2987,7 @@ def _tables_read(reads: Mapping[SqlTableRef, Sequence[SqlExpr]]) -> dict[str, li
 
 __all__ = [
     "EXAMPLES",
+    "LOAD_DATE_COUNTS",
     "SHORT_LIST",
     "LinkCounts",
     "Listing",
@@ -2921,6 +3002,7 @@ __all__ = [
     "TableCounts",
     "TableProfile",
     "check_link",
+    "check_load_dates",
     "check_overlaps",
     "check_snapshot_gaps",
     "check_snapshot_grain",

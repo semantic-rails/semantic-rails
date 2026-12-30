@@ -255,6 +255,7 @@ members; warn when they disagree and no route picks one.
 - snapshot_grain: one row per member per date. snapshot_gaps: members missing between their first \
 and last date, and on each month's closing day.
 - valid_overlaps: two versions of one key valid at once.
+- load_dates: with loads: in package.yml, that table has one row per table name with usable days (from on or before through, through not after today); warn when a model holds rows outside them.
 
 Parameters: only (check names), models (model names), full (read whole tables above max_rows), \
 counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness is then not \

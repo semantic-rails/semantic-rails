@@ -235,6 +235,7 @@ _UNMEASURED_WORDS: dict[Check, str] = {
     "for": "how many entities pass each for entry",
     "total": "totals",
     "column_summaries": "column summaries",
+    "coverage": "the covered days",
 }
 _UNMEASURED_WHY: dict[NotMeasuredReason, str] = {
     "warehouse_error": "the warehouse returned an error",
@@ -242,6 +243,7 @@ _UNMEASURED_WHY: dict[NotMeasuredReason, str] = {
     "memory_limit_exceeded": "DuckDB ran out of memory",
     "connection_failed": "the connection closed after an earlier check failed",
     "out_of_time": "the time for checks ran out",
+    "unusable_dates": "the loads table does not give one usable pair of days for each table",
 }
 
 
@@ -260,6 +262,8 @@ def _unknown_without(r: QueryResult, check: Check) -> str:
     if check == "data_through":
         what = "The last period" if _grain(r) is not None else "The window"
         return f" {what} may be incomplete."
+    if check == "coverage":
+        return " No period is filled, and a period or a window may be incomplete."
     if check == "total":
         return " Each total is unknown."
     if check == "column_summaries":
@@ -311,11 +315,16 @@ def _what(r: QueryResult) -> list[str]:
             parts.append(f"No source rows are visible for {affected}.")
         elif partial.why == "before_first_row":
             parts.append(f"The window lies before the first source row for {affected}.")
+        elif partial.why == "before_coverage":
+            span = "The window" if t.grain is None else f"The {t.grain} of {partial.period}"
+            parts.append(f"{span} has days before the first covered day of {affected}.")
     for m in t.measures:
         if m.declared_through is not None and (t.as_of is None or (listing and m.measure)):
             source = f" (model {m.coverage_model})" if m.coverage_model else ""
+            start = f" from {m.declared_from}" if m.declared_from else ""
             parts.append(
-                f"{m.measure or 'Listed rows'}: declared coverage through {m.declared_through}{source}."
+                f"{m.measure or 'Listed rows'}: declared coverage{start} through "
+                f"{m.declared_through}{source}."
             )
         if not m.measure:  # a listing: its rows, no measure
             if m.clock is not None:  # none set: no clock, several, or one the caller cannot see
@@ -326,6 +335,8 @@ def _what(r: QueryResult) -> list[str]:
             parts.append(f"{m.measure} has no clock; the window did not apply to it.")
         else:
             parts.append(f"{m.measure} has no clock.")
+    if r.dry_run and "time.measures[].declared_through" in r.null_reasons:
+        parts.append("The loads table was not read, so the covered days are not known.")
     lines.append(" ".join(parts))
     return lines
 
@@ -506,14 +517,23 @@ def _empty_periods(r: QueryResult) -> list[str]:
         ]
     if e.filled is None:
         return []
-    lines = [f"{e.filled:,} of them are {periods} with no rows, shown as 0 (fill: zero, {set_by})."]
+    # a period that ends before the first covered day of a measure is filled with a blank
+    blank = (
+        f", or blank before a measure's first covered day (the latest: {r.time.coverage_from})"
+        if r.time.coverage_from is not None
+        else ""
+    )
+    lines = [
+        f"{e.filled:,} of them are {periods} with no rows, shown as 0{blank}"
+        f" (fill: zero, {set_by})."
+    ]
     if e.omitted:
         if r.time.coverage_through is not None:
             lines.append(
                 f"{e.omitted:,} {periods} after the coverage date ({r.time.coverage_through}) are not shown."
             )
             return lines
-        if any(m.declared_through for m in r.time.measures):
+        if _missed(r, "coverage") or any(m.declared_through for m in r.time.measures):
             lines.append(
                 f"Coverage is unknown for some measures. {e.omitted:,} empty {periods} are not shown."
             )
