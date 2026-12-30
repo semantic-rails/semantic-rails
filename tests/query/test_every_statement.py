@@ -32,13 +32,23 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import shutil
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
 
-from semantic_rails import CallerView, RowCondition, _answer, check_package, query
+from semantic_rails import (
+    CallerView,
+    Package,
+    RowCondition,
+    _answer,
+    check_package,
+    load_package,
+    query,
+)
 from semantic_rails._connection import WarehouseConnection, binds_parameters
 from semantic_rails.api import profile
 from semantic_rails.result import OtherStatement, QueryResult
@@ -164,6 +174,23 @@ TABLES = {
             ("2026-02-01 08:00:00+02:00", "2026-02-01 09:00:00+02:00"),
         ],
     ),
+    "pipeline_loads": (
+        [("table_name", "text"), ("loaded_from", "date?"), ("loaded_through", "date")],
+        [("bills", "2026-02-01", "2026-03-01"), ("visits", None, "2026-02-28")],
+    ),
+}
+LOADS = (
+    "loads: {table: pipeline_loads, name: table_name, from: loaded_from, through: loaded_through}\n"
+)
+LOADS_CALL = {
+    "metrics": ["billed"],
+    "time": {
+        "from": "2026-01",
+        "to": "2026-03",
+        "grain": "month",
+        "fill": "zero",
+        "now": "2026-03-20T12:00:00Z",
+    },
 }
 
 MONTHLY = {"grain": "month", "now": "2026-03-01T12:00:00Z"}
@@ -405,6 +432,15 @@ def package(hosted_or_duckdb, timed_checks):
     return hosted_or_duckdb.build(
         graph=GRAPH, models=MODELS, tables=TABLES, timezone="America/Denver"
     )
+
+
+def _dated_by_loads(package: Package, folder: Path) -> Package:
+    """A copy of the package whose bills take their covered days from the loads table."""
+    shutil.copytree(package.root, folder)
+    for name, line in {"package.yml": LOADS, "models/bills.yml": "as_of: loads\n"}.items():
+        path = folder / name
+        path.write_text(path.read_text(encoding="utf-8") + line, encoding="utf-8")
+    return load_package(folder)
 
 
 UTC_UNITS = ["day_units", "plain_units", "shown_units", "offset_units"]
@@ -652,6 +688,25 @@ def test_check_finds_the_day_a_snapshot_misses(hosted_or_duckdb, package):
     assert [(example.key, str(example.date)) for example in item.examples] == [(3, "2026-01-29")]
 
 
+def test_the_covered_days_are_read_from_the_loads_table(hosted_or_duckdb, package, tmp_path):
+    """The first bill is from before the first covered day, so its month is blank."""
+    dated = _dated_by_loads(package, tmp_path / "shop")
+    connection = hosted_or_duckdb.connection
+    result = query(dated, LOADS_CALL, connection=connection, timeout_s=120)
+    assert result.warehouse_error is None, result.warehouse_error
+    assert result.not_measured == []
+    assert _seen(result)["rows"] == [["2026-01-01", None], ["2026-02-01", 2], ["2026-03-01", 4]]
+    assert (result.time.coverage_from, result.time.coverage_through) == (
+        dt.date(2026, 2, 1),
+        dt.date(2026, 3, 1),
+    )
+    report = check_package(dated, only=["load_dates"], connection=connection, timeout_s=120)
+    assert {item.subject.file: item.status for item in report.live.items} == {
+        "package.yml": "ok",
+        "models/bills.yml": "warn",
+    }
+
+
 def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):
     """With nothing run: a kind of statement added to the engine needs a call here."""
     package = package_writer(tmp_path / "shop", "snowflake", "shop", graph=GRAPH, models=MODELS)
@@ -659,6 +714,8 @@ def test_the_calls_hold_every_kind_of_statement(package_writer, tmp_path):
     call, _ = CASES["month_and_lookup"]
     binds = SimpleNamespace(supports_parameters=True, execute=lambda sql, params=(): [])
     written += query(package, call, dry_run=True, caller_view=IN_OSLO, connection=binds).sql_also
+    dated = _dated_by_loads(package, tmp_path / "dated")
+    written += query(dated, LOADS_CALL, dry_run=True).sql_also
     kinds = {statement.for_ for statement in written}
     assert kinds == set(get_args(OtherStatement.model_fields["for_"].annotation))
     # The counts of a `for` entry are a statement of their own among the unmatched counts.
