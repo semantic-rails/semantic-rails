@@ -11,7 +11,6 @@ import duckdb
 import pytest
 
 from semantic_rails.dialects import dialect_for_warehouse
-from semantic_rails.renderer import render_statement
 from semantic_rails.sql_ast import SqlField, SqlIdentifier, SqlLiteral, SqlSelect, SqlTableRef
 
 MACROS = [
@@ -40,14 +39,16 @@ NEAREST = {
 
 @pytest.mark.parametrize("logical_type", ["integer", "bigint"])
 @pytest.mark.parametrize("column_type", NEAREST)
-def test_databricks_rounds_to_the_nearest_whole_number(column_type, logical_type):
+def test_databricks_rounds_to_the_nearest_whole_number(
+    hosted_sql_on_duckdb, column_type, logical_type
+):
     nearest = NEAREST[column_type]
     column = SqlIdentifier(["visits", "held"])
     whole = dialect_for_warehouse("databricks").scalar_call(
         "CAST", [column, SqlLiteral(logical_type)]
     )
     read = SqlSelect([SqlField(whole, "whole")], SqlTableRef("visits", "visits"))
-    sql = render_statement(read, "databricks").sql
+    sql = hosted_sql_on_duckdb(read, "databricks")
     with duckdb.connect() as db:
         for macro in MACROS:
             db.execute(f"CREATE MACRO {macro}")

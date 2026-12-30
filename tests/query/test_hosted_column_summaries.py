@@ -12,7 +12,6 @@ import pytest
 
 from semantic_rails import query
 from semantic_rails.dialects import dialect_for_warehouse
-from semantic_rails.renderer import render_statement
 from semantic_rails.sql_ast import SqlField, SqlIdentifier, SqlSelect, SqlTableRef
 
 MACROS = {
@@ -42,7 +41,7 @@ VALUES = {
 
 @pytest.mark.parametrize("column_type", VALUES)
 @pytest.mark.parametrize("warehouse", MACROS)
-def test_a_value_is_its_number_or_blank(warehouse, column_type):
+def test_a_value_is_its_number_or_blank(hosted_sql_on_duckdb, warehouse, column_type):
     stored, expected = VALUES[column_type]
     number = dialect_for_warehouse(warehouse).number_or_blank(SqlIdentifier(["answer", "best"]))
     read = SqlSelect([SqlField(number, "number")], SqlTableRef("answer", "answer"))
@@ -51,17 +50,17 @@ def test_a_value_is_its_number_or_blank(warehouse, column_type):
             db.execute(f"CREATE MACRO {macro}")
         db.execute(f"CREATE TABLE answer (best {column_type})")
         db.execute(f"INSERT INTO answer VALUES ({stored}), (NULL)")
-        found = db.execute(render_statement(read, warehouse).sql).fetchall()
+        found = db.execute(hosted_sql_on_duckdb(read, warehouse)).fetchall()
     assert found == [(expected,), (None,)]
 
 
-def test_a_databricks_float_widens_to_the_double_it_holds():
+def test_a_databricks_float_widens_to_the_double_it_holds(hosted_sql_on_duckdb):
     number = dialect_for_warehouse("databricks").number_or_blank(SqlIdentifier(["answer", "best"]))
     read = SqlSelect([SqlField(number, "number")], SqlTableRef("answer", "answer"))
     with duckdb.connect() as db:
         db.execute(f"CREATE MACRO {MACROS['databricks'][0]}")
         db.execute("CREATE TABLE answer AS SELECT CAST(0.1 AS FLOAT) AS best")
-        found = db.execute(render_statement(read, "databricks").sql).fetchall()
+        found = db.execute(hosted_sql_on_duckdb(read, "databricks")).fetchall()
     assert found == [(0.10000000149011612,)]
 
 

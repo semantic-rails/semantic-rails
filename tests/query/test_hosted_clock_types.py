@@ -15,7 +15,6 @@ import pytest
 
 from semantic_rails import query
 from semantic_rails.dialects import dialect_for_warehouse
-from semantic_rails.renderer import render_statement
 from semantic_rails.sql_ast import SqlField, SqlIdentifier, SqlSelect, SqlTableRef
 
 # Each type of clock: its name as the warehouse's type test gives it, and DuckDB's type.
@@ -92,7 +91,9 @@ def stand_in():
     ("warehouse", "type_name", "column_type"),
     [(name, kind, held) for name, kinds in TYPES.items() for kind, held in kinds.items()],
 )
-def test_a_clock_of_each_type_gives_its_wall_time(stand_in, warehouse, type_name, column_type):
+def test_a_clock_of_each_type_gives_its_wall_time(
+    hosted_sql_on_duckdb, stand_in, warehouse, type_name, column_type
+):
     wall = dialect_for_warehouse(warehouse).wall_time(
         SqlIdentifier(["c", "held_at"]), "America/Denver"
     )
@@ -109,7 +110,7 @@ def test_a_clock_of_each_type_gives_its_wall_time(stand_in, warehouse, type_name
         stored = "('2026-02-01 05:00:00+02'), ('2026-07-01 05:00:00+02')"
         expected = [(1, 31, 20), (6, 30, 21)]
     db.execute(f"INSERT INTO clocks VALUES {stored}, (NULL)")
-    found = [row[0] for row in db.execute(render_statement(read, warehouse).sql).fetchall()]
+    found = [row[0] for row in db.execute(hosted_sql_on_duckdb(read, warehouse)).fetchall()]
     assert found == [*(dt.datetime(2026, *at) for at in expected), None]
 
 
@@ -148,8 +149,8 @@ def test_in_utc_snowflake_counts_a_row_in_the_window_that_holds_its_month(
         db.execute(f"CREATE TABLE bills (billed_on {column_type}, amount INTEGER)")
         db.execute(
             "INSERT INTO bills SELECT CAST(moment AS TIMESTAMPTZ), amount FROM (VALUES "
-            "('2026-02-01 03:00+00', 1), ('2026-02-28 23:00+00', 2), "
-            "('2026-01-01 04:00+00', 4), ('2026-03-01 01:00+00', 8)) AS stored(moment, amount)"
+            "('2026-02-01 03:00:00+00', 1), ('2026-02-28 23:00:00+00', 2), "
+            "('2026-01-01 04:00:00+00', 4), ('2026-03-01 01:00:00+00', 8)) AS stored(moment, amount)"
         )
         db.execute(f"SET TimeZone = '{session}'")
         assert {month.month: billed for month, billed in db.execute(result.sql).fetchall()} == (
@@ -207,8 +208,8 @@ def _billed(stand_in, package, warehouse, column_type, session, grain="month", s
     db.execute("CREATE MACRO datetime_trunc(x, part) AS date_trunc(part, x)")
     db.execute(f"CREATE TABLE bills (billed_on {column_type}, amount INTEGER)")
     rows = stored or (
-        "('2026-02-01 03:00+00', 1), ('2026-02-28 23:00+00', 2), "
-        "('2026-01-01 04:00+00', 4), ('2026-03-01 01:00+00', 8)"
+        "('2026-02-01 03:00:00+00', 1), ('2026-02-28 23:00:00+00', 2), "
+        "('2026-01-01 04:00:00+00', 4), ('2026-03-01 01:00:00+00', 8)"
     )
     db.execute(
         "INSERT INTO bills SELECT CAST(moment AS TIMESTAMPTZ), amount "
@@ -302,8 +303,8 @@ def test_bigquery_counts_two_types_of_clock_in_one_type_of_month(
             db.execute(f"CREATE TABLE {table} ({clock} {kind}, amount INTEGER)")
             db.execute(
                 f"INSERT INTO {table} SELECT CAST(moment AS TIMESTAMPTZ), amount FROM (VALUES "
-                "('2026-02-01 03:00+00', 1), ('2026-02-28 23:00+00', 2), "
-                "('2026-01-01 04:00+00', 4), ('2026-03-01 01:00+00', 8)) AS stored(moment, amount)"
+                "('2026-02-01 03:00:00+00', 1), ('2026-02-28 23:00:00+00', 2), "
+                "('2026-01-01 04:00:00+00', 4), ('2026-03-01 01:00:00+00', 8)) AS stored(moment, amount)"
             )
         rows = db.execute(_as_duckdb(sql)).fetchall()
     assert all(month.tzinfo is None for month, *_ in rows)
@@ -318,7 +319,7 @@ def test_databricks_in_the_package_zone_would_move_an_hour_of_plain_timestamps(
     """Why UTC and not the package's zone: 02:45 on 8 March 2026 is a time St John's skips. Stored
     in UTC, it is 23:15 on the 7th there."""
     package = bills_in("databricks", "America/St_Johns")
-    stored = "('2026-03-08 02:45+00', 1)"
+    stored = "('2026-03-08 02:45:00+00', 1)"
     found = _billed(stand_in, package, "databricks", "TIMESTAMP", session, "day", stored)
     assert found == {day: 1}
 
@@ -326,9 +327,9 @@ def test_databricks_in_the_package_zone_would_move_an_hour_of_plain_timestamps(
 # Two columns of a type, and the midnights of the package's zone between them: 06:00 UTC is midnight
 # in Denver, and 15:00 UTC in Tokyo. A plain timestamp and a date count as stored.
 BETWEEN = [
-    ("America/Denver", "TIMESTAMPTZ", "2026-07-01 05:00+00", "2026-07-01 07:00+00", 1),
-    ("Asia/Tokyo", "TIMESTAMPTZ", "2026-07-01 14:00+00", "2026-07-01 16:00+00", 1),
-    ("America/Denver", "TIMESTAMPTZ", "2026-07-01 23:00+00", "2026-07-02 01:00+00", 0),
+    ("America/Denver", "TIMESTAMPTZ", "2026-07-01 05:00:00+00", "2026-07-01 07:00:00+00", 1),
+    ("Asia/Tokyo", "TIMESTAMPTZ", "2026-07-01 14:00:00+00", "2026-07-01 16:00:00+00", 1),
+    ("America/Denver", "TIMESTAMPTZ", "2026-07-01 23:00:00+00", "2026-07-02 01:00:00+00", 0),
     ("America/Denver", "TIMESTAMP", "2026-07-01 23:00", "2026-07-02 01:00", 1),
     ("America/Denver", "DATE", "2026-07-01", "2026-07-02", 1),
 ]

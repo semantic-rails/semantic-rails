@@ -103,6 +103,36 @@ jobs:
       - name: Verify both tiers ran
         run: uv run --no-sync python scripts/test_tiers.py verify ${{ matrix.python-version == '3.12' && '--every-driver' || '' }}
 
+  duckdb-floor:
+    name: Tests on DuckDB 1.5.6 (py3.12)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Replace only DuckDB in the locked environment
+        run: |
+          uv sync --group dev --locked
+          uv pip install --no-deps duckdb==1.5.6
+          uv run --no-sync python -c "import duckdb; assert duckdb.__version__ == '1.5.6', duckdb.__version__"
+      - name: Tier 1, the unit tests
+        run: uv run --no-sync pytest tests/unit -q -rfE --junitxml=test-results/unit.xml
+      - name: Tier 2, the smoke tests, the cases and the query tests on DuckDB
+        run: uv run --no-sync python scripts/test_tiers.py run
+      - name: Verify both tiers ran
+        run: uv run --no-sync python scripts/test_tiers.py verify
+
   lint:
     name: Lint & type-check
     runs-on: ubuntu-latest
@@ -262,19 +292,18 @@ jobs:
   all-checks:
     name: All checks pass
     if: ${{ always() }}
-    needs: [changes, tests, warehouses, lint, docs, security]
+    needs: [changes, tests, duckdb-floor, warehouses, lint, docs, security]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every job succeeded
-        # Only the two jobs of tests may be skipped, and only when `changes` found nothing but
-        # documents.
+        # Only test jobs may be skipped, and only when `changes` found nothing but documents.
         run: |
           echo "$RESULTS"
           python3 - <<'EOF'
           import json, os, sys
           needs = json.loads(os.environ["RESULTS"])
           only_documents = needs["changes"]["outputs"].get("code") == "false"
-          may_skip = ("tests", "warehouses") if only_documents else ()
+          may_skip = ("tests", "duckdb-floor", "warehouses") if only_documents else ()
           bad = {name: job["result"] for name, job in needs.items()
                  if job["result"] != "success" and not (name in may_skip and job["result"] == "skipped")}
           if bad:

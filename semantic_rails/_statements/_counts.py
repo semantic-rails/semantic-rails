@@ -32,7 +32,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from semantic_rails.dialects import ClickHouseDialect
+from semantic_rails._comparison_types import CERTAIN_YEARS
+from semantic_rails.dialects import ClickHouseDialect, DuckDbDialect
 from semantic_rails.grammar import And, ForEntry, NameRef
 from semantic_rails.package_files import references_in
 from semantic_rails.routing import (
@@ -110,7 +111,16 @@ def total_coverage(ctx: Ctx) -> list[SqlField]:
                 held = ctx.dialect.held_wall_time(local)
                 if held is not None:
                     local = held[0]  # a clamped boundary remains outside the window
-            after = ctx.from_day_after(SqlCall("MIN", [local]), ">=", time.end.last_day)
+            earliest = SqlCall("MIN", [local])
+            last = time.end.last_day
+            after = ctx.from_day_after(earliest, ">=", last)
+            # DuckDB 1.5 casts the boundary to TIMESTAMP_NS even for a NULL minimum.
+            # With no visible clock there is no first row to compare it with.
+            if (
+                isinstance(ctx.dialect, DuckDbDialect)
+                and (last + dt.timedelta(days=1)).year not in CERTAIN_YEARS
+            ):
+                after = SqlCase([SqlCaseWhen(SqlIsNull(earliest), SqlLiteral(None))], after)
             before_history = SqlExists(source.select(one, having=[after]))
             marks.append(SqlCaseWhen(before_history, SqlLiteral("before_first_row")))
         fields.append(SqlField(SqlCase(marks), f"coverage{index}"))
