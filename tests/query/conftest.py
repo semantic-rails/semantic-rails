@@ -536,6 +536,21 @@ def table_sql() -> Callable[[str, str, Mapping[str, Table]], list[str]]:
 
 
 @pytest.fixture(scope="session")
+def hosted_sql_on_duckdb():
+    """Render the hosted dialect for a stand-in. DuckDB 1.x needs double quotes around
+    identifiers where BigQuery and Databricks use backticks."""
+    import duckdb
+
+    from semantic_rails.renderer import render_statement
+
+    def render(read, warehouse):
+        sql = render_statement(read, warehouse).sql
+        return sql.replace("`", '"') if duckdb.__version__.startswith("1.") else sql
+
+    return render
+
+
+@pytest.fixture(scope="session")
 def package_writer() -> Callable[..., Package]:
     """Writes and loads a package: (folder, warehouse, schema, graph=, models=, metrics=, name=)."""
     return write_files

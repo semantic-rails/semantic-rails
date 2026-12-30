@@ -13,7 +13,6 @@ import pytest
 
 from semantic_rails import query
 from semantic_rails.dialects import dialect_for_warehouse
-from semantic_rails.renderer import render_statement
 from semantic_rails.sql_ast import SqlField, SqlIdentifier, SqlLiteral, SqlSelect, SqlTableRef
 
 GRAPH = "entities: [room]\n"
@@ -138,7 +137,9 @@ VALUES = {
 
 @pytest.mark.parametrize("column_type", VALUES)
 @pytest.mark.parametrize("warehouse", PART)
-def test_a_part_of_any_type_is_joined_as_its_text(stand_in, warehouse, column_type):
+def test_a_part_of_any_type_is_joined_as_its_text(
+    hosted_sql_on_duckdb, stand_in, warehouse, column_type
+):
     stored, text = VALUES[column_type]
     held, join = SqlIdentifier(["a", "held"]), dialect_for_warehouse(warehouse).scalar_call
     fields = [
@@ -149,5 +150,5 @@ def test_a_part_of_any_type_is_joined_as_its_text(stand_in, warehouse, column_ty
     db.execute(f"CREATE TABLE answer (held {column_type})")
     db.execute(f"INSERT INTO answer VALUES ({stored}), (NULL)")
     read = SqlSelect(fields, SqlTableRef("answer", "a"))
-    found = db.execute(render_statement(read, warehouse).sql).fetchall()
+    found = db.execute(hosted_sql_on_duckdb(read, warehouse)).fetchall()
     assert found == [(f"{text}|{text}", text + text), ("|", "")]

@@ -588,9 +588,11 @@ def test_profile_runs_through_the_executor_and_a_failure_is_its_status_failed(pk
 @pytest.mark.parametrize(
     "module", [types.ModuleType("duckdb"), None], ids=["half imported", "blocked"]
 )
-def test_a_failure_is_classified_while_another_thread_still_imports_duckdb(monkeypatch, module):
-    monkeypatch.setitem(sys.modules, "duckdb", module)
-    kind = driver_kind(RuntimeError("no such file"), "duckdb", "connection_failed")
+def test_a_failure_is_classified_while_another_thread_still_imports_duckdb(module):
+    # Undo the patch before the unit guard restores the DuckDB module the query tests use.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, "duckdb", module)
+        kind = driver_kind(RuntimeError("no such file"), "duckdb", "connection_failed")
     assert kind == "connection_failed"
 
 

@@ -55,6 +55,11 @@ CI runs `tests/unit/` first and then the other three at once, in the parts of
 also holds how many tests CI expects, with and without the two servers, so a pull request that
 removes one lowers the number there.
 
+The DuckDB floor job runs both tiers on Python 3.12 with the minimum supported DuckDB.
+To reproduce it in a fresh checkout, run `uv sync --group dev --locked` and
+`uv pip install --no-deps duckdb==1.5.6`. Use `uv run --no-sync` for the test commands
+so uv leaves the floor installed. Run `uv sync --group dev --locked` to restore the locked version.
+
 A pull request that changes only documents (`docs/`, `changelog.d/`, the Markdown files at the top
 except `CHANGELOG.md`, and `LICENSE`) skips the tests; its examples are still run. The merge queue
 tests each commit before it becomes `main`, so CI doesn't run again on `main`.
