@@ -7,15 +7,17 @@ has, and the reply lists it as partial. A value that reads several measures is c
 latest of their first days.
 
 A model whose covered days could not be read (`unknown`) says nothing about a day with no rows, so a
-dated value of its measures reads blank there and not 0; where it has rows, it reads them.
+dated value of its measures reads blank there and not 0; where it has rows, it reads them. The same
+holds for a value counted over a cohort that such a model picks (`cohort_unknown`).
 """
 
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
+from semantic_rails._grammar.trees import ForEntry, NameRef
 from semantic_rails.dialects import ClickHouseDialect
 from semantic_rails.sql_ast import (
     SqlBinary,
@@ -66,10 +68,25 @@ def covered_from(ctx: Ctx, atom: Atom | Calc) -> dt.date | None:
     return max((day for day in days if day is not None), default=None)
 
 
-def unknown(ctx: Ctx, leaf: Leaf) -> bool:
+def _unread(ctx: Ctx, name: str) -> bool:
+    model = ctx.model(ctx.measure(name).model)
+    return model.from_loads and model.as_of is None
+
+
+def unknown(ctx: Ctx, name: str) -> bool:
     """Whether the covered days of a measure's table were to be read and are not known."""
-    model = ctx.model(ctx.measure(leaf.measure).model)
-    return model.from_loads and model.as_of is None and _dated(ctx, leaf.measure)
+    return _unread(ctx, name) and _dated(ctx, name)
+
+
+def cohort_unknown(ctx: Ctx, entries: Iterable[ForEntry]) -> bool:
+    """Whether ``for`` entries count rows of a table whose covered days are not known. An entity
+    they leave out may then be one whose rows were not loaded."""
+    return any(
+        _unread(ctx, name)
+        for entry in entries
+        for part in parts(ctx, NameRef(entry.measure, entry.where))
+        for name in _measures(ctx, part)
+    )
 
 
 @dataclass(frozen=True)
@@ -127,4 +144,4 @@ class Covering:
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(test, value)]), value)
 
 
-__all__ = ["Covering", "covered_from", "unknown"]
+__all__ = ["Covering", "cohort_unknown", "covered_from", "unknown"]

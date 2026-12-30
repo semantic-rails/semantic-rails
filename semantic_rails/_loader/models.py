@@ -25,13 +25,37 @@ from semantic_rails.package_model import (
     ModelDef,
     RollupDef,
     SnapshotDef,
+    same_table,
 )
 
 
 class _ModelDefinitions(_LoadState):
+    def loads_apart(self) -> None:
+        """The loads table is a separate table from model tables: it has one row per table, and no
+        measure, filter or key of a model describes it."""
+        package = self.package
+        if package is None or package.loads is None or self.package_text is None:
+            return
+        for model in self.models.values():
+            if model.spec is None:
+                continue
+            for table in (model.spec.table, *model.spec.rollups):
+                if same_table(package.warehouse, package.schema_, package.loads.table, table):
+                    self.add(
+                        "loads_table_is_a_model",
+                        self.package_text.file,
+                        self.package_text.lines.line(("loads", "table")),
+                        "The loads table must be a separate table from model tables, and "
+                        f"{package.loads.table} is a table of {model.file}.",
+                        "name the table that records the loads under loads: in package.yml, with "
+                        "one row per table",
+                    )
+                    return
+
     # ------------------------------------------------------------ the models' definitions
     def build_models(self) -> None:
         warehouse = self.package.warehouse if self.package is not None else None
+        self.loads_apart()
         for model in self.models.values():
             spec = model.spec
             if spec is None:

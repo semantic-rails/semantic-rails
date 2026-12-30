@@ -59,7 +59,7 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._coverage import Covering, unknown
+from ._coverage import Covering, cohort_unknown, unknown
 from ._formula import (
     Atom,
     Converted,
@@ -202,17 +202,32 @@ def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
 
 
 def _not_known(ctx: Ctx, shape: Shape, leaf: Leaf) -> bool:
-    """Whether a dated read of a measure cannot tell no rows from rows not loaded. What a ``for``
-    entry counts is read as the table holds it."""
+    """Whether a dated read of a measure cannot tell no rows from rows not loaded, of its own table
+    or of one that picks the entities it counts. What a ``for`` entry counts is read as the table
+    holds it."""
+    return _asks_days(shape) and (
+        unknown(ctx, leaf.measure) or cohort_unknown(ctx, (*shape.for_, *leaf.for_))
+    )
+
+
+def _asks_days(shape: Shape) -> bool:
+    """Whether a read is one of the call's own, over a window or by period."""
     dated = shape.window != Window(None, None) or any(key.grain for key in shape.keys)
-    return shape.filters and dated and unknown(ctx, leaf)
+    return shape.filters and dated
 
 
-def _blank_over_no_rows(value: SqlExpr) -> SqlExpr:
-    """A count that reads blank over no rows, as a sum does as it is."""
+def _blank_over_no_rows(value: SqlExpr, counted: SqlExpr) -> SqlExpr:
+    """A count that reads blank over no rows, as a sum does as it is. ``counted`` has a value in
+    each row the count reads: a row whose own value is blank is a row, and counts 0."""
     if not _is_count(value):
         return value
-    return SqlCase([SqlCaseWhen(SqlBinary(value, ">", SqlLiteral(0)), value)])
+    some = SqlBinary(SqlCall("COUNT", [counted]), ">", SqlLiteral(0))
+    return SqlCase([SqlCaseWhen(some, value)])
+
+
+def _each_row(test: SqlExpr | None) -> SqlExpr:
+    """1 in each row that passes a measure's own condition, and blank in the others."""
+    return SqlLiteral(1) if test is None else SqlCase([SqlCaseWhen(test, SqlLiteral(1))])
 
 
 def _is_count(value: SqlExpr) -> bool:
@@ -265,7 +280,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     aggregates = {leaf: reader.aggregate(leaf, conditions[leaf]) for leaf in leaves}
     for leaf, (value, additive) in aggregates.items():
         if additive and _not_known(ctx, shape, leaf):  # no row says nothing: blank, never 0
-            aggregates[leaf] = _blank_over_no_rows(value), False
+            aggregates[leaf] = _blank_over_no_rows(value, _each_row(conditions[leaf])), False
     # A statistic over periods must see an observed period in which only the measure's
     # own condition failed when that period contributes zero.
     keep_periods = shape.keep_empty_periods and any(additive for _, additive in aggregates.values())
@@ -281,9 +296,8 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             # The rows this measure counts: the statement's own, unless the measure keeps fewer
             # of them than its neighbours in this SELECT (its own condition, or a metric's).
             test = conditions[leaf] if keep_periods or len(leaves) > 1 else None
-            counted = SqlCase([SqlCaseWhen(test, SqlLiteral(1))]) if test else SqlLiteral(1)
             if test is not None or not reader.keys:
-                value = zero_where_no_row(ctx, value, no_row(SqlCall("COUNT", [counted])))
+                value = zero_where_no_row(ctx, value, no_row(SqlCall("COUNT", [_each_row(test)])))
         values[leaf] = value
     return Grouped(
         base,
@@ -750,7 +764,9 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     own = _primary(ctx, base)
     event = reader.source.column(own)
     inside = boolean_chain("AND", [SqlBinary(at, ">=", starts), SqlBinary(at, "<", ends)])
-    converted = SqlCall("COUNT", [SqlCase([SqlCaseWhen(inside, event)])], distinct=True)
+    converted: SqlExpr = SqlCall("COUNT", [SqlCase([SqlCaseWhen(inside, event)])], distinct=True)
+    if _asks_days(shape) and unknown(ctx, node.converted):  # no match says nothing: blank, never 0
+        converted = SqlCase([SqlCaseWhen(SqlBinary(converted, ">", SqlLiteral(0)), converted)])
     value = divide(ctx.dialect, converted, SqlCall("COUNT", [event], distinct=True))
     return Grouped(
         reader.source.select([]),
@@ -886,15 +902,11 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     fields += [SqlField(value, f"v{j}") for j, (value, _) in enumerate(picks.values())]
     # A balance with empty: zero counts the rows its own condition keeps on the day read.
     not_known = {leaf for leaf in leaves if _not_known(ctx, shape, leaf)}
-    zero = {
-        leaf: conditions[leaf]
-        for leaf in leaves
-        if _empty(ctx, leaf) == "zero" and leaf not in not_known
-    }
+    zero = {leaf for leaf in leaves if _empty(ctx, leaf) == "zero" and leaf not in not_known}
     fields += [
-        SqlField(SqlCase([SqlCaseWhen(test, SqlLiteral(1))]), f"c{leaves.index(leaf)}")
-        for leaf, test in zero.items()
-        if test is not None
+        SqlField(_each_row(test), f"c{leaves.index(leaf)}")
+        for leaf, test in conditions.items()
+        if test is not None and (leaf in zero or leaf in not_known)
     ]
     rows = ctx.name("snapshot_rows")
     dated = SqlBinary(day, "IS NOT", SqlLiteral(None))
@@ -941,6 +953,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     additive: dict[Atom, bool] = {}
     for j, (leaf, (_, function)) in enumerate(picks.items()):
         value = col(source, f"v{j}")
+        counted = SqlLiteral(1) if conditions[leaf] is None else col(source, f"c{j}")
         if leaf.sort_attribute is not None:
             bound = ctx.dialect.greatest if function == "max" else ctx.dialect.least
             atoms[leaf] = bound(value)
@@ -949,14 +962,13 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         else:
             atoms[leaf] = SqlCall("SUM", [value])
             if leaf in zero:
-                counted = SqlLiteral(1) if zero[leaf] is None else col(source, f"c{j}")
                 rows_read = SqlCall("COUNT", [counted])
                 atoms[leaf] = zero_where_no_row(ctx, atoms[leaf], no_row(rows_read))
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
         if leaf in not_known:
-            atoms[leaf], additive[leaf] = _blank_over_no_rows(atoms[leaf]), False
+            atoms[leaf], additive[leaf] = _blank_over_no_rows(atoms[leaf], counted), False
     keys = [ReplayTimestamp.result(col(source, f"k{i}"), k) for i, k in enumerate(reader.keys)]
     return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero))
 

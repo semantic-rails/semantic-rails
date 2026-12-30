@@ -27,6 +27,7 @@ from semantic_rails._load_dates import (
     dated_by_loads,
     loads_statement,
     read_load_dates,
+    table_of_a_model,
     with_load_dates,
 )
 from semantic_rails._local_summaries import local_summaries
@@ -139,6 +140,9 @@ _CHECKS_S = 10.0
 _ATHENA_CHECKS = 2  # times as long there: Athena takes a second or two to start each statement
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
 _CANNOT = "This call cannot be built on this warehouse."
+_LOADS_NOT_APART = (
+    "The loads table must be a separate table from model tables, so no covered day is read from it."
+)
 _DATES_NOT_READ = (
     "; the loads table was not read, so the covered days are not known and the SQL of a run is "
     "written with them"
@@ -295,6 +299,8 @@ def _compiled(
                     not_permitted=found,
                 )
     models = dated_by_loads(loaded, routed)
+    if models and table_of_a_model(loaded) is not None:  # no package loads so; nor is it read
+        return Refusal("not_available", "unsupported", None, _LOADS_NOT_APART)
     loads = loads_statement(loaded, models) if models else None
     try:  # the loads table is among the tables read, and decides what every column shows
         read = built if loads is None else replace(built, statements=(*built.statements, loads))
@@ -735,10 +741,10 @@ class _Shape:
         return any(model.as_of is not None or model.from_loads for model in models)
 
     def may_read_no_coverage(self, formula: Any) -> bool:
-        """Whether a column can read blank because its measures' days are not covered."""
-        return any(
-            m.model in self._undated or self.loaded.models[m.model].covered_from is not None
-            for m in self._measures_of(formula)
+        """Whether a column can read blank because days it reads are not covered, or, for a table
+        the call reads anywhere, not known."""
+        return bool(self._undated) or any(
+            self.loaded.models[m.model].covered_from is not None for m in self._measures_of(formula)
         )
 
     @property
@@ -1266,7 +1272,7 @@ class _Shape:
                     also.update(self._names_in(NameRef(entry.measure)))
             marked = through_of(names | also)
         if asked and self._declares_coverage():
-            if bounds and None not in bounds.values():
+            if bounds and None not in bounds.values() and not self._undated:
                 coverage = min(day for day in bounds.values() if day is not None)
             through = coverage
         read = {m.name for m in answer_measures(self.loaded, self.routed, converted=True)}
@@ -1361,6 +1367,7 @@ class _Shape:
             names = self._names_in(NameRef(entry.measure))
             clock = next((routed[n].clock for n in names if n in routed and routed[n].clock), None)
             per_period = entry.scope is None and grain is not None
+            known = not any(n in routed and routed[n].model in self._undated for n in names)
             out.append(
                 ForResult(
                     entry=sent if sent is not None else print_tree(entry),
@@ -1371,7 +1378,7 @@ class _Shape:
                     scope=scope_word,
                     scope_text=text,
                     clock=clock,
-                    passing=got.passing(index, per_period, result_time),
+                    passing=got.passing(index, per_period, result_time, known=known),
                     of=got.for_of(index),
                 )
             )
@@ -2315,9 +2322,12 @@ class _Read:
         return None
 
     @_reads("for")
-    def passing(self, index: int, per_period: bool, time: ResultTime) -> list[ForPassing] | None:
+    def passing(
+        self, index: int, per_period: bool, time: ResultTime, *, known: bool
+    ) -> list[ForPassing] | None:
         """How many entities pass, per period of the window in order, or once with period
-        null; where an entity with no row passes, the members less those that fail."""
+        null; where an entity with no row passes, the members less those that fail. ``known``:
+        the covered days of the tables the entry counts are; else a 0 may be rows not loaded."""
         rows = self._for_rows(index)
         whole = next(
             (r for r in rows if r["for_start"] is None and _int(r["for_part"]) != MEMBERS), None
@@ -2334,6 +2344,8 @@ class _Read:
             and self.missed("data_through", "column_summaries", "coverage")
         ):
             return None  # the periods with nobody to pass are not known
+        if not known and (per_period or (part != FAILING and not _int(whole["for_count"]))):
+            return None
 
         def passed(count: Any) -> int:
             counted = _int(count) or 0

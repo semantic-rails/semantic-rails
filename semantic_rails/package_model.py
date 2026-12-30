@@ -86,6 +86,23 @@ class ModelDef:  # one model file
     distinct: tuple[str, ...] = ()  # project these physical columns and remove repeated tuples
 
 
+def same_table(warehouse: str, schema: str, one: str, other: str) -> bool:
+    """Whether two `table:` names can be one table of the warehouse. Letter case and quote marks
+    do not tell them apart, and neither does a database that only one of them names."""
+
+    def readings(table: str) -> list[tuple[str, ...]]:
+        whole = table if "." in table else f"{schema}.{table}"
+        parts = tuple(part.strip(" `[]'\"").casefold() for part in whole.split("."))
+        if len(parts) == 2 and warehouse in ("duckdb", "motherduck", "ducklake"):
+            # there `a.t` is a table of the schema a, or of the main schema of the database a
+            return [parts, (parts[0], "main", parts[1])]
+        return [parts]
+
+    return any(
+        a[-len(b) :] == b or b[-len(a) :] == a for a in readings(one) for b in readings(other)
+    )
+
+
 @dataclass(frozen=True)
 class LoadsDef:  # package.yml's loads:
     table: str  # the warehouse name as written

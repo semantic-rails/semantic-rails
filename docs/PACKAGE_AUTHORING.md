@@ -209,7 +209,11 @@ measures:
 ```
 
 - The table holds one row per loaded table. `name` holds the model's `table:` exactly as the model
-  file writes it, in the same letter case and with a schema only if the file has one.
+  file writes it, in the same letter case and with a schema only if the file has one. `check` and a
+  query both hold to that, also where the warehouse compares text in any letter case.
+- The loads table must be a separate table from model tables: a package that names the table of a
+  model or of its `rollups` is refused as `loads_table_is_a_model`. Letter case and quote marks do
+  not make a name another one, and neither does a database that only one of the two names gives.
 - `from` and `through` are DATE columns, and both days are covered. A timestamp is not taken as a
   day: cast it in a view.
 - `from` may be left out of `loads:`, or blank in a row. The first covered day is then not known,
@@ -711,7 +715,7 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,
   `name_collision`, `disallowed_name`, `conversion_needs_primary`, `route_needed`, `no_way`,
   `forbidden_by_rule`, `nested_time_function`, `unsupported`, `pass_through_metric`,
-  `unused_entity`, `loads_not_declared`.
+  `unused_entity`, `loads_not_declared`, `loads_table_is_a_model`.
 
 ## The loop
 

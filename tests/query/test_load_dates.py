@@ -8,7 +8,9 @@ of and no period may show.
 from __future__ import annotations
 
 import datetime as dt
+import shutil
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import duckdb
@@ -16,6 +18,7 @@ import pytest
 
 from semantic_rails import (
     CallerView,
+    PackageInvalid,
     RowCondition,
     _connection,
     check_package,
@@ -25,6 +28,7 @@ from semantic_rails import (
     render_text,
 )
 from semantic_rails._connection import WarehouseConnection
+from semantic_rails.package_model import LoadsDef
 
 NOW = "2026-03-20T12:00:00Z"
 MONTHS = {"from": "2025-12-01", "to": "2026-03-31", "grain": "month", "now": NOW}
@@ -37,6 +41,8 @@ COVERED = [
     ("visits", None, "2026-03-10"),
     ("spend", "2026-02-15", "2026-03-10"),
 ]
+# A test that writes DuckDB's own SQL, or opens its file, is no test of the other two.
+ON_DUCKDB = pytest.mark.parametrize("verifier_warehouse", ["duckdb"], indirect=True)
 DEC, JAN, FEB, MAR = "2025-12-01", "2026-01-01", "2026-02-01", "2026-03-01"
 
 
@@ -45,6 +51,7 @@ class Shop:
         self.warehouse = warehouse
         built = warehouse.build(
             graph="entities: [account, order]",
+            metrics="visitor_orders: {is: orders, for: ['account with visits >= 1']}\n",
             models={
                 "accounts": "table: accounts\nkeys: {account_id: primary account}\n",
                 "orders": """table: orders
@@ -102,6 +109,10 @@ measures: {calls: count()}
                     [("account_id", "int"), ("called_on", "date")],
                     [(1, "2025-12-31"), (1, "2026-03-09")],
                 ),
+                "blank_kinds": (
+                    [("mark_id", "int"), ("marked_on", "date"), ("sort", "text?")],
+                    [(1, "2026-03-05", None)],
+                ),
                 "pipeline_loads": (
                     [("table_name", "text"), ("loaded_from", "date?"), ("loaded_through", "date?")],
                     COVERED,
@@ -119,6 +130,26 @@ measures: {calls: count()}
     def declared(self, loads: str):
         (self.folder / "package.yml").write_text(self.plain + loads, encoding="utf-8")
         return load_package(self.folder)
+
+    def blank_kinds(self):
+        """The package with one more table, whose one row has no value for `sort`."""
+        folder = self.folder.with_name("shop_with_marks")
+        shutil.copytree(self.folder, folder)
+        (folder / "graph.yml").write_text("entities: [account, order, mark]", encoding="utf-8")
+        (folder / "models" / "marks.yml").write_text(
+            """table: blank_kinds
+as_of: loads
+keys: {mark_id: primary mark}
+clocks: [marked_on]
+dimensions: [sort]
+measures:
+  marks: count()
+  sorts: count_distinct(sort)
+  big_sorts: count_distinct(sort) where mark_id > 1
+""",
+            encoding="utf-8",
+        )
+        return load_package(folder)
 
     def loads(self, *rows) -> None:
         table = f"{self.warehouse.schema}.pipeline_loads"
@@ -366,6 +397,59 @@ def test_days_that_cannot_be_used_fill_nothing_and_give_no_zero(shop, rows):
     assert undated.not_measured[0].check == "coverage"
 
 
+def test_a_cohort_whose_days_are_not_known_fills_nothing(shop):
+    shop.loads(COVERED[0])  # none for visits, which only the for entry reads
+    cohort = {"for": ["account with visits >= 1"]}
+    reply = shop.ask("orders", "revenue", {"sum": "running(orders)"}, time=FILLED, **cohort)
+    assert [[_plain(v) for v in row] for row in reply.rows] == [[JAN, 1, 10, 1]]
+    assert [(n.check, n.reason) for n in reply.not_measured] == [("coverage", "unusable_dates")]
+    assert reply.time.empty_periods.filled == 0
+    assert reply.time.coverage_through is None and reply.time.partial_periods is None
+    # nor is it known that nobody passes in the months with no visit
+    assert reply.for_[0].passing is None and reply.null_reasons["for[].passing"] == "failed"
+    assert "No period is filled" in render_text(reply)
+    # with no grain, and beside a measure that has rows, no row of the cohort is no 0 either
+    march = {"from": "2026-03-01", "to": "2026-03-31", "now": NOW}
+    asked = ["orders", "revenue", "buyers", {"both": "orders + calls"}]
+    assert shop.rows(*asked, time=march, **cohort) == [[None, None, None, None]]
+    # an entry of a metric's own, or one over all time, says no more
+    own = shop.ask("visitor_orders", {"daily": "avg(visitor_orders per day)"}, time=FILLED)
+    assert own.rows == [[JAN, 1, 1.0]] and own.time.empty_periods.filled == 0
+    assert shop.rows("visitor_orders", time=march) == [[None]]
+    ever = {"for": ["account with visits >= 1 over all time"]}
+    assert [row[1] for row in shop.rows("orders", time=FILLED, **ever)] == [None, 2, 1]
+    # with its days known, the same call fills
+    shop.loads(*COVERED)
+    assert shop.rows("orders", time=FILLED, **cohort) == [
+        [DEC, None],
+        [JAN, 1],
+        [FEB, 0],
+        [MAR, 0],
+    ]
+
+
+def test_a_distinct_count_of_blank_values_is_0_with_or_without_known_days(shop):
+    """A row whose value is blank is a row: only no row at all leaves a count not known."""
+    metrics = [
+        "marks",
+        {"kinds": "count_distinct(sort)"},
+        {"both": "marks + count_distinct(sort)"},
+        "sorts",
+        "big_sorts",
+    ]
+    month = {"from": "2026-03-01", "to": "2026-03-31", "now": NOW}
+    package = shop.blank_kinds()
+    ask = {"package": package, "time": month}
+    shop.loads(*COVERED, ("blank_kinds", None, "2026-03-10"))
+    assert shop.rows(*metrics, **ask) == [[1, 0, 1, 0, 0]]
+    shop.loads()
+    assert shop.rows(*metrics, **ask) == [[1, 0, 1, 0, None]]
+    by_month = {"package": package, "time": {**month, "grain": "month"}}
+    assert shop.rows(*metrics, **by_month) == [[MAR, 1, 0, 1, 0, None]]
+    before = {**month, "from": "2026-02-01", "to": "2026-02-28"}
+    assert shop.rows(*metrics, package=package, time=before) == [[None] * 5]
+
+
 def test_a_table_that_cannot_be_read_fills_nothing(shop):
     for wrong in (
         LOADS.replace("pipeline_loads", "no_such_table"),
@@ -400,9 +484,8 @@ def test_a_failed_read_that_closes_its_connection_does_not_fail_the_answer(shop,
     shop.declared(LOADS)
 
 
+@ON_DUCKDB
 def test_an_executor_may_give_the_days_as_text(shop):
-    if shop.warehouse.name != "duckdb":
-        pytest.skip("the executor of this test runs its statements on DuckDB")
     sent = []
 
     class Executor:
@@ -538,6 +621,66 @@ def test_check_reads_the_loads_table_and_the_rows_outside_the_days(shop):
     assert found["models/visits.yml"].counts["rows_after"] == {"visited_on": 1}
 
 
+@ON_DUCKDB
+def test_check_takes_a_table_name_only_as_a_query_does(shop):
+    """A column that compares names in any letter case finds a row under another spelling. The
+    collation is DuckDB's."""
+    table = f"{shop.warehouse.schema}.pipeline_names"
+    shop.warehouse.run(
+        f"CREATE OR REPLACE TABLE {table} "
+        "(table_name VARCHAR COLLATE NOCASE, loaded_from DATE, loaded_through DATE)"
+    )
+    package = shop.declared(LOADS.replace("pipeline_loads", "pipeline_names"))
+    try:
+        for spelled, usable in (("ORDERS", False), ("orders", True)):
+            shop.warehouse.run(f"DELETE FROM {table}")
+            shop.warehouse.run(
+                f"INSERT INTO {table} VALUES ('{spelled}', DATE '2025-12-01', DATE '2026-03-10')"
+            )
+            reply = shop.ask("orders", package=package, time=FILLED)
+            assert (reply.not_measured == []) is usable
+            assert [row[1] for row in reply.rows] == ([1, 2, 0, 1] if usable else [1, 2, 1])
+            found = check(shop, models=["orders"])["models/orders.yml"]
+            assert found.status == ("ok" if usable else "fail"), found.message
+            assert found.counts["entries"] == (1 if usable else 0)
+            assert usable or "no row for orders, as table: writes it" in found.message
+        # two spellings are one name to the warehouse, so neither the check nor a query picks one
+        shop.warehouse.run(f"INSERT INTO {table} VALUES ('ORDERS', NULL, DATE '2026-03-10')")
+        reply = shop.ask("orders", package=package, time=FILLED)
+        assert [n.reason for n in reply.not_measured] == ["unusable_dates"]
+        assert check(shop, models=["orders"])["models/orders.yml"].status == "fail"
+    finally:
+        shop.declared(LOADS)
+
+
+def test_a_loads_table_that_is_a_models_table_is_never_read(shop):
+    """The files are refused when they load; a package put together otherwise is refused too."""
+    with pytest.raises(PackageInvalid) as invalid:
+        shop.declared("loads: {table: orders, name: kind, through: ordered_on}\n")
+    (finding,) = invalid.value.report.static.findings
+    assert (finding.code, finding.file) == ("loads_table_is_a_model", "package.yml")
+    package = shop.declared(LOADS)
+    package._loaded = replace(package._loaded, loads=LoadsDef("ORDERS", "kind", None, "ordered_on"))
+    condition = RowCondition(where="account_id = :id", params={"id": 1})
+    views = [
+        None,
+        CallerView(row_conditions={"account": condition}, sees_sql=False),
+        CallerView(sees_sql=False),
+    ]
+    for view in views:
+        for dry_run in (False, True):
+            # visits is asked for alone, so orders is no table of the call
+            for metric in ("orders", "visits"):
+                reply = shop.ask(
+                    metric, package=package, caller_view=view, time=FILLED, dry_run=dry_run
+                )
+                assert reply.verdict == "not_available", reply.message
+                assert reply.rows is None and reply.statement_sent is False
+                assert reply.time.coverage_through is None
+                assert "2026-03" not in str(reply.message)
+        assert shop.ask("calls", package=package, caller_view=view, time=FILLED).rows
+
+
 def test_check_finds_a_loads_table_that_cannot_be_used(shop):
     for wrong, said in (
         (LOADS.replace("pipeline_loads", "no_such_table"), "does not exist"),
@@ -552,6 +695,35 @@ def test_check_finds_a_loads_table_that_cannot_be_used(shop):
     shop.declared(LOADS)
 
 
+FUNNEL_COVERED = [
+    ("balances", "2026-01-10", "2026-03-10"),
+    ("signups", "2026-01-05", "2026-03-10"),
+    ("purchases", "2026-02-10", "2026-03-10"),
+]
+
+
+@pytest.fixture
+def funnel_loads(verifier_warehouse):
+    """The funnel's loads table without one table's row, for as long as the block runs."""
+    table = f"{verifier_warehouse.schema}.funnel_loads"
+
+    def put(rows):
+        verifier_warehouse.run(f"TRUNCATE TABLE {table}")
+        for row in rows:
+            values = ", ".join(f"'{value}'" for value in row)
+            verifier_warehouse.run(f"INSERT INTO {table} VALUES ({values})")
+
+    @contextmanager
+    def given(*, without):
+        put(row for row in FUNNEL_COVERED if row[0] != without)
+        try:
+            yield
+        finally:
+            put(FUNNEL_COVERED)
+
+    return given
+
+
 @pytest.fixture(scope="module")
 def funnel(verifier_warehouse):
     """Balances covered from January 10, sign-ups from January 5 and purchases from February 10."""
@@ -563,9 +735,11 @@ def funnel(verifier_warehouse):
 keys: {customer_id: foreign customer}
 clocks: [held_on]
 snapshot: {of: customer, every: held_on}
+dimensions: [note]
 measures:
   balance: {is: last(amount), empty: zero}
   holders: count_distinct(customer)
+  notes: count_distinct(note)
 """,
             "signups": """table: signups
 keys: {signup_id: primary signup, customer_id: foreign customer}
@@ -580,8 +754,17 @@ measures: {purchases: count()}
         },
         tables={
             "balances": (
-                [("customer_id", "int"), ("held_on", "date"), ("amount", "int")],
-                [(1, "2025-12-31", 9), (1, "2026-01-31", 5), (2, "2026-01-31", 6)],
+                [
+                    ("customer_id", "int"),
+                    ("held_on", "date"),
+                    ("amount", "int"),
+                    ("note", "text?"),
+                ],
+                [
+                    (1, "2025-12-31", 9, None),
+                    (1, "2026-01-31", 5, None),
+                    (2, "2026-01-31", 6, None),
+                ],
             ),
             "signups": (
                 [("signup_id", "int"), ("customer_id", "int"), ("signed_on", "date")],
@@ -593,11 +776,7 @@ measures: {purchases: count()}
             ),
             "funnel_loads": (
                 [("tbl", "text"), ("first_day", "date?"), ("last_day", "date?")],
-                [
-                    ("balances", "2026-01-10", "2026-03-10"),
-                    ("signups", "2026-01-05", "2026-03-10"),
-                    ("purchases", "2026-02-10", "2026-03-10"),
-                ],
+                FUNNEL_COVERED,
             ),
         },
     )
@@ -635,3 +814,25 @@ def test_a_conversion_is_covered_from_the_later_of_its_two_first_days(funnel):
     assert (JAN, "before_coverage", ["signups"]) in partial(reply)
     before = {"from": "2026-01-01", "to": "2026-01-31", "now": NOW}
     assert funnel("signups", rate, time=before)[1] == [[1, None]]
+
+
+def test_a_conversion_to_a_table_whose_days_are_not_known_fills_nothing(funnel, funnel_loads):
+    rate = {"rate": "conversion(signups, purchases per customer, within 7 days)"}
+    with funnel_loads(without="purchases"):
+        reply, rows = funnel("signups", rate, time=FILLED)
+        assert rows == [[JAN, 1, None], [FEB, 2, 0.5]]  # January's 0 of 1 is not known
+        assert reply.time.empty_periods.filled == 0 and reply.time.coverage_through is None
+        assert [entry.reason for entry in reply.not_measured] == ["unusable_dates"]
+        january = {"from": "2026-01-01", "to": "2026-01-31", "now": NOW}
+        assert funnel("signups", rate, time=january)[1] == [[1, None]]
+        assert funnel(rate)[1] == [[_plain(1 / 3)]]  # with no window it counts the rows there are
+
+
+def test_a_balance_whose_days_are_not_known_counts_the_rows_of_the_day_read(funnel, funnel_loads):
+    january = {"from": "2026-01-01", "to": "2026-01-31", "now": NOW}
+    march = {"from": "2026-03-01", "to": "2026-03-10", "now": NOW}
+    for without in (None, "balances"):
+        with funnel_loads(without=without):
+            assert funnel("balance", "notes", time=january)[1] == [[11, 0]]
+            held = funnel("balance", "notes", time=march)[1]
+            assert held == ([[None, None]] if without else [[0, 0]])

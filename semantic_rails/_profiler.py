@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from semantic_rails._connection_executor import UNREADABLE_ROWS, ExecutorAdapter
+from semantic_rails._load_dates import covered_days, entries_of, entries_select
 from semantic_rails._warehouse_errors import driver_kind
 from semantic_rails.dialects import SqlDialect, dialect_for_warehouse
 from semantic_rails.renderer import names_as_written, render_select_for_profile
@@ -2293,7 +2294,15 @@ def check_snapshot_gaps(
 
 
 _CLICKHOUSE_FIRST_DAY = dt.date(1900, 1, 1)  # the first day its dates hold
-LOAD_DATE_COUNTS = ("entries", "first_day", "last_day", "rows", "rows_before", "rows_after")
+LOAD_DATE_COUNTS = (
+    "entries",
+    "usable",
+    "first_day",
+    "last_day",
+    "rows",
+    "rows_before",
+    "rows_after",
+)
 
 
 def check_load_dates(
@@ -2314,8 +2323,8 @@ def check_load_dates(
     time_zone: str | None = None,
 ) -> TableCounts:
     """`load_dates` of one model: the entries the loads table has for the table as `written`,
-    their first and last covered day and, when they are usable (`usable_days`), the model's rows
-    and, by clock, those dated before the first day and after the last one. Read whole."""
+    whether a query can use them, their first and last covered day and, when it can and the last
+    day is not after today, the model's rows and, by clock, those dated before the first day and after the last one. Read whole."""
     session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
     reads: dict[SqlTableRef, Sequence[SqlExpr]] = {
         loads: [name, through, *([] if first is None else [first])]
@@ -2325,27 +2334,22 @@ def check_load_dates(
         return SqlLiteral(value.isoformat(), temporal=True)
 
     def run(counts: dict[str, Any], examples: list[dict[str, Any]]) -> int | None:
-        entry = session.one(
-            SqlSelect(
-                select=[
-                    _field(_count_all(), "entry_total"),
-                    *([] if first is None else [_field(SqlCall("MIN", [first]), "first_day")]),
-                    _field(SqlCall("MIN", [through]), "last_day"),
-                ],
-                from_table=loads,
-                where=[_eq(name, SqlLiteral(written))],
-            )
-        )
+        # The statement a query sends, its rows read as a query reads them, so that no entry
+        # passes here that a query does not take.
+        sent = entries_select(loads, name, first, through, [written])
+        entries = entries_of(written, session.run(sent, rows=EXAMPLES))
+        text_days = isinstance(adapter, ExecutorAdapter)
+        days = covered_days(entries, warehouse, text_days=text_days)
         counts.update(
-            entries=_int(entry["entry_total"]),
-            first_day=_day(entry.get("first_day")),
-            last_day=_day(entry["last_day"]),
+            entries=sum(_int(entry.rows) for entry in entries),
+            usable=days is not None,
+            first_day=_day(entries[0].first) if entries else None,
+            last_day=_day(entries[0].through) if entries else None,
         )
-        if not usable_days(counts, today) or not clocks:
+        if days is None or days[1] > today or not clocks:
             return None
         _whole_table(session, table, full, max_rows)
-        start, end = _as_date(entry.get("first_day")), _as_date(entry["last_day"])
-        assert end is not None  # usable, so a day
+        start, end = days
         if warehouse == "clickhouse" and start is not None and start < _CLICKHOUSE_FIRST_DAY:
             start = None  # it holds no day before that one
         reads[table] = list(clocks.values())
@@ -2366,15 +2370,6 @@ def check_load_dates(
         return rows
 
     return _table_counts(session, LOAD_DATE_COUNTS, reads, run)
-
-
-def usable_days(counts: Mapping[str, Any], today: dt.date) -> bool:
-    """Whether a loads table's entries for one table give it covered days: one entry, a last day
-    not after today and, when there is a first day, one on or before the last."""
-    start, end = counts["first_day"], counts["last_day"]
-    if counts["entries"] != 1 or end is None:
-        return False
-    return end <= today.isoformat() and (start is None or start <= end)
 
 
 def check_overlaps(

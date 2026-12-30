@@ -2150,7 +2150,7 @@ class _Run:
             "tables_read": found.tables_read,
         }
         first, last = c["first_day"], c["last_day"]
-        if not _profiler.usable_days(c, today):
+        if not c["usable"] or last > today.isoformat():
             if not c["entries"]:
                 problem = f"The loads table has no row for {defn.table}, as table: writes it"
             elif c["entries"] > 1:
@@ -2161,11 +2161,13 @@ class _Run:
                 problem = (
                     f"The first covered day of {defn.table} ({first}) is after its last ({last})"
                 )
+            elif not c["usable"]:
+                problem = f"The covered days of {defn.table} are not days a query can use"
             else:
                 problem = f"The last covered day of {defn.table} ({last}) is after today ({today})"
             meant = (
                 "a query takes today in its place"
-                if last is not None and c["entries"] == 1 and (first is None or first <= last)
+                if c["usable"]
                 else "its covered days are not known and a query fills nothing"
             )
             return self.item(

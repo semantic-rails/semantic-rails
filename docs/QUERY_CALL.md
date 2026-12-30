@@ -437,9 +437,13 @@ covered from 2026-01-10, visits with no first day, and `fill: zero`:
   the first covered day, `may_be_added_up.across_periods` is `false`.
 - A call with no window and no grain counts every row, as before.
 
-If the days cannot be used, `not_measured` lists `coverage` with its reason. The call then fills no
-period, and a value of such a model with no rows reads blank. Its `declared_through`,
-`coverage_through` and `partial_periods` are null, with `failed` in `null_reasons`.
+If the days of any table the call reads cannot be used, `not_measured` lists `coverage` with its
+reason, and the call fills no period. That holds for a table read only by a `for` entry or as the
+event a conversion matches, too. A value of such a table reads blank where it has no rows, and so
+does one counted over a cohort that the table picks, and a conversion rate with no match in it. A
+row whose own value is blank is still a row: `count_distinct` reads `0` there. The table's
+`declared_through`, and `coverage_through` and `partial_periods`, are null, with `failed` in
+`null_reasons`. So is `for[].passing`, where a period or a 0 could be rows not loaded.
 
 `dry_run` does not connect, so it does not read the days either. Its `message` says so, the days are
 null with `dry_run` in `null_reasons`, and `sql_also` lists the statement that would read them. The

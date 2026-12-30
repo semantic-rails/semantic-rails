@@ -16,15 +16,15 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from semantic_rails.package_model import LoadedPackage, LoadsDef, Package
-from semantic_rails.routing import RoutedCall
+from semantic_rails.package_model import LoadedPackage, LoadsDef, Package, same_table
 from semantic_rails.sql_ast import (
     SqlCall,
+    SqlExpr,
     SqlField,
     SqlIdentifier,
     SqlIn,
@@ -33,6 +33,9 @@ from semantic_rails.sql_ast import (
     SqlTableRef,
     Statement,
 )
+
+if TYPE_CHECKING:
+    from semantic_rails.routing import RoutedCall
 
 # What the statement returns, in order. The columns are read by position under these names.
 _TABLE, _ROWS, _FROM, _THROUGH = "loads_table", "loads_rows", "loads_from", "loads_through"
@@ -49,12 +52,32 @@ class LoadDates:
     unknown: frozenset[str]
 
 
+@dataclass(frozen=True)
+class LoadsEntry:
+    """What the loads table holds under one name: how many rows, and their least days."""
+
+    rows: Any
+    first: Any
+    through: Any
+
+
 def dated_by_loads(loaded: LoadedPackage, routed: RoutedCall) -> tuple[str, ...]:
     """The models a call reads whose covered days are in the loads table."""
     read = [measure.model for measure in routed.measures]
     if routed.listing is not None:
         read.append(routed.listing.model)
     return tuple(name for name in dict.fromkeys(read) if loaded.models[name].from_loads)
+
+
+def table_of_a_model(loaded: LoadedPackage) -> str | None:
+    """The model whose table, or a rollup of it, the loads table is; None when it is its own."""
+    if loaded.loads is None:
+        return None
+    for name, model in loaded.models.items():
+        for table in (model.table, *(rollup.table for rollup in model.rollups.values())):
+            if same_table(loaded.warehouse, loaded.schema, loaded.loads.table, table):
+                return name
+    return None
 
 
 def loads_table(loaded: LoadedPackage, loads: LoadsDef) -> str:
@@ -67,27 +90,47 @@ def loads_statement(loaded: LoadedPackage, models: Collection[str]) -> Statement
     loads = loaded.loads
     assert loads is not None  # the loader refuses as_of: loads without it
     source = "loads_1"
-
-    def column(name: str) -> SqlIdentifier:
-        return SqlIdentifier([source, name])
-
-    def least(name: str) -> SqlCall:  # of one row, its own value
-        return SqlCall("MIN", [column(name)])
-
-    fields = [
-        SqlField(column(loads.name), _TABLE),
-        SqlField(SqlCall("COUNT", [SqlLiteral(1)]), _ROWS),
-        *([] if loads.from_ is None else [SqlField(least(loads.from_), _FROM)]),
-        SqlField(least(loads.through), _THROUGH),
-    ]
-    tables = sorted({loaded.models[name].table for name in models})
-    tree = SqlSelect(
-        select=fields,
-        from_table=SqlTableRef(loads_table(loaded, loads), source),
-        where=[SqlIn(column(loads.name), [SqlLiteral(table) for table in tables])],
-        group_by=[column(loads.name)],
+    tree = entries_select(
+        SqlTableRef(loads_table(loaded, loads), source),
+        SqlIdentifier([source, loads.name]),
+        None if loads.from_ is None else SqlIdentifier([source, loads.from_]),
+        SqlIdentifier([source, loads.through]),
+        sorted({loaded.models[name].table for name in models}),
     )
     return Statement(frozenset({"coverage"}), tree)
+
+
+def entries_select(
+    source: SqlTableRef,
+    name: SqlExpr,
+    first: SqlExpr | None,
+    through: SqlExpr,
+    tables: Sequence[str],
+) -> SqlSelect:
+    """The loads table's entries for tables, each under the name it is written with there. A
+    query and `check` send this one statement and read it by `entries_of` and `covered_days`."""
+    fields = [
+        SqlField(name, _TABLE),
+        SqlField(SqlCall("COUNT", [SqlLiteral(1)]), _ROWS),
+        *([] if first is None else [SqlField(SqlCall("MIN", [first]), _FROM)]),
+        SqlField(SqlCall("MIN", [through]), _THROUGH),  # of one row, its own value
+    ]
+    return SqlSelect(
+        select=fields,
+        from_table=source,
+        where=[SqlIn(name, [SqlLiteral(table) for table in tables])],
+        group_by=[name],
+    )
+
+
+def entries_of(table: str, rows: Iterable[Mapping[str, Any]]) -> list[LoadsEntry]:
+    """The entries of a table, from the rows of `entries_select`: those under its name exactly as
+    the model writes it. A warehouse may compare names in any letter case; this does not."""
+    return [
+        LoadsEntry(row[_ROWS], row.get(_FROM), row[_THROUGH])
+        for row in rows
+        if row[_TABLE] == table
+    ]
 
 
 def read_load_dates(
@@ -100,32 +143,26 @@ def read_load_dates(
 ) -> LoadDates:
     """The days of each model, from the rows of `loads_statement`. `text_days`: a day may come as
     ISO text (an executor's own reading of the rows), and otherwise only as a date."""
-    found: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        values = dict(zip(names, row, strict=True))
-        if isinstance(values[_TABLE], str):
-            found.setdefault(values[_TABLE], []).append(values)
+    found = [dict(zip(names, row, strict=True)) for row in rows]
     covered: dict[str, tuple[dt.date | None, dt.date]] = {}
     for model in models:
-        entries = found.get(loaded.models[model].table, [])
-        days = (
-            _days(entries[0], loaded.warehouse, text_days=text_days) if len(entries) == 1 else None
-        )
+        entries = entries_of(loaded.models[model].table, found)
+        days = covered_days(entries, loaded.warehouse, text_days=text_days)
         if days is not None:
             covered[model] = days
     return LoadDates(MappingProxyType(covered), frozenset(models) - frozenset(covered))
 
 
-def _days(
-    entry: Mapping[str, Any], warehouse: str, *, text_days: bool
+def covered_days(
+    entries: Sequence[LoadsEntry], warehouse: str, *, text_days: bool
 ) -> tuple[dt.date | None, dt.date] | None:
-    """The first and last covered day of one table's entry; None when they cannot be used."""
-    if entry[_ROWS] not in (1, "1"):  # no single row to go by
+    """The first and last covered day of a table's entries; None when they cannot be used."""
+    if len(entries) != 1 or entries[0].rows not in (1, "1"):  # no single row to go by
         return None
-    through = _day(entry[_THROUGH], text_days=text_days)
-    start = entry.get(_FROM)
-    first = None if start is None else _day(start, text_days=text_days)
-    if through is None or (start is not None and first is None):
+    entry = entries[0]
+    through = _day(entry.through, text_days=text_days)
+    first = None if entry.first is None else _day(entry.first, text_days=text_days)
+    if through is None or (entry.first is not None and first is None):
         return None
     if first is not None and first > through:
         return None
