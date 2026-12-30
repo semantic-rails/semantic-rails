@@ -416,16 +416,17 @@ def test_a_key_of_several_columns_is_a_list_in_key_line_order():
         "snapshot_grain",
         "snapshot_gaps",
         "valid_overlaps",
+        "load_dates",
     ],
 )
-def test_each_of_the_nine_checks_is_accepted(ex, check):
+def test_each_of_the_ten_checks_is_accepted(ex, check):
     j = ex.check_item_5_3()
     j["check"] = check
     assert CheckItem.model_validate(j).check == check
 
 
 @pytest.mark.parametrize("check", ["check_link", "compare_routes", "key_orphan"])
-def test_a_check_name_outside_the_nine_is_refused(ex, check):
+def test_a_check_name_outside_the_ten_is_refused(ex, check):
     j = ex.check_item_5_3()
     j["check"] = check
     with pytest.raises(ValidationError):

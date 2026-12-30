@@ -39,6 +39,7 @@ Pigeon's files, in [`examples/pigeon`](../examples/pigeon), are one.
 | `week_start` | no; `monday` | `monday` or `sunday` |
 | `fill.empty_periods` | no; `none` | `none` or `zero`, for periods with no rows; a call may ask for the other ([what `zero` fills](QUERY_CALL.md#time)) |
 | `fill.snapshot_gaps` | no; `none` | `none` or `carry_forward`, for a snapshot member with no row on a closing day |
+| `loads` | no | the warehouse table that records which days each table covers, for models written `as_of: loads` ([below](#covered-days-from-a-warehouse-table)) |
 
 **connection**: a secret is never a value: name the environment variable that holds it,
 `password_env: PG_PASSWORD`, or a file that holds it, in a key that ends in `_file`. A secret
@@ -172,7 +173,7 @@ example below uses one model for a dated lookup and another to count changes.
 | `table` | required: the table or view; a name with dots overrides `schema` |
 | `unique` | optional list of one or more columns that together identify a row |
 | `distinct` | optional list of physical columns to keep once per complete tuple in a lookup |
-| `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. |
+| `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. Write `as_of: loads` to read the day from the warehouse on each run ([below](#covered-days-from-a-warehouse-table)). |
 | `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link |
 | `derived`, `keys`, `clocks`, `measures`, `snapshot`, `valid` | below |
 | `dimensions` | the columns a call may split or filter by; one not listed is a raw column to a caller and refused; a measure line may read any column of its own table |
@@ -180,6 +181,49 @@ example below uses one model for a dated lookup and another to count changes.
 
 One more key, `rollups`, is read and checked and used by no call yet. No other key: any
 other is `unknown_key`, whose fix lists these.
+
+### Covered days from a warehouse table
+
+A date in `as_of` changes the package, and so its revision, with each load. If the loads are
+recorded in a warehouse table, name that table once in `package.yml` and write `as_of: loads` in
+the models it describes. The files and the revision then stay the same from one load to the next.
+
+```yaml
+# package.yml
+package: pigeon
+warehouse: duckdb
+schema: pigeon
+loads:
+  table: pipeline_loads     # read under schema:, or with its own schema when written with dots
+  name: table_name          # the column that holds a model's table
+  from: loaded_from         # optional: the first covered day
+  through: loaded_through   # the last covered day
+---
+# models/deliveries.yml
+table: deliveries
+as_of: loads
+keys: {account_id: foreign account}
+clocks: [delivered_on]
+measures:
+  deliveries: count()
+```
+
+- The table holds one row per loaded table. `name` holds the model's `table:` exactly as the model
+  file writes it, in the same letter case and with a schema only if the file has one.
+- `from` and `through` are DATE columns, and both days are covered. A timestamp is not taken as a
+  day: cast it in a view.
+- `from` may be left out of `loads:`, or blank in a row. The first covered day is then not known,
+  and earlier periods read as they do without it.
+- A call reads the rows of the models it uses, in one statement before the answer's. It reads no
+  other model's row, and a caller's row conditions do not apply to this table.
+- A model has no covered days when its row is missing or repeated, `through` is blank, `from` is
+  after `through`, a value is not a date, or the table cannot be read. The rows still come back.
+  No period is filled, a period with no rows never reads `0`, and
+  [`not_measured`](QUERY_CALL.md#a-check-that-was-not-measured) lists `coverage`. The engine puts no
+  other day in their place.
+
+[The covered days of a call](QUERY_CALL.md#the-covered-days) says what a period before the first
+covered day reads. A model with a date, or with no `as_of`, works as before beside these.
 
 **Row uniqueness.** An order number can recur in different stores. In this example
 the store and order number together identify one row.
@@ -667,7 +711,7 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,
   `name_collision`, `disallowed_name`, `conversion_needs_primary`, `route_needed`, `no_way`,
   `forbidden_by_rule`, `nested_time_function`, `unsupported`, `pass_through_metric`,
-  `unused_entity`.
+  `unused_entity`, `loads_not_declared`.
 
 ## The loop
 
@@ -697,6 +741,15 @@ exists only as IDs in event tables, list it in `graph.yml` and declare those IDs
 keys. Leave the primary model absent. Member-table checks can report `no_member_table`, while
 the entity IDs still support grouping and distinct counts. Declare a `primary` key when a
 table actually provides one row per member.
+
+### Check the covered days
+
+When a model is written `as_of: loads`, `check` runs `load_dates` (`--only load_dates` for it
+alone). The item of `package.yml` fails when the loads table or a column it names does not exist,
+when `from` or `through` is not a DATE column, or when a table has more than one row. Each model's
+item fails when the model has no row, its `through` is blank or after today, or its `from` is after
+its `through`. It warns when the model's table holds rows dated before `from` or after `through`,
+and counts them for each clock.
 
 ### Recheck keys and relationships
 

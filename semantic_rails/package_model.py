@@ -76,10 +76,22 @@ class ModelDef:  # one model file
     description: str | None
     business_owner: str | None = None
     technical_owner: str | None = None
+    # The last covered day: written in the file or, with `from_loads`, put on a call's own copy of
+    # the package once the loads table is read (`_load_dates`). None there: not known.
     as_of: dt.date | None = None
+    from_loads: bool = False  # as_of: loads
+    covered_from: dt.date | None = None  # the first covered day, from the loads table only
     unique: tuple[str, ...] = ()  # only an explicit model-level row key
     unique_line: int | None = None
     distinct: tuple[str, ...] = ()  # project these physical columns and remove repeated tuples
+
+
+@dataclass(frozen=True)
+class LoadsDef:  # package.yml's loads:
+    table: str  # the warehouse name as written
+    name: str  # the column that holds a model's table
+    from_: str | None  # the column of the first covered day
+    through: str  # the column of the last complete day
 
 
 @dataclass(frozen=True)
@@ -186,6 +198,7 @@ class LoadedPackage:
     metrics: Mapping[str, MetricDef]
     business_owner: str | None = None
     technical_owner: str | None = None
+    loads: LoadsDef | None = None
     # Set only on the edition of a package one caller may name (`_undefined.edition`):
     unknown: frozenset[str] = frozenset()  # the names left out: words that mean nothing here,
     # also where a table or a column of the warehouse is spelled the same. A clock it has to keep

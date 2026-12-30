@@ -175,17 +175,21 @@ def data_through(ctx: Ctx) -> list[Statement]:
 def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
     """The common coverage for filling periods, declared per model or read from its clock."""
     reads: list[SqlSelect] = []
-    declared_coverage = any(ctx.model(m.model).as_of for m in ctx.routed.measures)
+    models = [ctx.model(m.model) for m in ctx.routed.measures]
+    declared_coverage = any(model.as_of or model.from_loads for model in models)
     dated = _dated(
         answer_measures(ctx.package, ctx.routed) if declared_coverage else ctx.routed.measures
     )
     for (model, _clock), measures in dated.items():
-        declared = ctx.model(model).as_of
-        if declared is None:
+        declared, today = ctx.model(model).as_of, ctx.now_local().date()
+        if declared is None and not ctx.model(model).from_loads:
             reads.append(_latest(ctx, measures[0], grain))
-        else:
-            day = ctx.day_literal(min(declared, ctx.now_local().date()))
-            reads.append(SqlSelect(select=[SqlField(ctx.bucket(grain, day), "p")]))
+            continue
+        period = ctx.bucket(grain, ctx.day_literal(min(declared or today, today)))
+        if declared is None:  # its covered days are not known, so no period is: a typed blank
+            never = SqlBinary(SqlLiteral(1), "=", SqlLiteral(0))
+            period = SqlCase([SqlCaseWhen(never, period)])
+        reads.append(SqlSelect(select=[SqlField(period, "p")]))
     if not reads:
         raise Unsupported("fill", "fill needs a table with a clock")
     if len(reads) == 1:
@@ -193,11 +197,11 @@ def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
         return [SqlCte(name, reads[0])], name
     each = ctx.name("data_through_each")
     name = ctx.name("data_through")
-    period = SqlIdentifier([each, "p"])
-    bound: SqlExpr = SqlCall("MIN", [period])
+    last = SqlIdentifier([each, "p"])
+    bound: SqlExpr = SqlCall("MIN", [last])
     if declared_coverage:
         # With a declared horizon, an undeclared empty source cannot vouch for any period.
-        known = SqlBinary(SqlCall("COUNT", [period]), "=", SqlLiteral(len(reads)))
+        known = SqlBinary(SqlCall("COUNT", [last]), "=", SqlLiteral(len(reads)))
         bound = SqlCase([SqlCaseWhen(known, bound)])
     earliest = SqlSelect(
         select=[SqlField(bound, "p")],

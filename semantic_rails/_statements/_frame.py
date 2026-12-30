@@ -59,6 +59,7 @@ from ._context import (
     whole_valued,
     written,
 )
+from ._coverage import Covering, unknown
 from ._formula import (
     Atom,
     Converted,
@@ -200,6 +201,20 @@ def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
     return definition.empty
 
 
+def _not_known(ctx: Ctx, shape: Shape, leaf: Leaf) -> bool:
+    """Whether a dated read of a measure cannot tell no rows from rows not loaded. What a ``for``
+    entry counts is read as the table holds it."""
+    dated = shape.window != Window(None, None) or any(key.grain for key in shape.keys)
+    return shape.filters and dated and unknown(ctx, leaf)
+
+
+def _blank_over_no_rows(value: SqlExpr) -> SqlExpr:
+    """A count that reads blank over no rows, as a sum does as it is."""
+    if not _is_count(value):
+        return value
+    return SqlCase([SqlCaseWhen(SqlBinary(value, ">", SqlLiteral(0)), value)])
+
+
 def _is_count(value: SqlExpr) -> bool:
     """A COUNT reads 0 over no rows as it is, and is never blank."""
     return isinstance(value, SqlCall) and value.name.upper() == "COUNT"
@@ -248,6 +263,9 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     leaves = [a for a in atoms if isinstance(a, Leaf)]
     conditions = leaf_conditions(reader, leaves)
     aggregates = {leaf: reader.aggregate(leaf, conditions[leaf]) for leaf in leaves}
+    for leaf, (value, additive) in aggregates.items():
+        if additive and _not_known(ctx, shape, leaf):  # no row says nothing: blank, never 0
+            aggregates[leaf] = _blank_over_no_rows(value), False
     # A statistic over periods must see an observed period in which only the measure's
     # own condition failed when that period contributes zero.
     keep_periods = shape.keep_empty_periods and any(additive for _, additive in aggregates.values())
@@ -867,7 +885,12 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     picks = {leaf: _snapshot_value(reader, leaf, member, conditions[leaf]) for leaf in leaves}
     fields += [SqlField(value, f"v{j}") for j, (value, _) in enumerate(picks.values())]
     # A balance with empty: zero counts the rows its own condition keeps on the day read.
-    zero = {leaf: conditions[leaf] for leaf in leaves if _empty(ctx, leaf) == "zero"}
+    not_known = {leaf for leaf in leaves if _not_known(ctx, shape, leaf)}
+    zero = {
+        leaf: conditions[leaf]
+        for leaf in leaves
+        if _empty(ctx, leaf) == "zero" and leaf not in not_known
+    }
     fields += [
         SqlField(SqlCase([SqlCaseWhen(test, SqlLiteral(1))]), f"c{leaves.index(leaf)}")
         for leaf, test in zero.items()
@@ -932,6 +955,8 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
+        if leaf in not_known:
+            atoms[leaf], additive[leaf] = _blank_over_no_rows(atoms[leaf]), False
     keys = [ReplayTimestamp.result(col(source, f"k{i}"), k) for i, k in enumerate(reader.keys)]
     return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero))
 
@@ -1055,7 +1080,8 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             )
         inner_atoms.append(item)
     all_zero = bool(inner_atoms) and all(
-        isinstance(a, Leaf) and _empty(ctx, a) == "zero" for a in inner_atoms
+        isinstance(a, Leaf) and _empty(ctx, a) == "zero" and not _not_known(ctx, shape, a)
+        for a in inner_atoms
     )
     inner_shape = replace(
         shape,
@@ -1073,12 +1099,22 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     else:
         ctes, relation = materialize(ctx, inner, "per_member")
         periods_filled = False
+    # A period of the statistic's own that ends before the covered days has no value to count.
+    covering = Covering(ctx, shape.window, stat.per if isinstance(stat.per, str) else None)
+    own_period = relation.keys[-1] if isinstance(stat.per, str) else None
     value = evaluate(
-        ctx, stat.input, lambda atom: relation.atoms[atom], where=stat.where, for_=stat.for_
+        ctx,
+        stat.input,
+        lambda atom: covering.value(atom, relation.atoms[atom], own_period),
+        where=stat.where,
+        for_=stat.for_,
     )
+    held = covering.test(stat, own_period)
     values = ctx.name("per_values")
     fields = [SqlField(k, f"k{i}") for i, k in enumerate(relation.keys)]
     fields.append(SqlField(value, "v"))
+    if held is not None:
+        fields.append(SqlField(SqlCase([SqlCaseWhen(held, SqlLiteral(1))]), "m"))
     ctes.append(
         SqlCte(
             values, SqlSelect(select=fields, from_table=SqlTableRef(relation.name, relation.name))
@@ -1089,18 +1125,19 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         for i, key in enumerate(relation.keys[:-1])
     ]
     member_key = SqlIdentifier([values, f"k{len(shape.keys)}"])
+    counted = member_key if held is None else SqlIdentifier([values, "m"])
     read = ReplayTimestamp.result(SqlIdentifier([values, "v"]), value)
     # A sum over members of measures that all set empty: zero reads 0 where no member has a row.
     zero = stat.stat == "sum" and all_zero
     found: dict[Atom, SqlExpr] = {}
     for atom in atoms:
         if isinstance(atom, Members):
-            found[atom] = SqlCall("COUNT", [member_key])
+            found[atom] = SqlCall("COUNT", [counted])
         else:
             whole = whole_valued(ctx, stat.input)
             found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
             if zero:
-                members = SqlCall("COUNT", [member_key])
+                members = SqlCall("COUNT", [counted])
                 found[atom] = zero_where_no_row(ctx, found[atom], no_row(members))
     base = SqlSelect(
         select=[],

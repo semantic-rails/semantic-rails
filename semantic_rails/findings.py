@@ -362,10 +362,12 @@ _KEYS: dict[str, tuple[str, ...]] = {
         "week_start",
         "connection",
         "fill",
+        "loads",
         "business_owner",
         "technical_owner",
     ),
     "Fill": ("empty_periods", "snapshot_gaps"),
+    "Loads": ("table", "name", "from", "through"),
     "GraphFile": ("entities", "links", "routes"),
     "EntityOptions": ("disallowed_names",),
     "LinkLong": ("model", "description"),
@@ -426,6 +428,8 @@ _REQUIRED: dict[str, str] = {
     "measures": "measures: {<measure>: <the rollup's column>}, at least one",
     "of": "of: <the entity this table holds a plain key of>",
     "every": "every: <the table's clock>",
+    "name": "name: <the column that holds a model's table>",
+    "through": "through: <the DATE column of the last complete day>",
 }
 
 # The accepted shape of a value, by the place's kind and the field.
@@ -479,6 +483,14 @@ _SHAPES: dict[tuple[str, str], str] = {
         "connection",
     ): "a map from connection option to value, such as connection: {path: pigeon.duckdb}",
     ("PackageFile", "fill"): "fill: {empty_periods: none, snapshot_gaps: none}",
+    (
+        "PackageFile",
+        "loads",
+    ): "loads: {table: <the loads table>, name: <column>, from: <column>, through: <column>}",
+    ("Loads", "table"): "the table's name as text, such as table: warehouse_loads",
+    ("Loads", "name"): "the column that holds a model's table, such as name: table_name",
+    ("Loads", "from"): "a DATE column's name, such as from: loaded_from",
+    ("Loads", "through"): "a DATE column's name, such as through: loaded_through",
     ("Rollup", "keys"): "a list of the model's key columns",
     ("Rollup", "dimensions"): "a list of the model's dimensions",
     ("Rollup", "measures"): "a map from measure to the rollup's column, at least one",
@@ -599,7 +611,9 @@ def _kind_at(title: str, parent: Loc) -> str | None:
     """The file model or nested model a place lies in, from the title and the path to it."""
     p = parent
     if title == "PackageFile":
-        return {(): "PackageFile", ("fill",): "Fill"}.get(tuple(str(x) for x in p))
+        return {(): "PackageFile", ("fill",): "Fill", ("loads",): "Loads"}.get(
+            tuple(str(x) for x in p)
+        )
     if title == "GraphFile":
         if p == ():
             return "GraphFile"
@@ -704,6 +718,14 @@ def _translate(title: str, e: _Error, file: str, lines: LineMap) -> Finding:
             f"{where} is not one line of plain text of at most 500 characters.",
             "write one line of plain text, at most 500 characters",
         )
+    if e.type == "string_pattern_mismatch" and parent == ("loads",):  # a column, never a name
+        return error(
+            "bad_value",
+            file,
+            lines.line(loc),
+            f"{where} is not a column's name as the warehouse writes it.",
+            _shape(title, loc),
+        )
     if e.type == "string_pattern_mismatch" or (e.type == "string_type" and "[key]" in e.raw):
         # a list entry's place is its index, and a key YAML read as a date or a number is
         # Python's spelling of it: neither is the name the author wrote
@@ -729,7 +751,9 @@ def _translate(title: str, e: _Error, file: str, lines: LineMap) -> Finding:
     if e.type in _TYPE_ERRORS:
         fix = _shape(title, loc)
         if e.type in ("date_type", "datetime_type") or (
-            e.type == "string_type" and str(last) in ("from", "to", "through")
+            e.type == "string_type"
+            and str(last) in ("from", "to", "through")
+            and parent != ("loads",)  # columns there, never dates
         ):
             fix += "; a date is put in quotes"
         return error(

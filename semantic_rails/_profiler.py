@@ -2292,6 +2292,91 @@ def check_snapshot_gaps(
     return _table_counts(session, names, {table: [*key, date]}, run)
 
 
+_CLICKHOUSE_FIRST_DAY = dt.date(1900, 1, 1)  # the first day its dates hold
+LOAD_DATE_COUNTS = ("entries", "first_day", "last_day", "rows", "rows_before", "rows_after")
+
+
+def check_load_dates(
+    adapter: WarehouseAdapter,
+    warehouse: str,
+    *,
+    loads: SqlTableRef,
+    name: SqlExpr,
+    first: SqlExpr | None,
+    through: SqlExpr,
+    written: str,
+    today: dt.date,
+    table: SqlTableRef,
+    clocks: Mapping[str, SqlExpr],
+    full: bool = False,
+    timeout_s: float = 30.0,
+    max_rows: int = 1_000_000,
+    time_zone: str | None = None,
+) -> TableCounts:
+    """`load_dates` of one model: the entries the loads table has for the table as `written`,
+    their first and last covered day and, when they are usable (`usable_days`), the model's rows
+    and, by clock, those dated before the first day and after the last one. Read whole."""
+    session = _Session(adapter, dialect_for_warehouse(warehouse), timeout_s, time_zone)
+    reads: dict[SqlTableRef, Sequence[SqlExpr]] = {
+        loads: [name, through, *([] if first is None else [first])]
+    }
+
+    def day(value: dt.date) -> SqlLiteral:
+        return SqlLiteral(value.isoformat(), temporal=True)
+
+    def run(counts: dict[str, Any], examples: list[dict[str, Any]]) -> int | None:
+        entry = session.one(
+            SqlSelect(
+                select=[
+                    _field(_count_all(), "entry_total"),
+                    *([] if first is None else [_field(SqlCall("MIN", [first]), "first_day")]),
+                    _field(SqlCall("MIN", [through]), "last_day"),
+                ],
+                from_table=loads,
+                where=[_eq(name, SqlLiteral(written))],
+            )
+        )
+        counts.update(
+            entries=_int(entry["entry_total"]),
+            first_day=_day(entry.get("first_day")),
+            last_day=_day(entry["last_day"]),
+        )
+        if not usable_days(counts, today) or not clocks:
+            return None
+        _whole_table(session, table, full, max_rows)
+        start, end = _as_date(entry.get("first_day")), _as_date(entry["last_day"])
+        assert end is not None  # usable, so a day
+        if warehouse == "clickhouse" and start is not None and start < _CLICKHOUSE_FIRST_DAY:
+            start = None  # it holds no day before that one
+        reads[table] = list(clocks.values())
+        fields = [_field(_count_all(), "row_total")]
+        for index, clock in enumerate(clocks.values()):
+            if start is not None:
+                early = _sum_when(SqlBinary(clock, "<", day(start)), SqlLiteral(1))
+                fields.append(_field(early, f"before_{index}"))
+            late = SqlBinary(clock, ">=", day(end + dt.timedelta(days=1)))
+            fields.append(_field(_sum_when(late, SqlLiteral(1)), f"after_{index}"))
+        found = session.one(SqlSelect(select=fields, from_table=table))
+        rows = _int(found["row_total"])
+        counts.update(
+            rows=rows,
+            rows_before={c: _int(found.get(f"before_{i}")) for i, c in enumerate(clocks)},
+            rows_after={c: _int(found[f"after_{i}"]) for i, c in enumerate(clocks)},
+        )
+        return rows
+
+    return _table_counts(session, LOAD_DATE_COUNTS, reads, run)
+
+
+def usable_days(counts: Mapping[str, Any], today: dt.date) -> bool:
+    """Whether a loads table's entries for one table give it covered days: one entry, a last day
+    not after today and, when there is a first day, one on or before the last."""
+    start, end = counts["first_day"], counts["last_day"]
+    if counts["entries"] != 1 or end is None:
+        return False
+    return end <= today.isoformat() and (start is None or start <= end)
+
+
 def check_overlaps(
     adapter: WarehouseAdapter,
     warehouse: str,
@@ -2907,6 +2992,7 @@ def _tables_read(reads: Mapping[SqlTableRef, Sequence[SqlExpr]]) -> dict[str, li
 
 __all__ = [
     "EXAMPLES",
+    "LOAD_DATE_COUNTS",
     "SHORT_LIST",
     "LinkCounts",
     "Listing",
@@ -2921,6 +3007,7 @@ __all__ = [
     "TableCounts",
     "TableProfile",
     "check_link",
+    "check_load_dates",
     "check_overlaps",
     "check_snapshot_gaps",
     "check_snapshot_grain",

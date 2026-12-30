@@ -258,6 +258,10 @@ def catalog_text(catalog: Catalog) -> str:
     catalog = visible_result(catalog)
     head = f"Catalog of {catalog.package}, revision {catalog.revision}: {plural(catalog.total, 'entry', 'entries')}."
     lines = [head]
+    if catalog.loads is not None:
+        at = catalog.loads
+        start = f"{at.from_} to " if at.from_ else "the last day in "
+        lines.append(f"Covered days: {at.table}, by {at.name}, {start}{at.through}.")
     if catalog.refusal is not None:
         lines.append(
             f"{_ON_LIST_REFUSAL[catalog.refusal.code]}: {sentence(catalog.refusal.message)}"

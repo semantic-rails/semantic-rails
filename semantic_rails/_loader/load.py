@@ -17,7 +17,13 @@ from semantic_rails._ownership import with_metric_owners
 from semantic_rails.findings import Finding, YamlText
 from semantic_rails.grammar import print_tree
 from semantic_rails.package_files import MeasureLong, MetricLong, OwnerFields, valid_metadata_text
-from semantic_rails.package_model import EntityGraph, LoadedPackage, LoadResult, Package
+from semantic_rails.package_model import (
+    EntityGraph,
+    LoadedPackage,
+    LoadResult,
+    LoadsDef,
+    Package,
+)
 
 
 def load_package_texts(files: Mapping[str, str], *, root: str = "package") -> LoadResult:
@@ -94,6 +100,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
             and "empty_periods" in self.package_text.data["fill"]
         )
         name = (package.package if package else None) or _last_part(self.root)
+        loads = package.loads if package else None
         connection = package.connection.root if package and package.connection else None
         graph = EntityGraph(
             entities=MappingProxyType(dict(self.entities)),
@@ -114,6 +121,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
             snapshot_gaps=package.fill.snapshot_gaps if package else "none",
             business_owner=package.business_owner if package else None,
             technical_owner=package.technical_owner if package else None,
+            loads=LoadsDef(loads.table, loads.name, loads.from_, loads.through) if loads else None,
             connection=None if connection is None else MappingProxyType(dict(connection)),
             graph=graph,
             models=MappingProxyType({m.name: m for m in sorted(self.defs(), key=lambda m: m.file)}),
@@ -134,6 +142,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
                 **({"unique": sorted(m.unique)} if m.unique else {}),
                 **({"distinct": sorted(m.distinct)} if m.distinct else {}),
                 **({"as_of": m.as_of.isoformat()} if m.as_of else {}),
+                **({"as_of": "loads"} if m.from_loads else {}),
                 "keys": sorted([list(k.columns), k.kind, k.entity, k.role] for k in m.keys),
                 "derived": {n: print_tree(d.value) for n, d in m.derived.items()},
                 "clocks": [c.name for c in m.clocks],
@@ -200,6 +209,8 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
             "measures": measures,
             "metrics": metrics,
         }
+        if package.loads is not None:  # where the days are kept, never the days themselves
+            whole["loads"] = package.loads.model_dump(by_alias=True, exclude_none=True)
         # Include only declarations. Packages without metadata keep their existing revisions.
         metadata: dict[str, dict[str, str]] = {}
 

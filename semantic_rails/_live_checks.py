@@ -2,7 +2,7 @@
 
 Each check as one `CheckItem` per claim the package files make (`columns_exist`, `key_types`,
 `key_unique`, `link_orphans`, `key_orphans`, `route_divergence`, `snapshot_grain`,
-`snapshot_gaps`, `valid_overlaps`), within the profiling tools' bounds. A key on a `derived:`
+`snapshot_gaps`, `valid_overlaps`, `load_dates`), within the profiling tools' bounds. A key on a `derived:`
 column is tested on its value, lowered by the statement builder's own `row_value`, so a check and
 a call write it alike. The warning `column_never_read` of the `columns_exist` group comes from the
 lineage of the walk `export_contract` makes. Each item has its own `timeout_s`; orphans are
@@ -78,7 +78,7 @@ if TYPE_CHECKING:
     from semantic_rails._check_history import CheckHistory
     from semantic_rails.db_parts.base import WarehouseAdapter
     from semantic_rails.grammar import MeasureLine
-    from semantic_rails.package_model import KeyLine, LinkDef, LoadedPackage, ModelDef
+    from semantic_rails.package_model import KeyLine, LinkDef, LoadedPackage, LoadsDef, ModelDef
 
 CHECKS: tuple[str, ...] = get_args(CheckName)  # in the report's order of checks
 # Warehouses whose catalog names are matched exactly: ClickHouse names are case-sensitive.
@@ -131,6 +131,7 @@ def live_items(
         "snapshot_grain": lambda: run.snapshot("snapshot_grain"),
         "snapshot_gaps": lambda: run.snapshot("snapshot_gaps"),
         "valid_overlaps": run.valid_overlaps,
+        "load_dates": run.load_dates,
     }
     wanted = set(CHECKS if only is None else only)
     items: list[CheckItem] = []
@@ -316,10 +317,14 @@ class _Run:
         exactly first, then ignoring letter case, except
         where names are case-sensitive (ClickHouse); the read is of that one table, so no cut
         of a large schema's listing can hide it."""
-        if model in self._tables:
-            return self._tables[model]
+        if model not in self._tables:
+            self._tables[model] = self._listed(self.model(model).table)
+        return self._tables[model]
+
+    def _listed(self, written: str) -> _Table:
+        """The catalog's entry of a table named as the package writes it."""
         warehouse = self.loaded.warehouse
-        catalog, schema, name = _place(self.model(model).table, self.loaded.schema)
+        catalog, schema, name = _place(written, self.loaded.schema)
         exact = warehouse in _EXACT_NAMES
         listing = _profiler.list_tables(
             self.adapter,
@@ -350,7 +355,6 @@ class _Run:
                 found = _Table(
                     listing.relations.get(entry.name, fallback), listing, True, columns, exact
                 )
-        self._tables[model] = found
         return found
 
     def source(self, model: str) -> SqlTableRef:
@@ -1962,6 +1966,247 @@ class _Run:
             status="ok",
             message=f"No two versions of one {entity} overlap: {c['rows']:,} rows, "
             f"{_count(c['entities'], 'member')}.",
+            fix=None,
+            **common,
+        )
+
+    # ------------------------------------------------------------ load_dates
+
+    def load_dates(self) -> Iterator[CheckItem]:
+        """The loads table of package.yml, then the covered days of each model that reads them."""
+        dated = [
+            (name, defn)
+            for name, defn in self.loaded.models.items()
+            if defn.from_loads and self.wanted(name)
+        ]
+        if self.loaded.loads is None or (self.kept is not None and not dated):
+            return
+        table = self._listed(self.loaded.loads.table)
+        item = self._loads_table(self.loaded.loads, table)
+        yield item
+        readable = item.counts.get("missing_columns") == item.counts.get("not_dates") == []
+        for name, defn in dated:
+            yield self._load_dates(name, defn, self.loaded.loads, table, readable=readable)
+
+    def _loads_table(self, loads: LoadsDef, table: _Table) -> CheckItem:
+        file = "package.yml"
+        line = self.lines.line(file, "loads")
+        subject = CheckSubject(
+            file=file, line=line, text=self.lines.text(file, line) or f"loads: {loads.table}"
+        )
+        names = ("table_found", "missing_columns", "not_dates", "rows", "tables", "repeated_tables")
+        listing = table.listing
+        if table.found is None and listing is not None:
+            return self._catalog_ended("load_dates", subject, listing, names)
+        dates = [column for column in (loads.from_, loads.through) if column is not None]
+        missing = [c for c in (loads.name, *dates) if table.spelling(c) is None]
+        not_dates = [
+            column
+            for column in dates
+            if column not in missing
+            and _clock_kind(table.type_of(column), self.loaded.warehouse) != "date"
+        ]
+        counts = dict.fromkeys(names) | {"table_found": bool(table.found)}
+        if not table.found:
+            shown = ", ".join(table.twins)
+            return self.item(
+                "load_dates",
+                subject,
+                status="fail",
+                counts=counts,
+                runs=[] if listing is None else [listing],
+                message="The table that loads: names does not exist in the warehouse, so no "
+                "covered day can be read and nothing is filled."
+                if not shown
+                else f"More than one table answers to the name that loads: writes, ignoring "
+                f"letter case ({shown}).",
+                fix="correct table: under loads: in package.yml, or create the table"
+                if not shown
+                else f"write table: as the warehouse writes the one meant ({shown})",
+            )
+        counts |= {"missing_columns": missing, "not_dates": not_dates}
+        if missing or not_dates:
+            problems = [f"Columns that loads: names do not exist: {', '.join(missing)}."]
+            problems = problems if missing else []
+            if not_dates:
+                kinds = ", ".join(f"{c} is {table.type_of(c)}" for c in not_dates)
+                problems.append(f"from: and through: name DATE columns: {kinds}.")
+            return self.item(
+                "load_dates",
+                subject,
+                status="fail",
+                counts=counts,
+                runs=[] if listing is None else [listing],
+                message=" ".join(problems) + " No covered day can be read and nothing is filled.",
+                fix="name existing columns under loads: in package.yml, from: and through: of "
+                "type DATE",
+            )
+        found = _profiler.check_unique(
+            self.adapter,
+            self.loaded.warehouse,
+            table=SqlTableRef(table.relation),
+            key=[SqlIdentifier([table.spelling(loads.name) or loads.name])],
+            counts_only=self.counts_only,
+            full=self.full,
+            timeout_s=self.timeout_s,
+            max_rows=self.max_rows,
+            time_zone=self.zone,
+        )
+        if found.sampled:
+            return self._sampled("load_dates", subject, names, found, counts)
+        counts |= {
+            "rows": found.counts.get("rows"),
+            "tables": found.counts.get("distinct_keys"),
+            "repeated_tables": found.counts.get("repeated_keys"),
+        }
+        ended = self.ended(
+            "load_dates", subject, found, names, counts, found.read, found.tables_read
+        )
+        if ended is not None:
+            return ended
+        repeated = counts["repeated_tables"]
+        return self.item(
+            "load_dates",
+            subject,
+            status="fail" if repeated else "ok",
+            counts=counts,
+            examples=found.examples,
+            runs=[found],
+            scope=found.read,
+            tables_read=found.tables_read,
+            message=f"{_count(repeated, 'table name')} in the loads table "
+            f"{'has' if repeated == 1 else 'have'} more than one row, so the covered days of "
+            "those tables are not known and nothing is filled for them."
+            if repeated
+            else f"The loads table has one row for each of {_count(counts['tables'], 'table')}.",
+            fix="keep one row per table name in the loads table, or point table: at a view that does",
+        )
+
+    def _load_dates(
+        self, name: str, defn: ModelDef, loads: LoadsDef, table: _Table, *, readable: bool
+    ) -> CheckItem:
+        line = self.lines.line(defn.file, "as_of")
+        subject = CheckSubject(
+            file=defn.file, line=line, text=self.lines.text(defn.file, line) or "as_of: loads"
+        )
+        names = _profiler.LOAD_DATE_COUNTS
+        if not readable:
+            return self.item(
+                "load_dates",
+                subject,
+                status="not_measured",
+                reason="missing_column",
+                counts=dict.fromkeys(names),
+                message="Not measured: the loads table or a column of it cannot be read (see the "
+                "load_dates item of package.yml).",
+                fix="make the load_dates item of package.yml pass first",
+            )
+        unread = self.unread(name)
+        if unread is not None:
+            return self._catalog_ended("load_dates", subject, unread, names)
+        # A borrowed clock is a column of another table, with covered days of its own.
+        own = [clock.name for clock in defn.clocks if clock.borrowed is None]
+        if self.missing(name, own):
+            return self._missing("load_dates", subject, names, [name])
+        try:
+            clocks = {
+                clock: self.clock(name, clock)
+                for clock in own
+                if clock in defn.derived or self.kind(name, clock) is not None
+            }
+        except _NotLowered as fault:
+            return self._not_lowered("load_dates", subject, names, fault)
+
+        def column(written: str) -> SqlExpr:
+            return SqlIdentifier([table.spelling(written) or written])
+
+        today = self.started.astimezone(ZoneInfo(self.zone)).date()
+        found = _profiler.check_load_dates(
+            self.adapter,
+            self.loaded.warehouse,
+            loads=SqlTableRef(table.relation),
+            name=column(loads.name),
+            first=None if loads.from_ is None else column(loads.from_),
+            through=column(loads.through),
+            written=defn.table,
+            today=today,
+            table=self.source(name),
+            clocks=clocks,
+            full=self.full,
+            timeout_s=self.timeout_s,
+            max_rows=self.max_rows,
+            time_zone=self.zone,
+        )
+        c = found.counts
+        if found.sampled:
+            return self._sampled("load_dates", subject, names, found, c)
+        ended = self.ended("load_dates", subject, found, names, c, found.read, found.tables_read)
+        if ended is not None:
+            return ended
+        common: dict[str, Any] = {
+            "counts": c,
+            "runs": [found],
+            "scope": found.read,
+            "tables_read": found.tables_read,
+        }
+        first, last = c["first_day"], c["last_day"]
+        if not _profiler.usable_days(c, today):
+            if not c["entries"]:
+                problem = f"The loads table has no row for {defn.table}, as table: writes it"
+            elif c["entries"] > 1:
+                problem = f"The loads table has {c['entries']:,} rows for {defn.table}"
+            elif last is None:
+                problem = f"The last covered day of {defn.table} is blank"
+            elif first is not None and first > last:
+                problem = (
+                    f"The first covered day of {defn.table} ({first}) is after its last ({last})"
+                )
+            else:
+                problem = f"The last covered day of {defn.table} ({last}) is after today ({today})"
+            meant = (
+                "a query takes today in its place"
+                if last is not None and c["entries"] == 1 and (first is None or first <= last)
+                else "its covered days are not known and a query fills nothing"
+            )
+            return self.item(
+                "load_dates",
+                subject,
+                status="fail",
+                message=f"{problem}: {meant}.",
+                fix="write one row for the table, its first covered day on or before its last "
+                "complete day and that day not after today",
+                **common,
+            )
+        span = f"from {first} through {last}" if first else f"through {last}"
+        outside = [
+            f"{_count(n, 'row')} by {clock} {word}"
+            for word, by_clock in (
+                ("before the first covered day", c["rows_before"] or {}),
+                ("after the last covered day", c["rows_after"] or {}),
+            )
+            for clock, n in by_clock.items()
+            if n
+        ]
+        if outside:
+            return self.item(
+                "load_dates",
+                subject,
+                status="warn",
+                message=f"{defn.table} is covered {span}, and holds {'; '.join(outside)}. A "
+                "period that ends before the first covered day reads blank whatever it holds, and "
+                "one that ends after the last is reported as incomplete.",
+                fix="correct the days in the loads table, or remove the rows outside them; rows "
+                "after the last covered day are expected while a day is loading",
+                **common,
+            )
+        return self.item(
+            "load_dates",
+            subject,
+            status="ok",
+            message=f"{defn.table} is covered {span}"
+            + (
+                ", and holds no row outside those days." if clocks else "; it has no clock to test."
+            ),
             fix=None,
             **common,
         )

@@ -113,6 +113,7 @@ CHECKS = [
     "snapshot_grain",
     "snapshot_gaps",
     "valid_overlaps",
+    "load_dates",
 ]
 DEFAULT_BOUND_S = 30.0  # a profile's or a check item's bound with no --timeout-s
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
