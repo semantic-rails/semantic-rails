@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import shutil
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -62,6 +63,33 @@ def test_opt_in_mcp_exports_only_within_directory(query_mcp_argv, connected_pige
     assert outside.read_text() == "original"
     assert not (root / "x.csv").exists()
     assert not list(root.glob(".export-*"))
+
+
+def test_mcp_export_replaces_no_file_but_an_export(query_mcp_argv, connected_pigeon, mcp, tmp_path):
+    """The export directory holds the package's folder and other files, as a project's folder does."""
+    root = tmp_path / "project"
+    package = root / "pigeon"
+    shutil.copytree(connected_pigeon, package)
+    (package / ".exports").mkdir()
+    (root / "shop.duckdb").write_text("the warehouse")
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    client = mcp([*query_mcp_argv, "--path", str(package), "--export-dir", str(root), "--typed"])
+    client.start()
+    options = {"call": CALL, "format": "csv"}
+    for name in (
+        "pigeon/package.yml",
+        "pigeon/models/users.yml",
+        "pigeon/groups.csv",
+        "shop.duckdb",
+    ):
+        denied = client.call("export_dataset", {**options, "path": name})
+        assert denied["isError"] and denied["structuredContent"]["failure"] == "invalid_path", name
+    assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before
+    # an export is replaced by the next one, and the package does not read a hidden folder's files
+    for name in ("groups.csv", "groups.csv", "pigeon/.exports/groups.csv", "groups"):
+        written = client.call("export_dataset", {**options, "path": name})
+        assert not written["isError"], written
+    assert client.call("query", CALL)["structuredContent"]["verdict"] == "defined"
 
 
 def test_export_publication_refuses_replaced_parent(tmp_path):

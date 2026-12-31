@@ -34,6 +34,20 @@ def _target(root: Path, name: str) -> Path:
     raise Refused("Name a file inside the export directory without '..'.", "invalid_path")
 
 
+def _spare(target: Path, package: Path) -> None:
+    """Refuse a file the package would read, or one that is there and is no export: who calls
+    this tool may otherwise only read. A package leaves hidden names out."""
+    for folder in target.parents:
+        if folder.samefile(package) and not any(
+            part.startswith(".") for part in target.relative_to(folder).parts
+        ):
+            raise Refused("Name a file outside the package folder.", "invalid_path")
+    if target.exists() and target.suffix.lower() not in (".csv", ".parquet"):
+        raise Refused(
+            "That file is there and is not named .csv or .parquet. Name another.", "invalid_path"
+        )
+
+
 def _pin(path: Path, stack: ExitStack) -> tuple[int, Path]:
     """A directory handle and a pathname even a native warehouse writer can reopen safely."""
     if sys.platform not in {"darwin", "linux"}:
@@ -79,6 +93,7 @@ def dataset_tool(loaded: Loaded, operator: Operator, directory: Path, stack: Exi
             _, workspace = _pin(Path(scratch), opened)
             staged = workspace / ("dataset" + Path(name).suffix)
             package = loaded.package()
+            _spare(target, loaded.root)
             connection = opened.enter_context(operator.connected(package))
             if connection is not None and not isinstance(connection, Mapping):
                 raise Refused(
