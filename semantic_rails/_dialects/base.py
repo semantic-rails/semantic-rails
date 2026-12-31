@@ -271,6 +271,15 @@ class SqlDialect:
         reads its type where the statement runs, by the tests of ``wall_time``."""
         return self.timestamp_cast(clock)
 
+    def wall_type_name(self) -> str:
+        """The type of a time with no zone of its own, as ``wall_time`` and ``utc_time`` give it."""
+        return self.timestamp_type_name()
+
+    def moved_alike(self, moment: Any, in_utc: Any, shown: Any) -> Any:
+        """``moment``, a time in UTC, moved by what the wall time ``shown`` is ahead of ``in_utc``,
+        the time in UTC of the same moment: ``moment`` on the clock that showed that one."""
+        return self.date_add("second", self.date_diff("second", in_utc, shown), moment)
+
     def shown_in(self, value: Any, zone: str) -> Any:
         """An operand of an authored ``DATE_DIFF`` in a package whose ``zone`` is not UTC: an
         instant as its wall time in ``zone``, and a plain timestamp or a date as stored. Here the

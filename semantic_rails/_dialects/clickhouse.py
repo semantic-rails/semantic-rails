@@ -325,6 +325,14 @@ class ClickHouseDialect(SqlDialect):
         outside = SqlBinary(before_1900, "OR", after_2299)
         return SqlBinary(wall, "+", self.refused_if(outside))
 
+    def utc_time(self, clock: Any) -> Any:
+        # `Date` and `Date32`, Nullable or not, are days; `DateTime` and `DateTime64` are moments.
+        kind = SqlCall("TO_TYPE_NAME", [clock])
+        a_date = SqlBinary(SqlCall("POSITION", [kind, SqlLiteral("Date")]), ">", SqlLiteral(0))
+        no_time = SqlBinary(SqlCall("POSITION", [kind, SqlLiteral("Time")]), "=", SqlLiteral(0))
+        a_day = SqlCaseWhen(SqlBinary(a_date, "AND", no_time), SqlLiteral(None))
+        return SqlCase([a_day], self.shown_in(clock, "UTC"))
+
     def shown_in(self, value: Any, zone: str) -> Any:
         # Every DateTime is an instant here. One whose type names a zone (DateTime('UTC')) is the
         # timestamp with a zone of the other warehouses; one with none is a plain timestamp, stored

@@ -11,11 +11,11 @@ comparison or blank), and the text words compare literally, ignoring letter case
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
+from semantic_rails.dialects import BigQueryDialect, PostgresDialect, SnowflakeDialect
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -188,6 +188,88 @@ def _shown(ctx: Ctx, value: SqlExpr) -> SqlExpr:
     return value if known else ctx.dialect.shown_in(value, ctx.zone)
 
 
+# The unit and the number of each `date_add` around a value, the innermost first.
+Moves = tuple[tuple[str, SqlExpr], ...]
+
+
+def _on_a_clock(
+    ctx: Ctx, value: Any, column: Column, moves: Moves = ()
+) -> tuple[SqlExpr, SqlExpr | None]:
+    """An operand of ``date_diff`` in minutes or hours, after ``moves``: its wall time, as ``_shown``
+    reads it, and its moment as a time in UTC. A date or a text in quotes has no moment, moved or
+    not: it is blank, or None where that is plain from what is written. Each branch of a value is
+    read for itself, since one may be a date where another is a timestamp."""
+    if _name_of(value) == "date_add":
+        unit, amount, start = value.args
+        first = (_word(unit), row_value(ctx, amount, column))
+        return _on_a_clock(ctx, start, column, (first, *moves))
+    branches = _branches(ctx, value, column)
+    if branches:
+        read = [(test, *_on_a_clock(ctx, branch, column, moves)) for test, branch in branches]
+        shown = _first_that_holds([(test, wall) for test, wall, _ in read])
+        if all(at is None for *_, at in read):
+            return shown, None
+        moments = [(test, SqlLiteral(None) if at is None else at) for test, _, at in read]
+        return shown, _first_that_holds(moments)
+    dialect = ctx.dialect
+    clock = moved = row_value(ctx, value, column)
+    for unit, amount in moves:
+        moved = dialect.later(unit, amount, moved, ctx.zone, compared=False)
+    wall: SqlExpr = SqlCast(_shown(ctx, moved), dialect.wall_type_name())
+    if isinstance(clock, SqlCast | SqlLiteral):
+        return wall, None
+    at = ctx.utc(clock)
+    if not moves:
+        return wall, at
+    if isinstance(dialect, PostgresDialect):
+        there, then = dialect.moved_moment(moves, clock, at, ctx.zone)
+        return SqlCase([SqlCaseWhen(_not_blank(at), there)], wall), then
+    return wall, SqlCase([SqlCaseWhen(_not_blank(at), ctx.utc(moved))])
+
+
+def _name_of(value: Any) -> str | None:
+    return value.name if isinstance(value, CallNode) else None
+
+
+def _branches(ctx: Ctx, value: Any, column: Column) -> list[tuple[SqlExpr | None, Any]]:
+    """The values of which a row takes one, in order, each with the test it is taken by: None on the
+    last where it needs none. Empty for a value that has no branches."""
+    if isinstance(value, If):
+        test = condition(ctx, value.condition, _columns_only(column), None)
+        return [(test, value.then), (None, value.otherwise)]
+    name = _name_of(value)
+    if name == "coalesce":
+        *first, last = value.args
+        return [(_not_blank(row_value(ctx, arg, column)), arg) for arg in first] + [(None, last)]
+    if name == "nullif":  # the first value, or a blank
+        return [(_not_blank(row_value(ctx, value, column)), value.args[0])]
+    return []
+
+
+def _not_blank(held: SqlExpr) -> SqlExpr:
+    """The test that a row holds a value there."""
+    nothing = SqlLiteral(None)
+    return SqlBinary(held, "IS NOT", nothing)
+
+
+def _first_that_holds(branches: list[tuple[SqlExpr | None, SqlExpr]]) -> SqlExpr:
+    """The value of the first test that holds, else that of the one with no test, or a blank."""
+    last = next((value for test, value in branches if test is None), None)
+    return SqlCase([SqlCaseWhen(test, value) for test, value in branches if test is not None], last)
+
+
+def _time_passed(ctx: Ctx, ends: Sequence[Any], column: Column) -> list[SqlExpr]:
+    """The operands of ``date_diff`` in minutes or hours, where an hour of the zone's clock may be
+    skipped or come twice: the first as the zone shows it, and the second as far from it as the
+    two moments are apart. So minutes are those that pass, and the hours that begin are those of
+    the clock that showed the first. Where one has no moment, the two wall times."""
+    dialect = ctx.dialect
+    (shown, at), (until, then) = (_on_a_clock(ctx, end, column) for end in ends)
+    if at is not None and then is not None:
+        until = SqlCall("COALESCE", [dialect.moved_alike(then, at, shown), until])
+    return [SqlCast(value, dialect.wall_type_name()) for value in (shown, until)]
+
+
 def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     dialect = ctx.dialect
     name = node.name
@@ -202,13 +284,15 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
         moved = dialect.later(_word(node.args[0]), amount, start, ctx.zone, compared=False)
         return ReplayTimestamp.result(moved, start)
     if name == "date_diff":
-        start = row_value(ctx, node.args[1], column)
-        end = row_value(ctx, node.args[2], column)
+        unit = _word(node.args[0])
+        ends = [row_value(ctx, arg, column) for arg in node.args[1:]]
         if any(map(_carries_now, node.args[1:])):
-            ends = ReplayTimestamp.together(dialect, [start, end])
+            ends = ReplayTimestamp.together(dialect, ends)
+        elif unit in {"minute", "hour"} and ctx.zone != "UTC" and unit in dialect.date_diff_units:
+            ends = _time_passed(ctx, node.args[1:], column)
         else:
-            ends = [_shown(ctx, start), _shown(ctx, end)]
-        return dialect.scalar_call("DATE_DIFF", [SqlLiteral(_word(node.args[0])), *ends])
+            ends = [_shown(ctx, end) for end in ends]
+        return dialect.scalar_call("DATE_DIFF", [SqlLiteral(unit), *ends])
     if name == "cast":
         value = row_value(ctx, node.args[0], column)
         return dialect.scalar_call("CAST", [value, SqlLiteral(_word(node.args[1]))])

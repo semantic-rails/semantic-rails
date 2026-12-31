@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -372,6 +373,23 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
         aware = SqlBinary(_pg_type_name(moment), "=", SqlLiteral("timestamp with time zone"))
         instant = SqlBinary(SqlCast(moment, "TIMESTAMPTZ"), "+", span)
         return SqlCase([SqlCaseWhen(aware, SqlCast(instant, "TIMESTAMP"))], moved)
+
+    def moved_moment(
+        self, moves: Sequence[tuple[str, Any]], clock: Any, at: Any, zone: str
+    ) -> tuple[Any, Any]:
+        """The moment of ``clock`` after each ``date_add`` of ``moves`` in turn, as its wall time in
+        ``zone`` and as a time in UTC; ``at`` is its moment in UTC before them. ``date_add`` gives an
+        instant's wall time, which doesn't say which of two moments it is where the clocks go back.
+        Hours and minutes are added in UTC, and days and longer units on the zone's calendar."""
+        aware = SqlBinary(_pg_type_name(clock), "=", SqlLiteral("timestamp with time zone"))
+        for unit, count in moves:
+            moved = self.date_add(unit, count, at)
+            if unit not in ("hour", "minute"):
+                there = self.date_add(unit, count, self.convert_timezone("UTC", zone, at))
+                back = self.convert_timezone(zone, "UTC", there)
+                moved = SqlCase([SqlCaseWhen(aware, back)], moved)
+            at = moved
+        return SqlCase([SqlCaseWhen(aware, self.convert_timezone("UTC", zone, at))], at), at
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on PG.
