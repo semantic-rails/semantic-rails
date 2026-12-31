@@ -146,10 +146,11 @@ class _Batch:
         size = 0
         for i, table in enumerate(tables[offset:], offset):
             rows = "?"
-            if self.warehouse == "duckdb" and table.kind == "table":
+            path = self.listing.relations.get(table.name)
+            if self.warehouse == "duckdb" and table.kind == "table" and path is not None:
                 # DuckDB can count base tables from metadata. Never scan every view.
                 with contextlib.suppress(sql._Failed, sql._Stopped):
-                    rows = str(sql._count(session, SqlTableRef(self.listing.relations[table.name])))
+                    rows = str(sql._count(session, SqlTableRef(path)))
             declared = {c for key in table.declared_keys for c in key}
             types: dict[str, list[str]] = defaultdict(list)
             for col in table.columns:
@@ -186,6 +187,8 @@ class _Batch:
         for key in keys:
             if key.table not in tables:
                 raise _Invalid(f"Unknown table {key.table}. Use list_tables.")
+            if key.table not in relations:
+                raise _Invalid(f"{key.table}: {sql.DOTTED_NAME}.")
             cols = {col.name: col.type for col in tables[key.table].columns}
             if (
                 not key.columns

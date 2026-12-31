@@ -141,7 +141,8 @@ class Listing(StatementRun):
 
     tables: tuple[TableListing, ...] | None  # None when not reached
     complete: bool  # False when MAX_TABLES or MAX_CATALOG_COLUMNS cut the listing
-    # Each table's name as a statement reads it (`relation`), for the other statements' `table`
+    # Each table's name as a statement reads it (`relation`), for the other statements' `table`; a
+    # table whose own name holds a dot has none
     relations: Mapping[str, str]
 
 
@@ -532,11 +533,14 @@ def _catalog(
         )
         for row in kinds[:MAX_TABLES]
     ]
+    # A dot parts a path, here as in a package's `table:`, so a table whose own name holds one would
+    # be read as another: `shop.a.b` as the table b of a schema a.
     relations = {
         str(row["name"]): relation(
             warehouse, row.get("catalog"), str(row["schema"] or schema), str(row["name"])
         )
         for row in kinds[:MAX_TABLES]
+        if "." not in str(row["name"])
     }
     return listed, complete, relations
 
@@ -550,6 +554,11 @@ def relation(warehouse: str, catalog: object, schema: str, table: str) -> str:
         return f"{catalog}.{schema}.{table}"
     return f"{schema}.{table}"
 
+
+# Why a table is listed and never read, after its name.
+DOTTED_NAME = (
+    "its name holds a dot, which parts a path, so read it through a view with a plain name"
+)
 
 _CONSTRAINT_KEY = ("constraint_schema", "constraint_name", "table_schema", "table_name")
 
@@ -602,6 +611,7 @@ def profile_table(
     snapshot: SnapshotGuess | None = None
     listing: TableListing | None = None
     absent = False
+    dotted = False
     twins: list[str] = []  # tables whose names differ from the one asked only in letter case
     where = f"{catalog}.{schema}" if catalog else schema
 
@@ -627,6 +637,8 @@ def profile_table(
                 "profiled. "
                 "List the schema's tables, and ask again for one of them."
                 if absent
+                else f"{_shown(table)}: {DOTTED_NAME}; nothing was profiled."
+                if dotted
                 else _table_message(table, status, scope, counted, profiled, grains, snapshot)
             ),
             **session.ended(status, error),
@@ -646,6 +658,9 @@ def profile_table(
             twins = sorted(found_one.name for found_one in found)
             return result("failed")
         listing = (same or found)[0]
+        dotted = listing.name not in relations
+        if dotted:
+            return result("failed")
         relation = relations[listing.name]  # the catalog's spelling
         for column in listing.columns:
             family = _family(column.type)
