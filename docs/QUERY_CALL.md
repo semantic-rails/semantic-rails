@@ -295,7 +295,9 @@ adds, a count, a distinct count and a sum that may be added up read `0`. A stati
 balance and a sum that may not be added up read blank, unless the package sets `empty: zero` on
 the measure ([authoring](PACKAGE_AUTHORING.md#blank-or-0-where-no-row-matched)). `0` always means
 no row matched: where rows matched and every value of theirs is blank, a sum or a balance reads
-blank.
+blank. A stored value that is no number, such as a division by zero leaves in some warehouses, is
+not blank: it, and what is computed from it, reads `NaN`, `Infinity` or `-Infinity`, in the typed
+result as text.
 
 **Matching conversion events.** In `conversion(actions, logins per user + account, within 7 days)`,
 a login must match both keys and fall in the [conversion window](PACKAGE_AUTHORING.md#metric-files).
