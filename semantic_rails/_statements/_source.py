@@ -107,15 +107,30 @@ class Source:
         self.no_moment: str | None = None
 
     # ------------------------------------------------------------ columns
-    def column(self, name: str, alias: str | None = None, model: str | None = None) -> SqlExpr:
+    def column(
+        self,
+        name: str,
+        alias: str | None = None,
+        model: str | None = None,
+        *,
+        quoted: bool = False,
+    ) -> SqlExpr:
         """A column of a model read under ``alias``; a derived column is its expression."""
         alias = alias or self.alias
         model = model or self.model
         derived = self.ctx.model(model).derived.get(name)
         if derived is None:
-            return SqlIdentifier([alias, name])
-        check_pairs(self.ctx, derived.value, lambda ref: (model, ref.steps[0].name))
-        return row_value(self.ctx, derived.value, lambda real: SqlIdentifier([alias, real]))
+            return SqlIdentifier([alias, name], quoted=quoted)
+        check_pairs(
+            self.ctx,
+            derived.value,
+            lambda ref: (model, ref.steps[0].name, ref.steps[0].quoted),
+        )
+        return row_value(
+            self.ctx,
+            derived.value,
+            lambda real, *, quoted=False: SqlIdentifier([alias, real], quoted=quoted),
+        )
 
     def snapshot_member(self, entity: str | None, measure: str) -> SqlExpr:
         """A snapshot without an entity holds one level on each recorded day."""
@@ -181,6 +196,15 @@ class Source:
         steps = (step for step in self._steps if isinstance(step, _Lookup))
         return next((step.shown for step in steps if step.table.alias == alias), ())
 
+    def version_dates(self, alias: str, model: str) -> list[SqlExpr]:
+        """The two columns of ``valid:``, in quotes where the rename of one writes it so."""
+        defn = self.ctx.model(model)
+        assert defn.valid is not None
+        return [
+            SqlIdentifier([alias, column], quoted=column in defn.valid_in_quotes)
+            for column in defn.valid
+        ]
+
     def covers(self, alias: str, model: str, moment: SqlExpr) -> list[SqlExpr]:
         """A version covers the moment: from blank or at or before it, to blank or after it. The
         version's dates are read as a clock is, as wall times in the package's zone, like the
@@ -189,9 +213,7 @@ class Source:
         Where a date of the version and the moment both have a time of day, the two are compared
         as moments, in UTC (``Ctx.utc``). Their wall times may stand in another order: when the
         zone sets its clocks back, an hour is shown twice."""
-        valid = self.ctx.model(model).valid
-        assert valid is not None
-        dates = [SqlIdentifier([alias, column]) for column in valid]
+        dates = self.version_dates(alias, model)
         start, end = (self.ctx.local(date) for date in dates)
         if isinstance(moment, SqlLiteral) and not isinstance(self.ctx.dialect, BigQueryDialect):
             # now, with its time of day, which BigQuery does not compare with a date
@@ -298,14 +320,14 @@ class Source:
             texts.append(repr(value))
         return SqlIdentifier([member.alias, f"v{texts.index(repr(value))}"])
 
-    def reading(self, reading: Reading, moment: SqlExpr | None) -> SqlExpr:
+    def reading(self, reading: Reading, moment: SqlExpr | None, *, quoted: bool = False) -> SqlExpr:
         """The value one reading reads, for each counted row."""
         if reading.reads == "dimension" or reading.way is None:
             if len(reading.columns) != 1:
                 raise Unsupported(reading.reference, "a value is read from one column")
             if reading.supplier != self.model:
                 raise Unsupported(reading.reference, "a dimension is the counted table's own")
-            return self.column(reading.columns[0])
+            return self.column(reading.columns[0], quoted=quoted)
         at = self.walk(reading.way, moment)
         if reading.reads == "key":
             keys = self.carried_key(at)
@@ -319,6 +341,7 @@ class Source:
             reading.columns,
             moment,
             reading.reference,
+            quoted=quoted,
         )
 
     def found(self, reading: Reading, moment: SqlExpr | None) -> SqlExpr | None:
@@ -357,6 +380,8 @@ class Source:
         columns: Sequence[str],
         moment: SqlExpr | None,
         subject: str,
+        *,
+        quoted: bool = False,
     ) -> SqlExpr:
         """An attribute of the entity a way reached, read from the model that supplies it."""
         if len(columns) != 1:
@@ -365,12 +390,12 @@ class Source:
             assert at.inner is not None
             member = at.member
             value = member.inner.attribute(
-                at.inner, entity, supplier, columns, member.clock, subject
+                at.inner, entity, supplier, columns, member.clock, subject, quoted=quoted
             )
             return self._member_value(member, value)
         own = self.ctx.entity_key(supplier, entity)
         if supplier == at.model and own == at.columns:
-            value = self.column(columns[0], at.alias, supplier)
+            value = self.column(columns[0], at.alias, supplier, quoted=quoted)
             if at.alias != self.alias:
                 return value  # a row looked up on its key: the key is there
             # The counted row is the entity's own row: with a blank key it is no member and its
@@ -386,7 +411,7 @@ class Source:
                 subject, self.no_moment or f"{subject} is dated and read at a moment; none is set"
             )
         alias = self.look_up(supplier, own, self.key_on(at, own, entity), moment)
-        return self.column(columns[0], alias, supplier)
+        return self.column(columns[0], alias, supplier, quoted=quoted)
 
     # ------------------------------------------------------------ the caller's view
     def apply_view(self, moment: SqlExpr | None) -> None:
@@ -491,11 +516,11 @@ class Source:
                 SqlField(value if shown is None else shown.only(value), f"v{i}")
                 for i, value in enumerate(member.values)
             ]
-            valid = self.ctx.model(member.model).valid
-            if member.moment is not None and valid is not None:
+            if member.moment is not None and self.ctx.model(member.model).valid is not None:
+                dates = inner.version_dates(inner.alias, member.model)
                 fields += [
-                    SqlField(self.ctx.local(inner.column(valid[0])), "s"),
-                    SqlField(self.ctx.local(inner.column(valid[1])), "e"),
+                    SqlField(self.ctx.local(date), name)
+                    for date, name in zip(dates, ("s", "e"), strict=True)
                 ]
             ctes.append(SqlCte(member.alias, inner.select(fields, distinct=True)))
         return ctes
@@ -566,7 +591,11 @@ def lookup_source(
         inner = Source(ctx, model)
         inner.apply_view(None)
         name = ctx.name(f"visible_{model}")
-        fields = [SqlField(inner.column(c), c) for c in table.distinct]
+        quoted_cols = set(table.quoted_distinct)
+        fields = [
+            SqlField(inner.column(c, quoted=c in quoted_cols), c, quoted=c in quoted_cols)
+            for c in table.distinct
+        ]
         mark = SqlCase([SqlCaseWhen(boolean_chain("AND", inner.where), SqlLiteral(1))])
         fields.append(SqlField(mark, MARK))
         ctes.append(SqlCte(name, inner.select(fields)))

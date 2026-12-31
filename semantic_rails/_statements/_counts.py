@@ -888,7 +888,8 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
         if not distinct and not any(column in ctx.model(model).derived for column in columns):
             return lookup_source(ctx, alias, model, visible_on, lookup_ctes)
         source = Source(ctx, model)
-        read = {column: source.column(column) for column in columns}
+        in_quotes = ctx.model(model).valid_in_quotes
+        read = {column: source.column(column, quoted=column in in_quotes) for column in columns}
         name = ctx.name(f"lookup_{model}")
         for clock in clocks:
             read[clock] = ctx.local(read[clock])
@@ -899,7 +900,7 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
                 while moments[name].casefold() in taken:
                     moments[name] += "_"
                 read[moments[name]] = at
-        projected = [SqlField(value, column) for column, value in read.items()]
+        projected = [SqlField(v, column, quoted=column in in_quotes) for column, v in read.items()]
         source.apply_view(None)
         query = source.select(projected, distinct=distinct)
         lookup_ctes.append(SqlCte(name, query))
@@ -984,7 +985,9 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
         # Two moments can show one wall time, so a member's moment tells its rows apart too.
         at = [moments[alias]] if alias in moments else []
         told_by = dict.fromkeys((*columns, *at)) if dated else hop.columns
-        item.members.extend(SqlIdentifier([alias, c]) for c in told_by)
+        item.members.extend(
+            SqlIdentifier([alias, c], quoted=c in model.valid_in_quotes) for c in told_by
+        )
         clock: SqlExpr | None = SqlIdentifier([alias, own[0]]) if own else None
         if clock is not None and not dated:
             clock = ctx.local(clock)

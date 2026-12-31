@@ -42,7 +42,7 @@ _TIME_WORD_FIX = {
 }
 
 
-def _diagnose(text: str, form: str, position: int) -> GrammarError:
+def _diagnose(text: str, form: str, position: int, warehouse: str | None = None) -> GrammarError:
     """The one code that says why `text` is not of `form`, for a text no rule of the grammar read."""
     if form == "for_entry":
         rewritten = _rewritten_for_entry(text)
@@ -127,10 +127,11 @@ def _diagnose(text: str, form: str, position: int) -> GrammarError:
         and word.group(0) in {*GRAINS, "by", "where", "as"}
         and form in ("row_value", "reference")
     ):
+        quoted = word.group(0).upper() if warehouse == "snowflake" else word.group(0)
         return GrammarError(
             "reserved_word",
             f"{word.group(0)} is a word of the grammar; a column of that name is written in double quotes.",
-            f'write "{word.group(0)}", or give the column another name with derived:',
+            f'write "{quoted}", or give the column another name with derived:',
             text,
             position,
         )
@@ -211,8 +212,13 @@ def _parse_once(text: str, form: Form, warehouse: str | None) -> Tree:
         )
     try:
         tree = _PARSERS[form].parse_string(text, parse_all=True)[0]
+    except GrammarError as fault:
+        if warehouse == "snowflake" and fault.code == "reserved_word":
+            fix = re.sub(r'"([a-z_]+)"', lambda m: f'"{m.group(1).upper()}"', fault.fix)
+            raise GrammarError(fault.code, fault.problem, fix, fault.text, fault.position) from None
+        raise
     except pp.ParseBaseException as error:
-        raise _diagnose(text, form, error.loc) from None
+        raise _diagnose(text, form, error.loc, warehouse) from None
     except RecursionError:
         raise GrammarError(
             "unknown_word", "The text nests too deeply to read.", _FORM_SHAPES[form], text, 0

@@ -669,7 +669,7 @@ def profile_table(
             else:
                 columns.append(_Column(column.name, column.type, family))
         if not full:
-            counted = _count(session, SqlTableRef(relation))
+            counted = _count(session, SqlTableRef(relation, quoted=True))
         sampled = counted is not None and counted > max_rows and bool(columns)
         source, ctes = _source(relation, [c.name for c in columns], max_rows if sampled else None)
         rows = _column_counts(session, source, ctes, columns)
@@ -699,11 +699,11 @@ def _source(
     if sample is None or not names:
         return table_read(relation), []
     query = SqlSelect(
-        select=[_field(own_column(name), name) for name in names],
+        select=[_field(own_column(name), name, quoted=True) for name in names],
         from_table=table_read(relation),
         limit=sample,
     )
-    return table_read("sampled"), [SqlCte("sampled", query)]
+    return table_read("sampled", quoted=False), [SqlCte("sampled", query)]
 
 
 def _column_counts(
@@ -2909,27 +2909,31 @@ def _listing_message(schema: str, listing: Listing) -> str:
 # ---------------------------------------------------------------- small helpers
 
 
-def _col(qualifier: str, name: str) -> SqlIdentifier:
-    return SqlIdentifier([qualifier, name] if qualifier else [name])
+def _col(qualifier: str, name: str, *, quoted: bool = False) -> SqlIdentifier:
+    return SqlIdentifier([qualifier, name] if qualifier else [name], quoted=quoted)
 
 
 _READ = "this_table"
 
 
-def table_read(relation: str, distinct: tuple[str, ...] = ()) -> SqlTableRef:
-    """A table whose columns a statement reads, each as an `own_column`."""
-    return SqlTableRef(relation, _READ, distinct)
+def table_read(
+    relation: str, distinct: tuple[str, ...] = (), *, quoted: bool = True
+) -> SqlTableRef:
+    """A table whose columns a statement reads, each as an `own_column`. Its name and columns are
+    spelled as the catalog spells them (`quoted`), but for a CTE, which the statement names."""
+    return SqlTableRef(relation, _READ, distinct, quoted=quoted)
 
 
 def own_column(name: str) -> SqlIdentifier:
-    """A column of the statement's `table_read`, with the table before it as in a call. A bare
-    name may be read as something else: `user` is the login on PostgreSQL, `nan` a number on
-    ClickHouse, and there an alias of the statement (`list`, `row_count`) hides the column."""
-    return _col(_READ, name)
+    """A column of the statement's `table_read`, by the catalog's spelling, with the table before
+    it as in a call. A bare name may be read as something else: `user` is the login on PostgreSQL,
+    `nan` a number on ClickHouse, and there an alias of the statement (`list`, `row_count`) hides
+    the column."""
+    return _col(_READ, name, quoted=True)
 
 
-def _field(expr: SqlExpr, alias: str) -> SqlField:
-    return SqlField(expr, alias)
+def _field(expr: SqlExpr, alias: str, *, quoted: bool = False) -> SqlField:
+    return SqlField(expr, alias, quoted=quoted)
 
 
 def _eq(left: SqlExpr, right: SqlExpr) -> SqlBinary:

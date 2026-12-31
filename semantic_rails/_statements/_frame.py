@@ -533,12 +533,17 @@ class Reader:
         return pieces
 
     def own_condition(self, node: Any) -> SqlExpr:
-        check_pairs(self.ctx, node, lambda ref: (self.lead.model, ref.steps[0].name))
+        check_pairs(
+            self.ctx,
+            node,
+            lambda ref: (self.lead.model, ref.steps[0].name, ref.steps[0].quoted),
+        )
 
         def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
             name = written(reference)
+            quoted = len(reference.steps) == 1 and reference.steps[0].quoted
             clocks = {c.name for c in self.ctx.model(self.lead.model).clocks}
-            return self.source.column(name), name in clocks
+            return self.source.column(name, quoted=quoted), name in clocks
 
         return condition(self.ctx, node, resolve, None)
 
@@ -579,9 +584,14 @@ class Reader:
             name = written(line.argument)
             reading = reading_for(measure, name, ("measure",))
             if reading is None:
-                return "count_distinct", self.source.column(name)
+                quoted = len(line.argument.steps) == 1 and line.argument.steps[0].quoted
+                return "count_distinct", self.source.column(name, quoted=quoted)
             return "count_distinct", self.source.reading(reading, self.moment(measure, name))
-        check_pairs(self.ctx, line.argument, lambda ref: (measure.model, ref.steps[0].name))
+        check_pairs(
+            self.ctx,
+            line.argument,
+            lambda ref: (measure.model, ref.steps[0].name, ref.steps[0].quoted),
+        )
         return line.function, row_value(self.ctx, line.argument, self.source.column)
 
     def aggregate(self, leaf: Leaf, test: SqlExpr | None) -> tuple[SqlExpr, bool]:

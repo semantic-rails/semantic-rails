@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..sql_ast import SqlBinary, SqlCall, SqlCase, SqlCaseWhen, SqlCast, SqlIn, SqlLiteral
+from ..sql_identifiers import quote_identifier
 from ..sql_preparation import PreparedQuery
 from .base import SqlDialect
 from .expressions import (
@@ -361,6 +362,11 @@ class ClickHouseDialect(SqlDialect):
             "TO_TIME_ZONE",
             [SqlCall("TO_DATE_TIME", [ts_expr, SqlLiteral(source_tz)]), SqlLiteral(target_tz)],
         )
+
+    def quote_name(self, name: str) -> str:
+        # ClickHouse reads a backslash in a quoted name as an escape, as it does in a text
+        # (clickhouse.com/docs/sql-reference/syntax), so one that belongs to the name is doubled.
+        return quote_identifier(name.replace("\\", "\\\\"))
 
     def quote_string_literal(self, value: str) -> str:
         return backslash_escaped_string_literal(value)

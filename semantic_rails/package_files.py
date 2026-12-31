@@ -697,7 +697,7 @@ class ModelRules:
         for raw, value in self.m.keys.items():
             loc: Loc = ("keys", raw)
             try:
-                columns = parse(raw, "key_columns")
+                columns = parse(raw, "key_columns", warehouse=self.context.warehouse)
                 spec = parse(value, "key_line")
             except GrammarError as fault:
                 self.issues.append(_grammar_issue(fault, loc))
@@ -767,11 +767,12 @@ class ModelRules:
                     "write a column, such as sent_at, or <entity>.<clock>, such as order.ordered_at",
                 )
             elif clock in RESERVED:
+                quoted = clock.upper() if self.context.warehouse == "snowflake" else clock
                 self.add(
                     "reserved_word",
                     loc,
                     f"{clock} is a word of the grammar and cannot be listed as a clock.",
-                    f"give the column another name first: derived: {{{clock}_at: '\"{clock}\"'}}, "
+                    f"give the column another name first: derived: {{{clock}_at: '\"{quoted}\"'}}, "
                     f"and list {clock}_at",
                 )
             elif clock in self.expressions:
@@ -787,11 +788,12 @@ class ModelRules:
     def dimensions(self) -> None:
         for index, column in enumerate(self.m.dimensions):
             if column in RESERVED:
+                quoted = column.upper() if self.context.warehouse == "snowflake" else column
                 self.add(
                     "reserved_word",
                     ("dimensions", index),
                     f"{column} is a word of the grammar and cannot be listed as a dimension.",
-                    f"give the column another name first: derived: {{{column}_value: '\"{column}\"'}}, "
+                    f"give the column another name first: derived: {{{column}_value: '\"{quoted}\"'}}, "
                     f"and list {column}_value",
                 )
 

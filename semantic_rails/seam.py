@@ -1084,7 +1084,10 @@ class _Labels:
                 if isinstance(join.table, SqlTableRef) and join.table.name == name:
                     alias = join.table.alias or name
                     lines = [
-                        [(SqlIdentifier([alias, read.parts[1]]), entity) for read, entity in line]
+                        [
+                            (SqlIdentifier([alias, read.parts[1]], quoted=read.quoted), entity)
+                            for read, entity in line
+                        ]
                         for line in keyed
                     ]
                     if not self._keyed(select, join, alias, lines, carried):
@@ -1293,14 +1296,18 @@ class _Names:
             return (
                 (made.name == actual.name or self.same_cte(made.name, actual.name))
                 and made.distinct == actual.distinct
+                and made.quoted == actual.quoted
+                and made.quoted_distinct == actual.quoted_distinct
                 and self.bind(made.alias or made.name, actual.alias or actual.name)
             )
         if isinstance(made, SqlIdentifier):
             if len(made.parts) == 2 and len(actual.parts) == 2:
                 return (
-                    self.bind(made.parts[0], actual.parts[0]) and made.parts[1] == actual.parts[1]
+                    self.bind(made.parts[0], actual.parts[0])
+                    and made.parts[1] == actual.parts[1]
+                    and made.quoted == actual.quoted
                 )
-            return bool(made.parts == actual.parts)
+            return bool(made.parts == actual.parts and made.quoted == actual.quoted)
         if isinstance(made, list | tuple):
             return len(made) == len(actual) and all(
                 self.same(m, a) for m, a in zip(made, actual, strict=True)

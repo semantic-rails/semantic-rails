@@ -73,7 +73,8 @@ if TYPE_CHECKING:
 # rendered. String-literal quoting is not portable:
 # Snowflake, BigQuery, ClickHouse and Databricks honour backslash escapes
 # inside single-quoted literals and the rest do not, so the same value has to
-# be escaped differently per warehouse. Every other dialect choice is already
+# be escaped differently per warehouse. ClickHouse honours them inside quoted
+# names too (``SqlDialect.quote_name``). Every other dialect choice is already
 # baked into the AST by the lowering pass, except typed boolean NULL casts
 # (``SqlDialect.null_boolean_type``) and UUID parameters
 # (``SqlDialect.uuid_parameter``).
@@ -159,19 +160,27 @@ def _plain_name(raw: str) -> bool:
     return bool(_IDENT_RE.match(raw)) and raw.upper() not in _RESERVED_WORDS
 
 
-def _quote_ident(value: str) -> str:
+def _in_quotes(name: str) -> str:
+    """Quote a name using the active dialect's rules, as ``_render_string_literal`` does a text."""
+    dialect = _ACTIVE_DIALECT.get()
+    return quote_identifier(name) if dialect is None else dialect.quote_name(name)
+
+
+def _quote_ident(value: str, *, quoted: bool = False) -> str:
     raw = str(value)
     dialect = _ACTIVE_DIALECT.get()
     if _plain_name(raw) and (dialect is None or raw.upper() not in dialect.reserved_words):
         folds = (
             _AS_WRITTEN.get()
             and dialect is not None
-            and dialect.folds_unquoted_to_lower
-            and raw != raw.lower()
+            and (
+                (dialect.folds_unquoted_to_lower and raw != raw.lower())
+                or (quoted and dialect.folds_unquoted_to_upper and raw != raw.upper())
+            )
         )
         if not folds:
             return raw
-    return quote_identifier(raw)
+    return _in_quotes(raw)
 
 
 # The answer's own column names (the outermost SELECT's aliases), and the names that qualify a
@@ -193,8 +202,10 @@ _DERIVED: ContextVar[frozenset[str]] = ContextVar("derived_relations", default=f
 _CTES: ContextVar[frozenset[str]] = ContextVar("ctes_in_view", default=frozenset())
 
 
-def _alias_name(value: str) -> str:
-    return quote_identifier(value) if value in _OUTPUT_ALIASES.get() else _quote_ident(value)
+def _alias_name(value: str, *, quoted: bool = False) -> str:
+    if value in _OUTPUT_ALIASES.get():
+        return _in_quotes(value)
+    return _quote_ident(value, quoted=quoted)
 
 
 def _relation_key(name: str) -> str:
@@ -313,11 +324,13 @@ def _render_where(predicates: list[SqlExpr]) -> str:
 def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
     if isinstance(expr, SqlIdentifier):
         names = [_quote_ident(part) for part in expr.parts]
+        if expr.quoted and names:
+            names[-1] = _quote_ident(expr.parts[-1], quoted=True)
         *qualifier, column = expr.parts or [""]
         if column in _OUTPUT_ALIASES.get() and (
             not qualifier or (len(qualifier) == 1 and _relation_key(qualifier[0]) in _DERIVED.get())
         ):
-            names[-1] = quote_identifier(column)
+            names[-1] = _in_quotes(column)
         return ".".join(names)
     if isinstance(expr, SqlParameter):
         emitting = _EMITTED_SLOTS.get()
@@ -441,7 +454,7 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         keyword = "TRY_CAST" if expr.try_cast else "CAST"
         return f"{keyword}({render_expr(expr.expr)} AS {type_name})"
     if isinstance(expr, SqlCollate):
-        return f"({render_expr(expr.expr)}) COLLATE {quote_identifier(expr.collation)}"
+        return f"({render_expr(expr.expr)}) COLLATE {_in_quotes(expr.collation)}"
     if isinstance(expr, SqlWindow):
         over_parts: list[str] = []
         if expr.partition_by:
@@ -492,23 +505,27 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
     raise TypeError(f"Unsupported SQL expression: {type(expr)!r}")
 
 
-def _table_path(name: str) -> str:
+def _table_path(name: str, *, quoted: bool = False) -> str:
     """A dotted name is a warehouse table's, each part quoted as a table's; one with no dot may be a
     CTE's, quoted as it is where the CTE is defined."""
     parts = name.split(".")
     dialect = _ACTIVE_DIALECT.get()
     if len(parts) == 1 or dialect is None:
-        return ".".join(map(_quote_ident, parts))
+        return ".".join(_quote_ident(part, quoted=quoted) for part in parts)
     return ".".join(
-        part if _quote_ident(part) == part else dialect.quote_table_part(part) for part in parts
+        part if _quote_ident(part, quoted=quoted) == part else dialect.quote_table_part(part)
+        for part in parts
     )
 
 
 def _render_table_ref(table: SqlTableRef) -> str:
-    rendered = _table_path(str(table.name))
+    rendered = _table_path(str(table.name), quoted=table.quoted)
     if table.distinct:
         # Qualify each name so a missing column cannot bind to an enclosing query.
-        columns = ", ".join(f"p0.{_quote_ident(c)}" for c in table.distinct)
+        quoted_cols = set(table.quoted_distinct)
+        columns = ", ".join(
+            f"p0.{_quote_ident(c, quoted=table.quoted or c in quoted_cols)}" for c in table.distinct
+        )
         rendered = f"(SELECT DISTINCT {columns} FROM {rendered} AS p0)"
         return f"{rendered} AS {_quote_ident(table.alias or 'projected_rows')}"
     if table.alias:
@@ -580,7 +597,7 @@ def _order_key(order: SqlOrder) -> str:
         return as_text + tail + ",\n  " + key + tail
     if not order.collation:
         return key + tail
-    collate = f" COLLATE {quote_identifier(order.collation)}"
+    collate = f" COLLATE {_in_quotes(order.collation)}"
     if order.text_known:
         return key + collate + tail
     types = ", ".join(f"'{name}'::regtype" for name in ("text", "character varying", "character"))
@@ -596,7 +613,8 @@ def _select_clauses(query: SqlSelect, bound: list[frozenset[str]]) -> list[str]:
     chunks: list[str] = []
     ctes = _CTES.get()
     select_sql = ",\n  ".join(
-        f"{render_expr(field.expression)} AS {_alias_name(field.alias)}" for field in query.select
+        f"{render_expr(field.expression)} AS {_alias_name(field.alias, quoted=field.quoted)}"
+        for field in query.select
     )
     select_keyword = "SELECT DISTINCT" if getattr(query, "distinct", False) else "SELECT"
     chunks.append(f"{select_keyword}\n  {select_sql}")

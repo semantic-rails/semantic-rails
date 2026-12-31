@@ -230,7 +230,7 @@ def _rewrite(
     )
     columns = sorted(
         {
-            node.parts[1]
+            (node.parts[1], node.quoted)
             for node in sql_nodes(select)
             if isinstance(node, SqlIdentifier) and len(node.parts) == 2 and node.parts[0] == right
         }
@@ -243,7 +243,7 @@ def _rewrite(
     else:
         compared.extend(own)
     matches = SqlSelect(
-        select=[SqlField(SqlIdentifier([right, c]), c) for c in columns]
+        select=[SqlField(SqlIdentifier([right, c], quoted=q), c, quoted=q) for c, q in columns]
         + [
             SqlField(SqlIdentifier([moments_name, f"v{i}"]), f"sr_v{i}")
             for i in range(len(carried))

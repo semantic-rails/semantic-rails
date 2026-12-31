@@ -284,7 +284,10 @@ class _Walker:
                 and not steps[0].any
                 and _is_column(self.package, defn, steps[0].name)
             ):
-                return source.column(steps[0].name), steps[0].name in clocks
+                return (
+                    source.column(steps[0].name, quoted=steps[0].quoted),
+                    steps[0].name in clocks,
+                )
             reading = self._reading(model, reference, place)
             return source.reading(reading, self._moment()), reading.reads == "clock"
 
@@ -427,7 +430,7 @@ class _Walker:
 
         def read(source: Source) -> list[SqlExpr]:
             source.where += source.covers(source.alias, model.name, self._moment())
-            return [source.column(column) for column in model.valid or ()]
+            return source.version_dates(source.alias, model.name)
 
         return self._statement(f"valid:{model.name}", model.name, read)
 

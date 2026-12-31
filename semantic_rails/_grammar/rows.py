@@ -11,8 +11,8 @@ import pyparsing as pp
 
 from .atoms import (
     _COMMA,
-    _CONDITION,
     _LP,
+    _MODEL_CONDITION,
     _RP,
     _arithmetic,
     _kw,
@@ -243,13 +243,17 @@ def _row_value() -> pp.ParserElement:
         .set_parse_action(lambda s, loc, toks: _Word(str(toks[0]), loc))
     )
     null = _kw("null").set_parse_action(lambda s, loc, toks: Lit("null", None))
-    argument = _CONDITION | row | null | bare_word
+    argument = _MODEL_CONDITION | row | null | bare_word
     call = (
         pp.Regex(_IDENT) + _LP + pp.Optional(pp.DelimitedList(argument)) + _RP
     ).set_parse_action(_build_call)
-    column = (_name() | _quoted()).set_parse_action(
+    bare_column = _name().add_parse_action(
         lambda s, loc, toks: Reference((ChainStep(str(toks[0])),))
     )
+    quoted_column = _quoted().add_parse_action(
+        lambda s, loc, toks: Reference((ChainStep(str(toks[0]), quoted=True),))
+    )
+    column = bare_column | quoted_column
     operand = (
         _unsigned_number()
         | _text()
@@ -334,12 +338,14 @@ def _measure_line() -> pp.ParserElement:
         | (_skw("percentile") + _LP + _ROW + _COMMA + p + _RP).set_parse_action(
             lambda s, loc, toks: MeasureLine("percentile", toks[0], toks[1], None, None, None)
         )
-        | ((_kw("last") | _kw("first")) + _LP + _reference() + _RP).set_parse_action(one_column)
+        | (
+            (_kw("last") | _kw("first")) + _LP + _reference(keep_quotes=True) + _RP
+        ).set_parse_action(one_column)
         | _call_fallback("measure")
     )
     line = (
         aggregate("aggregate")
-        + pp.Optional(_skw("where") + _CONDITION("where"))
+        + pp.Optional(_skw("where") + _MODEL_CONDITION("where"))
         + pp.Optional(_skw("by") + _reference()("by"))
         + pp.Optional(_unit())
     )

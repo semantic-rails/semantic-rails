@@ -120,7 +120,7 @@ def renamed(node: Any, old: str, new: str) -> Any:
     """``node`` with each column read under the alias ``old`` read under ``new``."""
     if isinstance(node, SqlIdentifier):
         if len(node.parts) == 2 and node.parts[0] == old:
-            return SqlIdentifier([new, node.parts[1]])
+            return replace(node, parts=[new, node.parts[1]])
         return node
     return mapped(node, lambda part: renamed(part, old, new))
 
