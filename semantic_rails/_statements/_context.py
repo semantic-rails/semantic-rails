@@ -189,8 +189,8 @@ class Window:
     end: dt.date | None
 
 
-# A computed measure name, or (model, column). An empty model names a known result family.
-ComparisonOperand = str | tuple[str, str]
+# A computed measure name, or (model, column[, quoted]). An empty model names a known result family.
+ComparisonOperand = str | tuple[str, str] | tuple[str, str, bool]
 
 
 @dataclass

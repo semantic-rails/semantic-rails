@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
 from semantic_rails.grammar import (
@@ -58,8 +58,13 @@ from ._context import (
     written,
 )
 
-# The column a name of a row value reads, given the name.
-Column = Callable[[str], SqlExpr]
+
+class Column(Protocol):
+    """The column a name of a row value reads, given the name and whether it was quoted."""
+
+    def __call__(self, name: str, /, *, quoted: bool = False) -> SqlExpr: ...
+
+
 # A reference of a condition: its expression, and whether it is a clock (read as a moment).
 Resolve = Callable[[Reference], tuple[SqlExpr, bool]]
 # A caller's parameter by name: one placeholder per slot, and whether the value is a list (a single
@@ -88,7 +93,8 @@ def row_value(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
     if isinstance(value, Reference):
         if len(value.steps) != 1:
             raise Unsupported(written(value), "a row value reads its own table's columns only")
-        return column(value.steps[0].name)
+        step = value.steps[0]
+        return column(step.name, quoted=step.quoted)
     if isinstance(value, Lit):
         return literal(value)
     if isinstance(value, Negative):
@@ -115,7 +121,8 @@ def _columns_only(column: Column) -> Resolve:
     def resolve(reference: Reference) -> tuple[SqlExpr, bool]:
         if len(reference.steps) != 1:
             raise Unsupported(written(reference), "a row value reads its own table's columns only")
-        return column(reference.steps[0].name), False
+        step = reference.steps[0]
+        return column(step.name, quoted=step.quoted), False
 
     return resolve
 

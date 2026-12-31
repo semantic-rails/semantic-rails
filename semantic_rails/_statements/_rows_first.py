@@ -62,7 +62,7 @@ def _select(ctx: Ctx, select: SqlSelect, ctes: Mapping[str, SqlCte], taken: set[
         return select
     name = _fresh(taken, f"{model}_shown")
     aliases = names.tables.keys() | names.relations.keys()
-    columns: dict[tuple[str, ...], str] = {}
+    columns: dict[tuple[tuple[str, ...], bool], str] = {}
     called: set[str] = set()  # the names given, in lower case
 
     def over(node: Any, own: frozenset[str] = frozenset()) -> Any:
@@ -72,11 +72,12 @@ def _select(ctx: Ctx, select: SqlSelect, ctes: Mapping[str, SqlCte], taken: set[
             place = tuple(node.parts)
             if len(place) != 2 or place[0] not in aliases or place[0] in own:
                 return node
-            if place not in columns:
+            key = (place, node.quoted)
+            if key not in columns:
                 taken_by_another = place[1].lower() in called
-                columns[place] = _fresh(called, place[1]) if taken_by_another else place[1]
-                called.add(columns[place].lower())
-            return SqlIdentifier([name, columns[place]])
+                columns[key] = _fresh(called, place[1]) if taken_by_another else place[1]
+                called.add(columns[key].lower())
+            return SqlIdentifier([name, columns[key]])
         if isinstance(node, SqlSelect):
             tables = [node.from_table, *(join.table for join in node.joins)]
             own |= {t.alias or t.name for t in tables if isinstance(t, SqlTableRef)}
@@ -84,7 +85,10 @@ def _select(ctx: Ctx, select: SqlSelect, ctes: Mapping[str, SqlCte], taken: set[
 
     left = [test for test in select.where if test not in first]
     outer = over(replace(select, from_table=None, joins=[], where=left, ctes=[]))
-    listed = [SqlField(SqlIdentifier(list(place)), alias) for place, alias in columns.items()]
+    listed = [
+        SqlField(SqlIdentifier(list(place), quoted=is_quoted), alias)
+        for (place, is_quoted), alias in columns.items()
+    ]
     rows = SqlSelect(
         listed or [SqlField(SqlLiteral(1), "one")],
         counted,

@@ -11,6 +11,7 @@ from .trees import (
     Arithmetic,
     At,
     CallNode,
+    ChainStep,
     Comparison,
     Conversion,
     DistinctCount,
@@ -44,12 +45,16 @@ from .words import _COLUMN_RULE, RESERVED
 
 
 # ---------------------------------------------------------------- print_tree
-def _quote_step(name: str) -> str:
-    return name if _COLUMN_RULE.fullmatch(name) and name not in RESERVED else f'"{name}"'
+def _quote_step(step: ChainStep) -> str:
+    if step.any:
+        return f"any({step.name})"
+    if not step.quoted and _COLUMN_RULE.fullmatch(step.name) and step.name not in RESERVED:
+        return step.name
+    return f'"{step.name}"'
 
 
 def _print_reference(ref: Reference) -> str:
-    return ".".join(f"any({s.name})" if s.any else _quote_step(s.name) for s in ref.steps)
+    return ".".join(_quote_step(s) for s in ref.steps)
 
 
 def _print_value(value: Lit | Reference | Parameter | str) -> str:

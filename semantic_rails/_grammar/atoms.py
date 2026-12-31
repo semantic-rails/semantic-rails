@@ -88,13 +88,21 @@ def _reference() -> pp.ParserElement:
     any_step = (_skw("any") + _LP + _name() + _RP).set_parse_action(
         lambda s, loc, toks: ChainStep(str(toks[0]), any=True)
     )
-    plain_step = (_name() | _quoted()).set_parse_action(
-        lambda s, loc, toks: ChainStep(str(toks[0]))
+    bare_step = _name().add_parse_action(lambda s, loc, toks: ChainStep(str(toks[0])))
+    quoted_step = _quoted().add_parse_action(
+        lambda s, loc, toks: ChainStep(str(toks[0]), quoted=True)
     )
-    step = any_step | plain_step
-    return (step + pp.ZeroOrMore(pp.Suppress(".") + step)).set_parse_action(
-        lambda s, loc, toks: Reference(tuple(toks))
-    )
+    step = any_step | bare_step | quoted_step
+
+    def build(s: str, loc: int, toks: pp.ParseResults) -> Reference:
+        steps = tuple(toks)
+        # Only a single-step reference can name a physical warehouse column directly; a dotted
+        # chain names semantic entities and attributes, whose quotes carry no warehouse case.
+        if len(steps) > 1:
+            steps = tuple(ChainStep(st.name, st.any) for st in steps)
+        return Reference(steps)
+
+    return (step + pp.ZeroOrMore(pp.Suppress(".") + step)).set_parse_action(build)
 
 
 def _text_value(s: str, loc: int, toks: pp.ParseResults) -> Lit:

@@ -136,7 +136,7 @@ def suggest_links(
             adapter,
             loaded.warehouse,
             table=run.source(target.model),
-            key=[SqlIdentifier([target.column])],
+            key=[SqlIdentifier([target.column], quoted=True)],
             as_of=as_of,
             **options(),
         )
@@ -151,7 +151,10 @@ def suggest_links(
         model: str, column: str, target: _Target, as_of: Any, target_rows: int
     ) -> tuple[dict[str, Any] | None, bool]:
         """A positive proposal, and whether this comparison covered its whole population."""
-        keys = [SqlIdentifier([column])], [SqlIdentifier([target.column])]
+        keys = (
+            [SqlIdentifier([column], quoted=True)],
+            [SqlIdentifier([target.column], quoted=True)],
+        )
         lookup = sql.MemberLookup(run.source(target.model), *keys, as_of)
         found = sql.check_link(
             adapter, loaded.warehouse, table=run.source(model), lookup=lookup, **options()

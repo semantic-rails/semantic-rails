@@ -349,6 +349,7 @@ def normalize_sql_window_frame(frame: str) -> str:
 @dataclass(frozen=True)
 class SqlIdentifier:
     parts: list[str]
+    quoted: bool = False
 
 
 @dataclass(frozen=True)
@@ -641,12 +642,14 @@ class SqlTableRef:
     name: str
     alias: str = ""
     distinct: tuple[str, ...] = ()  # physical projection, before any outer expressions
+    quoted: bool = False  # exact catalog spelling: keep lower-case parts quoted where folded
 
 
 @dataclass(frozen=True)
 class SqlField:
     expression: SqlExpr
     alias: str
+    quoted: bool = False
 
 
 @dataclass(frozen=True)

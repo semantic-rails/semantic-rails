@@ -247,9 +247,13 @@ def _row_value() -> pp.ParserElement:
     call = (
         pp.Regex(_IDENT) + _LP + pp.Optional(pp.DelimitedList(argument)) + _RP
     ).set_parse_action(_build_call)
-    column = (_name() | _quoted()).set_parse_action(
+    bare_column = _name().add_parse_action(
         lambda s, loc, toks: Reference((ChainStep(str(toks[0])),))
     )
+    quoted_column = _quoted().add_parse_action(
+        lambda s, loc, toks: Reference((ChainStep(str(toks[0]), quoted=True),))
+    )
+    column = bare_column | quoted_column
     operand = (
         _unsigned_number()
         | _text()

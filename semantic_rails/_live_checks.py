@@ -44,7 +44,7 @@ from semantic_rails._profiler import (
 )
 from semantic_rails._report_text import out_of_memory
 from semantic_rails._statements._context import Ctx, Unsupported, in_order_of, key_pairs, matched
-from semantic_rails._statements._lower import row_value
+from semantic_rails._statements._lower import Column, row_value
 from semantic_rails.call import ParsedCall
 from semantic_rails.dialects import (
     DatabricksDialect,
@@ -361,7 +361,7 @@ class _Run:
         """Use the same projection as a call, with the catalog's spelling."""
         table = self.table(model)
         columns = tuple(table.spelling(c) or c for c in self.model(model).distinct)
-        return SqlTableRef(table.relation, distinct=columns)
+        return SqlTableRef(table.relation, distinct=columns, quoted=True)
 
     def unread(self, *models: str) -> Listing | None:
         """The catalog read of the first of the models' tables that stopped or failed: a check
@@ -386,10 +386,18 @@ class _Run:
 
         derived = defn.derived.get(name)
         if derived is None:
-            return SqlIdentifier([table.spelling(name) or name])
+            return SqlIdentifier([table.spelling(name) or name], quoted=True)
 
-        def column(written: str) -> SqlExpr:
-            read = SqlIdentifier([table.spelling(written) or written])
+        def column(written: str, *, quoted: bool = False) -> SqlExpr:
+            if (
+                not quoted
+                and self.dialect.folds_unquoted_to_upper
+                and written.upper() in table.columns
+            ):
+                spelled = written.upper()
+            else:
+                spelled = table.spelling(written) or written
+            read = SqlIdentifier([spelled], quoted=True)
             return self.ctx.clock_of(read, self.kind(model, written))
 
         return _lower(self.ctx, derived.value, column)
@@ -2044,8 +2052,8 @@ class _Run:
         found = _profiler.check_unique(
             self.adapter,
             self.loaded.warehouse,
-            table=SqlTableRef(table.relation),
-            key=[SqlIdentifier([table.spelling(loads.name) or loads.name])],
+            table=SqlTableRef(table.relation, quoted=True),
+            key=[SqlIdentifier([table.spelling(loads.name) or loads.name], quoted=True)],
             counts_only=self.counts_only,
             full=self.full,
             timeout_s=self.timeout_s,
@@ -2118,13 +2126,13 @@ class _Run:
             return self._not_lowered("load_dates", subject, names, fault)
 
         def column(written: str) -> SqlExpr:
-            return SqlIdentifier([table.spelling(written) or written])
+            return SqlIdentifier([table.spelling(written) or written], quoted=True)
 
         today = self.started.astimezone(ZoneInfo(self.zone)).date()
         found = _profiler.check_load_dates(
             self.adapter,
             self.loaded.warehouse,
-            loads=SqlTableRef(table.relation),
+            loads=SqlTableRef(table.relation, quoted=True),
             name=column(loads.name),
             first=None if loads.from_ is None else column(loads.from_),
             through=column(loads.through),
@@ -2217,7 +2225,7 @@ class _Run:
 # ---------------------------------------------------------------- a derived value, lowered
 
 
-def _lower(ctx: Ctx, value: Any, column: Callable[[str], SqlExpr]) -> SqlExpr:
+def _lower(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
     """A derived value as an SQL tree, written by the statement builder's own lowering
     (`_statements._lower.row_value`), so a check reads a derived column
     exactly as a call does: `/` a fraction on every warehouse, `date_trunc` in the package's

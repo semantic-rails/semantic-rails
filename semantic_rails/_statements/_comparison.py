@@ -57,11 +57,17 @@ def check_pairs(
             ctx.comparisons.setdefault((left, right), None)
 
 
+def _operand_parts(operand: tuple[str, str] | tuple[str, str, bool]) -> tuple[str, str, bool]:
+    if len(operand) == 3:
+        return operand
+    return operand[0], operand[1], False
+
+
 def _known(ctx: Ctx, source: ComparisonOperand) -> str | None:
     """An operand's family where the package itself says it."""
     if isinstance(source, str):
         return None
-    model, name = source
+    model, name, _ = _operand_parts(source)
     return column_family(ctx.model(model), name, lambda _: None) if model else name
 
 
@@ -108,7 +114,7 @@ def literal_uses(ctx: Ctx) -> tuple[list[LiteralUse], Statement | None]:
         statement = _types_statement(fields, ctes, tables)
     uses = []
     for node, source in found:
-        model, name = ("", source) if isinstance(source, str) else source
+        model, name = ("", source) if isinstance(source, str) else _operand_parts(source)[:2]
         clock = bool(model) and any(clock.name == name for clock in ctx.model(model).clocks)
         column = f"t{unknown.index(source)}" if source in unknown else None
         uses.append(LiteralUse(wrote[node], node, clock, _known(ctx, source), column))
@@ -276,7 +282,7 @@ def _operand_types(
             lead = anchors[ctx.package.measures[operand].model]
             groups.setdefault(lead, {})[operand] = None
             continue
-        model, column = operand
+        model, column, _ = _operand_parts(operand)
         if not model:
             continue
         origin = anchors.get(model)
@@ -306,10 +312,14 @@ def _operand_types(
         for i, (operand, path) in enumerate(operands.items()):
             if isinstance(operand, str):
                 expr = row_value(ctx, ctx.package.measures[operand].tree.argument, source.column)
-            elif path is None:
-                expr = source.column(operand[1])
             else:
-                expr = source.reading(path, reader.moment(lead, path.reference))
+                _, col_name, col_quoted = _operand_parts(operand)
+                if path is None:
+                    expr = source.column(col_name, quoted=col_quoted)
+                else:
+                    expr = source.reading(
+                        path, reader.moment(lead, path.reference), quoted=col_quoted
+                    )
             values.append(SqlField(expr, f"v{i}"))
         empty = source.select(values, where=[SqlLiteral(False)])
         relation = _typed(ctx, empty, len(values), ctes, tables)
