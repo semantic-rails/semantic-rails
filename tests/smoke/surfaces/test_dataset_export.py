@@ -81,6 +81,8 @@ def test_mcp_export_replaces_no_file_but_an_export(query_mcp_argv, connected_pig
         "pigeon/models/users.yml",
         "pigeon/groups.csv",
         "shop.duckdb",
+        "shop.duckdb.wal",
+        ".envrc",
     ):
         denied = client.call("export_dataset", {**options, "path": name})
         assert denied["isError"] and denied["structuredContent"]["failure"] == "invalid_path", name

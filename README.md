@@ -149,9 +149,9 @@ connection:
   `structuredContent`. An app that gives its model only the text sees the verdict and no rows.
   On Linux and macOS, `--export-dir <directory>` adds `export_dataset` for local files. It requires
   an existing directory that the filesystem can address through an open handle. The tool returns
-  the file path, checksum, columns and up to five preview rows. A call names the file. It can
-  replace a `.csv` or `.parquet` file in that directory, but no other, and it writes none into the
-  package folder.
+  the file path, checksum, columns and up to five preview rows. A call names the file,
+  with the ending `.csv` or `.parquet` or with none. It can replace a `.csv` or `.parquet` file in
+  that directory, but no other, and it writes none into the package folder.
   Up to four calls run together, each sending its warehouse statements one after another; more
   wait their turn, and their timeout starts when they run. DuckLake and MotherDuck calls, and
   those of an embedder's executor, run one at a time.

@@ -35,17 +35,18 @@ def _target(root: Path, name: str) -> Path:
 
 
 def _spare(target: Path, package: Path) -> None:
-    """Refuse a file the package would read, or one that is there and is no export: who calls
-    this tool may otherwise only read. A package leaves hidden names out."""
+    """Refuse a file the package would read, one that another program may (a new `.envrc`, or the
+    `.wal` of a database), and one that is there and is no export: who calls this tool may
+    otherwise only read. A package leaves hidden names out."""
     for folder in target.parents:
         if folder.samefile(package) and not any(
             part.startswith(".") for part in target.relative_to(folder).parts
         ):
             raise Refused("Name a file outside the package folder.", "invalid_path")
-    if target.exists() and target.suffix.lower() not in (".csv", ".parquet"):
-        raise Refused(
-            "That file is there and is not named .csv or .parquet. Name another.", "invalid_path"
-        )
+    if target.suffix.lower() not in (".csv", ".parquet") and (
+        "." in target.name or target.exists()
+    ):
+        raise Refused("Name a file that ends in .csv or .parquet.", "invalid_path")
 
 
 def _pin(path: Path, stack: ExitStack) -> tuple[int, Path]:
