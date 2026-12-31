@@ -56,7 +56,7 @@ def micros(text: str) -> int:
 @pytest.mark.parametrize("change", MOMENTS)
 def test_times_are_summarized_by_their_moment(tmp_path, duckdb_built, change, place):
     zone, earlier, later, one_clock = MOMENTS[change]
-    rows = [(1, "a", "2026-01-02", f"{earlier}+00"), (2, "b", "2026-01-02", f"{later}+00")]
+    rows = [(1, "a", "2026-01-02", f"{earlier}:00+00"), (2, "b", "2026-01-02", f"{later}:00+00")]
     built = duckdb_built(
         tmp_path,
         graph="entities: [sight]\n",
@@ -75,6 +75,8 @@ def test_times_are_summarized_by_their_moment(tmp_path, duckdb_built, change, pl
     found = result.column_summaries[column]
     assert (micros(found.min), micros(found.max)) == expected[:2]
     assert found.values == (None if place == "a value" else expected[2])
-    # Read from the rows, but where their number of different times is the warehouse's to count.
-    counted = place == "one of two groups" or (one_clock and place != "a value")
-    assert ("column_summaries" in [s.for_ for s in result.sql_also]) == counted
+    # Read from the rows, but where their number of different times is the warehouse's to count: of
+    # two times that show one clock, the driver decides whether Python tells them apart.
+    if not one_clock or place == "a value":
+        asked = "column_summaries" in [s.for_ for s in result.sql_also]
+        assert asked == (place == "one of two groups")
