@@ -68,21 +68,31 @@ def covered_from(ctx: Ctx, atom: Atom | Calc) -> dt.date | None:
     return max((day for day in days if day is not None), default=None)
 
 
-def _unread(ctx: Ctx, name: str) -> bool:
+def unread(ctx: Ctx, name: str) -> bool:
+    """Whether the covered days of a measure's table were to be read and are not known, whatever
+    clock the call reads the measure by."""
     model = ctx.model(ctx.measure(name).model)
     return model.from_loads and model.as_of is None
 
 
 def unknown(ctx: Ctx, name: str) -> bool:
     """Whether the covered days of a measure's table were to be read and are not known."""
-    return _unread(ctx, name) and _dated(ctx, name)
+    return unread(ctx, name) and _dated(ctx, name)
+
+
+def past_coverage(ctx: Ctx, name: str, window: Window) -> bool:
+    """Whether a window starts after the last day a measure's table is declared to hold."""
+    last = ctx.model(ctx.measure(name).model).as_of
+    if last is None or window.start is None:
+        return False
+    return _dated(ctx, name) and window.start > last
 
 
 def cohort_unknown(ctx: Ctx, entries: Iterable[ForEntry]) -> bool:
     """Whether ``for`` entries count rows of a table whose covered days are not known. An entity
     they leave out may then be one whose rows were not loaded."""
     return any(
-        _unread(ctx, name)
+        unread(ctx, name)
         for entry in entries
         for part in parts(ctx, NameRef(entry.measure, entry.where))
         for name in _measures(ctx, part)
@@ -144,4 +154,4 @@ class Covering:
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(test, value)]), value)
 
 
-__all__ = ["Covering", "cohort_unknown", "covered_from", "unknown"]
+__all__ = ["Covering", "cohort_unknown", "covered_from", "past_coverage", "unknown", "unread"]

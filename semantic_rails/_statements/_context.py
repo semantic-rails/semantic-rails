@@ -30,6 +30,7 @@ from semantic_rails.grammar import (
     Arithmetic,
     CallNode,
     DistinctCount,
+    Extremum,
     GrammarError,
     Lit,
     MetricLine,
@@ -203,7 +204,7 @@ class Ctx:
     now: dt.datetime
     view: BoundView | None
     dialect: SqlDialect = field(init=False)
-    numeric_inputs: dict[str, None] = field(default_factory=dict, init=False)
+    numeric_inputs: dict[ComparisonOperand, None] = field(default_factory=dict, init=False)
     window_forms: dict[int, tuple[Any, str]] = field(default_factory=dict, init=False)
     comparisons: dict[tuple[ComparisonOperand, ComparisonOperand], None] = field(
         default_factory=dict, init=False
@@ -724,7 +725,7 @@ def whole_valued(ctx: Ctx, formula: Any) -> bool:
             and whole_row_value(line.argument)
         )
     if isinstance(formula, DistinctCount):
-        return True
+        return not isinstance(formula, Extremum)
     if isinstance(formula, Lit):
         return formula.kind == "number" and isinstance(formula.value, int)
     if isinstance(formula, Arithmetic):

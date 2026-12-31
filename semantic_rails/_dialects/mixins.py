@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
-from ..sql_ast import SqlCall, SqlLiteral, SqlOrderTerm, SqlWithinGroup
+from ..sql_ast import SqlCall, SqlCase, SqlCaseWhen, SqlLiteral, SqlOrderTerm, SqlWithinGroup
 
 
 class _OrderedSetPercentile:
@@ -32,3 +33,32 @@ class _NestedTimezone:
             "timezone",
             [SqlLiteral(target_tz), SqlCall("timezone", [SqlLiteral(source_tz), ts_expr])],
         )
+
+
+class _MovesToPlainTime:
+    """Where ``date_add`` gives a time with no zone for an instant too, whose type then no longer
+    says that it was one."""
+
+    # What the dialect that this is mixed into has.
+    date_add: Any
+    convert_timezone: Any
+
+    def is_instant(self, clock: Any) -> Any:
+        """The test that a clock is an instant, a timestamp with a zone."""
+        raise NotImplementedError
+
+    def moved_moment(
+        self, moves: Sequence[tuple[str, Any]], clock: Any, at: Any, zone: str
+    ) -> tuple[Any, Any]:
+        """The moment of ``clock`` after each ``date_add`` of ``moves`` in turn, as its wall time in
+        ``zone`` and as a time in UTC; ``at`` is its moment in UTC before them. Hours and minutes are
+        added in UTC, and days and longer units on the zone's calendar."""
+        aware = self.is_instant(clock)
+        for unit, count in moves:
+            moved = self.date_add(unit, count, at)
+            if unit not in ("hour", "minute"):
+                there = self.date_add(unit, count, self.convert_timezone("UTC", zone, at))
+                back = self.convert_timezone(zone, "UTC", there)
+                moved = SqlCase([SqlCaseWhen(aware, back)], moved)
+            at = moved
+        return SqlCase([SqlCaseWhen(aware, self.convert_timezone("UTC", zone, at))], at), at

@@ -24,7 +24,9 @@ The rule has one form, for every operation of every statement:
 The statement is read off the finished trees, so it holds what they compute, whoever wrote it. Each
 operation is a column of its own, so none is skipped because the operation around it needs no value,
 and it is computed as the statement writes it: inside the ``CASE`` that shows the row (``_shown``),
-and inside those the package and the builder wrote.
+and inside those the package and the builder wrote. One that stands in several places is computed on
+every way to it through those (``_Part``), but in a package of another zone than UTC not on a way
+whose rows all take another way to it too (``_widest``).
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 from semantic_rails.dialects import SqlDialect
@@ -88,6 +91,15 @@ class _Step:
     before: tuple[SqlExpr, ...]
     test: SqlExpr | None
 
+    @cached_property
+    def reads(self) -> list[str]:
+        """The aliases its tests read."""
+        return aliases_in(self)
+
+    @cached_property
+    def of_groups(self) -> bool:
+        return aggregates(self)
+
     def around(self, expr: SqlExpr) -> SqlExpr:
         whens = [SqlCaseWhen(test, SqlLiteral(None)) for test in self.before]
         if self.test is None:
@@ -107,6 +119,16 @@ class _Part:
         for step in reversed(self.way):
             made = step.around(made)
         return made
+
+    def covers(self, other: _Part) -> bool:
+        """Whether this computes the operation of ``other`` wherever ``other`` does: every step of
+        its way is one of the other's too, so no row takes the other's way and not this one."""
+        return (
+            self.expr == other.expr
+            and all(step in other.way for step in self.way)
+            # both for each row, or both for each group
+            and any(s.of_groups for s in self.way) == any(s.of_groups for s in other.way)
+        )
 
 
 @dataclass
@@ -148,22 +170,26 @@ class _Computed:
     def _select(self, select: SqlSelect, ctes: dict[str, SqlCte]) -> None:
         names = Names(self.ctx, select, ctes)
         counted = select.from_table
-        in_table = isinstance(counted, SqlTableRef) and counted.alias in names.tables
+        others: set[str] = set()  # the tables looked up from the one counted
+        if isinstance(counted, SqlTableRef) and counted.alias in names.tables:
+            others = set(names.tables) - {counted.alias}
         reads: dict[Any, _Read] = {}
         parts: list[_Part] = []
         for part in self._all_parts(select, names):
             if part not in parts:
                 parts.append(part)
         for part in parts:
-            made_of = aliases_in(part.written())
+            made_of = [*aliases_in(part.expr), *(a for step in part.way for a in step.reads)]
             if not (isinstance(counted, SqlTableRef) and all(map(names.holds, made_of))):
                 raise Unsupported(None, _NOT_FIRST)
+        if self.ctx.zone != "UTC":  # there a clock is read by a CASE on its type, so by many ways
+            parts = _widest(parts)
+        for part in parts:
             value = _ordered(self.ctx.dialect, part, names)
             if aggregates(value):
                 self._of_groups(select, ctes, value)
                 continue
             read = aliases_in(part.expr)
-            others = {alias for alias in names.tables if in_table and alias != counted.alias}
             if len(read) == 1 and read[0] in others and self._read_alone(read[0]):
                 self._looked_up(read[0], part, names)
                 if blank_on_blank(part.expr):
@@ -366,6 +392,15 @@ class _Computed:
         ]
         ctes = [*made.ctes, SqlCte(name, replace(made, ctes=[]))]
         return SqlSelect(greatest, SqlTableRef(name, name), ctes=ctes)
+
+
+def _widest(parts: Sequence[_Part]) -> list[_Part]:
+    """``parts`` without each one that another covers."""
+    kept: list[_Part] = []
+    for part in parts:
+        if not any(other.covers(part) for other in kept):
+            kept = [*(other for other in kept if not part.covers(other)), part]
+    return kept
 
 
 def _of_the_view(select: SqlSelect) -> list[SqlExpr]:

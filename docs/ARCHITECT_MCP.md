@@ -41,7 +41,7 @@ client starts the server with.
 | `guide` | topics `files`, `models`, `graph`, `metrics`, `keywords`, `check`, `query` |
 | `create_project` | writes no model file; the `from_dbt` tests are uniqueness, not-null and relationship; it lists the tables in the package's `schema` first, by their bare names, and any other with its schema, as `table:` writes them; a reply that does not fit says how many models are not shown and how to read the rest |
 | `project_status` | reads no rows: its findings are a static check's, errors first, cut to fit beside the file list; `read` takes package files only |
-| `check` | the items of `guide("check")`, each pointing at the line that makes the claim. An unfiltered check probes up to eight pairs for isolated or entityless models. Set `suggest_links: false` to skip or `true` for broader discovery. Large replies retain catalog reachability and the strongest candidates. Warnings where no populated key matched come before other warnings |
+| `check` | the items of `guide("check")`, each pointing at the line that makes the claim, and the findings of the files, such as [`stranded_sibling_dimensions`](PACKAGE_AUTHORING.md#model-files). An unfiltered check probes up to eight pairs for isolated or entityless models. Set `suggest_links: false` to skip or `true` for broader discovery. Large replies retain catalog reachability and the strongest candidates. Warnings where no populated key matched come before other warnings |
 | `query` | the Query server's call, key for key; `include` (`definitions`, `lineage`, `sql`) adds those sections to the text |
 | `list_tables` | `keys_only: true` lists candidate keys, dates and types across the schema. DuckDB base tables have counts. A question mark means unknown. Use the returned offset for another page |
 | `profile_table` | inspect the selected columns of one table |
@@ -117,4 +117,6 @@ Ordinary `list_tables` and `profile_table` calls without `keys_only`
 Once a package checks clean, the agent that asks questions uses the Query server (see the
 top-level [README](../README.md)), which shows SQL only on a dry run or when `include` asks.
 `--typed` adds the typed result as `structuredContent` beside a one-line text; without it a reply
-is the rendered text alone. `--timeout-s` and `--query-tag` are the operator's, never the agent's.
+is the rendered text alone. Start it with `--typed` only for a client that reads
+`structuredContent`: the one line holds the verdict, and no row, reason or fix.
+`--timeout-s` and `--query-tag` are the operator's, never the agent's.

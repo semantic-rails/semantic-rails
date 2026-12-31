@@ -105,6 +105,14 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         is_date = SqlBinary(self._type_name(clock), "=", SqlLiteral("date"))
         return SqlCase([SqlCaseWhen(is_date, SqlLiteral(None))], self.replay_peer(clock))
 
+    def wall_type_name(self) -> str:
+        return "TIMESTAMP_NTZ"
+
+    def moved_alike(self, moment: Any, in_utc: Any, shown: Any) -> Any:
+        # Two TIMESTAMP_NTZ differ by an interval, which is added with no session's zone read
+        # (docs.databricks.com/aws/en/sql/language-manual/functions/minussign, .../plussign).
+        return SqlBinary(moment, "+", SqlBinary(shown, "-", in_utc))
+
     def shown_in(self, value: Any, zone: str) -> Any:
         shown = self.convert_timezone("UTC", zone, self._utc_instant(value))
         wall = SqlCase([SqlCaseWhen(self._aware(value), shown)], SqlCast(value, "TIMESTAMP_NTZ"))

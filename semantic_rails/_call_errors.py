@@ -31,6 +31,7 @@ CALL_KEYS = (
     "offset",
     "dry_run",
     "distinct",
+    "include_empty",
     "show",
 )
 TIME_KEYS = ("from", "to", "grain", "clock", "fill", "now")

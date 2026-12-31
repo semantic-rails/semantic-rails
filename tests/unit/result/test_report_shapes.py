@@ -362,6 +362,34 @@ def test_values_as_of_another_moment_is_refused(ex):
         Values.model_validate(j)
 
 
+@pytest.mark.parametrize("message", ["no such database", None], ids=["message", "message withheld"])
+def test_the_text_of_a_page_that_could_not_be_listed_says_so_and_gives_no_count(ex, message):
+    # `values` is empty and `total` 0 there because nothing was counted: "0 values" would read as
+    # a list that is empty
+    j = ex.values_1_4()
+    j.update(
+        values=[],
+        total=0,
+        warehouse_error={"kind": "connection_failed", "message": message, "code": None},
+    )
+    first, said = render_text(Values.model_validate(j)).splitlines()
+    assert first == "account.plan: failed. The values could not be listed."
+    assert said == (
+        "The warehouse said: no such database"
+        if message
+        else "The warehouse's own message is withheld from this caller."
+    )
+
+
+def test_the_text_of_a_page_with_no_value_still_gives_its_count(ex):
+    j = ex.values_1_4()
+    j.update(values=[], total=0)
+    assert render_text(Values.model_validate(j)).splitlines() == [
+        "account.plan: 0 values, each with how many accounts hold it.",
+        "No values on this page.",
+    ]
+
+
 # ---------------------------------------------------------------- the check report
 def test_a_subject_dumps_entity_only_when_it_is_set():
     plain = CheckSubject.model_validate(

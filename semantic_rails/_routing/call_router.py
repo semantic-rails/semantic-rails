@@ -8,11 +8,13 @@ from semantic_rails._comparison_types import column_pairs
 from semantic_rails._hidden import text_hidden
 from semantic_rails.call import ParsedCall, ParsedTime
 from semantic_rails.grammar import (
+    AnyEntry,
     Arithmetic,
     At,
     ChainStep,
     Conversion,
     DistinctCount,
+    Extremum,
     ForEntry,
     MetricLine,
     NameRef,
@@ -49,8 +51,8 @@ from .references import (
     column_readers,
     left_out,
 )
-from .types import Hop, Place, Reading, RoutedCall, RoutedMeasure
-from .ways import _roles
+from .types import Hop, MomentRead, Place, Reading, RoutedCall, RoutedMeasure
+from .ways import _link_step, _roles
 
 VERDICT_RANK = {"invalid_request": 0, "not_available": 1, "more_than_one_meaning": 2}
 _PLACE_RANK = {"metrics": 0, "by": 1, "where": 2, "for": 3, "having": 4, "time": 5, "order": 6}
@@ -64,6 +66,7 @@ class _Use:
     model: str
     asks: list[tuple[Reference, Place, str, tuple[str, int], Any]] = field(default_factory=list)
     # (reference, place, asked_by, (call key, index), the condition it sits in or None)
+    member: str | None = None  # the entity whose members an any() entry tests
 
 
 class _CallRouter:
@@ -202,7 +205,10 @@ class _CallRouter:
         for name in counted:
             self.uses[name].asks.append((entity, "for", asked_by, key, None))
         before = set(self.uses)
-        own = self.gather(NameRef(entry.measure), key[1], ())
+        if isinstance(entry, AnyEntry):
+            own = self.gather_members(entry, key, asked_by)
+        else:
+            own = self.gather(NameRef(entry.measure), key[1], ())
         self.for_only |= set(self.uses) - before
         if entry.scope is None:
             self.for_by_period |= set(own)
@@ -216,6 +222,57 @@ class _CallRouter:
                         (reference, "where", print_tree(reference), key, entry.where)
                     )
 
+    def gather_members(self, entry: AnyEntry, key: tuple[str, int], asked_by: str) -> list[str]:
+        """The one count an any() entry reads: the rows of its table that hold a member. Refused
+        when the entity has no such members, or when the entry's scope means nothing there."""
+        package = self.package
+        member, entity, text = entry.member, entry.entity, f"any({entry.member})"
+        holder = package.models.get(entry.model)
+        fail: _Fail | None = None
+        if member not in package.graph.entities:
+            disallowed = _disallowed(package, member)
+            if disallowed is not None:
+                fail = _not_defined_disallowed(text, disallowed)
+            elif any(member in _roles(defn) for defn in package.models.values()):
+                fail = _refuse("unsupported", text, "any() names an entity, never a role.")
+            else:
+                fail = _refuse("not_defined", text, f"{member} is not an entity.")
+        elif member == entity or _link_step(package, entity, member):
+            means = f"write the condition in where, on {member}.<attribute>"
+            fail = _refuse(
+                "unsupported",
+                text,
+                f"any({member}) tests many members, and each {entity} "
+                + ("is one." if member == entity else f"has one {member}."),
+                instead=(Instead(send=None, means=means),),
+            )
+        elif holder is None:
+            fail = _refuse(
+                "no_route", text, f"Nothing declared says which {member} belongs to which {entity}."
+            )
+        elif holder.snapshot is not None:
+            means = "test a measure of that table, such as its balance, in the for entry"
+            fail = _refuse(
+                "unsupported",
+                text,
+                f"the rows that hold each {member} are kept for every day, so none is current.",
+                instead=(Instead(send=None, means=means),),
+            )
+        elif (holder.valid is not None or not holder.clocks) and entry.scope != "all_time":
+            held = "are read as of now" if holder.valid is not None else "have no clock"
+            fail = _refuse(
+                "unsupported",
+                text,
+                f"the rows that hold each {member} {held}, so the entry has no period to read.",
+                instead=(Instead(send=None, means="leave out over in the for entry"),),
+            )
+        if fail is not None:
+            self.fail(fail, key, entry.measure, asked_by)
+            return []
+        if entry.measure not in self.uses:
+            self.uses[entry.measure] = _Use(entry.measure, entry.model, member=member)
+        return [entry.measure]
+
     def distinct_model(self, node: DistinctCount, index: int, others: list[str]) -> str | None:
         """The table a composed count_distinct counts rows of. An attribute beside listed
         measures is counted as `by` would read it; asked with no other measure, on the entity's
@@ -226,6 +283,22 @@ class _CallRouter:
         shown = print_tree(reference)
         steps = reference.steps
         key = ("metrics", index)
+        if isinstance(node, Extremum) and self.counts_key(reference):
+            self.fail(
+                _refuse(
+                    "unsupported",
+                    text,
+                    f"{shown} is an entity, and {node.function}() reads a dimension or an "
+                    "attribute.",
+                    instead=(
+                        Instead(send=None, means=f"name an attribute, such as {shown}.<attribute>"),
+                    ),
+                ),
+                key,
+                text,
+                text,
+            )
+            return None
         if self.counts_key(reference) or (len(steps) > 1 and others):
             return self.key_model(node, reference, key, others)
         if len(steps) > 1:
@@ -275,8 +348,8 @@ class _CallRouter:
                     instead=(
                         Instead(
                             send=None,
-                            means=f"count {shown} beside a measure of {entity.name}'s table, "
-                            "or define the count as a measure in the model",
+                            means=f"ask for {text} beside a measure of {entity.name}'s table, "
+                            "or define it as a measure in the model",
                         ),
                     ),
                 ),
@@ -319,12 +392,12 @@ class _CallRouter:
                 _refuse(
                     "unsupported",
                     text,
-                    f"{text} asked alone counts the values reached from the rows that list "
+                    f"{text} asked alone reads the values reached from the rows that list "
                     f"{start}, and no one table lists them.",
                     instead=(
                         Instead(
                             send=None,
-                            means=f"count {shown} beside a measure whose rows reach it",
+                            means=f"ask for {text} beside a measure whose rows reach it",
                         ),
                     ),
                 ),
@@ -407,11 +480,11 @@ class _CallRouter:
                 _refuse(
                     "unsupported",
                     text,
-                    f"{text} needs one table of the call's other measures to count, and has {'none' if not tables else 'several'}.",
+                    f"{text} needs one table of the call's other measures to read, and has {'none' if not tables else 'several'}.",
                     instead=(
                         Instead(
                             send=None,
-                            means=f"define the count of {shown} as a measure in the model that lists it",
+                            means=f"define {text} as a measure in the model that lists it",
                         ),
                     ),
                 ),
@@ -454,7 +527,7 @@ class _CallRouter:
                 _refuse(
                     "unsupported",
                     text,
-                    f"{text} needs one table of the call's other measures to count, and has {'none' if not tables else 'several'}.",
+                    f"{text} needs one table of the call's other measures to read, and has {'none' if not tables else 'several'}.",
                     instead=(
                         Instead(
                             send=None,
@@ -487,7 +560,7 @@ class _CallRouter:
         written = print_tree(metric.formula)
 
         def send(new: str) -> dict[str, Any]:
-            entry = written.replace(text, f"count_distinct({new})")
+            entry = written.replace(text, text.replace(print_tree(node.dimension), new))
             return {"metrics": [{metric.name: entry}]}
 
         refusal = _with_options(got, send, "by", f"metrics[{key[1]}]")
@@ -840,9 +913,11 @@ class _CallRouter:
         # a composed count's entries name what anchors it
         named = use.name if composed is None else composed[0]
         readings += self.read_asks(use, entries, named)
-        if not self.own_versions(use, readings):
+        # an any() entry counts the versions valid now, so what a row holds of them is of now
+        current = use.member is not None and package.models[use.model].valid is not None
+        if not current and not self.own_versions(use, readings):
             return None
-        clock = self.clock(use)
+        clock = (None, None) if current else self.clock(use)
         if clock is None:
             return None
         chosen, set_by = clock
@@ -850,10 +925,12 @@ class _CallRouter:
         window = None if time is None or time.start is None else chosen is not None
         if not self.member_clocks(use, readings):
             return None
-        moments = _moments(package, use.model, readings, chosen, self.call)
-        return RoutedMeasure(
-            use.name, use.model, chosen, set_by, window, tuple(_unique(readings)), moments
-        )
+        untimed = replace(self.call, time=None) if current else self.call
+        moments = _moments(package, use.model, readings, chosen, untimed)
+        if current:
+            moments = (MomentRead(use.name, "now", None), *moments)
+        read = tuple(_unique(readings))
+        return RoutedMeasure(use.name, use.model, chosen, set_by, window, read, moments, use.member)
 
     def read_asks(self, use: _Use, entries: list[RoutingEntry], named: str) -> list[Reading]:
         """What each reference asked of a use reads from its model; a reference that fails is
@@ -931,6 +1008,11 @@ class _CallRouter:
                 where = [print_tree(c) for c in self.call.where]
                 where[key[1]] = print_tree(_swap(condition, reference, _written(new)))
                 return {"where": where}
+            if key[0] == "for" and condition is not None:
+                entries = list(self.call.for_)
+                swapped = _swap(condition, reference, _written(new))
+                entries[key[1]] = replace(entries[key[1]], where=swapped)
+                return {"for": [print_tree(entry) for entry in entries]}
             return {_call_key(place): [new]}
 
         return _with_options(fail, send, place if key[0] != "metrics" else "measure", at)

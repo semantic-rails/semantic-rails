@@ -18,6 +18,7 @@ from .trees import (
     ChainStep,
     Conversion,
     DistinctCount,
+    Extremum,
     Formula,
     Governance,
     Lit,
@@ -36,6 +37,10 @@ from .words import _GRAIN_RANK, _SUMMING, _TO_DATE
 
 # ---------------------------------------------------------------- check_formula
 _DISTINCT_GOVERNANCE = Governance("distinct", _class_allows("distinct", False), False, False)
+# A composed min or max of a dimension is a min or max measure of it: the warehouse knows its type.
+_EXTREMUM_GOVERNANCE = Governance(
+    "intensive", _class_allows("intensive", False), False, False, numeric=None
+)
 
 
 class _Refused(Exception):
@@ -159,17 +164,18 @@ class _Checker:
         return _fold(node, combine, self._memo.setdefault(name, {}))
 
     def leaves(self, node: Any) -> list[MeasureFacts]:
-        """The measures under a node, metrics opened; a composed distinct count is in the distinct class."""
+        """The measures under a node, metrics opened; a composed distinct count is in the distinct
+        class, and a composed min or max of a dimension in a min or max measure's."""
 
         def combine(item: Any, below: list[list[MeasureFacts]]) -> list[MeasureFacts]:
             own: list[MeasureFacts] = []
             if isinstance(item, NameRef) and item.name in self.measures:
                 own.append(self.measures[item.name])
             elif isinstance(item, DistinctCount):
-                shown = _print_reference(item.dimension)
-                own.append(
-                    MeasureFacts(f"count_distinct({shown})", _DISTINCT_GOVERNANCE, None, None, None)
+                governance = (
+                    _EXTREMUM_GOVERNANCE if isinstance(item, Extremum) else _DISTINCT_GOVERNANCE
                 )
+                own.append(MeasureFacts(print_tree(item), governance, None, None, None))
             return own + [facts for part in below for facts in part]
 
         return list(self.fold("leaves", self.opened(node), combine))
@@ -253,6 +259,8 @@ class _Checker:
                         ],
                     )
             if isinstance(node, Statistic):
+                if node.per is None:
+                    self.check_row_level(node)
                 first, inner_stat = self.fold("special", self.opened(node.input), _special)
                 if inner_stat is not None:
                     self.refuse(
@@ -275,6 +283,26 @@ class _Checker:
                             *self.forms_of(node.input),
                         ],
                     )
+
+    def check_row_level(self, node: Statistic) -> None:
+        """A min or max of a dimension is a statistic of rows already: another one is taken over
+        periods (`per`), never over the rows again."""
+        taken = next((n for n in _walk(self.opened(node.input)) if isinstance(n, Extremum)), None)
+        if taken is not None:
+            self.refuse(
+                "forbidden_by_rule",
+                print_tree(node),
+                f"{node.stat}() runs over {print_tree(taken)}, which is a statistic of rows "
+                "already; a statistic is taken in one stage only.",
+                [
+                    *self.on_its_own(taken, "the inner statistic on its own"),
+                    Instead(
+                        send=None,
+                        means=f"take the {node.stat} over periods, such as "
+                        f"{node.stat}({print_tree(taken)} per day)",
+                    ),
+                ],
+            )
 
     def check_operations(self, formula: Any) -> None:
         """Each operation against the class and the allow: of every measure under it."""
@@ -471,6 +499,8 @@ class _Checker:
                 if measure_class in ("event_count", "additive_flow", "distinct")
                 else "neither"
             )
+        if isinstance(factor, Extremum):
+            return "guarded"
         if isinstance(factor, DistinctCount):
             return "counting"
         if isinstance(factor, Statistic):
@@ -666,7 +696,8 @@ class _Checker:
             return out or [_ON_ITS_OWN]
         for stat in stats:  # every statistic the measure allows (6.5: the allowed forms)
             level = "sum" if stat == "sum" else "stat"
-            if cells[f"row_{level}"] == "A":
+            # a composed min or max of a dimension is a statistic of rows already
+            if cells[f"row_{level}"] == "A" and name in self.measures:
                 out.append(_composed(f"{stat}({name})", f"the {stat} of {name} over its rows"))
             if cells[f"{level}_grain"] == "A":
                 out.append(_composed(f"{stat}({name} per day)", f"the {stat} of each day's {name}"))

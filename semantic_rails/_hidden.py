@@ -34,6 +34,7 @@ from typing import Any
 from semantic_rails.call import ParsedCall
 from semantic_rails.caller_view import CallerView
 from semantic_rails.grammar import (
+    AnyEntry,
     ChainStep,
     Conversion,
     ForEntry,
@@ -422,6 +423,8 @@ def call_models(package: LoadedPackage, call: ParsedCall) -> set[str]:
         models |= _models_read(package, metric.formula)
     for entry in call.for_:
         models |= _models_read(package, NameRef(entry.measure))
+        if isinstance(entry, AnyEntry) and entry.model:
+            models.add(entry.model)
     return models
 
 
@@ -454,7 +457,8 @@ def written_hidden(
                     if name in hidden:
                         found.setdefault(name)
             elif isinstance(part, ForEntry):
-                for name in (part.entity, part.measure):
+                tested = part.member if isinstance(part, AnyEntry) else part.measure
+                for name in (part.entity, tested):
                     if name in hidden:
                         found.setdefault(name)
             elif isinstance(part, Reference):

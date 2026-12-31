@@ -330,13 +330,18 @@ def values_text(page: Values) -> str:
                 f"Fix: {page.refusal.fix}",
             ]
         )
+    if page.warehouse_error is not None:
+        # nothing was listed or counted: `total` is 0 here, which is no count of 0 values
+        return "\n".join(
+            [
+                f"{page.name}: failed. The values could not be listed.",
+                warehouse_said(page.warehouse_error),
+            ]
+        )
     # count_of null on a page that is no refusal: the table's rows are counted (it has no entity)
     held = f"how many {page.count_of}s hold it" if page.count_of is not None else "how many rows"
     moment = ", as of now" if page.as_of == "now" else ""
     lines = [f"{page.name}: {plural(page.total, 'value')}, each with {held}{moment}."]
-    if page.warehouse_error is not None:
-        lines.append(warehouse_said(page.warehouse_error))
-        return "\n".join(lines)
     if not page.values:
         lines.append("No values on this page.")
         return "\n".join(lines)

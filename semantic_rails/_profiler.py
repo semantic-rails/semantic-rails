@@ -836,14 +836,17 @@ def _typed(column: _Column, text: Any) -> Cell:
 
 def _order(column: _Column, value: Cell) -> tuple[int, Any]:
     """A sort key that orders a number column's values as numbers, exact decimals included,
-    and every other value as its text (ISO dates and times sort by time)."""
-    if isinstance(value, bool | int | float):
-        return (0, decimal.Decimal(value))
-    if column.family == "number" and isinstance(value, str):
+    NaN after them, and every other value as its text (ISO dates and times sort by time)."""
+    if isinstance(value, bool | int | float) or (
+        column.family == "number" and isinstance(value, str)
+    ):
         try:
-            return (0, decimal.Decimal(value))
+            number = decimal.Decimal(value)
         except decimal.InvalidOperation:
             pass
+        else:
+            if not number.is_nan():  # which has no order among numbers
+                return (0, number)
     return (1, str(value))
 
 

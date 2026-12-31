@@ -41,6 +41,7 @@ from semantic_rails._view_slots import slots_for
 from semantic_rails.call import ParsedCall
 from semantic_rails.caller_view import CallerView, RowCondition
 from semantic_rails.grammar import (
+    AnyEntry,
     Comparison,
     Conversion,
     DistinctCount,
@@ -609,6 +610,8 @@ def _counted(package: LoadedPackage, call: ParsedCall) -> list[tuple[str, str]]:
                 if supplier is not None:
                     out.append((print_tree(node.dimension), supplier))
     for entry in call.for_:
+        if isinstance(entry, AnyEntry) and entry.model:
+            out.append((entry.measure, entry.model))
         out += [(entry.measure, m) for m in _measure_models(package, NameRef(entry.measure))]
     return out
 
@@ -874,8 +877,8 @@ def _read_models(
 
 
 def _routed_reads(routed: RoutedCall) -> tuple[RoutedMeasure, ...]:
-    """Every routed read of a call: its measures, and a listing's anchor."""
-    return routed.measures if routed.listing is None else (*routed.measures, routed.listing)
+    """Every routed read of a call: its measures, and the table it lists members from."""
+    return (*routed.measures, *routed.listed)
 
 
 def _clock_models(package: LoadedPackage, model: str, borrowed: Reference | None) -> list[str]:

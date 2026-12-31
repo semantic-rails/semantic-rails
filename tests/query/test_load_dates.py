@@ -454,6 +454,23 @@ def test_a_distinct_count_of_blank_values_is_0_with_or_without_known_days(shop):
     assert shop.rows(*metrics, package=package, time=before) == [[None] * 5]
 
 
+def test_a_least_or_greatest_value_is_blank_outside_the_covered_days(shop):
+    """`max(kind)` reads the rows of its period only: blank before the first covered day, though
+    the table holds a row there, and blank, never a made-up value, where no row is known."""
+    asked = ["orders", {"last_kind": "max(kind)"}, {"first_kind": "min(kind)"}]
+    assert shop.rows(*asked, time=FILLED) == [
+        [DEC, None, None, None],
+        [JAN, 2, "paid", "free"],
+        [FEB, 0, None, None],
+        [MAR, 1, "paid", "paid"],
+    ]
+    shop.loads()  # no covered day is known: nothing is filled
+    assert shop.rows(*asked, time={**FILLED, "from": "2026-01-01"}) == [
+        [JAN, 2, "paid", "free"],
+        [MAR, 1, "paid", "paid"],
+    ]
+
+
 def test_a_table_that_cannot_be_read_fills_nothing(shop):
     for wrong in (
         LOADS.replace("pipeline_loads", "no_such_table"),

@@ -59,7 +59,7 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._coverage import Covering, cohort_unknown, unknown
+from ._coverage import Covering, cohort_unknown, past_coverage, unknown, unread
 from ._formula import (
     Atom,
     Converted,
@@ -67,11 +67,12 @@ from ._formula import (
     Members,
     PerStat,
     evaluate,
+    of_a_dimension,
     over_no_rows,
     parts,
     require_numeric,
 )
-from ._lower import condition, row_value
+from ._lower import condition
 from ._shown import Shown
 from ._source import Source
 
@@ -102,6 +103,9 @@ class Shape:
     filters: bool = True  # whether the call's where entries apply (not to a for entry's measure)
     fill_members: bool = True  # false for the count of observed period/group pairs
     keep_empty_periods: bool = False  # the inner grain of a per-period statistic counts zeros
+    every_member: bool = False  # whether a filled inner period is filled for each member too
+    # the where entries of a read that takes some of the call's; None takes them all
+    where: tuple[Any, ...] | None = None
 
 
 @dataclass
@@ -204,10 +208,16 @@ def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
 def _not_known(ctx: Ctx, shape: Shape, leaf: Leaf) -> bool:
     """Whether a dated read of a measure cannot tell no rows from rows not loaded, of its own table
     or of one that picks the entities it counts. What a ``for`` entry counts is read as the table
-    holds it."""
-    return _asks_days(shape) and (
-        unknown(ctx, leaf.measure) or cohort_unknown(ctx, (*shape.for_, *leaf.for_))
-    )
+    holds it. With ``include_empty`` a read with no days is asked the same: it lists the members
+    that have no rows, and a window that starts after the covered days holds none for any."""
+    if not shape.filters:
+        return False
+    members = ctx.routed.members is not None
+    if _asks_days(shape) or members:
+        lost = unread(ctx, leaf.measure) if members else unknown(ctx, leaf.measure)
+        if lost or cohort_unknown(ctx, (*shape.for_, *leaf.for_)):
+            return True
+    return members and past_coverage(ctx, leaf.measure, shape.window)
 
 
 def _asks_days(shape: Shape) -> bool:
@@ -351,8 +361,11 @@ class Reader:
                 # Asked by grain, a row with a blank clock is left out, of the total too, and
                 # counted as blank_clock.
                 self.source.where.append(SqlBinary(self.local, "IS NOT", SqlLiteral(None)))
+        if lead.member is not None and ctx.model(lead.model).valid is not None:
+            now = self.source.covers(self.source.alias, lead.model, ctx.now_literal())
+            self.source.where.extend(now)
         if shape.filters:
-            for item in ctx.call.where:
+            for item in ctx.call.where if shape.where is None else shape.where:
                 self.source.where.append(self.filter(item, lead))
         self.source.apply_view(self.local)
         self._show_keys()
@@ -569,11 +582,21 @@ class Reader:
                 )
             return leaf.stat or "min", self.read(measure, leaf.sort_attribute, ("by",))
         if leaf.distinct is not None:
+            function = leaf.extremum or "count_distinct"
             reading = reading_for(measure, leaf.distinct, ("measure",))
             if reading is not None:  # read as `by` reads the same name, at the same moment
                 moment = self.moment(measure, leaf.distinct)
-                return "count_distinct", self.source.reading(reading, moment)
-            return "count_distinct", self.source.column(leaf.distinct.rsplit(".", 1)[-1])
+                return function, self.source.reading(reading, moment)
+            return function, self.source.column(leaf.distinct.rsplit(".", 1)[-1])
+        if measure.member is not None:  # a row with a blank key holds no member
+            key = self.ctx.entity_key(measure.model, measure.member)
+            key = key or self.ctx.foreign_key(measure.model, measure.member)
+            assert key is not None
+            columns = [self.source.column(k) for k in key]
+            if len(columns) == 1:
+                return "count", columns[0]
+            held = [SqlBinary(column, "IS NOT", SqlLiteral(None)) for column in columns]
+            return "count", SqlCase([SqlCaseWhen(boolean_chain("AND", held), SqlLiteral(1))])
         definition = self.ctx.package.measures.get(leaf.measure)
         if definition is None:
             raise Unsupported(leaf.measure, f"{leaf.measure} is not a measure")
@@ -592,12 +615,17 @@ class Reader:
             line.argument,
             lambda ref: (measure.model, ref.steps[0].name, ref.steps[0].quoted),
         )
-        return line.function, row_value(self.ctx, line.argument, self.source.column)
+        return line.function, self.source.value(line.argument)
 
     def aggregate(self, leaf: Leaf, test: SqlExpr | None) -> tuple[SqlExpr, bool]:
         """A leaf's aggregate over the rows ``test`` keeps of the group's, and whether a missing
         group reads 0."""
         function, value = self.value(leaf)
+        if leaf.extremum is not None:
+            assert value is not None
+            kept = value if test is None else SqlCase([SqlCaseWhen(test, value)])
+            result = self.ctx.dialect.extremum(function, kept)
+            return ReplayTimestamp.result(result, value), False
         if leaf.sort_attribute is not None:
             assert value is not None
             if test is not None:
@@ -964,7 +992,9 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     for j, (leaf, (_, function)) in enumerate(picks.items()):
         value = col(source, f"v{j}")
         counted = SqlLiteral(1) if conditions[leaf] is None else col(source, f"c{j}")
-        if leaf.sort_attribute is not None:
+        if leaf.extremum is not None:
+            atoms[leaf] = ctx.dialect.extremum(function, value)
+        elif leaf.sort_attribute is not None:
             bound = ctx.dialect.greatest if function == "max" else ctx.dialect.least
             atoms[leaf] = bound(value)
         elif function == "count_distinct":
@@ -1018,14 +1048,16 @@ def _snapshot_value(
     reader: Reader, leaf: Leaf, member: SqlExpr, test: SqlExpr | None
 ) -> tuple[SqlExpr, str]:
     """The value a snapshot leaf adds up across members on the day read, inside its condition."""
-    # A composed count_distinct counts the rows of the day read, as a count_distinct measure of
-    # the table does.
+    # A composed count_distinct, min or max reads the rows of the day read, as a count_distinct
+    # measure of the table does.
     if leaf.stat is not None and leaf.sort_attribute is None:
         raise Unsupported(leaf.measure, "a snapshot measure is read on its day")
     function, value = reader.value(leaf)
     if function == "count_distinct":
         value = value if value is not None else member
-    elif leaf.sort_attribute is None and function not in {"last", "first"}:
+    elif (
+        leaf.sort_attribute is None and leaf.extremum is None and function not in {"last", "first"}
+    ):
         raise Unsupported(leaf.measure, f"{function}() on a snapshot table")
     if test is not None:
         value = SqlCase([SqlCaseWhen(test, value if value is not None else SqlLiteral(1))])
@@ -1048,7 +1080,7 @@ def _filled_members(
     """Fill the inner time grain before reducing its values. Two period keys describe
     their intersection, which is identified by its first day. This also holds for a
     week split across two months."""
-    from ._answer import fill_periods
+    from ._answer import fill_periods, member_groups
 
     outer = shape.keys[0].grain if shape.keys and shape.keys[0].kind == "period" else None
     grain_order = ("day", "week", "month", "quarter", "year")
@@ -1076,6 +1108,7 @@ def _filled_members(
         "day" if split_week else grain,
         shape.window,
         period_key=split if split_week else None,
+        members=member_groups(ctx, shape.keys, []) if shape.every_member else None,
     )
     anchor = layer.keys[0]
     keys = list(layer.keys[1:])
@@ -1157,7 +1190,10 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             found[atom] = SqlCall("COUNT", [counted])
         else:
             whole = whole_valued(ctx, stat.input)
-            found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
+            if of_a_dimension(ctx, stat):
+                found[atom] = ReplayTimestamp.result(ctx.dialect.extremum(stat.stat, read), read)
+            else:
+                found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
             if zero:
                 members = SqlCall("COUNT", [counted])
                 found[atom] = zero_where_no_row(ctx, found[atom], no_row(members))
@@ -1223,7 +1259,8 @@ def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
     owned = {atom: r for r, part in enumerate(built) for atom in part.atoms}
     atoms: dict[Atom, SqlExpr] = {}
     for j, atom in enumerate(order):
-        top = SqlCall("MAX", [SqlIdentifier([stacked, f"a{j}"])])
+        held = SqlIdentifier([stacked, f"a{j}"])  # blank but in its own part's branch
+        top = ctx.dialect.greatest(held) if of_a_dimension(ctx, atom) else SqlCall("MAX", [held])
         if atom in summed:
             rows = SqlCall("COUNT", [SqlIdentifier([stacked, f"n{owned[atom]}"])])
             atoms[atom] = zero_where_no_row(ctx, top, no_row(rows))

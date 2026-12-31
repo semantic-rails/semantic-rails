@@ -32,8 +32,10 @@ pip install 'semantic-rails[postgres]'
 ```
 
 The extras are `postgres`, `clickhouse`, `snowflake`, `snowflake-adbc`, `bigquery`, `databricks`,
-`athena` and `all`. `snowflake-adbc` is experimental and also needs Snowflake's native ADBC driver,
-installed separately.
+`athena` and `all`. For Snowflake install `snowflake`. `snowflake-adbc` is a second, experimental
+connector that a package has to
+[ask for](https://github.com/semantic-rails/semantic-rails/blob/main/docs/PACKAGE_AUTHORING.md#packageyml),
+and it also needs Snowflake's native ADBC driver, installed separately.
 
 From a source checkout, with [uv](https://docs.astral.sh/uv/):
 
@@ -145,10 +147,14 @@ connection:
 ## The two MCP servers
 
 - **The Query server** (`semantic-rails-query-mcp --path <package>`, or `semantic-rails mcp stdio`)
-  offers `catalog`, `values` and `query` by default. With `--typed`, replies include the typed result.
+  offers `catalog`, `values` and `query` by default. With `--typed`, a reply is one line of text and
+  the typed result as `structuredContent`: for a program, or for an app that gives its model
+  `structuredContent`. An app that gives its model only the text sees the verdict and no rows.
   On Linux and macOS, `--export-dir <directory>` adds `export_dataset` for local files. It requires
   an existing directory that the filesystem can address through an open handle. The tool returns
-  the file path, checksum, columns and up to five preview rows.
+  the file path, checksum, columns and up to five preview rows. A call names the file,
+  with the ending `.csv` or `.parquet` or with none. It can replace a `.csv` or `.parquet` file in
+  that directory, but no other, and it writes none into the package folder.
   Up to four calls run together, each sending its warehouse statements one after another; more
   wait their turn, and their timeout starts when they run. DuckLake and MotherDuck calls, and
   those of an embedder's executor, run one at a time.

@@ -53,6 +53,7 @@ FORMS = [
     "condition",
     "row_condition",
     "for_entry",
+    "call_for_entry",
     "reference",
     "order_entry",
     "period",
@@ -789,6 +790,52 @@ def test_brackets_stay_the_spelling_of_a_measure_with_a_where():
 )
 def test_a_bracketed_for_entry_not_in_its_form_is_refused(entry):
     raised(entry, "for_entry")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "account with any(user) > 0",  # whether there is one, not how many
+        "account with any(user where)",
+        "account with any(user where country = 'US').role = 'admin'",
+        "account with any(user).any(account).plan = 'pro'",
+        "account with any()",
+        "account with any(user).country",  # a name with no test
+        "account with any(user).country = role",  # a value, not another column
+        "account with any(user) or any(campaign)",
+    ],
+)
+def test_an_entry_of_any_members_not_in_its_form_is_refused(entry):
+    raised(entry, "call_for_entry")
+
+
+@pytest.mark.parametrize(
+    "entry, fix",
+    [
+        (
+            "account with any(user).country = 'US' and any(user).role = 'admin'",
+            "account with any(user where user.country = 'US' and user.role = 'admin') when",
+        ),
+        (
+            "account with not (any(user).country = 'US' or any(user).role = 'admin') over window",
+            "account with not any(user where user.country = 'US' or user.role = 'admin') over window",
+        ),
+        (
+            "account with any(user).country = 'US' and any(campaign).name = 'x'",
+            "write one entry for each member tested",
+        ),
+    ],
+)
+def test_two_tests_of_members_in_one_entry_are_refused_with_both_ways_to_write_them(entry, fix):
+    error = raised(entry, "call_for_entry")
+    assert "same member" in error.problem and fix in error.fix
+
+
+@pytest.mark.parametrize("entry", ["account with any(user)", "account with not any(user).age > 3"])
+def test_a_package_entry_counts_a_measure_and_takes_no_any(entry):
+    error = raised(entry, "for_entry")
+    assert "in a call only" in error.problem
+    assert "account with (users where country = 'US') > 0" in error.fix
 
 
 @pytest.mark.parametrize(

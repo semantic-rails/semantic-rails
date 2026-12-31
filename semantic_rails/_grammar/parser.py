@@ -44,7 +44,16 @@ _TIME_WORD_FIX = {
 
 def _diagnose(text: str, form: str, position: int, warehouse: str | None = None) -> GrammarError:
     """The one code that says why `text` is not of `form`, for a text no rule of the grammar read."""
-    if form == "for_entry":
+    if form == "for_entry" and re.search(r"\bwith\s+(?:not\s+)?any\s*\(", text):
+        return GrammarError(
+            "unknown_word",
+            "any() in a for entry is read in a call only.",
+            "test a measure that counts the members, such as account with (users where "
+            "country = 'US') > 0",
+            text,
+            position,
+        )
+    if form in ("for_entry", "call_for_entry"):
         rewritten = _rewritten_for_entry(text)
         if rewritten is not None:
             return GrammarError(
