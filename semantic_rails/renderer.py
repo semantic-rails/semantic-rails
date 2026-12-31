@@ -401,7 +401,9 @@ def render_expr(expr: SqlExpr, *, parent_precedence: int = 0) -> str:
         fold = dialect.case_fold if dialect is not None else "LOWER({})"
         negated = " NOT" if expr.negated else ""
         value = fold.format(render_expr(expr.expr))
-        pattern = fold.format(render_expr(expr.pattern))
+        # A fold may name its text more than once. Each place renders the pattern anew, so that
+        # each has a placeholder of its own.
+        pattern = re.sub(r"\{0?\}", lambda _: render_expr(expr.pattern), fold)
         return f"({value}{negated} LIKE {pattern}{escape})"
     if isinstance(expr, SqlIn):
         operator = "NOT IN" if expr.negated else "IN"

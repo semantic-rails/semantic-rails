@@ -10,14 +10,15 @@ A slot's attribute is ``rc<i>_<j>``: ``i`` is the entity's place among the view'
 ``params`` keys in sorted order. Its type is the value's own Python type: ``bool`` is ``boolean``
 (tested before ``int``), ``int`` is ``integer``, ``uuid.UUID`` is ``uuid`` and ``str`` is
 ``string``. A list has one slot per item, ``index`` 0, 1, ...; a single value one slot with no
-index. A value 0.4.0 cannot bind (a float, a ``Decimal``, a date or time, a list of ``bool``, a
-list of mixed types, an empty list) has no slots: ``check_view`` reports it as a fault of the view,
-and the builder refuses a parameter it finds no slots for. Neither function puts a value in a
-message, a log or an error.
+index. A value 0.4.0 cannot bind (a float, a ``Decimal``, a date or time, a ``str`` with half of a
+surrogate pair, a list of ``bool``, a list of mixed types, an empty list) has no slots:
+``check_view`` reports it as a fault of the view, and the builder refuses a parameter it finds no
+slots for. Neither function puts a value in a message, a log or an error.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -32,6 +33,10 @@ from semantic_rails.sql_preparation import (
 
 SlotType = Literal["string", "integer", "boolean", "uuid"]
 
+# Half of a surrogate pair is not UTF-8. A driver refuses it, or sends it as it is, and the
+# warehouse then compares with another text.
+_NOT_TEXT = re.compile("[\ud800-\udfff]")
+
 
 def _slot_type(value: object) -> SlotType | None:
     """The slot type of one value, by its own Python type; None for a type 0.4.0 cannot bind."""
@@ -41,7 +46,7 @@ def _slot_type(value: object) -> SlotType | None:
         return "integer"
     if isinstance(value, uuid.UUID):
         return "uuid"
-    if type(value) is str:
+    if type(value) is str and not _NOT_TEXT.search(value):
         return "string"
     return None
 
@@ -112,13 +117,14 @@ def values_for(view: CallerView, parameters: Sequence[Any]) -> list[ParameterVal
     ``parameters`` (its ``ParameterSlot`` list). A slot the view has no value for, or whose type
     the value does not fit, is denied naming the slot's attribute only, never a value."""
     by_attribute = _by_attribute(view)
+    # Once for each parameter, not for each slot: a list has a slot for every item.
+    bound = {attribute: _bound_form(value) for attribute, value in by_attribute.items()}
     values: list[ParameterValue] = []
     indexes: dict[str, set[int]] = {}
     for slot in parameters:
         if not isinstance(slot, ParameterSlot):
             raise parameters_denied("missing_attribute")
-        value = by_attribute.get(slot.attribute)
-        values.append(checked_slot_value(slot, None if value is None else _bound_form(value)))
+        values.append(checked_slot_value(slot, bound.get(slot.attribute)))
         if slot.index is not None:
             indexes.setdefault(slot.attribute, set()).add(slot.index)
     # A list binds only through slots that cover every item, so no item is dropped (a `not in`

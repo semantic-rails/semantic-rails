@@ -9,6 +9,7 @@ table and not for another, whichever rows the caller sees. So the type is read f
   are the same, and none is a failure of the warehouse: what is let through can be compared.
 - `test_a_window_at_the_ends_of_the_calendar`: a clock of nanoseconds does not hold the year 2300.
 - `test_a_type_holds_a_value`: the names that the other warehouses give their types.
+- `test_only_a_text_column_holds_the_digits_of_another_script`: they are digits to Python alone.
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ TYPES = {  # a type, and a value of it
 }
 WRITTEN: list[Any] = [5, -5, 10**12, 10**19, 10**30, True, "abc", "", "5", "1" * 26, "1.5"]
 WRITTEN += ["true", A_UUID, "2026-01-01", "2026-01-01 10:30:00", "2300-01-01", "9999-12-31"]
+# A digit of another script is no number to a warehouse: an Arabic-Indic 7, a Devanagari 7, a
+# fullwidth 7, and one beside a digit that is.
+WRITTEN += ["\u0667", "\u096d", "\uff17", "1\u0667"]
 # What a call relies on: a value of the column's own type is taken.
 TAKEN = {
     ("INTEGER", 5),
@@ -168,3 +172,33 @@ def test_a_window_at_the_ends_of_the_calendar(tmp_path, duckdb_built, window, wh
 def test_a_type_holds_a_value(kind, held, not_held):
     assert [value for value in held if not takes(kind, value)] == []
     assert [value for value in not_held if takes(kind, value)] == []
+
+
+SCRIPTS = {  # each script's own 0
+    "Arabic-Indic": "\u0660",
+    "Persian": "\u06f0",
+    "Devanagari": "\u0966",
+    "Bengali": "\u09e6",
+    "Tamil": "\u0be6",
+    "Thai": "\u0e50",
+    "fullwidth": "\uff10",
+    "mathematical bold": "\U0001d7ce",
+}
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_only_a_text_column_holds_the_digits_of_another_script(script):
+    def written(text: str) -> str:
+        return "".join(chr(ord(SCRIPTS[script]) + int(c)) if c.isdigit() else c for c in text)
+
+    for kind, plain in [
+        *((kind, "57") for kind in ("INTEGER", "NUMBER(38,0)[SB1]", "UInt8", "DOUBLE", "INT64")),
+        ("DATE", "2026-01-01"),
+        ("TIMESTAMP", "2026-01-01 10:30:00"),
+        ("UUID", A_UUID),
+    ]:
+        assert takes(kind, plain), kind
+        assert not takes(kind, written(plain)), kind
+        assert not takes(kind, plain[:-1] + written("1")), kind  # one digit among plain ones
+        assert takes("VARCHAR", written(plain))
+    assert not takes("INTEGER", "-" + written("57"))

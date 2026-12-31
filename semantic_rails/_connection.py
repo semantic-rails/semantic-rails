@@ -566,11 +566,18 @@ class WarehouseConnection:
         return rows
 
     def _overran(self, hidden: tuple[str, ...]) -> WarehouseError:
+        """A statement still running after the call's bound and its grace: the message says
+        whether the adapter could ask it to stop."""
+        why = (
+            "statement did not stop when asked"
+            if getattr(self.adapter, "supports_statement_timeout", False)
+            else "adapter cannot cancel a running statement"
+        )
         return warehouse_error(
             "timeout",
             f"The call's warehouse time reached timeout_s ({self._timeout_s:g} s) and the "
-            f"{self.warehouse} statement did not stop when asked; the call stopped waiting for "
-            "it, and the warehouse may still finish it.",
+            f"{self.warehouse} {why}; the call stopped waiting for it, and the warehouse may "
+            "still finish it.",
             hidden=hidden,
         )
 

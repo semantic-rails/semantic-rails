@@ -14,9 +14,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from semantic_rails import _answer, query
+from semantic_rails import _answer, _connection, query
+from semantic_rails import _connection_adapters as adapters
 from semantic_rails.db_parts.adbc import AdbcAdapter
 from semantic_rails.db_parts.clickhouse import ClickHouseAdapter
+from semantic_rails.db_parts.databricks import DatabricksNativeAdapter
 from semantic_rails.loader import load_package_texts
 
 CALL = {"metrics": ["accounts"]}  # the page, its total and its column summaries
@@ -113,6 +115,34 @@ def test_clickhouse_checks_run_under_max_execution_time(package_on, monkeypatch)
     page, *checks = [call.kwargs["settings"] for call in client.query.call_args_list]
     assert page is None and checks
     assert all(settings == {"max_execution_time": 10} for settings in checks)
+
+
+@pytest.mark.parametrize(
+    ("asks", "why"),
+    [
+        (True, "statement did not stop when asked"),
+        (False, "adapter cannot cancel a running statement"),  # as on MotherDuck
+    ],
+)
+def test_a_reply_that_stops_waiting_says_whether_the_statement_was_asked_to_stop(
+    package_on, monkeypatch, asks, why
+):
+    monkeypatch.setattr(DatabricksNativeAdapter, "supports_statement_timeout", asks)
+    monkeypatch.setattr(_connection, "_GRACE_S", 0.01)
+    ended = threading.Event()
+    cursor = Mock(execute=Mock(side_effect=lambda *_: ended.wait(5)))
+
+    def connect(adapter):
+        adapter._conn = Mock(cursor=Mock(return_value=cursor))
+
+    monkeypatch.setattr(adapters, "_connect_now", connect)
+    out = query(package_on("databricks"), CALL, connection={}, timeout_s=0.01)
+    ended.set()
+    assert out.verdict == "failed" and out.warehouse_error.kind == "timeout"
+    assert out.warehouse_error.message.endswith(
+        f"(0.01 s) and the databricks {why}; the call stopped waiting for it, and the warehouse "
+        "may still finish it."
+    )
 
 
 class Refused(Exception):

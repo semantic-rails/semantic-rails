@@ -268,6 +268,8 @@ def test_a_parameter_given_an_empty_list_is_at_its_name(pigeon):
         [7, "7"],
         [True, 1],
         [TENANT, str(TENANT)],
+        "E\ud800U",
+        ["EU", "\udfff"],
     ],
     ids=[
         "float",
@@ -280,11 +282,13 @@ def test_a_parameter_given_an_empty_list_is_at_its_name(pigeon):
         "list_of_int_and_str",
         "list_of_bool_and_int",
         "list_of_uuid_and_str",
+        "half_a_surrogate_pair",
+        "list_with_half_a_surrogate_pair",
     ],
 )
 def test_a_value_that_cannot_bind_is_at_its_name(pigeon, value):
     """A float, Decimal, date or datetime; a list of bool; a list whose items are not all of one type
-    (True beside 1 is two types: bool is told from int)."""
+    (True beside 1 is two types: bool is told from int); a str that is not UTF-8."""
     errors = check_view(pigeon, view(account=("region = :region", {"region": value})))
     assert [e.at for e in errors] == [f"{AT}.account.params.region"]
     assert errors[0].problem.strip() and errors[0].fix.strip()

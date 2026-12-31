@@ -104,6 +104,33 @@ def regional_view():
     )
 
 
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+@pytest.mark.parametrize("word", ("contains", "starts_with", "ends_with"))
+def test_a_text_word_of_a_row_condition_has_a_value_for_each_placeholder(
+    package_on, warehouse, word
+):
+    statements = []
+
+    def execute(sql, values):  # the type of the column compared, and else no rows
+        statements.append((sql, values))
+        return [{"takes0": "String"}] if "takes0" in sql else []
+
+    text = "50%_o'k"
+    where = f"region {word} :a or not region {word} :b"
+    view = CallerView(
+        row_conditions={"account": RowCondition(where=where, params={"a": text, "b": "z"})}
+    )
+    executor = Mock(supports_parameters=True, execute=execute)
+    out = query(package_on(warehouse), COUNT, caller_view=view, connection=executor)
+    assert out.verdict == "defined" and out.warehouse_error is None
+    places = dialect_for_warehouse(warehouse).case_fold.count("{")
+    condition = [text] * places + ["z"] * places  # as often as the statement holds it
+    for sql, values in statements:
+        assert len(re.findall(r"\?|\$\d+", sql)) == len(values) > 0
+        assert list(values) == condition * (len(values) // len(condition))
+        assert text not in sql
+
+
 @pytest.mark.parametrize("warehouse", WAREHOUSES)
 def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
     package_on, warehouse, regional_view

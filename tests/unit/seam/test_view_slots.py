@@ -75,6 +75,18 @@ def test_a_list_gives_the_item_each_slots_index_names(pigeon, routed):
     assert list(values_for(view, tuple(reversed(slots)))) == ["APAC", "NA", "EU"]
 
 
+def test_a_list_is_read_once_however_many_slots_it_has(pigeon, routed, monkeypatch):
+    from semantic_rails import _view_slots
+
+    regions = [f"region {n}" for n in range(50)]
+    view = on_account("region = :region", {"region": regions})
+    slots = slots_by_entity(pigeon, routed, SMS_BY_ACCOUNT, view, "sms_sends")["account"]["region"]
+    read, bound_form = [], _view_slots._bound_form
+    monkeypatch.setattr(_view_slots, "_bound_form", lambda v: read.append(v) or bound_form(v))
+    assert list(values_for(view, slots)) == regions
+    assert len(read) == 1 + len(regions)  # the list, and each of its items
+
+
 def test_the_values_follow_the_placeholders_not_the_view(pigeon, routed):
     view = CallerView(
         row_conditions={

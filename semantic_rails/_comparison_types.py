@@ -265,7 +265,7 @@ def probe_problem(
 CERTAIN_YEARS = range(1700, 2200)
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 _MOMENT = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d{1,6})?")
-_WHOLE = re.compile(r"-?\d{1,38}")
+_WHOLE = re.compile(r"-?[0-9]{1,38}")  # not `\d`, which takes the digits of every script
 _DECIMAL = re.compile(r"(?:DECIMAL\d*|NUMBER|NUMERIC)\((\d+)(?:,\s*(\d+))?\)(?:\[SB\d+\])?")
 _INT = re.compile(r"(U?)(TINY|SMALL|BIG|HUGE)?INT(EGER|8|16|32|64|128|256)?")
 _BITS = {"TINY": 8, "SMALL": 16, "BIG": 64, "HUGE": 128}
