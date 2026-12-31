@@ -16,7 +16,8 @@ For the Query MCP and the Architect MCP alike:
   required one missing), the package does not load, or the engine stopped on an error of its
   own. Such a reply names no table and holds no stack
   trace; the operator's log (stderr) gets the frames, never the exception's text, which may hold a
-  value.
+  value. The same goes for a message the SDK cannot use: the log says that one came, not what was
+  in it.
 - Clients send calls in parallel. The Query MCP runs up to `CALLS_AT_ONCE` of them together and
   the Architect MCP, which writes files, one at a time; a call waits for its turn before its
   timeout starts. Two calls give the same result in any order, and each reply is written whole, by
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import re
 import sys
@@ -43,6 +45,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from io import TextIOWrapper
+from pathlib import Path
 from typing import Any, TypeGuard, cast
 
 import anyio
@@ -359,6 +362,18 @@ async def _stdio(
         yield read_stream, _Outbox(write_stream)
 
 
+def _without_values(line: logging.LogRecord) -> bool:
+    """The SDK logs a message it cannot use with the caller's values in it. Of its lines, keep the
+    place in the SDK and, for an exception, the frames."""
+    if Path(line.pathname).is_relative_to(Path(types.__file__).parent):
+        line.msg = f"the MCP SDK could not use a message: {line.filename}, line {line.lineno}"
+        line.args = None
+        if line.exc_info:
+            line.exc_text = "".join(traceback.format_tb(line.exc_info[2]))
+            line.exc_info = None
+    return True
+
+
 def _written(message: types.JSONRPCMessage) -> str | None:
     """One message as a line of JSON. A message that cannot be written does not end the server:
     a reply becomes a JSON-RPC error for its id, anything else is dropped; the log says which."""
@@ -419,6 +434,8 @@ async def _serve(
     ]
     stash = _Stash()
     turns = anyio.CapacityLimiter(at_once)  # given in the order the calls came
+    for logger in ("", "mcp.server.lowlevel.server"):  # the loggers the SDK writes to
+        logging.getLogger(logger).addFilter(_without_values)
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
