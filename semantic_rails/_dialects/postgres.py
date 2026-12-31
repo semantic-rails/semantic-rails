@@ -88,6 +88,14 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
 
     _MONTHS_PER_UNIT = {"month": 1, "quarter": 3, "year": 12}
 
+    def quote_string_literal(self, value: str) -> str:
+        # With `standard_conforming_strings` off, a backslash escapes in '...' as well, and an
+        # executor's session is its own. In E'...' it escapes in either setting: doubled there, as
+        # the quote is, a text reads the same on every session.
+        if "\\" not in value:
+            return super().quote_string_literal(value)
+        return "E" + super().quote_string_literal(value.replace("\\", "\\\\"))
+
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql, alias_map = postgres_compat_sql(sql)
         return PreparedQuery(sql, tuple(alias_map.items()))

@@ -171,9 +171,9 @@ class SqlDialect:
 
         Standard-conforming default: the single quote is the only
         character with meaning inside a literal, and it is escaped by
-        doubling it. This is correct for DuckDB, MotherDuck, DuckLake,
-        Postgres (``standard_conforming_strings=on``, the default since
-        9.1) and Trino/Athena. Dialects that also honour backslash
+        doubling it. This is correct for DuckDB, MotherDuck, DuckLake
+        and Trino/Athena, and for Postgres where the text holds no
+        backslash. Dialects that also honour backslash
         escapes override this with
         :func:`backslash_escaped_string_literal` or
         :func:`backslash_quoted_string_literal` — doubling backslashes

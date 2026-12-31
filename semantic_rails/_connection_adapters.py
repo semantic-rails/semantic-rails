@@ -442,9 +442,10 @@ def _postgres(options: dict[str, str], password: str | None) -> WarehouseAdapter
             conn = super()._connection()
             try:
                 with conn.cursor() as cursor:
-                    # A call's text values are written into the statement with the quote
-                    # doubled, which is safe only while backslashes in a literal are plain
-                    # characters; the server, a role or PGOPTIONS may have turned that off.
+                    # A call's text values are written into the statement so that they read the
+                    # same whether backslashes in a literal are plain characters or not
+                    # (`PostgresDialect.quote_string_literal`); the server, a role or PGOPTIONS
+                    # may have turned that off, and it is turned on here all the same.
                     # Set in the session, outside any transaction, it holds for the session.
                     # A script is one round trip, where `execute` takes three.
                     cursor.executescript(

@@ -1,14 +1,17 @@
 """The time zone and the statement timeout of PostgreSQL's session, asked of a live server.
 
 A call's statements run in its zone and are stopped at their own time, though the settings are sent
-only when they differ; a cancel that never arrives is made good by the server's timeout. Each
-test's name holds "postgres", since CI allows a skip only by that name."""
+only when they differ; a cancel that never arrives is made good by the server's timeout. A session
+that an executor holds may read a backslash in a text as an escape: a call's texts mean the same
+there. Each test's name holds "postgres", since CI allows a skip only by that name."""
 
 import time
 
 import pytest
 
+from semantic_rails import query
 from semantic_rails._connection import StatementFailed, StatementLimited, opened
+from semantic_rails.db_parts.adbc import AdbcAdapter
 from semantic_rails.sql_ast import RenderedStatement
 from semantic_rails.sql_preparation import PreparedQuery
 
@@ -71,3 +74,34 @@ def test_postgres_stops_a_statement_at_its_own_time(call, monkeypatch, cancel):
         with pytest.raises(StatementFailed) as stopped:
             rows(conn, SLOW)
         assert 1 < time.monotonic() - started < 2.6 and stopped.value.error.kind == "timeout"
+
+
+@only_postgres
+@pytest.mark.parametrize("setting", ["on", "off"])
+def test_postgres_reads_a_text_as_written_in_the_session_of_an_executor(live_warehouse, setting):
+    table, texts = f"notes_{setting}", ["it's", "C:\\temp\\new", "\\", "it\\'s", "\\' -- a note"]
+    package = live_warehouse.build(
+        graph="entities: []\n",
+        models={"notes": f"table: {table}\ndimensions: [note]\nmeasures: {{notes: count()}}\n"},
+        tables={table: ([("note", "text")], [(text,) for text in texts])},
+    )
+    adapter = AdbcAdapter({key: str(value) for key, value in live_warehouse.connection.items()})
+    held = adapter._connection()
+
+    class Embedder:
+        def execute(self, sql, params=()):
+            with held.cursor() as cursor:
+                cursor.execute(sql)
+                names = [column[0] for column in cursor.description]
+                return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+    try:
+        with held.cursor() as cursor:
+            cursor.executescript(f"SET standard_conforming_strings = {setting}")
+        for text in texts:
+            written = text.replace("'", "''")
+            call = {"metrics": ["notes"], "where": [f"note = '{written}'"]}
+            reply = query(package, call, connection=Embedder())
+            assert reply.rows == [[1]], (text, reply.warehouse_error)
+    finally:
+        adapter.close()
