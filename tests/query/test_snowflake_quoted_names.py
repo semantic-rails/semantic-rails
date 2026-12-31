@@ -297,3 +297,288 @@ measures:
         pkg, {"metrics": ["closing_quoted", "opening_quoted"]}, connection=executor
     ).rows == [[6, 5]]
     assert query(pkg, {"metrics": ["closing_unquoted"]}, connection=executor).rows == [[600]]
+
+
+def _load(texts: dict[str, str]) -> Any:
+    loaded = load_package_texts(texts)
+    if loaded.package is None:
+        raise AssertionError(loaded.findings)
+    return loaded.package
+
+
+def test_snowflake_distinct_lookup_quotes_projected_lowercase_column():
+    """A ``distinct:`` lookup model whose ``derived:`` reads a quoted lowercase column must
+    project that column with double quotes inside the DISTINCT subquery too."""
+    conn = duckdb.connect(":memory:")
+    conn.execute(f'CREATE SCHEMA "{_mangle("SHOP")}"')
+    conn.execute(
+        f'CREATE TABLE "{_mangle("SHOP")}"."{_mangle("ORDERS")}" '
+        f'("{_mangle("ORDER_ID")}" INT, "{_mangle("REGION_ID")}" INT, '
+        f'"{_mangle("month")}" VARCHAR, "{_mangle("MONTH")}" VARCHAR, '
+        f'"{_mangle("AMOUNT")}" INT)'
+    )
+    conn.execute(
+        f'INSERT INTO "{_mangle("SHOP")}"."{_mangle("ORDERS")}" VALUES '
+        "(1, 10, 'jan', 'UPPER_JAN', 5), (2, 10, 'jan', 'UPPER_JAN', 6)"
+    )
+    executor = SnowflakeStandInExecutor(conn)
+    pkg = _load(
+        {
+            "package.yml": "package: shop\nwarehouse: snowflake\nschema: shop\n",
+            "graph.yml": "entities: [order, region]\n",
+            "models/orders.yml": (
+                "table: orders\n"
+                "keys:\n"
+                "  order_id: primary order\n"
+                "  region_id: foreign region\n"
+                "measures:\n"
+                "  total: sum(amount)\n"
+            ),
+            "models/regions.yml": (
+                "table: orders\n"
+                "distinct: [region_id, month]\n"
+                "keys: {region_id: primary region}\n"
+                "derived:\n"
+                "  label: '\"month\"'\n"
+                "dimensions: [label]\n"
+            ),
+        }
+    )
+
+    res = query(pkg, {"metrics": ["total"], "by": ["region.label"]}, connection=executor)
+    assert res.verdict == "defined", res
+    assert res.rows == [["jan", 11]]
+
+    region_cond = RowCondition(where="label = :tag", params={"tag": "jan"})
+    filtered = query(
+        pkg,
+        {"metrics": ["total"], "by": ["region.label"]},
+        caller_view=CallerView(row_conditions={"region": region_cond}),
+        connection=executor,
+    )
+    assert filtered.verdict == "defined", filtered
+    assert filtered.rows == [["jan", 11]]
+
+    # Also confirm a table holding ONLY lowercase "month" (no uppercase MONTH) works.
+    conn_only = duckdb.connect(":memory:")
+    conn_only.execute(f'CREATE SCHEMA "{_mangle("SHOP")}"')
+    conn_only.execute(
+        f'CREATE TABLE "{_mangle("SHOP")}"."{_mangle("ORDERS")}" '
+        f'("{_mangle("ORDER_ID")}" INT, "{_mangle("REGION_ID")}" INT, '
+        f'"{_mangle("month")}" VARCHAR, "{_mangle("AMOUNT")}" INT)'
+    )
+    conn_only.execute(
+        f'INSERT INTO "{_mangle("SHOP")}"."{_mangle("ORDERS")}" VALUES '
+        "(1, 10, 'jan', 5), (2, 10, 'jan', 6)"
+    )
+    only_res = query(
+        pkg,
+        {"metrics": ["total"], "by": ["region.label"]},
+        connection=SnowflakeStandInExecutor(conn_only),
+    )
+    assert only_res.verdict == "defined", only_res
+    assert only_res.rows == [["jan", 11]]
+
+
+class _DuckDBExecutor:
+    supports_parameters = True
+
+    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+        self.conn = conn
+
+    def execute(self, sql: str, params: Any = ()) -> list[dict[str, Any]]:
+        cursor = self.conn.execute(sql, list(params))
+        names = [desc[0] for desc in cursor.description or ()]
+        return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+
+def test_quoted_entity_in_count_distinct_counts_entity_key_not_column():
+    """``count_distinct("customer")`` resolves the entity key just like ``count_distinct(customer)``,
+    even when the table also contains a same-named column ``customer``."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders (order_id INT, customer_id INT, customer VARCHAR)")
+    conn.execute("INSERT INTO orders VALUES (1, 1, 'Ann'), (2, 2, 'Ann'), (3, 3, 'Bob')")
+
+    pkg = _load(
+        {
+            "package.yml": "package: shop\nwarehouse: duckdb\nschema: main\n",
+            "graph.yml": "entities: [order, customer]\n",
+            "models/orders.yml": (
+                "table: orders\n"
+                "keys:\n"
+                "  order_id: primary order\n"
+                "  customer_id: foreign customer\n"
+                "measures:\n"
+                '  buyers_quoted: count_distinct("customer")\n'
+                "  buyers_unquoted: count_distinct(customer)\n"
+            ),
+        }
+    )
+
+    res = query(
+        pkg,
+        {"metrics": ["buyers_quoted", "buyers_unquoted"]},
+        connection=_DuckDBExecutor(conn),
+    )
+    assert res.verdict == "defined", res
+    assert res.rows == [[3, 3]]
+
+    # Without any ``customer`` text column on the table, it must still resolve to customer_id.
+    conn2 = duckdb.connect(":memory:")
+    conn2.execute("CREATE TABLE orders (order_id INT, customer_id INT)")
+    conn2.execute("INSERT INTO orders VALUES (1, 1), (2, 2), (3, 3)")
+    res2 = query(
+        pkg,
+        {"metrics": ["buyers_quoted", "buyers_unquoted"]},
+        connection=_DuckDBExecutor(conn2),
+    )
+    assert res2.verdict == "defined", res2
+    assert res2.rows == [[3, 3]]
+
+
+def test_quoted_and_unquoted_semantic_names_answer_identically():
+    """Quoted semantic references in by, order, having, time.clock, share across, avg per,
+    entity where, caller-view RowCondition, and measure clock pin match unquoted ones."""
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE orders (order_id INT, customer_id INT, region VARCHAR, ts DATE, amount INT)"
+    )
+    conn.execute(
+        "INSERT INTO orders VALUES "
+        "(1, 1, 'east', DATE '2026-01-01', 10), "
+        "(2, 1, 'east', DATE '2026-01-02', 5), "
+        "(3, 2, 'west', DATE '2026-01-01', 4)"
+    )
+    exec_conn = _DuckDBExecutor(conn)
+
+    pkg = _load(
+        {
+            "package.yml": "package: shop\nwarehouse: duckdb\nschema: main\n",
+            "graph.yml": "entities: [order, customer]\n",
+            "models/orders.yml": (
+                "table: orders\n"
+                "keys:\n"
+                "  order_id: primary order\n"
+                "  customer_id: foreign customer\n"
+                "clocks: [ts]\n"
+                "dimensions: [region]\n"
+                "measures:\n"
+                "  total: sum(amount)\n"
+                '  pinned_quoted: sum(amount) by "ts"\n'
+                "  pinned_unquoted: sum(amount) by ts\n"
+            ),
+        }
+    )
+
+    # 1. by + order
+    q_by_quoted = query(
+        pkg,
+        {"metrics": ["total"], "by": ['"region"'], "order": ['"region" desc']},
+        connection=exec_conn,
+    )
+    q_by_unquoted = query(
+        pkg,
+        {"metrics": ["total"], "by": ["region"], "order": ["region desc"]},
+        connection=exec_conn,
+    )
+    assert q_by_quoted.verdict == "defined", q_by_quoted
+    assert q_by_quoted.rows == q_by_unquoted.rows == [["west", 4], ["east", 15]]
+
+    # 2. having
+    q_hav_quoted = query(
+        pkg,
+        {"metrics": ["total"], "by": ["region"], "having": ['"total" > 5']},
+        connection=exec_conn,
+    )
+    q_hav_unquoted = query(
+        pkg,
+        {"metrics": ["total"], "by": ["region"], "having": ["total > 5"]},
+        connection=exec_conn,
+    )
+    assert q_hav_quoted.verdict == "defined", q_hav_quoted
+    assert q_hav_quoted.rows == q_hav_unquoted.rows == [["east", 15]]
+
+    # 3. time.clock + pinned clock measure
+    q_time_quoted = query(
+        pkg,
+        {
+            "metrics": ["pinned_quoted"],
+            "time": {"clock": '"ts"', "grain": "day"},
+        },
+        connection=exec_conn,
+    )
+    q_time_unquoted = query(
+        pkg,
+        {
+            "metrics": ["pinned_unquoted"],
+            "time": {"clock": "ts", "grain": "day"},
+        },
+        connection=exec_conn,
+    )
+    assert q_time_quoted.verdict == "defined", q_time_quoted
+    assert q_time_quoted.rows == q_time_unquoted.rows
+
+    # 4. share(... across "region") and avg(... per "customer")
+    q_share_quoted = query(
+        pkg,
+        {
+            "metrics": [{"s": 'share(total across "region")'}],
+            "by": ["region"],
+            "order": ["region"],
+        },
+        connection=exec_conn,
+    )
+    q_share_unquoted = query(
+        pkg,
+        {
+            "metrics": [{"s": "share(total across region)"}],
+            "by": ["region"],
+            "order": ["region"],
+        },
+        connection=exec_conn,
+    )
+    assert q_share_quoted.verdict == "composed", q_share_quoted
+    assert q_share_quoted.rows == q_share_unquoted.rows
+
+    q_per_quoted = query(
+        pkg,
+        {"metrics": [{"p": 'avg(total per "customer")'}]},
+        connection=exec_conn,
+    )
+    q_per_unquoted = query(
+        pkg,
+        {"metrics": [{"p": "avg(total per customer)"}]},
+        connection=exec_conn,
+    )
+    assert q_per_quoted.verdict == "composed", q_per_quoted
+    assert q_per_quoted.rows == q_per_unquoted.rows
+
+    # 5. entity where
+    q_where_quoted = query(
+        pkg,
+        {"metrics": ["total"], "where": ['"customer" = 1']},
+        connection=exec_conn,
+    )
+    q_where_unquoted = query(
+        pkg,
+        {"metrics": ["total"], "where": ["customer = 1"]},
+        connection=exec_conn,
+    )
+    assert q_where_quoted.verdict == "defined", q_where_quoted
+    assert q_where_quoted.rows == q_where_unquoted.rows == [[15]]
+
+    # 6. caller-view RowCondition
+    view_quoted = CallerView(
+        row_conditions={"order": RowCondition(where='"region" = :r', params={"r": "east"})}
+    )
+    view_unquoted = CallerView(
+        row_conditions={"order": RowCondition(where="region = :r", params={"r": "east"})}
+    )
+    q_view_quoted = query(
+        pkg, {"metrics": ["total"]}, caller_view=view_quoted, connection=exec_conn
+    )
+    q_view_unquoted = query(
+        pkg, {"metrics": ["total"]}, caller_view=view_unquoted, connection=exec_conn
+    )
+    assert q_view_quoted.verdict == "defined", q_view_quoted
+    assert q_view_quoted.rows == q_view_unquoted.rows == [[15]]

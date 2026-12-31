@@ -300,3 +300,137 @@ measures:
     report = check_package(pkg, only=["columns_exist", "key_unique"], connection=check_cat)
     assert report.summary.fail == 0
     assert any('FROM SHOP."orders"' in s for s in check_cat.sent)
+
+
+def test_snowflake_columns_exist_reports_quoted_lowercase_mismatch_over_uppercase_column():
+    """On Snowflake, a quoted lower-case reference such as ``"month"`` over an upper-case
+    ``MONTH`` column fails ``columns_exist`` and suggests ``"MONTH"``; ``"MONTH"`` passes."""
+
+    class UpperCatalog:
+        supports_parameters = True
+
+        def execute(self, sql: str, params: Any = ()) -> list[dict[str, Any]]:
+            lowered = sql.lower()
+            if "information_schema" in lowered and ".tables" in lowered:
+                return [{"catalog": "DB", "schema": "SHOP", "name": "LEDGER", "kind": "BASE TABLE"}]
+            if "information_schema" in lowered and ".columns" in lowered:
+                return [
+                    {
+                        "catalog": "DB",
+                        "schema": "SHOP",
+                        "name": "LEDGER",
+                        "column": "ENTRY_ID",
+                        "type": "NUMBER",
+                    },
+                    {
+                        "catalog": "DB",
+                        "schema": "SHOP",
+                        "name": "LEDGER",
+                        "column": "MONTH",
+                        "type": "VARCHAR",
+                    },
+                    {
+                        "catalog": "DB",
+                        "schema": "SHOP",
+                        "name": "LEDGER",
+                        "column": "AMOUNT",
+                        "type": "NUMBER",
+                    },
+                ]
+            return []
+
+    lower_pkg = _package(
+        "snowflake",
+        """\
+table: ledger
+keys: {entry_id: primary ledger_entry}
+derived:
+  entry_month: '"month"'
+dimensions: [entry_month]
+measures:
+  total: sum("amount")
+""",
+        graph="entities: [ledger_entry]\n",
+        schema="SHOP",
+    )
+    report = check_package(lower_pkg, only=["columns_exist"], connection=UpperCatalog())
+    assert report.summary.fail == 1
+    item = report.live.items[0]
+    assert item.status == "fail"
+    missing_cols = {m["column"] for m in item.counts["missing_columns"]}
+    assert missing_cols == {"month", "amount"}
+    assert '"MONTH"' in (item.fix or "")
+    assert '"AMOUNT"' in (item.fix or "")
+
+    upper_pkg = _package(
+        "snowflake",
+        """\
+table: ledger
+keys: {entry_id: primary ledger_entry}
+derived:
+  entry_month: '"MONTH"'
+dimensions: [entry_month]
+measures:
+  total: sum("AMOUNT")
+""",
+        graph="entities: [ledger_entry]\n",
+        schema="SHOP",
+    )
+    ok_report = check_package(upper_pkg, only=["columns_exist"], connection=UpperCatalog())
+    assert ok_report.summary.fail == 0
+    assert ok_report.live.items[0].status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("warehouse", "expected_quote"),
+    [("snowflake", '"MONTH"'), ("duckdb", '"month"')],
+)
+def test_reserved_word_fix_text_matches_warehouse_case(warehouse, expected_quote):
+    for model_body in (
+        "table: t\ndimensions: [month]\n",
+        "table: t\nclocks: [month]\n",
+        "table: t\nkeys: {month: primary thing}\n",
+        'table: t\nderived:\n  label: "coalesce(month, 0)"\n',
+    ):
+        found = load_package_texts(
+            {
+                "package.yml": f"package: shop\nwarehouse: {warehouse}\nschema: shop\n",
+                "graph.yml": "entities: [thing]\n",
+                "models/t.yml": model_body,
+            }
+        )
+        reserved = [f for f in found.findings if f.code == "reserved_word"]
+        assert reserved, found.findings
+        assert expected_quote in reserved[0].fix
+
+
+def test_grammar_semantic_references_do_not_keep_quotes_while_physical_expressions_do():
+    # Semantic forms drop quotes on plain identifiers so lookups match unquoted names.
+    assert (
+        print_tree(parse('count_distinct("customer")', "measure_line"))
+        == "count_distinct(customer)"
+    )
+    assert print_tree(parse('count() by "ts"', "measure_line")) == "count() by ts"
+    assert print_tree(parse('"region"', "reference")) == "region"
+    assert print_tree(parse('"region" desc', "order_entry")) == "region desc"
+    assert print_tree(parse('"total" > 5', "condition")) == "total > 5"
+    assert print_tree(parse('"region" = :r', "row_condition")) == "region = :r"
+    assert (
+        print_tree(parse('share(total across "region")', "call_formula"))
+        == "share(total across region)"
+    )
+    assert (
+        print_tree(parse('avg(total per "customer")', "call_formula")) == "avg(total per customer)"
+    )
+
+    # Physical column expressions inside a model preserve explicit quotes.
+    assert (
+        print_tree(parse('if("amount" > 0, "amount", 0)', "row_value"))
+        == 'if("amount" > 0, "amount", 0)'
+    )
+    assert print_tree(parse('last("amount")', "measure_line")) == 'last("amount")'
+    assert print_tree(parse('first("amount")', "measure_line")) == 'first("amount")'
+    assert (
+        print_tree(parse('count() where "amount" > 0', "measure_line"))
+        == 'count() where "amount" > 0'
+    )

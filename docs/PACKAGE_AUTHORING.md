@@ -492,8 +492,9 @@ values carry a prefix the member table lacks is cleaned, then keyed by its deriv
 - A derived value that is only a column name is a rename, usable anywhere a column is, a clock
   included. A column whose name is a word of the grammar (`month`, `day`, `by`) or holds other
   characters is written in double quotes inside the YAML string and renamed (`ticket_month` above);
-  listing it directly is `reserved_word`. On Snowflake, double quotes also keep the column's exact
-  letter case, so `"amount"` reads a lower-case quoted column rather than folding to `AMOUNT`.
+  listing it directly is `reserved_word`. On Snowflake, double quotes keep the column's exact letter
+  case, so `"amount"` reads a lower-case quoted column while `"MONTH"` reads an ordinary upper-case
+  column.
 - On PostgreSQL a `jsonb` column is listed as its JSON text, and an `inet`, `cidr` or `macaddr`
   column as the text PostgreSQL casts it to, such as `10.0.0.1/32`, which a filter takes too.
   Cast a column of another such type to text and list the derived name: an array, a range, or

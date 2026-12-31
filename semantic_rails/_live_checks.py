@@ -205,15 +205,16 @@ class _Table:
     exact: bool  # names matched exactly (ClickHouse) or ignoring letter case
     # Not found because two or more tables answer to the name ignoring letter case: their names.
     twins: tuple[str, ...] = ()
+    folds_upper: bool = False  # Snowflake: double-quoted names require exact catalog letter case
 
-    def spelling(self, name: str) -> str | None:
+    def spelling(self, name: str, *, quoted: bool = False) -> str | None:
         """The column's name as the catalog writes it; None when the table has no such column."""
         if name in self.columns:
             return name
-        if not self.exact:
-            low = name.lower()
-            return next((c for c in self.columns if c.lower() == low), None)
-        return None
+        if self.exact or (quoted and self.folds_upper):
+            return None
+        low = name.lower()
+        return next((c for c in self.columns if c.lower() == low), None)
 
     def type_of(self, name: str) -> str | None:
         spelled = self.spelling(name)
@@ -337,8 +338,9 @@ class _Run:
         )
         fallback = _profiler.relation(warehouse, catalog, schema, name)
         found: _Table
+        folds_upper = self.dialect.folds_unquoted_to_upper
         if listing.tables is None:
-            found = _Table(fallback, listing, None, {}, exact)
+            found = _Table(fallback, listing, None, {}, exact, folds_upper=folds_upper)
         else:
             low = name.lower()
             entry = next((t for t in listing.tables if t.name == name), None)
@@ -349,11 +351,24 @@ class _Run:
                 entry = alike[0] if len(alike) == 1 else None
                 twins = tuple(sorted(t.name for t in alike)) if len(alike) > 1 else ()
             if entry is None:
-                found = _Table(fallback, listing, False, {}, exact, twins if not exact else ())
+                found = _Table(
+                    fallback,
+                    listing,
+                    False,
+                    {},
+                    exact,
+                    twins if not exact else (),
+                    folds_upper=folds_upper,
+                )
             else:
                 columns = {c.name: c.type for c in entry.columns}
                 found = _Table(
-                    listing.relations.get(entry.name, fallback), listing, True, columns, exact
+                    listing.relations.get(entry.name, fallback),
+                    listing,
+                    True,
+                    columns,
+                    exact,
+                    folds_upper=folds_upper,
                 )
         return found
 
@@ -372,12 +387,16 @@ class _Run:
                 return table.listing
         return None
 
-    def real_columns(self, model: str, name: str) -> list[str]:
-        """The real columns a column name reads: itself, or a derived value's columns."""
+    def real_column_refs(self, model: str, name: str) -> list[tuple[str, bool]]:
+        """The real (column, quoted) references a column name reads."""
         derived = self.model(model).derived.get(name)
         if derived is None:
-            return [name]
-        return sorted(_column_names(derived.value))
+            return [(name, False)]
+        return sorted(_column_refs(derived.value))
+
+    def real_columns(self, model: str, name: str) -> list[str]:
+        """The real columns a column name reads: itself, or a derived value's columns."""
+        return sorted({column for column, _ in self.real_column_refs(model, name)})
 
     def expr(self, model: str, name: str) -> SqlExpr:
         """A column of the model's table, or a derived column's value."""
@@ -396,7 +415,7 @@ class _Run:
             ):
                 spelled = written.upper()
             else:
-                spelled = table.spelling(written) or written
+                spelled = table.spelling(written, quoted=quoted) or written
             read = SqlIdentifier([spelled], quoted=True)
             return self.ctx.clock_of(read, self.kind(model, written))
 
@@ -452,9 +471,9 @@ class _Run:
         if table.found is None:
             return False
         return any(
-            table.spelling(column) is None
+            table.spelling(column, quoted=quoted) is None
             for name in (*names, *self.model(model).distinct)
-            for column in self.real_columns(model, name)
+            for column, quoted in self.real_column_refs(model, name)
         )
 
     def key_subject(self, model: str, key: KeyLine) -> CheckSubject:
@@ -652,11 +671,15 @@ class _Run:
                 fix=fix,
             )
         named = self._named_columns(name, defn)
-        missing: list[dict[str, Any]] = [
-            {"column": column, "line": line}
-            for column, line in named
-            if table.spelling(column) is None
-        ]
+        missing: list[dict[str, Any]] = []
+        case_mismatches: list[tuple[str, str]] = []
+        for column, line, quoted in named:
+            if table.spelling(column, quoted=quoted) is None:
+                missing.append({"column": column, "line": line})
+                if quoted and table.folds_upper:
+                    other = table.spelling(column, quoted=False)
+                    if other is not None and other != column:
+                        case_mismatches.append((column, other))
         shadows: list[dict[str, Any]] = [
             {"name": derived.name, "line": derived.line}
             for derived in defn.derived.values()
@@ -693,6 +716,11 @@ class _Run:
             fixes.append(
                 f"correct each name in {file} to a column of the table, or add the column: {listed}"
             )
+            for written_col, catalog_col in case_mismatches:
+                fixes.append(
+                    f'on Snowflake double quotes keep exact letter case; write "{catalog_col}" '
+                    f'instead of "{written_col}" to read {catalog_col}'
+                )
         declarations = [(d.line, d.value) for d in defn.derived.values()]
         declarations.extend(
             (m.line, m.tree) for m in (self.loaded.measures[n] for n in defn.measures)
@@ -766,20 +794,20 @@ class _Run:
             counts=counts,
             runs=runs,
             message=f"The table and every column {file} names exist "
-            f"({_count(len({c for c, _ in named}), 'column')}).",
+            f"({_count(len({c for c, _, _ in named}), 'column')}).",
             fix=None,
         )
 
-    def _named_columns(self, model: str, defn: ModelDef) -> list[tuple[str, int]]:
-        """Each real column the model's file names, with the line that names it: key columns,
-        the columns a derived value reads, its own clocks, dimensions, `valid:`, and the
-        columns its measure lines read (`columns_exist`)."""
+    def _named_columns(self, model: str, defn: ModelDef) -> list[tuple[str, int, bool]]:
+        """Each real column the model's file names, with the line that names it and whether it was
+        written in double quotes: key columns, the columns a derived value reads, its own clocks,
+        dimensions, `valid:`, and the columns its measure lines read (`columns_exist`)."""
         file = defn.file
-        found: dict[str, int] = {}
+        found: dict[tuple[str, bool], int] = {}
 
-        def add(column: str, line: int | None) -> None:
+        def add(column: str, line: int | None, *, quoted: bool = False) -> None:
             if column not in defn.derived:
-                found.setdefault(column, line or 1)
+                found.setdefault((column, quoted), line or 1)
 
         for key in defn.keys:
             for column in key.columns:
@@ -789,8 +817,8 @@ class _Run:
         for index, column in enumerate(defn.distinct):
             add(column, self.lines.line(file, "distinct", index))
         for derived in defn.derived.values():
-            for column in sorted(_column_names(derived.value)):
-                add(column, derived.line)
+            for column, quoted in sorted(_column_refs(derived.value)):
+                add(column, derived.line, quoted=quoted)
         for index, clock in enumerate(defn.clocks):
             if clock.borrowed is None:
                 add(clock.name, self.lines.line(file, "clocks", index))
@@ -802,9 +830,12 @@ class _Run:
         for measure in defn.measures:
             found_measure = self.loaded.measures.get(measure)
             if found_measure is not None:
-                for written in sorted(_measure_columns(found_measure.tree)):
-                    add(written, found_measure.line)
-        return sorted(found.items(), key=lambda pair: (pair[1], pair[0]))
+                for written, quoted in sorted(_measure_column_refs(found_measure.tree)):
+                    add(written, found_measure.line, quoted=quoted)
+        return sorted(
+            ((column, line, quoted) for (column, quoted), line in found.items()),
+            key=lambda item: (item[1], item[0], item[2]),
+        )
 
     @cached_property
     def walk_reads(self) -> dict[str, frozenset[str]] | None:
@@ -843,7 +874,7 @@ class _Run:
                 in_derived.add(column)
                 if column not in read:
                     yield column, derived.line, derived.name
-        for column, line in self._named_columns(model, defn):
+        for column, line, _quoted in self._named_columns(model, defn):
             if column not in in_derived and column not in read:
                 yield column, line, None
 
@@ -2374,24 +2405,29 @@ def _walk(node: Any) -> Iterator[Any]:
             stack.extend(reversed([getattr(current, f.name) for f in fields(current)]))
 
 
-def _column_names(value: Any) -> set[str]:
-    """The columns a derived value reads: each one-step name in it."""
+def _column_refs(value: Any) -> set[tuple[str, bool]]:
+    """The columns a derived value reads: each one-step (name, quoted) in it."""
     return {
-        node.steps[0].name
+        (node.steps[0].name, node.steps[0].quoted)
         for node in _walk(value)
         if isinstance(node, Reference) and len(node.steps) == 1
     }
 
 
-def _measure_columns(tree: MeasureLine) -> set[str]:
-    """The columns of its own table a measure line names: every one-step
-    name in its `where`, and in its argument unless the function is `count_distinct`, whose
-    argument is an entity, a role, a chain or a listed dimension (the dimension is checked
+def _column_names(value: Any) -> set[str]:
+    """The columns a derived value reads: each one-step name in it."""
+    return {name for name, _ in _column_refs(value)}
+
+
+def _measure_column_refs(tree: MeasureLine) -> set[tuple[str, bool]]:
+    """The columns of its own table a measure line names, with whether each was quoted: every
+    one-step name in its `where`, and in its argument unless the function is `count_distinct`,
+    whose argument is an entity, a role, a chain or a listed dimension (the dimension is checked
     under `dimensions:`). Its clock (`by`) is checked under `clocks:`."""
-    names = _column_names(tree.where) if tree.where is not None else set()
+    refs = _column_refs(tree.where) if tree.where is not None else set()
     if tree.function != "count_distinct" and tree.argument is not None:
-        names |= _column_names(tree.argument)
-    return names
+        refs |= _column_refs(tree.argument)
+    return refs
 
 
 def _place(table: str, schema: str) -> tuple[str | None, str, str]:

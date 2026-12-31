@@ -1294,6 +1294,7 @@ class _Names:
                 (made.name == actual.name or self.same_cte(made.name, actual.name))
                 and made.distinct == actual.distinct
                 and made.quoted == actual.quoted
+                and made.quoted_distinct == actual.quoted_distinct
                 and self.bind(made.alias or made.name, actual.alias or actual.name)
             )
         if isinstance(made, SqlIdentifier):

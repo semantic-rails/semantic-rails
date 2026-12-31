@@ -569,7 +569,11 @@ def lookup_source(
         inner = Source(ctx, model)
         inner.apply_view(None)
         name = ctx.name(f"visible_{model}")
-        fields = [SqlField(inner.column(c), c) for c in table.distinct]
+        quoted_cols = set(table.quoted_distinct)
+        fields = [
+            SqlField(inner.column(c, quoted=c in quoted_cols), c, quoted=c in quoted_cols)
+            for c in table.distinct
+        ]
         mark = SqlCase([SqlCaseWhen(boolean_chain("AND", inner.where), SqlLiteral(1))])
         fields.append(SqlField(mark, MARK))
         ctes.append(SqlCte(name, inner.select(fields)))

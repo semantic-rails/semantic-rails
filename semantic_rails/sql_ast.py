@@ -643,6 +643,7 @@ class SqlTableRef:
     alias: str = ""
     distinct: tuple[str, ...] = ()  # physical projection, before any outer expressions
     quoted: bool = False  # exact catalog spelling: keep lower-case parts quoted where folded
+    quoted_distinct: tuple[str, ...] = ()  # distinct columns written in double quotes in the model
 
 
 @dataclass(frozen=True)

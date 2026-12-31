@@ -520,7 +520,10 @@ def _render_table_ref(table: SqlTableRef) -> str:
     rendered = _table_path(str(table.name), quoted=table.quoted)
     if table.distinct:
         # Qualify each name so a missing column cannot bind to an enclosing query.
-        columns = ", ".join(f"p0.{_quote_ident(c, quoted=table.quoted)}" for c in table.distinct)
+        quoted_cols = set(table.quoted_distinct)
+        columns = ", ".join(
+            f"p0.{_quote_ident(c, quoted=table.quoted or c in quoted_cols)}" for c in table.distinct
+        )
         rendered = f"(SELECT DISTINCT {columns} FROM {rendered} AS p0)"
         return f"{rendered} AS {_quote_ident(table.alias or 'projected_rows')}"
     if table.alias:
