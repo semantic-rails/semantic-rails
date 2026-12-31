@@ -39,7 +39,16 @@ from semantic_rails.sql_ast import (
 )
 
 from ._comparison import check_pairs
-from ._context import Ctx, SessionTime, Unsupported, ViewTest, all_of, paired, written
+from ._context import (
+    Ctx,
+    ReplayTimestamp,
+    SessionTime,
+    Unsupported,
+    ViewTest,
+    all_of,
+    paired,
+    written,
+)
 from ._lower import Column, condition, row_value
 from ._shown import Shown, aliases_in, conjuncts, plain_tests, renamed
 
@@ -413,7 +422,10 @@ class Source:
             # filter leaves it untested.
             known = all_of([SqlBinary(k, "IS NOT", SqlLiteral(None)) for k in self.carried_key(at)])
             assert known is not None
-            return SqlCase([SqlCaseWhen(known, value)])
+            made = SqlCase([SqlCaseWhen(known, value)])
+            # still known as a UTC time where the value is one, so that what stands beside it is
+            # read in UTC too; in a UTC package every clock is
+            return made if self.ctx.zone == "UTC" else ReplayTimestamp.result(made, value)
         if own is None:
             raise Unsupported(subject, f"{subject} is read on no key of {entity}")
         if moment is None and self.ctx.model(supplier).valid is not None:
