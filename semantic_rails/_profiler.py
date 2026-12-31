@@ -682,13 +682,13 @@ def _source(
     """The relation the counts read: the table itself, or a sample of its first `sample` rows,
     holding only the columns profiled (the SQL tree has no `SELECT *`)."""
     if sample is None or not names:
-        return SqlTableRef(relation), []
+        return table_read(relation), []
     query = SqlSelect(
-        select=[_field(_col("", name), name) for name in names],
-        from_table=SqlTableRef(relation),
+        select=[_field(own_column(name), name) for name in names],
+        from_table=table_read(relation),
         limit=sample,
     )
-    return SqlTableRef("sampled"), [SqlCte("sampled", query)]
+    return table_read("sampled"), [SqlCte("sampled", query)]
 
 
 def _column_counts(
@@ -718,7 +718,7 @@ def _counted_together(
     and the smallest and largest value of a date, time or text column."""
     fields = [_field(_count_all(), "row_count")]
     for index, column in enumerate(columns):
-        ref = _col("", column.name)
+        ref = own_column(column.name)
         fields.append(_field(SqlCall("COUNT", [ref]), f"c{index}_valued"))
         fields.append(_field(SqlCall("COUNT", [ref], distinct=True), f"c{index}_distinct"))
         if column.family in ("time", "text"):
@@ -751,7 +751,7 @@ def _short_lists(
     text = session.dialect.cast_type_name("VARCHAR")
     branches = []
     for index, column in enumerate(short):
-        value = SqlCast(_col("", column.name), text)
+        value = SqlCast(own_column(column.name), text)
         branches.append(
             SqlSelect(
                 select=[
@@ -760,7 +760,7 @@ def _short_lists(
                     _field(_count_all(), "row_count"),
                 ],
                 from_table=source,
-                where=[_not_null(_col("", column.name))],
+                where=[_not_null(own_column(column.name))],
                 group_by=[value],
             )
         )
@@ -861,7 +861,7 @@ def _grain_checks(
         if names in seen or len(seen) >= GRAIN_CHECKS:
             continue
         seen.append(names)
-        grouped: list[SqlExpr] = [_col("", name) for name in names]
+        grouped: list[SqlExpr] = [own_column(name) for name in names]
         declared = declared or names in listing.declared_keys
         flags, support = [], []
         if declared:
@@ -1208,8 +1208,8 @@ def check_link(
     most (`link_orphans` and `key_orphans`).
 
     `key` and `member_key` are SQL-tree expressions of the same length, one per key column, in
-    key-line order: a column, or a derived column's expression, naming the columns of its own
-    table unqualified. `table` may be read as a sample of its first `max_rows` rows unless
+    key-line order: a column, or a derived column's expression, over the `own_column`s of its
+    own `table_read`. `table` may be read as a sample of its first `max_rows` rows unless
     `full`; the member table is always read whole. Unless `counts_only`, up to 3 orphan keys
     with their rows, each beside one key value of the member table."""
     key, member_key, member_table = lookup.source_key, lookup.member_key, lookup.table
@@ -2896,6 +2896,21 @@ def _listing_message(schema: str, listing: Listing) -> str:
 
 def _col(qualifier: str, name: str) -> SqlIdentifier:
     return SqlIdentifier([qualifier, name] if qualifier else [name])
+
+
+_READ = "this_table"
+
+
+def table_read(relation: str, distinct: tuple[str, ...] = ()) -> SqlTableRef:
+    """A table whose columns a statement reads, each as an `own_column`."""
+    return SqlTableRef(relation, _READ, distinct)
+
+
+def own_column(name: str) -> SqlIdentifier:
+    """A column of the statement's `table_read`, with the table before it as in a call. A bare
+    name may be read as something else: `user` is the login on PostgreSQL, `nan` a number on
+    ClickHouse, and there an alias of the statement (`list`, `row_count`) hides the column."""
+    return _col(_READ, name)
 
 
 def _field(expr: SqlExpr, alias: str) -> SqlField:
