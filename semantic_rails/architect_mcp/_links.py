@@ -95,7 +95,7 @@ class _Key:
         return f"{self.table}." + (cols if len(self.columns) == 1 else f"({cols})")
 
     def expressions(self) -> sql.Key:
-        return [sql._col("", c) for c in self.columns]
+        return [sql._col("", c, quoted=True) for c in self.columns]
 
 
 def _endpoint(text: str) -> _Key:
@@ -180,7 +180,9 @@ class _Batch:
     def solve(self, folder: Path, args: dict[str, Any], activity: Coverage) -> str:
         groups, pairs = _group(args)
         tables = {t.name: t for t in self.listing.tables or ()}
-        relations = {name: SqlTableRef(table) for name, table in self.listing.relations.items()}
+        relations = {
+            name: SqlTableRef(table, quoted=True) for name, table in self.listing.relations.items()
+        }
         keys = dict.fromkeys(key for group in [*groups.values(), *pairs] for key in group)
         types = {}
         for key in keys:
@@ -284,6 +286,7 @@ class _Batch:
                 ref = SqlTableRef(
                     relations[key.table].name,
                     distinct=tuple(c.name for c in tables[key.table].columns),
+                    quoted=True,
                 )
                 projected = profile(key, ref)
                 if (

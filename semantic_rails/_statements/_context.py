@@ -39,6 +39,7 @@ from semantic_rails.grammar import (
     Reference,
     Statistic,
     TimeFunction,
+    _walk,
     parse,
 )
 from semantic_rails.sql_ast import (
@@ -189,8 +190,8 @@ class Window:
     end: dt.date | None
 
 
-# A computed measure name, or (model, column). An empty model names a known result family.
-ComparisonOperand = str | tuple[str, str]
+# A computed measure name, or (model, column[, quoted]). An empty model names a known result family.
+ComparisonOperand = str | tuple[str, str] | tuple[str, str, bool]
 
 
 @dataclass
@@ -294,7 +295,19 @@ class Ctx:
         """The model's rows under their alias, including any lookup projection."""
         defn = self.model(model)
         table = defn.table if "." in defn.table else f"{self.package.schema}.{defn.table}"
-        return SqlTableRef(table, alias, defn.distinct)
+        quoted_distinct = tuple(
+            column
+            for column in defn.distinct
+            if any(
+                isinstance(node, Reference)
+                and len(node.steps) == 1
+                and node.steps[0].quoted
+                and node.steps[0].name == column
+                for derived in defn.derived.values()
+                for node in _walk(derived.value)
+            )
+        )
+        return SqlTableRef(table, alias, defn.distinct, quoted_distinct=quoted_distinct)
 
     def entity_key(self, model: str, entity: str) -> tuple[str, ...] | None:
         """The columns that hold ``entity``'s key as the row's own: its primary or unique key."""

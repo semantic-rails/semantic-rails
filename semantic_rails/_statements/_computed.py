@@ -444,7 +444,7 @@ def _numbered(ctx: Ctx, node: Any, names: dict[str, str]) -> None:
 def _renamed(node: Any, names: Mapping[str, str]) -> Any:
     if isinstance(node, SqlIdentifier):
         if len(node.parts) == 2 and node.parts[0] in names:
-            return SqlIdentifier([names[node.parts[0]], node.parts[1]])
+            return replace(node, parts=[names[node.parts[0]], node.parts[1]])
         return node
     if isinstance(node, SqlTableRef):
         named = names.get(node.name, node.name) if "." not in node.name else node.name

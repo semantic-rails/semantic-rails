@@ -284,7 +284,10 @@ class _Walker:
                 and not steps[0].any
                 and _is_column(self.package, defn, steps[0].name)
             ):
-                return source.column(steps[0].name), steps[0].name in clocks
+                return (
+                    source.column(steps[0].name, quoted=steps[0].quoted),
+                    steps[0].name in clocks,
+                )
             reading = self._reading(model, reference, place)
             return source.reading(reading, self._moment()), reading.reads == "clock"
 

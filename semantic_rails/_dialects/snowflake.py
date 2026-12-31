@@ -34,6 +34,7 @@ SNOWFLAKE_WEEK_START = {"WEEK_START": 1}
 @dataclass(frozen=True)
 class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     name: str = "snowflake"
+    folds_unquoted_to_upper = True
     offset_only_limit = "NULL"
     call_names = PORTABLE_CALL_NAMES | {"DATE_PART", "DATE_TRUNC", "LEFT", "RIGHT", "SPLIT"}
     # A column's own collation is set aside: COLLATE(x, '') is x with none, both sides alike.

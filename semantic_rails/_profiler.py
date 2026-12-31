@@ -654,7 +654,7 @@ def profile_table(
             else:
                 columns.append(_Column(column.name, column.type, family))
         if not full:
-            counted = _count(session, SqlTableRef(relation))
+            counted = _count(session, SqlTableRef(relation, quoted=True))
         sampled = counted is not None and counted > max_rows and bool(columns)
         source, ctes = _source(relation, [c.name for c in columns], max_rows if sampled else None)
         rows = _column_counts(session, source, ctes, columns)
@@ -682,10 +682,10 @@ def _source(
     """The relation the counts read: the table itself, or a sample of its first `sample` rows,
     holding only the columns profiled (the SQL tree has no `SELECT *`)."""
     if sample is None or not names:
-        return SqlTableRef(relation), []
+        return SqlTableRef(relation, quoted=True), []
     query = SqlSelect(
-        select=[_field(_col("", name), name) for name in names],
-        from_table=SqlTableRef(relation),
+        select=[_field(_col("", name, quoted=True), name, quoted=True) for name in names],
+        from_table=SqlTableRef(relation, quoted=True),
         limit=sample,
     )
     return SqlTableRef("sampled"), [SqlCte("sampled", query)]
@@ -718,7 +718,7 @@ def _counted_together(
     and the smallest and largest value of a date, time or text column."""
     fields = [_field(_count_all(), "row_count")]
     for index, column in enumerate(columns):
-        ref = _col("", column.name)
+        ref = _col("", column.name, quoted=True)
         fields.append(_field(SqlCall("COUNT", [ref]), f"c{index}_valued"))
         fields.append(_field(SqlCall("COUNT", [ref], distinct=True), f"c{index}_distinct"))
         if column.family in ("time", "text"):
@@ -751,7 +751,7 @@ def _short_lists(
     text = session.dialect.cast_type_name("VARCHAR")
     branches = []
     for index, column in enumerate(short):
-        value = SqlCast(_col("", column.name), text)
+        value = SqlCast(_col("", column.name, quoted=True), text)
         branches.append(
             SqlSelect(
                 select=[
@@ -760,7 +760,7 @@ def _short_lists(
                     _field(_count_all(), "row_count"),
                 ],
                 from_table=source,
-                where=[_not_null(_col("", column.name))],
+                where=[_not_null(_col("", column.name, quoted=True))],
                 group_by=[value],
             )
         )
@@ -861,7 +861,7 @@ def _grain_checks(
         if names in seen or len(seen) >= GRAIN_CHECKS:
             continue
         seen.append(names)
-        grouped: list[SqlExpr] = [_col("", name) for name in names]
+        grouped: list[SqlExpr] = [_col("", name, quoted=True) for name in names]
         declared = declared or names in listing.declared_keys
         flags, support = [], []
         if declared:
@@ -2894,12 +2894,12 @@ def _listing_message(schema: str, listing: Listing) -> str:
 # ---------------------------------------------------------------- small helpers
 
 
-def _col(qualifier: str, name: str) -> SqlIdentifier:
-    return SqlIdentifier([qualifier, name] if qualifier else [name])
+def _col(qualifier: str, name: str, *, quoted: bool = False) -> SqlIdentifier:
+    return SqlIdentifier([qualifier, name] if qualifier else [name], quoted=quoted)
 
 
-def _field(expr: SqlExpr, alias: str) -> SqlField:
-    return SqlField(expr, alias)
+def _field(expr: SqlExpr, alias: str, *, quoted: bool = False) -> SqlField:
+    return SqlField(expr, alias, quoted=quoted)
 
 
 def _eq(left: SqlExpr, right: SqlExpr) -> SqlBinary:

@@ -34,6 +34,9 @@ class SqlDialect:
     # Whether the warehouse reads an unquoted name in lower case (PostgreSQL), so a column whose
     # name has an upper-case letter is quoted to be read as it is written.
     folds_unquoted_to_lower = False
+    # Whether the warehouse reads an unquoted name in upper case (Snowflake), so a name written in
+    # quotes (or read from the catalog) with a lower-case letter is kept in quotes.
+    folds_unquoted_to_upper = False
     # Whether quoted names are case-sensitive (Postgres, Snowflake, ClickHouse); DuckDB, BigQuery,
     # Databricks and Athena read a quoted name in any ASCII case as one column.
     quoted_identifiers_case_sensitive = True
@@ -150,9 +153,18 @@ class SqlDialect:
         execution: the warehouse's last syntax and precision rules."""
         return PreparedQuery(sql)
 
+    def quote_name(self, name: str) -> str:
+        """Render ``name`` as a double-quoted SQL name: a column's, an alias, or one part of a
+        table's.
+
+        Standard-conforming default: the double quote is the only character with meaning inside a
+        quoted name, and it is escaped by doubling it.
+        """
+        return quote_identifier(name)
+
     def quote_table_part(self, part: str) -> str:
         """One part of a warehouse table's dotted name, in quotes."""
-        return quote_identifier(part)
+        return self.quote_name(part)
 
     def quote_string_literal(self, value: str) -> str:
         """Render ``value`` as a single-quoted SQL string literal.

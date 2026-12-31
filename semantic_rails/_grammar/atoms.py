@@ -84,17 +84,25 @@ def _quoted() -> pp.ParserElement:
     return pp.Regex(r'"[^"\x00\n]+"').set_parse_action(lambda s, loc, toks: toks[0][1:-1])
 
 
-def _reference() -> pp.ParserElement:
+def _reference(*, keep_quotes: bool = False) -> pp.ParserElement:
     any_step = (_skw("any") + _LP + _name() + _RP).set_parse_action(
         lambda s, loc, toks: ChainStep(str(toks[0]), any=True)
     )
-    plain_step = (_name() | _quoted()).set_parse_action(
-        lambda s, loc, toks: ChainStep(str(toks[0]))
+    bare_step = _name().add_parse_action(lambda s, loc, toks: ChainStep(str(toks[0])))
+    quoted_step = _quoted().add_parse_action(
+        lambda s, loc, toks: ChainStep(str(toks[0]), quoted=keep_quotes)
     )
-    step = any_step | plain_step
-    return (step + pp.ZeroOrMore(pp.Suppress(".") + step)).set_parse_action(
-        lambda s, loc, toks: Reference(tuple(toks))
-    )
+    step = any_step | bare_step | quoted_step
+
+    def build(s: str, loc: int, toks: pp.ParseResults) -> Reference:
+        steps = tuple(toks)
+        # Only a single-step reference in a model expression can name a physical warehouse column;
+        # a dotted chain or semantic reference names entities/attributes/dimensions/clocks.
+        if len(steps) > 1:
+            steps = tuple(ChainStep(st.name, st.any) for st in steps)
+        return Reference(steps)
+
+    return (step + pp.ZeroOrMore(pp.Suppress(".") + step)).set_parse_action(build)
 
 
 def _text_value(s: str, loc: int, toks: pp.ParseResults) -> Lit:
@@ -227,7 +235,11 @@ def _fold_logic(kind: type[And] | type[Or]) -> Callable[[str, int, pp.ParseResul
 
 
 def _conditions(
-    comparison: pp.ParserElement, item: pp.ParserElement, text_value: pp.ParserElement
+    comparison: pp.ParserElement,
+    item: pp.ParserElement,
+    text_value: pp.ParserElement,
+    *,
+    reference: pp.ParserElement | None = None,
 ) -> pp.ParserElement:
     """The right operands accepted for comparisons, membership and text matches."""
     cond = pp.Forward()
@@ -254,7 +266,8 @@ def _conditions(
         )
     )
     atom = pp.Forward()
-    core = (_reference() + (cmp_tail | in_tail | is_tail | text_tail | like_tail)).set_parse_action(
+    ref = reference or _reference()
+    core = (ref + (cmp_tail | in_tail | is_tail | text_tail | like_tail)).set_parse_action(
         _build_atom
     )
     negated = (_skw("not") + atom).set_parse_action(lambda s, loc, toks: Not(toks[0]))
@@ -299,6 +312,14 @@ _WORD_FOR_A_VALUE = pp.MatchFirst(
 _NAME_IN_MATCH = _reference().add_parse_action(_literal_only)
 _CONDITION = _conditions(
     _LITERAL | _WORD_FOR_A_VALUE | _reference(), _LITERAL | _NAME_IN_MATCH, _text() | _NAME_IN_MATCH
+)
+# Model-local conditions (`if(...)` in derived/row values, and a measure line's `where`) read
+# physical columns directly, so explicit double quotes are preserved for case-folding warehouses.
+_MODEL_CONDITION = _conditions(
+    _LITERAL | _WORD_FOR_A_VALUE | _reference(keep_quotes=True),
+    _LITERAL | _NAME_IN_MATCH,
+    _text() | _NAME_IN_MATCH,
+    reference=_reference(keep_quotes=True),
 )
 _ROW_CONDITION = _conditions(_parameter(), _parameter(), _parameter())
 

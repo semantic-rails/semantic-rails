@@ -53,6 +53,7 @@ CmpOp = Literal["=", "!=", "<", "<=", ">", ">="]
 class ChainStep:
     name: str  # an entity, a role, an attribute, a dimension, a column or a clock
     any: bool = False  # written any(<name>)
+    quoted: bool = False  # written in double quotes ("amount")
 
 
 @dataclass(frozen=True)
