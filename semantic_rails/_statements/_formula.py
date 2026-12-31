@@ -131,25 +131,41 @@ def _no_calc(calc: Calc) -> SqlExpr:
 def require_numeric(ctx: Ctx, formula: Any) -> None:
     """Check the type carried through extrema, previous, and parent-level reads.
     Arithmetic and numeric statistics check their own inputs when evaluated; rank returns a number."""
+    formula = _carried(ctx, formula)
+    if isinstance(formula, NameRef):
+        measure = ctx.package.measures.get(formula.name)
+        if measure and measure.governance.numeric is None:
+            ctx.numeric_inputs[formula.name] = None
+        elif measure and measure.governance.numeric is False:
+            raise Unsupported(formula.name, "This operation requires a numeric min/max input.")
+    elif isinstance(formula, Extremum):
+        ctx.numeric_inputs[extremum_operand(ctx, formula)] = None
+
+
+def _carried(ctx: Ctx, formula: Any) -> Any:
+    """The formula whose value ``formula`` hands on as it is, of the same type."""
     while True:
-        if isinstance(formula, NameRef):
-            metric = ctx.package.metrics.get(formula.name)
-            if metric is not None:
-                formula = metric.tree
-                continue
-            measure = ctx.package.measures.get(formula.name)
-            if measure and measure.governance.numeric is None:
-                ctx.numeric_inputs[formula.name] = None
-            elif measure and measure.governance.numeric is False:
-                raise Unsupported(formula.name, "This operation requires a numeric min/max input.")
-        elif isinstance(formula, Extremum):
-            ctx.numeric_inputs[extremum_operand(ctx, formula)] = None
+        if isinstance(formula, NameRef) and formula.name in ctx.package.metrics:
+            formula = ctx.package.metrics[formula.name].tree
         elif isinstance(formula, At | TimeFunction) or (
             isinstance(formula, Statistic) and formula.stat in {"min", "max"}
         ):
             formula = formula.input
-            continue
-        return
+        else:
+            return formula
+
+
+def of_a_dimension(ctx: Ctx, formula: Any) -> bool:
+    """Whether the value is one of a dimension's own (a composed min or max, or a sort by an
+    attribute), so it may be a boolean, which not every warehouse takes a MIN or a MAX of, or a
+    text. A measure's value is reduced by its own aggregate and is not one."""
+    if isinstance(formula, Earlier):
+        return of_a_dimension(ctx, formula.part)
+    if isinstance(formula, Leaf):
+        return formula.extremum is not None or formula.sort_attribute is not None
+    if isinstance(formula, PerStat):
+        return formula.stat in {"min", "max"} and of_a_dimension(ctx, formula.input)
+    return isinstance(_carried(ctx, formula), Extremum)
 
 
 def extremum_operand(ctx: Ctx, formula: Extremum) -> tuple[str, str, bool]:

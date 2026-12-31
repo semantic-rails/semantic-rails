@@ -24,7 +24,7 @@ MODELS = {
     "products": """\
 table: products
 keys: {product_id: primary product, brand_id: foreign brand}
-dimensions: [name, shelf, launched]
+dimensions: [name, shelf, launched, on_show]
 measures: {products: count()}
 """,
     "brands": """\
@@ -41,7 +41,7 @@ dimensions: [city]
 table: sales
 keys: {sale_id: primary sale, product_id: foreign product, store_id: foreign store, courier_id: foreign courier}
 clocks: [sold_on]
-dimensions: [channel]
+dimensions: [channel, gift]
 measures:
   sales: count()
   units: sum(quantity)
@@ -78,13 +78,14 @@ TABLES = {
             ("name", "text"),
             ("shelf", "text"),
             ("launched", "date"),
+            ("on_show", "bool?"),
         ],
         [
-            (1, 1, "mug", "a", "2025-01-01"),
-            (2, 1, "vase", "a", "2025-03-01"),
-            (3, 1, "lamp", "b", "2025-02-01"),
-            (4, 2, "sofa", "b", "2025-05-01"),
-            (5, None, "box", "a", "2025-04-01"),
+            (1, 1, "mug", "a", "2025-01-01", True),
+            (2, 1, "vase", "a", "2025-03-01", False),
+            (3, 1, "lamp", "b", "2025-02-01", False),
+            (4, 2, "sofa", "b", "2025-05-01", True),
+            (5, None, "box", "a", "2025-04-01", None),
         ],
     ),
     "brands": (
@@ -105,12 +106,13 @@ TABLES = {
             ("channel", "text"),
             ("quantity", "int?"),
             ("price", "int"),
+            ("gift", "bool?"),
         ],
         [
-            (1, 1, 1, 7, "2026-01-05", "web", 2, 10),
-            (2, 1, 1, 7, "2026-02-05", "shop", 3, 20),
-            (3, 3, 2, 8, "2026-02-09", "shop", None, 40),
-            (4, 9, 1, 8, "2026-03-02", "web", 1, 5),
+            (1, 1, 1, 7, "2026-01-05", "web", 2, 10, False),
+            (2, 1, 1, 7, "2026-02-05", "shop", 3, 20, True),
+            (3, 3, 2, 8, "2026-02-09", "shop", None, 40, False),
+            (4, 9, 1, 8, "2026-03-02", "web", 1, 5, None),
         ],
     ),
     "returns": (
@@ -171,6 +173,7 @@ def rows(shop):
     def read(*metrics, **call):
         reply = shop(*metrics, **call)
         assert reply.rows is not None, (reply.message, reply.errors, reply.warehouse_error)
+        assert "column_summaries" not in [missed.check for missed in reply.not_measured]
         return [[_plain(value) for value in row] for row in reply.rows]
 
     return read
@@ -208,6 +211,8 @@ def test_every_member_is_listed_beside_the_groups_that_have_rows(shop, rows):
         f"FROM {schema}.products p LEFT JOIN {schema}.sales s ON s.product_id = p.product_id "
         "GROUP BY p.name ORDER BY p.name"
     )
+    if shop.warehouse.name == "clickhouse":  # a row that found none reads 0 there otherwise
+        plain += " SETTINGS join_use_nulls = 1"
     listed = [row[:2] for row in rows("sales", by=["product.name"]) if row[0] is not None]
     assert listed == [list(row) for row in shop.warehouse.run(plain)]
 
@@ -339,6 +344,30 @@ def test_order_by_an_attribute_that_is_not_shown_reads_the_member(rows):
     assert [name for name, _ in ordered] == ["sofa", "box", "vase", "lamp", "mug", None]
     earliest = rows("sales", by=["product.shelf"], order=["product.launched asc"])
     assert [shelf for shelf, _ in earliest] == ["a", "b", None]
+
+
+def test_order_by_a_boolean_that_is_not_shown(rows):
+    for order, names in {
+        "product.on_show desc": ["mug", "sofa", "lamp", "vase", "box", None],
+        "product.on_show asc": ["lamp", "vase", "mug", "sofa", "box", None],
+    }.items():
+        ordered = rows("sales", by=["product.name"], order=[order, "product.name asc"])
+        assert [name for name, _ in ordered] == names, order
+    # of a shelf's two or more products: the greatest value, then the least
+    first = {"by": ["product.shelf"], "where": ["product.name != 'mug'"], "limit": 1}
+    assert rows("sales", **first, order=["product.on_show desc"]) == [["b", 1]]
+
+
+def test_the_least_and_the_greatest_boolean_of_a_group_with_no_rows_are_blank(rows):
+    asked = ("sales", {"any_gift": "max(gift)"}, {"all_gifts": "min(gift)"})
+    assert rows(*asked, by=["product.name"]) == [
+        ["box", 0, None, None],
+        ["lamp", 1, False, False],
+        ["mug", 2, True, False],
+        ["sofa", 0, None, None],
+        ["vase", 0, None, None],
+        [None, 1, None, None],
+    ]
 
 
 def test_shares_ranks_and_parents_count_the_empty_groups(rows):

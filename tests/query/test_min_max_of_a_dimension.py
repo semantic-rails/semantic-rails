@@ -159,6 +159,7 @@ def rows(shop):
     def read(call, **options):
         reply = shop(call, **options)
         assert reply.verdict == "composed", (reply.message, reply.errors, reply.warehouse_error)
+        assert "column_summaries" not in [missed.check for missed in reply.not_measured]
         return [[_plain(value) for value in row] for row in reply.rows]
 
     return read
@@ -222,7 +223,7 @@ def test_a_chain_of_links_and_the_rows_never_multiply(rows):
     ]
 
 
-def test_dates_booleans_and_derived_columns(rows):
+def test_dates_booleans_and_derived_columns(shop, rows):
     asked = {
         "metrics": [
             "customers",
@@ -235,6 +236,50 @@ def test_dates_booleans_and_derived_columns(rows):
     ((count, opened, any_vip, all_vip, decade),) = rows(asked)
     assert (count, opened[:10], bool(any_vip), bool(all_vip)) == (4, "2019-05-01", True, False)
     assert float(decade) == 2000
+    # the summaries of the columns are read too, by a statement of their own
+    reply = shop({**asked, "limit": 1})
+    assert "column_summaries" not in [missed.check for missed in reply.not_measured]
+    assert set(reply.column_summaries) == {"customers", "opened", "any_vip", "all_vip", "decade"}
+
+
+def test_a_boolean_beside_a_statistic_over_periods(rows):
+    asked = ["orders", {"daily": "avg(orders per day)"}, {"any_vip": "max(customer.vip)"}]
+    assert rows({"metrics": [*asked, {"all_vip": "min(customer.vip)"}]}) == [
+        [5, "1.0", True, False]
+    ]
+    assert rows({"metrics": asked, "by": ["channel"]}) == [
+        ["shop", 2, "1.0", False],
+        ["web", 3, "1.0", True],
+    ]
+
+
+def test_the_least_and_the_greatest_over_periods(rows):
+    # by month: Ann alone; Ann and Bo and Cy; an order with no customer, which has no value
+    booleans = [
+        {"a": "max(min(customer.vip) per month)"},
+        {"b": "min(max(customer.vip) per month)"},
+        {"c": "min(min(customer.vip) per month)"},
+    ]
+    assert rows({"metrics": ["orders", *booleans]}) == [[5, True, True, False]]
+    assert rows({"metrics": ["orders", *booleans], "by": ["channel"]}) == [
+        ["shop", 2, False, False, False],
+        ["web", 3, True, True, True],
+    ]
+    # "gold", then "Silver" and "gold": by code point "Silver" is the lesser
+    texts = [{"a": "max(min(customer.tier) per month)"}, {"b": "min(min(customer.tier) per month)"}]
+    assert rows({"metrics": ["orders", *texts]}) == [[5, "gold", "Silver"]]
+    days = [{"a": "max(min(promised_on) per month)"}, {"b": "min(max(promised_on) per month)"}]
+    ((_, first, last),) = rows({"metrics": ["orders", *days]})
+    assert (first[:10], last[:10]) == ("2026-02-07", "2026-01-09")
+
+
+def test_a_boolean_of_the_period_before_a_window_that_cuts_a_month(rows):
+    window = {"from": "2026-02-06", "to": "2026-03-20", "grain": "month"}
+    asked = ["orders", {"now": "max(customer.vip)"}, {"before": "previous(max(customer.vip))"}]
+    found = rows({"metrics": asked, "by": ["channel"], "time": window})
+    # Ann's order of February 5 is before the window, and in the month before March
+    assert ["2026-03-01", "web", 1, None, True] in found, found
+    assert ["2026-02-01", "shop", 2, False, None] in found, found
 
 
 def test_times_with_a_zone_order_by_their_moment(shop):

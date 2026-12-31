@@ -100,6 +100,7 @@ from ._formula import (
     RowsRead,
     WindowRows,
     evaluate,
+    of_a_dimension,
     parts,
     reads_back,
     require_numeric,
@@ -1571,6 +1572,7 @@ def column_summaries(
     empty periods of exactly the range it counts over."""
     ctx.hold(unfilled)
     name, cte = _over(ctx, answer)
+    of_dimensions = {m.name for m in ctx.call.metrics if of_a_dimension(ctx, m.formula)}
     fields: list[SqlField] = []
     for i, column in enumerate(names):
         value = SqlIdentifier([name, column])
@@ -1583,9 +1585,11 @@ def column_summaries(
         least, greatest = SqlCall("MIN", [value]), SqlCall("MAX", [value])
         if i < len(keys):
             fields.append(SqlField(SqlCall("COUNT", [value], distinct=True), f"c{i}_values"))
-            if keys[i].kind != "period":  # a group column may be a boolean, which not every
-                # warehouse takes a MIN or a MAX of (PostgreSQL)
-                least, greatest = ctx.dialect.least(value), ctx.dialect.greatest(value)
+            any_type = keys[i].kind != "period"
+        else:
+            any_type = column in of_dimensions
+        if any_type:  # it may be a boolean, which not every warehouse takes a MIN or a MAX of
+            least, greatest = ctx.dialect.least(value), ctx.dialect.greatest(value)
         fields.append(SqlField(some(least), f"c{i}_min"))
         fields.append(SqlField(some(greatest), f"c{i}_max"))
         if i >= len(keys):

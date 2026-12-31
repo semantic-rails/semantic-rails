@@ -4,6 +4,8 @@ each. PostgreSQL, which has no MIN of a boolean, takes the first value in the ty
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from semantic_rails import CallerView, RowCondition, query
@@ -65,6 +67,67 @@ def test_a_row_condition_stands_on_the_counted_rows_and_on_the_lookup(ask, wareh
     assert with_view.caller_view.row_conditions_applied == ["account"]
     # the test on the counted rows, on the users looked up and on their accounts
     assert with_view.sql.count("region") >= 3
+
+
+PLAN = "max(account.plan)"
+SHAPES = {
+    "grouped": {"metrics": ["emails_sent", {"x": PLAN}]},
+    "beside a statistic over periods": {
+        "metrics": ["emails_sent", {"daily": "avg(emails_sent per day)"}, {"x": PLAN}]
+    },
+    "over periods": {"metrics": ["emails_sent", {"x": f"max({PLAN} per month)"}]},
+    "beside the groups with no rows": {
+        "metrics": ["emails_sent", {"x": PLAN}],
+        "include_empty": True,
+    },
+    "a sort by an attribute that is not shown": {
+        "metrics": ["emails_sent", {"x": "min(account.region)"}],
+        "include_empty": True,
+        "order": ["account.plan desc"],
+    },
+    "the month before a window that cuts one": {
+        "metrics": ["emails_sent", {"x": f"previous({PLAN})"}, {"y": PLAN}],
+        "time": {"from": "2026-02-06", "to": "2026-03-20", "grain": "month"},
+    },
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("scoped", [False, True])
+def test_postgresql_takes_no_max_of_a_value_that_may_be_a_boolean(ask, shape, scoped):
+    """PostgreSQL has no MIN or MAX of a boolean, so none is left of a value of a dimension, in the
+    answer or in a check. One read as its text (the values computed first, for a view) is fine."""
+    view = CallerView(
+        row_conditions={"account": RowCondition(where="region = :r", params={"r": "eu"})}
+    )
+    call = {"by": ["account.plan"], **SHAPES[shape], "dry_run": True}
+    reply = ask("postgres", call, caller_view=view if scoped else None)
+    bounds = 0
+    for sql in [reply.sql, *(other.sql for other in reply.sql_also)]:
+        for bound, table, column in re.findall(r"\b(MIN|MAX)\((\w+)\.\"?([\w#]+)\"?\)", sql):
+            bounds += 1
+            for made in _made_of(sql, table, column):
+                assert not made.startswith("(ARRAY_AGG("), (bound, table, column, made)
+    assert bounds and "ARRAY_AGG" in reply.sql
+
+
+def _made_of(sql, table, column):
+    """What the statement's WITH makes a column of, in each of its branches: one is on a line."""
+    found = re.search(rf"(?:^|\n|WITH ){table} AS \(\n(.*?)\n\)(?:,|\n)", sql, re.DOTALL)
+    if found is None:  # a table of the package
+        return []
+    made = re.findall(rf"^  (.*) AS \"?{re.escape(column)}\"?,?$", found[1], re.MULTILINE)
+    assert made, (table, column)
+    out = []
+    for each in made:
+        read = re.fullmatch(r"(\w+)\.\"?(\w+)\"?", each)
+        out += _made_of(sql, *read.groups()) if read else [each]
+    return out
+
+
+def test_postgresql_compares_a_text_by_code_point_over_periods_too(ask):
+    reply = ask("postgres", {**SHAPES["over periods"], "by": ["user.country"], "dry_run": True})
+    assert reply.sql.count('COLLATE "C" DESC, ') == 2  # in a month, and over the months
 
 
 def test_asked_alone_it_reads_the_entitys_own_table(ask):

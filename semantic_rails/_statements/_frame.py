@@ -67,6 +67,7 @@ from ._formula import (
     Members,
     PerStat,
     evaluate,
+    of_a_dimension,
     over_no_rows,
     parts,
     require_numeric,
@@ -1189,7 +1190,10 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             found[atom] = SqlCall("COUNT", [counted])
         else:
             whole = whole_valued(ctx, stat.input)
-            found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
+            if of_a_dimension(ctx, stat):
+                found[atom] = ReplayTimestamp.result(ctx.dialect.extremum(stat.stat, read), read)
+            else:
+                found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
             if zero:
                 members = SqlCall("COUNT", [counted])
                 found[atom] = zero_where_no_row(ctx, found[atom], no_row(members))
@@ -1255,7 +1259,8 @@ def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
     owned = {atom: r for r, part in enumerate(built) for atom in part.atoms}
     atoms: dict[Atom, SqlExpr] = {}
     for j, atom in enumerate(order):
-        top = SqlCall("MAX", [SqlIdentifier([stacked, f"a{j}"])])
+        held = SqlIdentifier([stacked, f"a{j}"])  # blank but in its own part's branch
+        top = ctx.dialect.greatest(held) if of_a_dimension(ctx, atom) else SqlCall("MAX", [held])
         if atom in summed:
             rows = SqlCall("COUNT", [SqlIdentifier([stacked, f"n{owned[atom]}"])])
             atoms[atom] = zero_where_no_row(ctx, top, no_row(rows))
