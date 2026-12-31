@@ -70,6 +70,34 @@ def _open(secrets, **options):
     )
 
 
+def test_a_password_and_a_passphrase_are_read_from_their_files(tmp_path, monkeypatch):
+    import snowflake.connector
+
+    connect = Mock()  # in place of the connector's own, so nothing is sent
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+
+    def sent(**options):
+        _open({}, **options)
+        return connect.call_args.kwargs
+
+    password, passphrase = tmp_path / "password", tmp_path / "passphrase"
+    password.write_text("from a file\n")
+    passphrase.write_text(" spaces kept \n")
+    login = sent(password_file=str(password))
+    assert (login["account"], login["user"]) == ("example", "reader")
+    assert login["password"] == "from a file"
+    login = sent(private_key_file="key.p8", private_key_passphrase_file=str(passphrase))
+    assert (login["private_key_file"], login["private_key_file_pwd"]) == ("key.p8", " spaces kept ")
+    # A variable that holds text comes before the file, as for every other secret.
+    both = {"password_env": "SR_TEST_PASSWORD", "password_file": str(password)}
+    monkeypatch.setenv("SR_TEST_PASSWORD", "from a variable")
+    assert sent(**both)["password"] == "from a variable"
+    monkeypatch.setenv("SR_TEST_PASSWORD", "")
+    assert sent(**both)["password"] == "from a file"
+    with pytest.raises(SemanticLayerError, match="secret file for option 'password'"):
+        sent(password_file=str(tmp_path / "absent"))
+
+
 def _pem(passphrase):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa

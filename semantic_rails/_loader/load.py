@@ -58,6 +58,7 @@ class _Load(_ReadFiles, _ModelDefinitions, _EntityGraph, _RouteChecks, _MetricCh
         self.check_clocks(provisional)
         self.check_metrics()
         self.census(provisional)
+        self.stranded_siblings(provisional)
         findings = self.attributed_findings()
         if any(f.severity == "error" for f in findings) or self.package is None:
             return LoadResult(loaded=None, package=None, findings=findings)

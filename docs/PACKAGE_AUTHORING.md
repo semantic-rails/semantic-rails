@@ -74,16 +74,27 @@ relative to the package folder. When the connector accepts both forms of a locat
 `<option>_env` variable overrides the written `<option>` default. An unset or whitespace-only
 variable uses the default.
 
-Snowflake has two connectors, each with its extra: `snowflake` and `snowflake-adbc`. The first of
-these that holds picks one:
+Snowflake connects through `snowflake-connector-python`, the `snowflake` extra, which is also what
+the live Snowflake tests run on. This holds however the account, the user and the secret are
+written: as a value, an `_env` variable or a `_file`.
 
-1. `token`, `token_env`, `token_file`, `authenticator`, `connect_timeout_seconds`,
-   `read_timeout_seconds` or `cert_revocation_check_mode`: `snowflake`.
-2. `password_file`, `private_key_passphrase_file` or `use_high_precision`: `snowflake-adbc`.
-3. A password, private key or passphrase written as a value in a `connection=` argument:
-   `snowflake`.
-4. `account` or `user` written as a value: `snowflake-adbc`.
-5. Anything else: `snowflake`.
+The `snowflake-adbc` extra is a second connector, which no live test covers. A package asks for it
+with the option `use_high_precision`, and nothing else picks it. `true` is that driver's own
+default. That connector takes one password or private key,
+and refuses `token_env`, `token_file`, `authenticator`, `cert_revocation_check_mode` and the two
+`_timeout_seconds` options.
+
+```yaml
+# package.yml
+package: pigeon
+warehouse: snowflake
+schema: pigeon
+connection:
+  account: my_org-my_account
+  user: reporting
+  password_env: PIGEON_SF_PASSWORD
+  # use_high_precision: true   # asks for snowflake-adbc instead
+```
 
 A private key is PEM text, encrypted or not; `snowflake` also takes the base64 text of its DER
 form.
@@ -129,7 +140,9 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
   [live check](#recheck-keys-and-relationships). Both forms preserve rows with a missing
   lookup in a grouping. An account can have no users under either form.
 - `user <-> account:` describes membership through a model with two `foreign` keys.
-  A call uses this bridge only with `any()` in `by`.
+  A call uses this bridge only with `any()` in `by`. First check whether the crosswalk table
+  holds each user once, with `solve_links` or a `unique` key and `key_unique`. If it does, write
+  that key as `unique` or `primary` and the link as `user -> account:`, which needs no `any()`.
 - Declare each link once, in `graph.yml`. The loader infers the source for a declared link
   only when exactly one model has both plain keys of the right kinds. Keys with a role
   stay local to that role. Merely carrying the keys never publishes a link.
@@ -174,7 +187,7 @@ example below uses one model for a dated lookup and another to count changes.
 | `unique` | optional list of one or more columns that together identify a row |
 | `distinct` | optional list of physical columns to keep once per complete tuple in a lookup |
 | `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. Write `as_of: loads` to read the day from the warehouse on each run ([below](#covered-days-from-a-warehouse-table)). |
-| `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link |
+| `description` | one line of plain text, at most 500 characters, shown by `catalog`; also on a measure, a metric or a link. Where several tables hold similar data, say what one row is, how fresh and complete the table is, and which table to use first |
 | `derived`, `keys`, `clocks`, `measures`, `snapshot`, `valid` | below |
 | `dimensions` | the columns a call may split or filter by; one not listed is a raw column to a caller and refused; a measure line may read any column of its own table |
 | `shared` | `true`: no row belongs to one member of a filtered entity, so a caller limited to some accounts still reads every row |
@@ -275,6 +288,16 @@ value counts or key checks. Two fees for one account still produce two rows.
 Run a live `check` before relying on the lookup. Its `key_unique` check fails
 for that account. The engine never chooses one of the conflicting fees.
 
+Put every attribute with one value per account in the lookup, not only the key and one
+other column. An attribute is reached through a model with a `primary` or `unique` key. Left
+under `dimensions:` of `payments`, which has only a `foreign` key, it splits the payment
+measures alone, and a call that groups another table by it is told that the column belongs to
+no entity. A load reports such columns as the informational finding
+`stranded_sibling_dimensions`. It compares the files only, so it cannot tell an attribute of
+the account from a value that changes by payment, such as a payment method: move the first to
+the lookup, in `dimensions` and `distinct`, and leave the second where it is. After a move,
+`key_unique` fails if the column has two values for one account.
+
 List each physical column once, including every input to a key, row key,
 dimension, local clock or derived expression. Omitted columns do not distinguish
 rows. Use `distinct` only for lookup or policy data. A projected model cannot
@@ -338,6 +361,11 @@ measures:
     is: sum(round(refund_cents / 100.0, 2)) where refund_cents > 0 by closed_at as usd
     internal: true
 ```
+
+A call never applies `min`, `max`, `sum` or `avg` to a dimension: a formula reads measures and
+metrics. For an amount, a year, a capacity or any other column with an order, define a `min` and a
+`max` measure, and `sum`, `avg` or `count_distinct` where the result means something. `min` and
+`max` give the same answer on a table that repeats the value; `sum` and `avg` count each repeat.
 
 | Written | Finding | Instead |
 |---|---|---|
@@ -490,7 +518,11 @@ measures: {tier_versions: count() by valid_from}
 Each line names a cleaned column for a key line, a dimension or a measure. A key column whose
 values carry a prefix the member table lacks is cleaned, then keyed by its derived name:
 `account_key: if(account_ref starts_with 'ACC-', substr(account_ref, 5), account_ref)`, then
-`account_key: foreign account` under `keys:`.
+`account_key: foreign account` under `keys:`. A key written in another way, such as padded or made
+of several columns, is built the same way with `concat`, `substr`, `trim` or `if`. To find the
+member table, probe the raw column with the Architect's `check` (`source_column` and
+`suggest_links: true`; a derived name can't be probed). `key_orphans` then counts what the derived
+key still leaves unmatched.
 
 - A derived value reads real columns only: naming a derived column, or itself, is
   `derived_reads_derived`. It is not a clock, not in `valid:` and not `snapshot.every`
@@ -702,7 +734,8 @@ row; on a model with no `primary` key, never; in a metric too.
 Every load reports every finding in one reply, ordered by file and line, each with `severity`,
 `file`, `line`, `code`, `problem` (plain words) and `fix` (the line to write). An `error` stops the
 package from loading; a `warning` (`route_needed` on a measure, `pass_through_metric`,
-`unused_entity`) and an `info` (`tests_not_read` or `repeated_key_column`) do not. The codes:
+`unused_entity`) and an `info` (`tests_not_read`, `repeated_key_column` or
+`stranded_sibling_dimensions`) do not. The codes:
 
 - **Reading**: `repeated_key`, `yaml_unreadable`, `file_not_read`, `tests_not_read`.
 - **Shape**: `unknown_key`, `missing_key`, `bad_value`, `bad_name`, `text_too_long`,
@@ -723,7 +756,7 @@ package from loading; a `warning` (`route_needed` on a measure, `pass_through_me
   `borrowed_clock_not_listed`, `raw_column`, `unknown_name`, `metric_cycle`, `name_defined_twice`,
   `name_collision`, `disallowed_name`, `conversion_needs_primary`, `route_needed`, `no_way`,
   `forbidden_by_rule`, `nested_time_function`, `unsupported`, `pass_through_metric`,
-  `unused_entity`, `loads_not_declared`, `loads_table_is_a_model`.
+  `unused_entity`, `stranded_sibling_dimensions`, `loads_not_declared`, `loads_table_is_a_model`.
 
 ## The loop
 

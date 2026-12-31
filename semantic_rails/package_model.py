@@ -105,6 +105,17 @@ def same_table(warehouse: str, schema: str, one: str, other: str) -> bool:
     )
 
 
+# Warehouses that keep the letter case of a table's name as the engine writes it.
+_TABLE_CASE_KEPT = frozenset({"bigquery", "clickhouse", "postgres"})
+
+
+def physical_table(warehouse: str, schema: str, table: str) -> tuple[str, ...]:
+    """A `table:` name as the parts that tell it from every other table. Unlike `same_table`, two
+    names that may be two tables stay two: a database only one of them names keeps them apart."""
+    whole = table if "." in table else f"{schema}.{table}"
+    return tuple((whole if warehouse in _TABLE_CASE_KEPT else whole.casefold()).split("."))
+
+
 @dataclass(frozen=True)
 class LoadsDef:  # package.yml's loads:
     table: str  # the warehouse name as written

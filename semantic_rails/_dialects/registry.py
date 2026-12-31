@@ -28,9 +28,11 @@ SNOWFLAKE_NATIVE_CONNECTION_OPTIONS: tuple[str, ...] = (
     "account_env",
     "user_env",
     "password_env",
+    "password_file",
     "private_key_file",
     "private_key_env",
     "private_key_passphrase_env",
+    "private_key_passphrase_file",
     "token_env",
     "token_file",
     "authenticator",
@@ -49,13 +51,15 @@ SNOWFLAKE_CERT_REVOCATION_CHECK_MODES: tuple[str, ...] = ("advisory", "enabled",
 
 SNOWFLAKE_NATIVE_DIRECT_AUTH_OPTIONS: tuple[str, ...] = (
     "password_env",
+    "password_file",
     "token_env",
     "token_file",
     "private_key_file",
     "private_key_env",
 )
 
-# Experimental ADBC path: password or PKCS #8 key-pair auth only.
+# Experimental ADBC path: password or PKCS #8 key-pair auth only. Its own option,
+# `use_high_precision`, is what picks it (`_connection_adapters.connection_kind`).
 SNOWFLAKE_ADBC_CONNECTION_OPTIONS: tuple[str, ...] = (
     "account",
     "account_env",
@@ -339,7 +343,7 @@ def snowflake_native_direct_connect_errors(options: dict[str, Any]) -> tuple[str
         has_auth_option = True
     if not has_auth_option:
         missing.append(
-            "one of password_env, token_env, token_file, private_key_file, private_key_env, or authenticator=externalbrowser"
+            "one of password_env, password_file, token_env, token_file, private_key_file, private_key_env, or authenticator=externalbrowser"
         )
     if missing:
         return (

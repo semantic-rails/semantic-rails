@@ -31,8 +31,9 @@ pip install 'semantic-rails[postgres]'
 ```
 
 The extras are `postgres`, `clickhouse`, `snowflake`, `snowflake-adbc`, `bigquery`, `databricks`,
-`athena` and `all`. `snowflake-adbc` also needs Snowflake's native ADBC driver, installed
-separately.
+`athena` and `all`. For Snowflake install `snowflake`. `snowflake-adbc` is a second connector that a
+package has to [ask for](docs/PACKAGE_AUTHORING.md#packageyml), and it also needs Snowflake's native
+ADBC driver, installed separately.
 
 From a source checkout, with [uv](https://docs.astral.sh/uv/):
 

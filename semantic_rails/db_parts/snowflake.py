@@ -102,8 +102,14 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             if "user" not in kwargs
             else ""
         )
+        password_file = self.options.get("password_file", "")
         password = (
-            _env_value(self.options.get("password_env", ""), missing_env)
+            _secret_value(
+                "password",
+                self.options.get("password_env", ""),
+                password_file,
+                missing_env if not password_file else None,
+            )
             if "password" not in kwargs
             else ""
         )
@@ -129,8 +135,15 @@ class SnowflakeNativeAdapter(WarehouseAdapter):
             if "private_key" not in kwargs
             else ""
         )
+        passphrase_file = self.options.get("private_key_passphrase_file", "")
         private_key_passphrase = (
-            _env_value(self.options.get("private_key_passphrase_env", ""), missing_env)
+            _secret_value(
+                "private_key_passphrase",
+                self.options.get("private_key_passphrase_env", ""),
+                passphrase_file,
+                missing_env if not passphrase_file else None,
+                strip_file_whitespace=False,
+            )
             if "private_key_file_pwd" not in kwargs
             else ""
         )
@@ -341,8 +354,19 @@ def _revocation_check_kwargs(options: dict[str, str]) -> dict[str, Any]:
 
 
 def _secret_value(
-    option_name: str, env_name: str, file_name: str, missing_env: list[str] | None = None
+    option_name: str,
+    env_name: str,
+    file_name: str,
+    missing_env: list[str] | None = None,
+    *,
+    strip_file_whitespace: bool = True,
 ) -> str:
     return secret_value(
-        option_name, env_name, file_name, missing_env, engine="snowflake", label="Snowflake native"
+        option_name,
+        env_name,
+        file_name,
+        missing_env,
+        engine="snowflake",
+        label="Snowflake native",
+        strip_file_whitespace=strip_file_whitespace,
     )

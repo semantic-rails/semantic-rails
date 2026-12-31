@@ -45,39 +45,16 @@ from semantic_rails.errors import SemanticLayerError
 if TYPE_CHECKING:
     from semantic_rails.db_parts.base import WarehouseAdapter
 
-# Keys that only one of Snowflake's two connectors takes, and the secrets given as values, which
-# both take. A literal `account` or `user` alone means the ADBC path.
-_SNOWFLAKE_NATIVE_ONLY = frozenset(
-    {
-        "token",
-        "token_env",
-        "token_file",
-        "authenticator",
-        "connect_timeout_seconds",
-        "read_timeout_seconds",
-        "cert_revocation_check_mode",
-    }
-)
-_SNOWFLAKE_ADBC_ONLY = frozenset(
-    {"password_file", "private_key_passphrase_file", "use_high_precision"}
-)
-_SNOWFLAKE_SECRETS = frozenset({"password", "private_key", "private_key_passphrase"})
+# The one option that only Snowflake's experimental ADBC path takes: writing it asks for that path.
+_SNOWFLAKE_ADBC_OPTION = "use_high_precision"
 
 
 def connection_kind(warehouse: str, options: Mapping[str, object]) -> str:
-    """The adapter's connection kind: the warehouse's one kind. Snowflake has two, the native
-    connector and the ADBC path: a key only one takes picks it, the native connector before the
-    ADBC path. With no such key, a secret given as a value picks the native connector, and else a
-    literal `account` or `user` the ADBC path."""
+    """The adapter's connection kind: the warehouse's one kind. Snowflake has two: the native
+    connector, and the ADBC path for a map that asks for it with that path's own option. No way of
+    writing the account, the user or a secret picks the ADBC path."""
     if warehouse == "snowflake":
-        keys = set(options)
-        if _SNOWFLAKE_NATIVE_ONLY & keys:
-            return "snowflake_native"
-        if _SNOWFLAKE_ADBC_ONLY & keys:
-            return "snowflake_adbc"
-        if not _SNOWFLAKE_SECRETS & keys and {"account", "user"} & keys:
-            return "snowflake_adbc"
-        return "snowflake_native"
+        return "snowflake_adbc" if _SNOWFLAKE_ADBC_OPTION in options else "snowflake_native"
     if warehouse == "duckdb":
         return "duckdb"
     from semantic_rails.dialects import warehouse_connector
