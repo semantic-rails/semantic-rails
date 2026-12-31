@@ -98,6 +98,7 @@ def binds_parameters(warehouse: str, options: Mapping[str, object] | None = None
         "motherduck_native",
         "ducklake_native",
         "bigquery_native",
+        "databricks_native",
     )
 
 

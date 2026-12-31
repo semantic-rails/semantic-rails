@@ -21,17 +21,21 @@ Connection contract (see ``DATABRICKS_CONNECTION_OPTIONS`` in
 
 Every session is opened in UTC, whatever the SQL warehouse's default and the
 package's ``timezone``: see ``_SESSION``.
+
+The values of a statement go as the connector's own typed parameters, by
+position, which it sends beside the text.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
 from ..dialects import DATABRICKS_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError
+from ..sql_preparation import ParameterValue, PreparedQuery, checked_qmark_values
 from .common import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_READ_TIMEOUT_SECONDS,
@@ -66,6 +70,7 @@ class DatabricksNativeAdapter(DbApiAdapter):
     # Honors limits.statement_timeout_ms via Databricks SQL's
     # session-level STATEMENT_TIMEOUT configuration parameter (seconds).
     supports_statement_timeout = True
+    supports_parameters = True
 
     def __init__(self, options: dict[str, Any] | None = None):
         super().__init__()
@@ -164,6 +169,33 @@ class DatabricksNativeAdapter(DbApiAdapter):
             use_cloud_fetch=False,
             _socket_timeout=max(connect_timeout, read_timeout),
         )
+
+    def query_prepared(
+        self,
+        prepared: PreparedQuery,
+        *,
+        limits: dict[str, Any] | None = None,
+        parameters: Sequence[Any] = (),
+    ) -> list[dict[str, Any]]:
+        checked_qmark_values(prepared, parameters)
+        return super().query_prepared(prepared, limits=limits, parameters=parameters)
+
+    def _execute(self, cursor: Any, sql: str, values: tuple[ParameterValue, ...]) -> None:
+        if not values:
+            cursor.execute(sql)
+            return
+        # Of a bare value the connector would read the type itself, a whole number's from its size.
+        driver = import_driver(
+            "databricks.sql.parameters",
+            extra="databricks",
+            connection_kind=self.connection_kind,
+        )
+        kinds = {
+            str: driver.StringParameter,
+            int: driver.BigIntegerParameter,
+            bool: driver.BooleanParameter,
+        }
+        cursor.execute(sql, [kinds[type(value)](value) for value in values])
 
     def _apply_statement_timeout(self, cursor: Any, timeout_seconds: int) -> None:
         cursor.execute(f"SET STATEMENT_TIMEOUT = {int(timeout_seconds)}")
