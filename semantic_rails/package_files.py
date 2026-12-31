@@ -68,6 +68,7 @@ from semantic_rails.shapes import (
     StrictShape,
     Warehouse,
 )
+from semantic_rails.sql_identifiers import names_a_file
 
 Loc = tuple[str | int, ...]
 _COLUMN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -167,7 +168,34 @@ def _warehouse_name(value: str, info: ValidationInfo) -> str:
     )
 
 
-WarehouseName = Annotated[str, AfterValidator(_warehouse_name)]
+_A_VIEW = (
+    "create a view in the database that reads the file, or the table of that name, and "
+    "write table: with the view's name, such as table: email_sends"
+)
+
+
+def _like_a_file(key: str) -> str:
+    return f"{key} is written like a file's name or an address, not a {key} of the database."
+
+
+def _held_by_the_database(value: str, info: ValidationInfo) -> str:
+    """A name that DuckDB would read as a file or an address is `bad_value` on DuckDB."""
+    of_schema = info.field_name in ("schema", "schema_")
+    runs_on = info.data.get("warehouse", _context(info).warehouse)
+    if not names_a_file(f"{value}." if of_schema else value, runs_on):
+        return value
+    said = {
+        "problem": _like_a_file("schema" if of_schema else "table"),
+        "fix": "write schema: as the warehouse names it, such as schema: analytics"
+        if of_schema
+        else _A_VIEW,
+    }
+    raise PydanticCustomError("bad_value", "{problem}", said)
+
+
+WarehouseName = Annotated[
+    str, AfterValidator(_warehouse_name), AfterValidator(_held_by_the_database)
+]
 
 
 # ---------------------------------------------------------------- package.yml
@@ -267,6 +295,14 @@ class PackageFile(OwnerFields):  # package.yml
             problem = f"timezone is not written as the IANA list writes it: {exact}."
             fix = f"write timezone: {exact}"
         raise PydanticCustomError("bad_value", "{problem}", {"problem": problem, "fix": fix})
+
+    @model_validator(mode="after")
+    def _loads_table(self) -> PackageFile:
+        # `_held_by_the_database` reads this name too, where the warehouse is not known yet
+        if self.loads is not None and names_a_file(self.loads.table, self.warehouse):
+            issue = Issue("bad_value", ("loads", "table"), _like_a_file("table"), _A_VIEW)
+            _raise("PackageFile", [issue])
+        return self
 
     @model_validator(mode="after")
     def _connection_keys(self) -> PackageFile:

@@ -170,7 +170,7 @@ example below uses one model for a dated lookup and another to count changes.
 
 | Key | Value |
 |---|---|
-| `table` | required: the table or view; a name with dots overrides `schema` |
+| `table` | required: the table or view; a name with dots overrides `schema`. On DuckDB, MotherDuck and DuckLake a name that ends like a data file's, such as `plans.csv` or `raw.json`, is `bad_value`: create a view that reads the file, or the table of that name, and name the view |
 | `unique` | optional list of one or more columns that together identify a row |
 | `distinct` | optional list of physical columns to keep once per complete tuple in a lookup |
 | `as_of` | optional last calendar day covered by a completed load, e.g. `as_of: 2026-01-31`. Update the date when a new load completes. It applies to every measure of this model, including a status count with no clock. Write `as_of: loads` to read the day from the warehouse on each run ([below](#covered-days-from-a-warehouse-table)). |
@@ -214,6 +214,8 @@ measures:
 - The loads table must be a separate table from model tables: a package that names the table of a
   model or of its `rollups` is refused as `loads_table_is_a_model`. Letter case and quote marks do
   not make a name another one, and neither does a database that only one of the two names gives.
+- On DuckDB, MotherDuck and DuckLake its name follows the rule of a model's `table:`: one that ends
+  like a data file's, or is written like an address, is `bad_value`.
 - `from` and `through` are DATE columns, and both days are covered. A timestamp is not taken as a
   day: cast it in a view.
 - `from` may be left out of `loads:`, or blank in a row. The first covered day is then not known,

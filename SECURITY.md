@@ -36,11 +36,11 @@ A program that embeds the Python API can limit one caller with `caller_view` (hi
 row conditions); [docs/QUERY_CALL.md](docs/QUERY_CALL.md) states what it holds and the limits
 of a row condition. The MCP servers and the command line take no caller view.
 
-## Probe SQL Surface
+## Table Names From A Package
 
-Authored `table:` identifiers from package YAML flow into the column-reachability probe
-(`semantic-rails check`).
-Each dotted part is validated against a strict SQL-identifier regex
-before any DESCRIBE or `information_schema.columns` lookup runs, and Snowflake probes use
-parameter binds. An adversarial package cannot mutate the probe SQL by authoring a malicious
-identifier; the check reports a `columns_exist` failure that names the table's line instead.
+DuckDB reads a file or an address where the database has no table of that name. On DuckDB,
+MotherDuck and DuckLake, a `table:` or `schema:` in package YAML that DuckDB would read so is refused
+when the package loads, the table of `loads:` included. A view in the database may still read files.
+
+A package can name every table and view that its connection may read: limit what the connection
+sees, not what the package says.
