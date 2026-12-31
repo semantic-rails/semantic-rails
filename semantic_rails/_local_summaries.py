@@ -64,8 +64,15 @@ def local_summaries(
                 return None
             out[f"c{i}_median"] = median
         if kind in _ORDERED:
-            out[f"c{i}_min"], out[f"c{i}_max"] = min(known), max(known)
+            order = _moment if kind is dt.datetime else None
+            out[f"c{i}_min"], out[f"c{i}_max"] = min(known, key=order), max(known, key=order)
     return out
+
+
+def _moment(value: dt.datetime) -> dt.datetime:
+    """What a time is ordered by. Python orders two times of one zone by the clock, which shows an
+    hour twice when it goes back: a time with a zone is ordered in UTC, as the warehouse does."""
+    return value if value.tzinfo is None else value.astimezone(dt.UTC)
 
 
 def _plain(value: Any) -> bool:
