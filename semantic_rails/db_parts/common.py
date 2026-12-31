@@ -21,7 +21,7 @@ import importlib
 import os
 import re
 from abc import abstractmethod
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any
 
@@ -30,7 +30,7 @@ from ..dialects import (
     normalize_connection_option_name,
 )
 from ..errors import SemanticLayerError, query_execution_error
-from ..sql_preparation import PreparedQuery
+from ..sql_preparation import ParameterValue, PreparedQuery, checked_bound_values
 from .base import (
     QueryRows,
     WarehouseAdapter,
@@ -349,6 +349,9 @@ class DbApiAdapter(WarehouseAdapter):
     True`` and override :meth:`_apply_statement_timeout` /
     :meth:`_reset_statement_timeout` with the warehouse-native mechanism
     (e.g. Postgres ``SET statement_timeout``).
+
+    Parameters: a subclass whose driver sends values apart from the SQL sets
+    ``supports_parameters = True``. Any other refuses a statement with parameters.
     """
 
     engine = "dbapi"
@@ -390,10 +393,23 @@ class DbApiAdapter(WarehouseAdapter):
         """
         return nullcontext()
 
+    def _execute(self, cursor: Any, sql: str, values: tuple[ParameterValue, ...]) -> None:
+        """Run ``sql``, its values beside it."""
+        if values:
+            cursor.execute(sql, values)
+        else:
+            cursor.execute(sql)
+
     def query_prepared(
-        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
+        self,
+        prepared: PreparedQuery,
+        *,
+        limits: dict[str, Any] | None = None,
+        parameters: Sequence[Any] = (),
     ) -> list[dict[str, Any]]:
-        reject_parameters(prepared, self)
+        if not self.supports_parameters:
+            reject_parameters(prepared, self)
+        values = checked_bound_values(prepared, parameters)
         timeout_s = _limit_timeout_seconds(limits)
         use_timeout = timeout_s > 0 and self.supports_statement_timeout
         try:
@@ -414,14 +430,14 @@ class DbApiAdapter(WarehouseAdapter):
                             "export_sink"
                         ):
                             description, fetched = materialized_duckdb_result(
-                                cursor, prepared.sql, max_rows=_limit_max_rows(limits)
+                                cursor, prepared.sql, values, max_rows=_limit_max_rows(limits)
                             )
                             columns = [col[0] for col in description]
                             rows: list[dict[str, Any]] = QueryRows(
                                 [dict(zip(columns, row, strict=False)) for row in fetched]
                             )
                         else:
-                            cursor.execute(prepared.sql)
+                            self._execute(cursor, prepared.sql, values)
                             rows = rows_from_cursor(cursor, limits=limits)
                     return restore_column_names(_clip_rows(rows, limits), prepared)
                 finally:
@@ -441,6 +457,8 @@ class DbApiAdapter(WarehouseAdapter):
 
 
 class DuckDbApiAdapter(DbApiAdapter):
+    supports_parameters = True
+
     def _time_zone_scope(self, cursor: Any, zone: str) -> AbstractContextManager[Any]:
         set_duckdb_time_zone(cursor, zone)
         return nullcontext()

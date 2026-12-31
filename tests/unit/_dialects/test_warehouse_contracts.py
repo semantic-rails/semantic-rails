@@ -154,9 +154,7 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         assert all(value not in sql for value in values)
 
 
-@pytest.mark.parametrize(
-    "warehouse", ("bigquery", "databricks", "athena", "ducklake", "motherduck")
-)
+@pytest.mark.parametrize("warehouse", ("bigquery", "databricks", "athena"))
 def test_native_connection_without_binding_refuses_before_open(
     package_on, warehouse, regional_view, monkeypatch
 ):

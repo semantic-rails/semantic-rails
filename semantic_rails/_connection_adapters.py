@@ -95,6 +95,8 @@ def binds_parameters(warehouse: str, options: Mapping[str, object] | None = None
         "snowflake_native",
         "snowflake_adbc",
         "clickhouse_native",
+        "motherduck_native",
+        "ducklake_native",
     )
 
 
