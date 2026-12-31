@@ -38,7 +38,6 @@ from semantic_rails.sql_ast import (
 )
 
 from ._context import ComparisonOperand, Ctx, Unsupported, written
-from ._lower import row_value
 
 
 def check_pairs(
@@ -311,7 +310,7 @@ def _operand_types(
         values = []
         for i, (operand, path) in enumerate(operands.items()):
             if isinstance(operand, str):
-                expr = row_value(ctx, ctx.package.measures[operand].tree.argument, source.column)
+                expr = source.value(ctx.package.measures[operand].tree.argument)
             else:
                 _, col_name, col_quoted = _operand_parts(operand)
                 if path is None:

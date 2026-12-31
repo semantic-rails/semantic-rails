@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
@@ -59,10 +60,20 @@ from ._context import (
 )
 
 
-class Column(Protocol):
-    """The column a name of a row value reads, given the name and whether it was quoted."""
-
+class _Read(Protocol):
     def __call__(self, name: str, /, *, quoted: bool = False) -> SqlExpr: ...
+
+
+@dataclass(frozen=True)
+class Column:
+    """The column a name of a row value reads, given the name and whether it was quoted; and for a
+    derived column what it is written as, a row value (None for a column of the table)."""
+
+    read: _Read
+    written_as: Callable[[str], Any | None] = lambda name: None
+
+    def __call__(self, name: str, *, quoted: bool = False) -> SqlExpr:
+        return self.read(name, quoted=quoted)
 
 
 # A reference of a condition: its expression, and whether it is a clock (read as a moment).
@@ -90,6 +101,8 @@ def _is_null(value: Any) -> bool:
 
 def row_value(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
     """A row value of the grammar over one table's columns."""
+    if ctx.zone != "UTC":  # in UTC a clock is read as it is stored, whatever it was made from
+        value = _written_out(value, column)
     if isinstance(value, Reference):
         if len(value.steps) != 1:
             raise Unsupported(written(value), "a row value reads its own table's columns only")
@@ -115,6 +128,26 @@ def row_value(ctx: Ctx, value: Any, column: Column) -> SqlExpr:
     if isinstance(value, CallNode):
         return _call(ctx, value, column)
     raise Unsupported(None, "a part of this row value cannot be read here")
+
+
+def _written_out(value: Any, column: Column) -> Any:
+    """``value`` with what each derived column is written as in place of its name. How a clock is
+    read depends on what it was made from, and its name does not say. A name in a condition stays:
+    it is compared, and no clock is read there."""
+    if isinstance(value, Reference) and len(value.steps) == 1:
+        made_from = column.written_as(value.steps[0].name)
+        return value if made_from is None else made_from
+    if isinstance(value, If):
+        yes, no = (_written_out(part, column) for part in (value.then, value.otherwise))
+        return replace(value, then=yes, otherwise=no)
+    if isinstance(value, Negative):
+        return replace(value, operand=_written_out(value.operand, column))
+    if isinstance(value, Arithmetic):
+        left, right = (_written_out(part, column) for part in (value.left, value.right))
+        return replace(value, left=left, right=right)
+    if isinstance(value, CallNode):
+        return replace(value, args=tuple(_written_out(arg, column) for arg in value.args))
+    return value
 
 
 def _columns_only(column: Column) -> Resolve:

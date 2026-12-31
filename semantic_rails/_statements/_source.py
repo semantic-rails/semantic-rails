@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from semantic_rails.dialects import BigQueryDialect, ClickHouseDialect
 from semantic_rails.grammar import Reference
@@ -40,7 +40,7 @@ from semantic_rails.sql_ast import (
 
 from ._comparison import check_pairs
 from ._context import Ctx, SessionTime, Unsupported, ViewTest, all_of, paired, written
-from ._lower import condition, row_value
+from ._lower import Column, condition, row_value
 from ._shown import Shown, aliases_in, conjuncts, plain_tests, renamed
 
 if TYPE_CHECKING:
@@ -118,19 +118,29 @@ class Source:
         """A column of a model read under ``alias``; a derived column is its expression."""
         alias = alias or self.alias
         model = model or self.model
+        made_from = self.written_as(name, model)
+        if made_from is None:
+            return SqlIdentifier([alias, name], quoted=quoted)
+        stored = Column(lambda real, *, quoted=False: SqlIdentifier([alias, real], quoted=quoted))
+        return row_value(self.ctx, made_from, stored)
+
+    def written_as(self, name: str, model: str | None = None) -> Any | None:
+        """What a derived column of ``model`` is written as, the columns it compares noted for the
+        type check; None for a column of the table."""
+        model = model or self.model
         derived = self.ctx.model(model).derived.get(name)
         if derived is None:
-            return SqlIdentifier([alias, name], quoted=quoted)
+            return None
         check_pairs(
             self.ctx,
             derived.value,
             lambda ref: (model, ref.steps[0].name, ref.steps[0].quoted),
         )
-        return row_value(
-            self.ctx,
-            derived.value,
-            lambda real, *, quoted=False: SqlIdentifier([alias, real], quoted=quoted),
-        )
+        return derived.value
+
+    def value(self, value: Any) -> SqlExpr:
+        """A row value over the counted table's columns, as a measure takes it from each row."""
+        return row_value(self.ctx, value, Column(self.column, self.written_as))
 
     def snapshot_member(self, entity: str | None, measure: str) -> SqlExpr:
         """A snapshot without an entity holds one level on each recorded day."""

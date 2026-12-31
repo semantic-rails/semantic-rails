@@ -418,7 +418,7 @@ class _Run:
             read = _profiler.own_column(spelled)
             return self.ctx.clock_of(read, self.kind(model, written))
 
-        return _lower(self.ctx, derived.value, column)
+        return _lower(self.ctx, derived.value, Column(column))
 
     @cached_property
     def ctx(self) -> _CheckCtx:
