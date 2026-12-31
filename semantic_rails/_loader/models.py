@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from types import MappingProxyType
 
 from semantic_rails._loader.state import _LoadState
@@ -16,7 +17,7 @@ from semantic_rails.grammar import (
     parse,
     print_tree,
 )
-from semantic_rails.package_files import MeasureLong, measure_text
+from semantic_rails.package_files import MeasureLong, is_rename, measure_text
 from semantic_rails.package_model import (
     ClockDef,
     DerivedColumn,
@@ -27,6 +28,12 @@ from semantic_rails.package_model import (
     SnapshotDef,
     same_table,
 )
+
+
+def _stored(column: str, derived: Mapping[str, DerivedColumn]) -> str:
+    """The table's own column: the one a rename stands for, or the column itself."""
+    value = derived[column].value if column in derived else None
+    return value.steps[0].name if value is not None and is_rename(value) else column
 
 
 class _ModelDefinitions(_LoadState):
@@ -138,7 +145,9 @@ class _ModelDefinitions(_LoadState):
                 dimensions=tuple(spec.dimensions),
                 measures=tuple(spec.measures),
                 snapshot=snapshot,
-                valid=None if spec.valid is None else (spec.valid[0], spec.valid[1]),
+                valid=None
+                if spec.valid is None
+                else (_stored(spec.valid[0], derived), _stored(spec.valid[1], derived)),
                 shared=spec.shared,
                 rollups=MappingProxyType(rollups),
                 description=spec.description,
