@@ -69,7 +69,6 @@ from semantic_rails.sql_ast import (
     SqlCall,
     SqlCast,
     SqlExpr,
-    SqlIdentifier,
     SqlLiteral,
     SqlTableRef,
 )
@@ -376,7 +375,7 @@ class _Run:
         """Use the same projection as a call, with the catalog's spelling."""
         table = self.table(model)
         columns = tuple(table.spelling(c) or c for c in self.model(model).distinct)
-        return SqlTableRef(table.relation, distinct=columns, quoted=True)
+        return _profiler.table_read(table.relation, columns)
 
     def unread(self, *models: str) -> Listing | None:
         """The catalog read of the first of the models' tables that stopped or failed: a check
@@ -405,7 +404,7 @@ class _Run:
 
         derived = defn.derived.get(name)
         if derived is None:
-            return SqlIdentifier([table.spelling(name) or name], quoted=True)
+            return _profiler.own_column(table.spelling(name) or name)
 
         def column(written: str, *, quoted: bool = False) -> SqlExpr:
             if (
@@ -416,7 +415,7 @@ class _Run:
                 spelled = written.upper()
             else:
                 spelled = table.spelling(written, quoted=quoted) or written
-            read = SqlIdentifier([spelled], quoted=True)
+            read = _profiler.own_column(spelled)
             return self.ctx.clock_of(read, self.kind(model, written))
 
         return _lower(self.ctx, derived.value, column)
@@ -2083,8 +2082,8 @@ class _Run:
         found = _profiler.check_unique(
             self.adapter,
             self.loaded.warehouse,
-            table=SqlTableRef(table.relation, quoted=True),
-            key=[SqlIdentifier([table.spelling(loads.name) or loads.name], quoted=True)],
+            table=_profiler.table_read(table.relation),
+            key=[_profiler.own_column(table.spelling(loads.name) or loads.name)],
             counts_only=self.counts_only,
             full=self.full,
             timeout_s=self.timeout_s,
@@ -2157,13 +2156,13 @@ class _Run:
             return self._not_lowered("load_dates", subject, names, fault)
 
         def column(written: str) -> SqlExpr:
-            return SqlIdentifier([table.spelling(written) or written], quoted=True)
+            return _profiler.own_column(table.spelling(written) or written)
 
         today = self.started.astimezone(ZoneInfo(self.zone)).date()
         found = _profiler.check_load_dates(
             self.adapter,
             self.loaded.warehouse,
-            loads=SqlTableRef(table.relation, quoted=True),
+            loads=_profiler.table_read(table.relation),
             name=column(loads.name),
             first=None if loads.from_ is None else column(loads.from_),
             through=column(loads.through),

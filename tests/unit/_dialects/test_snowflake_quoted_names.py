@@ -283,17 +283,19 @@ measures:
     data_sqls = [s for s in cat.sent if "information_schema." not in s]
     assert any('FROM SHOP."orders"' in s for s in data_sqls)
     counts_sql = next(s for s in data_sqls if "c0_valued" in s)
-    assert 'COUNT("amount")' in counts_sql
-    assert "COUNT(AMOUNT)" in counts_sql
-    assert "COUNT(ORDER_ID)" in counts_sql
+    assert 'COUNT(this_table."amount")' in counts_sql
+    assert "COUNT(this_table.AMOUNT)" in counts_sql
+    assert "COUNT(this_table.ORDER_ID)" in counts_sql
 
     # Sampled profile: sampling CTE quotes both the column and its alias.
     sampled_cat = SnowflakeCatalog(rows=50)
     res_sampled = profile(pkg, "orders", max_rows=5, connection=sampled_cat)
     assert res_sampled.status == "ok", res_sampled.warehouse_error
     sampled_sql = next(s for s in sampled_cat.sent if "sampled AS (" in s)
-    assert '"amount" AS "amount"' in sampled_sql
-    assert "AMOUNT AS AMOUNT" in sampled_sql
+    assert 'this_table."amount" AS "amount"' in sampled_sql
+    assert "this_table.AMOUNT AS AMOUNT" in sampled_sql
+    # The sample is the statement's own, so its name is read as it is defined: not in quotes.
+    assert "FROM sampled AS this_table" in sampled_sql
 
     # Live check: columns_exist passes and key_unique quotes lowercase table name.
     check_cat = SnowflakeCatalog()

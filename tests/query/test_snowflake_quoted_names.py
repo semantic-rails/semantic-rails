@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 import duckdb
+import pytest
 
 from semantic_rails import CallerView, RowCondition, query, values
 from semantic_rails.loader import load_package_texts
@@ -582,3 +583,65 @@ def test_quoted_and_unquoted_semantic_names_answer_identically():
     )
     assert q_view_quoted.verdict == "defined", q_view_quoted
     assert q_view_quoted.rows == q_view_unquoted.rows == [[15]]
+
+
+@pytest.mark.parametrize("key", ["customer_id", "whole_id"])
+def test_snowflake_reads_a_renamed_valid_column_in_the_letter_case_it_is_quoted_in(key):
+    """``"began"`` and ``"ended"`` date a plan's versions; ``BEGAN`` and ``ENDED`` beside them say
+    that none ever held. The answer and the counts beside it read the first two, by
+    a key of the table and by a derived one, for which the table is projected first."""
+    conn = duckdb.connect(":memory:")
+    conn.execute(f'CREATE SCHEMA "{_mangle("SHOP")}"')
+
+    def table(name: str, columns: dict[str, str], rows: str) -> None:
+        held = ", ".join(f'"{_mangle(column)}" {kind}' for column, kind in columns.items())
+        conn.execute(f'CREATE TABLE "{_mangle("SHOP")}"."{_mangle(name)}" ({held})')
+        conn.execute(f'INSERT INTO "{_mangle("SHOP")}"."{_mangle(name)}" VALUES {rows}')
+
+    table(
+        "ORDERS",
+        {"CUSTOMER_ID": "INT", "ORDERED_AT": "TIMESTAMP"},
+        "(7, '2026-01-05'), (7, '2026-02-05')",
+    )
+    dates = dict.fromkeys(("began", "ended", "BEGAN", "ENDED"), "TIMESTAMP")
+    never = "'2030-01-01', '2030-01-02'"
+    table(
+        "PLANS",
+        {"CUSTOMER_ID": "INT", "PLAN": "VARCHAR", **dates},
+        f"(7, 'basic', NULL, '2026-02-01', {never}), (7, 'pro', '2026-02-01', NULL, {never})",
+    )
+    pkg = _load(
+        {
+            "package.yml": "package: shop\nwarehouse: snowflake\nschema: shop\n",
+            "graph.yml": "entities: [customer]\n",
+            "models/orders.yml": (
+                "table: orders\nkeys: {customer_id: foreign customer}\n"
+                "clocks: [ordered_at]\nmeasures: {orders: count() by ordered_at}\n"
+            ),
+            "models/plans.yml": f"""\
+table: plans
+keys: {{{key}: unique customer}}
+derived:
+  whole_id: customer_id + 0
+  valid_from: '"began"'
+  valid_to: '"ended"'
+valid: [valid_from, valid_to]
+dimensions: [plan]
+""",
+        }
+    )
+    executor = SnowflakeStandInExecutor(conn)
+    call = {
+        "metrics": ["orders"],
+        "by": ["customer.plan"],
+        "time": {"now": "2026-04-01T00:00:00Z"},
+    }
+    reply = query(pkg, call, connection=executor)
+    assert reply.verdict == "defined", reply
+    assert (reply.rows, reply.not_measured) == ([["basic", 1], ["pro", 1]], [])
+    assert {u.case: u.rows for u in reply.unmatched if u.step == "customer"} == {
+        "blank_key": 0,
+        "no_member": 0,
+        "no_version": 0,
+        "two_versions": 0,
+    }

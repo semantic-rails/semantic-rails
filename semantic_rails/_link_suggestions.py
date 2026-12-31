@@ -12,7 +12,6 @@ from semantic_rails._live_checks import _Lines, _NotLowered, _Run
 from semantic_rails.db_parts.base import WarehouseAdapter
 from semantic_rails.dialects import dialect_for_warehouse
 from semantic_rails.package_model import LoadedPackage
-from semantic_rails.sql_ast import SqlIdentifier
 
 PAIR_LIMIT = 256  # link comparisons run unless the caller sets a cap; the time limit bounds both
 
@@ -136,7 +135,7 @@ def suggest_links(
             adapter,
             loaded.warehouse,
             table=run.source(target.model),
-            key=[SqlIdentifier([target.column], quoted=True)],
+            key=[sql.own_column(target.column)],
             as_of=as_of,
             **options(),
         )
@@ -151,10 +150,7 @@ def suggest_links(
         model: str, column: str, target: _Target, as_of: Any, target_rows: int
     ) -> tuple[dict[str, Any] | None, bool]:
         """A positive proposal, and whether this comparison covered its whole population."""
-        keys = (
-            [SqlIdentifier([column], quoted=True)],
-            [SqlIdentifier([target.column], quoted=True)],
-        )
+        keys = [sql.own_column(column)], [sql.own_column(target.column)]
         lookup = sql.MemberLookup(run.source(target.model), *keys, as_of)
         found = sql.check_link(
             adapter, loaded.warehouse, table=run.source(model), lookup=lookup, **options()

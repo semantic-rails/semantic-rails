@@ -139,9 +139,9 @@ def pkg_on_clickhouse(pigeon_files):
 
 
 @pytest.fixture(scope="session")
-def pkg_on_bigquery(pigeon_files):
-    """Pigeon on BigQuery, whose native adapter does not bind parameters."""
-    return _on_warehouse(pigeon_files, "bigquery")
+def pkg_on_athena(pigeon_files):
+    """Pigeon on Athena, whose native adapter does not bind parameters."""
+    return _on_warehouse(pigeon_files, "athena")
 
 
 # `conversion(base, converted per <entity>, within <n> <unit>)`, each operand an event count on a

@@ -23,9 +23,8 @@ The connection rules:
   (`/* semantic-rails: unmatched */`), never part of the reply's `sql` either. An executor is sent
   the text unmarked, exactly as the reply holds it.
 - **Binding.** A statement's values are sent apart from its text, one per placeholder, on a
-  warehouse whose adapter binds (DuckDB, ClickHouse, PostgreSQL and Snowflake). A
-  statement with placeholders is never sent to one that does not. The engine writes no value into
-  SQL text, an error or a log.
+  warehouse whose adapter binds (every one but Athena's). A statement with placeholders is never
+  sent to one that does not. The engine writes no value into SQL text, an error or a log.
 - **An executor**: a `connection=` that is no mapping and has a callable `execute` is used through
   the same door (`_connection_executor.ExecutorAdapter`): no driver is opened, every statement goes
   to `execute` in order, nothing is closed, and its rows are read by the statement's own column
@@ -566,11 +565,18 @@ class WarehouseConnection:
         return rows
 
     def _overran(self, hidden: tuple[str, ...]) -> WarehouseError:
+        """A statement still running after the call's bound and its grace: the message says
+        whether the adapter could ask it to stop."""
+        why = (
+            "statement did not stop when asked"
+            if getattr(self.adapter, "supports_statement_timeout", False)
+            else "adapter cannot cancel a running statement"
+        )
         return warehouse_error(
             "timeout",
             f"The call's warehouse time reached timeout_s ({self._timeout_s:g} s) and the "
-            f"{self.warehouse} statement did not stop when asked; the call stopped waiting for "
-            "it, and the warehouse may still finish it.",
+            f"{self.warehouse} {why}; the call stopped waiting for it, and the warehouse may "
+            "still finish it.",
             hidden=hidden,
         )
 

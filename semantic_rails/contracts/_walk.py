@@ -430,7 +430,7 @@ class _Walker:
 
         def read(source: Source) -> list[SqlExpr]:
             source.where += source.covers(source.alias, model.name, self._moment())
-            return [source.column(column) for column in model.valid or ()]
+            return source.version_dates(source.alias, model.name)
 
         return self._statement(f"valid:{model.name}", model.name, read)
 

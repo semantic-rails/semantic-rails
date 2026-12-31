@@ -196,20 +196,42 @@ class Source:
         steps = (step for step in self._steps if isinstance(step, _Lookup))
         return next((step.shown for step in steps if step.table.alias == alias), ())
 
+    def version_dates(self, alias: str, model: str) -> list[SqlExpr]:
+        """The two columns of ``valid:``, in quotes where the rename of one writes it so."""
+        defn = self.ctx.model(model)
+        assert defn.valid is not None
+        return [
+            SqlIdentifier([alias, column], quoted=column in defn.valid_in_quotes)
+            for column in defn.valid
+        ]
+
     def covers(self, alias: str, model: str, moment: SqlExpr) -> list[SqlExpr]:
         """A version covers the moment: from blank or at or before it, to blank or after it. The
         version's dates are read as a clock is, as wall times in the package's zone, like the
-        moment."""
-        valid = self.ctx.model(model).valid
-        assert valid is not None
-        start = self.ctx.local(SqlIdentifier([alias, valid[0]]))
-        end = self.ctx.local(SqlIdentifier([alias, valid[1]]))
+        moment: a date begins at midnight on the zone's clock.
+
+        Where a date of the version and the moment both have a time of day, the two are compared
+        as moments, in UTC (``Ctx.utc``). Their wall times may stand in another order: when the
+        zone sets its clocks back, an hour is shown twice."""
+        dates = self.version_dates(alias, model)
+        start, end = (self.ctx.local(date) for date in dates)
         if isinstance(moment, SqlLiteral) and not isinstance(self.ctx.dialect, BigQueryDialect):
             # now, with its time of day, which BigQuery does not compare with a date
             start, end = SessionTime.stored(start), SessionTime.stored(end)
+        tests: list[SqlExpr] = [SqlBinary(start, "<=", moment), SqlBinary(end, ">", moment)]
+        at = self.ctx.utc_of(moment)
+        if at is not None:
+            for i, (date, test) in enumerate(zip(dates, ("<=", ">"), strict=True)):
+                # A moment is blank where its clock is a date: then the wall times decide, as a
+                # day is counted. Written with tests alone, and the same for a clock as for now,
+                # so that the check of a caller's view finds its conditions in it (``seam``).
+                own = self.ctx.utc(date)
+                a_day = SqlBinary(SqlIsNull(own), "OR", SqlIsNull(at))
+                by_wall = SqlBinary(a_day, "AND", tests[i])
+                tests[i] = SqlBinary(SqlBinary(own, test, at), "OR", by_wall)
         return [
-            SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", moment)),
-            SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", moment)),
+            SqlBinary(SqlIsNull(start), "OR", tests[0]),
+            SqlBinary(SqlIsNull(end), "OR", tests[1]),
         ]
 
     def key_on(self, at: Carried, on: Sequence[str], entity: str) -> tuple[SqlExpr, ...]:
@@ -494,11 +516,11 @@ class Source:
                 SqlField(value if shown is None else shown.only(value), f"v{i}")
                 for i, value in enumerate(member.values)
             ]
-            valid = self.ctx.model(member.model).valid
-            if member.moment is not None and valid is not None:
+            if member.moment is not None and self.ctx.model(member.model).valid is not None:
+                dates = inner.version_dates(inner.alias, member.model)
                 fields += [
-                    SqlField(self.ctx.local(inner.column(valid[0])), "s"),
-                    SqlField(self.ctx.local(inner.column(valid[1])), "e"),
+                    SqlField(self.ctx.local(date), name)
+                    for date, name in zip(dates, ("s", "e"), strict=True)
                 ]
             ctes.append(SqlCte(member.alias, inner.select(fields, distinct=True)))
         return ctes

@@ -95,7 +95,7 @@ class _Key:
         return f"{self.table}." + (cols if len(self.columns) == 1 else f"({cols})")
 
     def expressions(self) -> sql.Key:
-        return [sql._col("", c, quoted=True) for c in self.columns]
+        return [sql.own_column(c) for c in self.columns]
 
 
 def _endpoint(text: str) -> _Key:
@@ -146,10 +146,11 @@ class _Batch:
         size = 0
         for i, table in enumerate(tables[offset:], offset):
             rows = "?"
-            if self.warehouse == "duckdb" and table.kind == "table":
+            path = self.listing.relations.get(table.name)
+            if self.warehouse == "duckdb" and table.kind == "table" and path is not None:
                 # DuckDB can count base tables from metadata. Never scan every view.
                 with contextlib.suppress(sql._Failed, sql._Stopped):
-                    rows = str(sql._count(session, SqlTableRef(self.listing.relations[table.name])))
+                    rows = str(sql._count(session, SqlTableRef(path)))
             declared = {c for key in table.declared_keys for c in key}
             types: dict[str, list[str]] = defaultdict(list)
             for col in table.columns:
@@ -180,14 +181,14 @@ class _Batch:
     def solve(self, folder: Path, args: dict[str, Any], activity: Coverage) -> str:
         groups, pairs = _group(args)
         tables = {t.name: t for t in self.listing.tables or ()}
-        relations = {
-            name: SqlTableRef(table, quoted=True) for name, table in self.listing.relations.items()
-        }
+        relations = {name: sql.table_read(t) for name, t in self.listing.relations.items()}
         keys = dict.fromkeys(key for group in [*groups.values(), *pairs] for key in group)
         types = {}
         for key in keys:
             if key.table not in tables:
                 raise _Invalid(f"Unknown table {key.table}. Use list_tables.")
+            if key.table not in relations:
+                raise _Invalid(f"{key.table}: {sql.DOTTED_NAME}.")
             cols = {col.name: col.type for col in tables[key.table].columns}
             if (
                 not key.columns
@@ -283,10 +284,8 @@ class _Batch:
                         f"{key} repeated. Wide projection untested. If a lookup is intended, review distinct: attributes and verify key_unique."
                     )
                     continue
-                ref = SqlTableRef(
-                    relations[key.table].name,
-                    distinct=tuple(c.name for c in tables[key.table].columns),
-                    quoted=True,
+                ref = sql.table_read(
+                    relations[key.table].name, tuple(c.name for c in tables[key.table].columns)
                 )
                 projected = profile(key, ref)
                 if (

@@ -114,6 +114,49 @@ def test_a_clock_of_each_type_gives_its_wall_time(
     assert found == [*(dt.datetime(2026, *at) for at in expected), None]
 
 
+@pytest.mark.parametrize(
+    ("warehouse", "type_name", "column_type", "session"),
+    [
+        (name, kind, held, session)
+        for name, kinds in TYPES.items()
+        for kind, held in kinds.items()
+        # the package's own zone too, where a warehouse's session can have one
+        for session in ([SESSION[name], "America/Denver"] if name in SESSION else ["UTC"])
+    ],
+)
+def test_a_clock_of_each_type_gives_its_moment_in_utc(
+    hosted_sql_on_duckdb, stand_in, warehouse, type_name, column_type, session
+):
+    """A dated lookup compares two moments by this (`SqlDialect.utc_time`): a plain timestamp as
+    stored, an instant in UTC whatever the session's zone, and a date as blank. In Denver the
+    clocks go back at 08:00 UTC on 1 November 2026: 07:40 and 08:30 UTC show 01:40 and then
+    01:30, and their moments keep their order where their wall times do not."""
+    dialect = dialect_for_warehouse(warehouse)
+    column = SqlIdentifier(["c", "held_at"])
+    fields = [
+        SqlField(dialect.utc_time(column), "moment"),
+        SqlField(dialect.wall_time(column, "America/Denver"), "wall"),
+    ]
+    read = SqlSelect(select=fields, from_table=SqlTableRef("clocks", "c"))
+    db = stand_in(warehouse, type_name, session)
+    db.execute(f"CREATE TABLE clocks (n INTEGER, held_at {column_type})")
+    if column_type == "DATE":
+        stored, moments = "(1, '2026-11-01'), (2, '2026-11-01')", [None, None]
+    else:
+        end = "+00" if column_type == "TIMESTAMPTZ" else ""
+        stored = f"(1, '2026-11-01 07:40:00{end}'), (2, '2026-11-01 08:30:00{end}')"
+        moments = [dt.datetime(2026, 11, 1, 7, 40), dt.datetime(2026, 11, 1, 8, 30)]
+    db.execute("SET TimeZone = 'UTC'")  # the rows are written in UTC, and read in the session's
+    db.execute(f"INSERT INTO clocks VALUES {stored}, (3, NULL)")
+    db.execute(f"SET TimeZone = '{session}'")
+    found = db.execute(hosted_sql_on_duckdb(read, warehouse) + " ORDER BY c.n").fetchall()
+    assert [row[0] for row in found] == [*moments, None]
+    if column_type != "DATE":
+        # the later moment shows the earlier clock
+        assert found[0][1] == dt.datetime(2026, 11, 1, 1, 40)
+        assert found[1][1] == dt.datetime(2026, 11, 1, 1, 30)
+
+
 # What a UTC package counts of bills of 1, 2, 4 and 8 in January and February: a clock of each
 # type, and the zone of the session. The engine's own session is in UTC. In another zone, which
 # only a host's executor can have, a plain timestamp and a date give the same answer, and an

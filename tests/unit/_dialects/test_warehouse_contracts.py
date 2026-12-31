@@ -104,6 +104,33 @@ def regional_view():
     )
 
 
+@pytest.mark.parametrize("warehouse", supported_warehouses())
+@pytest.mark.parametrize("word", ("contains", "starts_with", "ends_with"))
+def test_a_text_word_of_a_row_condition_has_a_value_for_each_placeholder(
+    package_on, warehouse, word
+):
+    statements = []
+
+    def execute(sql, values):  # the type of the column compared, and else no rows
+        statements.append((sql, values))
+        return [{"takes0": "String"}] if "takes0" in sql else []
+
+    text = "50%_o'k"
+    where = f"region {word} :a or not region {word} :b"
+    view = CallerView(
+        row_conditions={"account": RowCondition(where=where, params={"a": text, "b": "z"})}
+    )
+    executor = Mock(supports_parameters=True, execute=execute)
+    out = query(package_on(warehouse), COUNT, caller_view=view, connection=executor)
+    assert out.verdict == "defined" and out.warehouse_error is None
+    places = dialect_for_warehouse(warehouse).case_fold.count("{")
+    condition = [text] * places + ["z"] * places  # as often as the statement holds it
+    for sql, values in statements:
+        assert len(re.findall(r"\?|\$\d+", sql)) == len(values) > 0
+        assert list(values) == condition * (len(values) // len(condition))
+        assert text not in sql
+
+
 @pytest.mark.parametrize("warehouse", WAREHOUSES)
 def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
     package_on, warehouse, regional_view
@@ -127,15 +154,12 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         assert all(value not in sql for value in values)
 
 
-@pytest.mark.parametrize(
-    "warehouse", ("bigquery", "databricks", "athena", "ducklake", "motherduck")
-)
 def test_native_connection_without_binding_refuses_before_open(
-    package_on, warehouse, regional_view, monkeypatch
+    package_on, regional_view, monkeypatch
 ):
     open_adapter = Mock(side_effect=AssertionError("refused call reached a driver"))
     monkeypatch.setattr("semantic_rails._connection.open_adapter", open_adapter)
-    out = query(package_on(warehouse), COUNT, caller_view=regional_view, connection={})
+    out = query(package_on("athena"), COUNT, caller_view=regional_view, connection={})
     assert (out.verdict, out.reason, out.sql) == ("not_available", "unsupported", None)
     open_adapter.assert_not_called()
 
@@ -476,6 +500,38 @@ def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypat
         assert call.kwargs["job_config"].connection_properties == [("time_zone", "UTC")]
 
 
+def test_bigquery_native_sends_the_values_of_a_row_condition_beside_the_statement(
+    package_on, monkeypatch, regional_view
+):
+    client = Mock()
+
+    def job(sql, **_):  # the types of the two columns compared, and else no rows
+        rows = [{"takes0": "STRING", "takes1": "STRING"}] if "takes0" in sql else []
+        return Mock(result=Mock(return_value=rows))
+
+    client.query.side_effect = job
+    driver = SimpleNamespace(
+        Client=Mock(return_value=client),
+        QueryJobConfig=SimpleNamespace,
+        ConnectionProperty=Mock(),
+        ScalarQueryParameter=lambda name, kind, value: (name, kind, value),
+    )
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.bigquery.import_driver", lambda *args, **kw: driver
+    )
+    connection = {"project": "example"}
+    out = query(package_on("bigquery"), COUNT, connection=connection, caller_view=regional_view)
+    assert out.verdict == "defined", out.warehouse_error
+    assert any("/* semantic-rails: answer */" in c.args[0] for c in client.query.call_args_list)
+    expected = {"region": "O'Brien region", "plan": "subscriber-plan"}
+    for call in client.query.call_args_list:
+        sql, bound = call.args[0], call.kwargs["job_config"].query_parameters
+        slots = re.findall(r"\.(region|plan) END = \?", sql)
+        assert bound == [(None, "STRING", expected[slot]) for slot in slots]
+        assert bound and sql.count("?") == len(bound)
+        assert not any(value in sql for value in expected.values())
+
+
 def test_databricks_native_tags_statement_and_sets_timeout(package_on, monkeypatch):
     cursor = Mock(description=[], fetchall=Mock(return_value=[]), fetchmany=Mock(return_value=[]))
     driver = Mock()
@@ -497,6 +553,34 @@ def test_databricks_native_tags_statement_and_sets_timeout(package_on, monkeypat
     for call in driver.connect.call_args_list:
         assert call.kwargs["session_configuration"] == {"timezone": "UTC"}
     assert not any("zone" in sql.split("SELECT")[0].lower() for sql in statements)
+
+
+def test_databricks_native_sends_the_values_of_a_row_condition_beside_the_statement(
+    package_on, monkeypatch, regional_view
+):
+    cursor, driver = Mock(), Mock(StringParameter=lambda value: ("STRING", value))
+
+    def execute(sql, values=()):  # the types of the two columns compared, and else no rows
+        types = [("string", "string")] if "takes0" in sql else []
+        cursor.description = [("takes0",), ("takes1",)] if types else []
+        cursor.fetchall.return_value = cursor.fetchmany.return_value = types
+
+    cursor.execute.side_effect = execute
+    driver.connect.return_value.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.databricks.import_driver", lambda *args, **kw: driver
+    )
+    connection = {"host": "h", "http_path": "p", "token": "t"}
+    out = query(package_on("databricks"), COUNT, connection=connection, caller_view=regional_view)
+    assert out.verdict == "defined", out.warehouse_error
+    bound = [call.args for call in cursor.execute.call_args_list if len(call.args) == 2]
+    assert any("/* semantic-rails: answer */" in sql for sql, _ in bound)
+    expected = {"region": "O'Brien region", "plan": "subscriber-plan"}
+    for sql, values in bound:
+        slots = re.findall(r"\.(region|plan) END = \?", sql)
+        assert values == [("STRING", expected[slot]) for slot in slots]
+        assert values and sql.count("?") == len(values)
+        assert not any(value in sql for value in expected.values())
 
 
 def test_databricks_with_a_literal_token_opens_in_utc_too(package_on, monkeypatch):

@@ -141,7 +141,8 @@ class Listing(StatementRun):
 
     tables: tuple[TableListing, ...] | None  # None when not reached
     complete: bool  # False when MAX_TABLES or MAX_CATALOG_COLUMNS cut the listing
-    # Each table's name as a statement reads it (`relation`), for the other statements' `table`
+    # Each table's name as a statement reads it (`relation`), for the other statements' `table`; a
+    # table whose own name holds a dot has none
     relations: Mapping[str, str]
 
 
@@ -532,11 +533,14 @@ def _catalog(
         )
         for row in kinds[:MAX_TABLES]
     ]
+    # A dot parts a path, here as in a package's `table:`, so a table whose own name holds one would
+    # be read as another: `shop.a.b` as the table b of a schema a.
     relations = {
         str(row["name"]): relation(
             warehouse, row.get("catalog"), str(row["schema"] or schema), str(row["name"])
         )
         for row in kinds[:MAX_TABLES]
+        if "." not in str(row["name"])
     }
     return listed, complete, relations
 
@@ -550,6 +554,11 @@ def relation(warehouse: str, catalog: object, schema: str, table: str) -> str:
         return f"{catalog}.{schema}.{table}"
     return f"{schema}.{table}"
 
+
+# Why a table is listed and never read, after its name.
+DOTTED_NAME = (
+    "its name holds a dot, which parts a path, so read it through a view with a plain name"
+)
 
 _CONSTRAINT_KEY = ("constraint_schema", "constraint_name", "table_schema", "table_name")
 
@@ -602,6 +611,7 @@ def profile_table(
     snapshot: SnapshotGuess | None = None
     listing: TableListing | None = None
     absent = False
+    dotted = False
     twins: list[str] = []  # tables whose names differ from the one asked only in letter case
     where = f"{catalog}.{schema}" if catalog else schema
 
@@ -627,6 +637,8 @@ def profile_table(
                 "profiled. "
                 "List the schema's tables, and ask again for one of them."
                 if absent
+                else f"{_shown(table)}: {DOTTED_NAME}; nothing was profiled."
+                if dotted
                 else _table_message(table, status, scope, counted, profiled, grains, snapshot)
             ),
             **session.ended(status, error),
@@ -646,6 +658,9 @@ def profile_table(
             twins = sorted(found_one.name for found_one in found)
             return result("failed")
         listing = (same or found)[0]
+        dotted = listing.name not in relations
+        if dotted:
+            return result("failed")
         relation = relations[listing.name]  # the catalog's spelling
         for column in listing.columns:
             family = _family(column.type)
@@ -682,13 +697,13 @@ def _source(
     """The relation the counts read: the table itself, or a sample of its first `sample` rows,
     holding only the columns profiled (the SQL tree has no `SELECT *`)."""
     if sample is None or not names:
-        return SqlTableRef(relation, quoted=True), []
+        return table_read(relation), []
     query = SqlSelect(
-        select=[_field(_col("", name, quoted=True), name, quoted=True) for name in names],
-        from_table=SqlTableRef(relation, quoted=True),
+        select=[_field(own_column(name), name, quoted=True) for name in names],
+        from_table=table_read(relation),
         limit=sample,
     )
-    return SqlTableRef("sampled"), [SqlCte("sampled", query)]
+    return table_read("sampled", quoted=False), [SqlCte("sampled", query)]
 
 
 def _column_counts(
@@ -718,7 +733,7 @@ def _counted_together(
     and the smallest and largest value of a date, time or text column."""
     fields = [_field(_count_all(), "row_count")]
     for index, column in enumerate(columns):
-        ref = _col("", column.name, quoted=True)
+        ref = own_column(column.name)
         fields.append(_field(SqlCall("COUNT", [ref]), f"c{index}_valued"))
         fields.append(_field(SqlCall("COUNT", [ref], distinct=True), f"c{index}_distinct"))
         if column.family in ("time", "text"):
@@ -751,7 +766,7 @@ def _short_lists(
     text = session.dialect.cast_type_name("VARCHAR")
     branches = []
     for index, column in enumerate(short):
-        value = SqlCast(_col("", column.name, quoted=True), text)
+        value = SqlCast(own_column(column.name), text)
         branches.append(
             SqlSelect(
                 select=[
@@ -760,7 +775,7 @@ def _short_lists(
                     _field(_count_all(), "row_count"),
                 ],
                 from_table=source,
-                where=[_not_null(_col("", column.name, quoted=True))],
+                where=[_not_null(own_column(column.name))],
                 group_by=[value],
             )
         )
@@ -861,7 +876,7 @@ def _grain_checks(
         if names in seen or len(seen) >= GRAIN_CHECKS:
             continue
         seen.append(names)
-        grouped: list[SqlExpr] = [_col("", name, quoted=True) for name in names]
+        grouped: list[SqlExpr] = [own_column(name) for name in names]
         declared = declared or names in listing.declared_keys
         flags, support = [], []
         if declared:
@@ -1208,8 +1223,8 @@ def check_link(
     most (`link_orphans` and `key_orphans`).
 
     `key` and `member_key` are SQL-tree expressions of the same length, one per key column, in
-    key-line order: a column, or a derived column's expression, naming the columns of its own
-    table unqualified. `table` may be read as a sample of its first `max_rows` rows unless
+    key-line order: a column, or a derived column's expression, over the `own_column`s of its
+    own `table_read`. `table` may be read as a sample of its first `max_rows` rows unless
     `full`; the member table is always read whole. Unless `counts_only`, up to 3 orphan keys
     with their rows, each beside one key value of the member table."""
     key, member_key, member_table = lookup.source_key, lookup.member_key, lookup.table
@@ -2896,6 +2911,25 @@ def _listing_message(schema: str, listing: Listing) -> str:
 
 def _col(qualifier: str, name: str, *, quoted: bool = False) -> SqlIdentifier:
     return SqlIdentifier([qualifier, name] if qualifier else [name], quoted=quoted)
+
+
+_READ = "this_table"
+
+
+def table_read(
+    relation: str, distinct: tuple[str, ...] = (), *, quoted: bool = True
+) -> SqlTableRef:
+    """A table whose columns a statement reads, each as an `own_column`. Its name and columns are
+    spelled as the catalog spells them (`quoted`), but for a CTE, which the statement names."""
+    return SqlTableRef(relation, _READ, distinct, quoted=quoted)
+
+
+def own_column(name: str) -> SqlIdentifier:
+    """A column of the statement's `table_read`, by the catalog's spelling, with the table before
+    it as in a call. A bare name may be read as something else: `user` is the login on PostgreSQL,
+    `nan` a number on ClickHouse, and there an alias of the statement (`list`, `row_count`) hides
+    the column."""
+    return _col(_READ, name, quoted=True)
 
 
 def _field(expr: SqlExpr, alias: str, *, quoted: bool = False) -> SqlField:

@@ -197,7 +197,7 @@ For Parquet on other warehouses, install `pyarrow`. A refusal or a dry run leave
 | `duckdb`, `postgres`, `clickhouse` | **Tested.** The engine's tests run on DuckDB, PostgreSQL 16 and ClickHouse 24.8. |
 | `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck`, `ducklake` | **Experimental.** The adapter and its SQL dialect ship, with offline contract coverage for Snowflake, BigQuery, and Databricks. Run `semantic-rails check` on your package and compare a few answers by hand before you rely on one. |
 
-DuckDB, PostgreSQL, ClickHouse and Snowflake bind caller row conditions as statement parameters. An injected executor can opt in with `supports_parameters = True`.
+Every connection but Athena's binds caller row conditions as statement parameters. An injected executor can opt in with `supports_parameters = True`.
 The engine refuses a row condition before execution when the selected connection cannot bind it.
 
 ## Docs

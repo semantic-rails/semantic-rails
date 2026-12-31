@@ -550,13 +550,14 @@ print(result.verdict, result.rows_total)
   - On an entity whose only table is dated, two versions of one member that overlap in time
     count a row once for each version. `check` reports the overlap as `valid_overlaps`.
 
-  The ClickHouse adapter binds typed parameters for both `query` and `values`. DuckDB,
-  PostgreSQL and both Snowflake connectors also support native binding. An injected
-  executor that declares `supports_parameters = True` receives the SQL and its values
-  separately: the SQL marks each value with `?` in the order the values are given (`$1`, `$2`
-  on PostgreSQL), on every warehouse. A ClickHouse client takes no `?`, so an executor for
-  ClickHouse writes each one as a parameter of its own client. When the selected connection
-  cannot bind, the engine refuses the condition before sending SQL.
+  The ClickHouse, BigQuery and Databricks adapters bind typed parameters for both `query` and
+  `values`. DuckDB, MotherDuck, DuckLake, PostgreSQL and both Snowflake connectors also support
+  native binding, and Athena has none. An injected executor that declares
+  `supports_parameters = True` receives the SQL and its values separately: the SQL marks each
+  value with `?` in the order the values are given (`$1`, `$2` on PostgreSQL), on every
+  warehouse. A ClickHouse client takes no `?`, so an executor for ClickHouse writes each one as
+  a parameter of its own client. When the selected connection cannot bind, the engine refuses
+  the condition before sending SQL.
 
 ```python
 from collections.abc import Mapping, Sequence
@@ -635,7 +636,8 @@ hold. Where the engine cannot tell, it refuses the call. Five rules follow:
   more digits before the point than a decimal column has, a text that is no UUID beside a UUID
   column, a day before the year 1700 or after 2199 in quotes beside a date or time column. The
   types are read in a statement of their own (`comparison_types`). A `time` window may reach any
-  year.
+  year. A text with half of a surrogate pair in it is not UTF-8, and makes the call
+  `invalid_request`.
 - A literal is written as its column's own type, which is settled before a row is read: a number
   without quotes beside a number column (at most 19 digits before the point and 9 after it), a text
   in quotes beside a text column, `true` or `false` beside a true or false column, and a day or a
@@ -878,7 +880,7 @@ The Query MCP gives engine-managed `query` and `values` calls 30 seconds to open
 and run their statements. Set `--timeout-s 120` for a longer call or `--timeout-s 0` to disable
 the bound. After a timeout, the server waits for connection cleanup before starting another
 managed warehouse call. Dataset exports use the same opening deadline and a warehouse-side streaming
-timeout.
+timeout. MotherDuck has none, so an export there waits for its statement, however long it takes.
 
 The Query MCP sets a 1 GB ceiling on buffer memory for each managed DuckDB connection.
 Use `--duckdb-memory-limit 2GiB` to change it. A smaller connection limit still applies.

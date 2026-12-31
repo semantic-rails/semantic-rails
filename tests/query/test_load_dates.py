@@ -117,6 +117,10 @@ measures: {calls: count()}
                     [("table_name", "text"), ("loaded_from", "date?"), ("loaded_through", "date?")],
                     COVERED,
                 ),
+                "word_loads": (
+                    [('"user"', "text"), ('"desc"', "date?"), ('"end"', "date?")],
+                    COVERED,
+                ),
             },
         )
         self.folder = Path(built.root)
@@ -679,6 +683,17 @@ def test_a_loads_table_that_is_a_models_table_is_never_read(shop):
                 assert reply.time.coverage_through is None
                 assert "2026-03" not in str(reply.message)
         assert shop.ask("calls", package=package, caller_view=view, time=FILLED).rows
+
+
+def test_check_reads_a_loads_table_whose_columns_are_words_of_sql(shop):
+    """Alone, `user` is the login on PostgreSQL, and `end` stops the statement on DuckDB."""
+    plain = {file: (item.status, item.counts) for file, item in check(shop).items()}
+    shop.declared("loads: {table: word_loads, name: user, from: desc, through: end}\n")
+    try:
+        found = check(shop)
+    finally:
+        shop.declared(LOADS)
+    assert {file: (item.status, item.counts) for file, item in found.items()} == plain
 
 
 def test_check_finds_a_loads_table_that_cannot_be_used(shop):

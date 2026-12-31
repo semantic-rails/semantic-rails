@@ -729,3 +729,63 @@ def test_a_metric_long_form_keeps_internal_and_tags(pigeon_texts, load, edit):
     )
     metric = load(pigeon_texts).loaded.metrics["avg_daily_balance"]
     assert (metric.internal, metric.tags) == (True, ("finance",))
+
+
+# DuckDB reads a file or an address of a name like these where the database has no such table.
+LIKE_A_FILE = (
+    "exports/plans.csv",
+    "plans.JSON",
+    "plans.csv.gz",
+    "'*.parquet'",
+    "s3://bucket/plans.parquet",
+    "https://example.com/plans",
+    "https://example.invalid/data",
+    "'https://example.com/plans.csv?page=2'",
+    "json",  # the package's schema and a dot come before it
+    "/data/plans.a_later_format",
+    "'C:\\data\\plans.a_later_format'",
+)
+NOT_LIKE_A_FILE = ("json.plans", "plans_csv", "raw.csvs", "/BIC/AZPLANS", "R/D.plans", "lake.db.x")
+
+
+@pytest.mark.parametrize("warehouse", ["duckdb", "motherduck", "ducklake", "postgres"])
+@pytest.mark.parametrize("value", [*LIKE_A_FILE, *NOT_LIKE_A_FILE])
+def test_a_table_named_like_a_file_is_bad_value_where_duckdb_would_read_one(
+    pigeon_texts, load, edit, line_of, found, warehouse, value
+):
+    edit(pigeon_texts, "package.yml", "warehouse: duckdb\n", f"warehouse: {warehouse}\n")
+    text = edit(pigeon_texts, "models/campaigns.yml", "table: campaigns\n", f"table: {value}\n")
+    at = [f for f in found(load(pigeon_texts), "bad_value") if f.file == "models/campaigns.yml"]
+    if warehouse == "postgres" or value in NOT_LIKE_A_FILE:
+        assert at == []
+    else:
+        assert [f.line for f in at] == [line_of(text, "table:")]
+        assert "create a view" in at[0].fix
+
+
+@pytest.mark.parametrize("warehouse", ["duckdb", "motherduck", "ducklake", "postgres"])
+@pytest.mark.parametrize("value", [*LIKE_A_FILE, *NOT_LIKE_A_FILE])
+def test_a_loads_table_named_like_a_file_is_bad_value_there_too(
+    pigeon_texts, load, edit, line_of, found, warehouse, value
+):
+    loads = f"loads:\n  table: {value}\n  name: table_name\n  through: loaded_through\n"
+    text = edit(
+        pigeon_texts, "package.yml", "warehouse: duckdb\n", f"warehouse: {warehouse}\n{loads}"
+    )
+    at = [f for f in found(load(pigeon_texts), "bad_value") if f.file == "package.yml"]
+    if warehouse == "postgres" or value in NOT_LIKE_A_FILE:
+        assert at == []
+    else:
+        assert [f.line for f in at] == [line_of(text, "table:")]
+        assert "create a view" in at[0].fix
+
+
+@pytest.mark.parametrize(
+    ("value", "refused"),
+    [("/data/plans", True), ("s3://bucket", True), ("'plans.csv?'", True), ("raw.json", False)],
+)
+def test_a_schema_named_like_a_folder_or_an_address_is_bad_value_on_duckdb(
+    pigeon_texts, load, edit, found, value, refused
+):
+    edit(pigeon_texts, "package.yml", "schema: pigeon\n", f"schema: {value}\n")
+    assert [f.file for f in found(load(pigeon_texts), "bad_value")] == ["package.yml"] * refused

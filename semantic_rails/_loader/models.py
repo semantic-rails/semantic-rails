@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 from semantic_rails._loader.state import _LoadState
@@ -16,7 +17,7 @@ from semantic_rails.grammar import (
     parse,
     print_tree,
 )
-from semantic_rails.package_files import MeasureLong, measure_text
+from semantic_rails.package_files import MeasureLong, is_rename, measure_text
 from semantic_rails.package_model import (
     ClockDef,
     DerivedColumn,
@@ -27,6 +28,18 @@ from semantic_rails.package_model import (
     SnapshotDef,
     same_table,
 )
+
+
+def _stored(column: str, derived: Mapping[str, DerivedColumn]) -> str:
+    """The table's own column: the one a rename stands for, or the column itself."""
+    value = derived[column].value if column in derived else None
+    return value.steps[0].name if value is not None and is_rename(value) else column
+
+
+def _in_quotes(columns: Sequence[str], derived: Mapping[str, DerivedColumn]) -> frozenset[str]:
+    """The table's own columns that the renames among ``columns`` write in double quotes."""
+    values = [derived[column].value for column in columns if column in derived]
+    return frozenset(v.steps[0].name for v in values if is_rename(v) and v.steps[0].quoted)
 
 
 class _ModelDefinitions(_LoadState):
@@ -138,7 +151,10 @@ class _ModelDefinitions(_LoadState):
                 dimensions=tuple(spec.dimensions),
                 measures=tuple(spec.measures),
                 snapshot=snapshot,
-                valid=None if spec.valid is None else (spec.valid[0], spec.valid[1]),
+                valid=None
+                if spec.valid is None
+                else (_stored(spec.valid[0], derived), _stored(spec.valid[1], derived)),
+                valid_in_quotes=_in_quotes(spec.valid or (), derived),
                 shared=spec.shared,
                 rollups=MappingProxyType(rollups),
                 description=spec.description,

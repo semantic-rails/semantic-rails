@@ -630,6 +630,9 @@ def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str, l
     fields: list[SqlField] = []
     if moment is not None and any(s.lookup and s.lookup.dated for s in item.steps.values()):
         fields.append(SqlField(moment, "t"))
+        at = None if reader.local is None else ctx.utc_of(reader.local)
+        if at is not None:  # the same moment in UTC, which a version's dates are compared with
+            fields.append(SqlField(at, "tu"))
     elif moment is not None and any(check.case == "blank_clock" for _, check in item.checks):
         fields.append(SqlField(_known(moment), "t"))
     inside = None
@@ -852,7 +855,10 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
     walked: dict[str, tuple[SqlExpr, ...]] = {}  # chain -> the key carried there
     versions: dict[str, str] = {}  # chain of a dated join -> its versions column
     clocks: dict[str, SqlExpr | None] = {}  # chain of an any() step -> the member's own clock
-    row_time = SqlIdentifier([rows, "t"])
+    moments: dict[str, str] = {}  # a members' table read with its clock -> its moment's column
+    row_time: SqlExpr = SqlIdentifier([rows, "t"])
+    if "tu" in item.inputs:
+        row_time = ctx.carries(row_time, SqlIdentifier([rows, "tu"]), True)
     dated = any(step.lookup is not None and step.lookup.dated for step in item.steps.values())
     # the chains of what is read at the moment of a member of an any() step
     at_member = {m.reads for m in measure.moments if m.moment == "member_time"}
@@ -876,17 +882,27 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
     ) -> tuple[SqlTableRef, list[SqlExpr]]:
         """Project derived keys before the left join so a missing row leaves every part NULL.
         A membership lookup needs one row per complete key, however many versions it has. One with
-        ``clocks`` holds their wall times, and is read by its own name."""
+        ``clocks`` holds their wall times, each with its moment in UTC where that is known apart
+        from it (``moments``), and is read by its own name."""
         alias = ctx.alias(model)
         if not distinct and not any(column in ctx.model(model).derived for column in columns):
             return lookup_source(ctx, alias, model, visible_on, lookup_ctes)
         source = Source(ctx, model)
-        read = {column: source.column(column) for column in columns}
-        read |= {clock: ctx.local(read[clock]) for clock in clocks}
-        projected = [SqlField(value, column) for column, value in read.items()]
+        in_quotes = ctx.model(model).valid_in_quotes
+        read = {column: source.column(column, quoted=column in in_quotes) for column in columns}
+        name = ctx.name(f"lookup_{model}")
+        for clock in clocks:
+            read[clock] = ctx.local(read[clock])
+            at = ctx.utc_of(read[clock])
+            if at is not None:
+                taken = {column.casefold() for column in read}
+                moments[name] = f"{clock}_utc"
+                while moments[name].casefold() in taken:
+                    moments[name] += "_"
+                read[moments[name]] = at
+        projected = [SqlField(v, column, quoted=column in in_quotes) for column, v in read.items()]
         source.apply_view(None)
         query = source.select(projected, distinct=distinct)
-        name = ctx.name(f"lookup_{model}")
         lookup_ctes.append(SqlCte(name, query))
         return SqlTableRef(name, name if clocks else alias), []
 
@@ -966,10 +982,18 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
             tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
         joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*tests, *visibility])))
         key = tuple(SqlIdentifier([alias, c]) for c in hop.columns)
-        told_by = dict.fromkeys(columns) if dated else hop.columns
-        item.members.extend(SqlIdentifier([alias, c]) for c in told_by)
-        clock = SqlIdentifier([alias, own[0]]) if own else None
-        clocks[chain] = clock if dated or clock is None else ctx.local(clock)
+        # Two moments can show one wall time, so a member's moment tells its rows apart too.
+        at = [moments[alias]] if alias in moments else []
+        told_by = dict.fromkeys((*columns, *at)) if dated else hop.columns
+        item.members.extend(
+            SqlIdentifier([alias, c], quoted=c in model.valid_in_quotes) for c in told_by
+        )
+        clock: SqlExpr | None = SqlIdentifier([alias, own[0]]) if own else None
+        if clock is not None and not dated:
+            clock = ctx.local(clock)
+        elif clock is not None and at:
+            clock = ctx.carries(clock, SqlIdentifier([alias, at[0]]), True)
+        clocks[chain] = clock
         walked[chain] = key
         return key
 

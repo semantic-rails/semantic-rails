@@ -84,6 +84,8 @@ class ModelDef:  # one model file
     unique: tuple[str, ...] = ()  # only an explicit model-level row key
     unique_line: int | None = None
     distinct: tuple[str, ...] = ()  # project these physical columns and remove repeated tuples
+    # Which columns of `valid` a rename writes in double quotes: Snowflake keeps their letter case.
+    valid_in_quotes: frozenset[str] = frozenset()
 
 
 def same_table(warehouse: str, schema: str, one: str, other: str) -> bool:

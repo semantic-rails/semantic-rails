@@ -264,6 +264,13 @@ class SqlDialect:
         known takes the form here."""
         return self.convert_timezone("UTC", zone, self.timestamp_cast(clock))
 
+    def utc_time(self, clock: Any) -> Any:
+        """A clock that has a time of day as its moment, a time in UTC with no zone of its own:
+        a plain timestamp as stored, an instant shown in UTC, and a date as blank, since it is a
+        day and no moment. Here the clock is read as a plain timestamp. Each hosted warehouse
+        reads its type where the statement runs, by the tests of ``wall_time``."""
+        return self.timestamp_cast(clock)
+
     def shown_in(self, value: Any, zone: str) -> Any:
         """An operand of an authored ``DATE_DIFF`` in a package whose ``zone`` is not UTC: an
         instant as its wall time in ``zone``, and a plain timestamp or a date as stored. Here the

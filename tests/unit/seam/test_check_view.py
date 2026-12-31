@@ -268,6 +268,8 @@ def test_a_parameter_given_an_empty_list_is_at_its_name(pigeon):
         [7, "7"],
         [True, 1],
         [TENANT, str(TENANT)],
+        "E\ud800U",
+        ["EU", "\udfff"],
     ],
     ids=[
         "float",
@@ -280,11 +282,13 @@ def test_a_parameter_given_an_empty_list_is_at_its_name(pigeon):
         "list_of_int_and_str",
         "list_of_bool_and_int",
         "list_of_uuid_and_str",
+        "half_a_surrogate_pair",
+        "list_with_half_a_surrogate_pair",
     ],
 )
 def test_a_value_that_cannot_bind_is_at_its_name(pigeon, value):
     """A float, Decimal, date or datetime; a list of bool; a list whose items are not all of one type
-    (True beside 1 is two types: bool is told from int)."""
+    (True beside 1 is two types: bool is told from int); a str that is not UTF-8."""
     errors = check_view(pigeon, view(account=("region = :region", {"region": value})))
     assert [e.at for e in errors] == [f"{AT}.account.params.region"]
     assert errors[0].problem.strip() and errors[0].fix.strip()
@@ -370,7 +374,7 @@ def test_the_same_view_gives_the_same_faults_twice(pigeon):
 # checked (`check_view`), then ...". The view is checked before anything about binding, so its
 # faults are the same on a warehouse that binds parameters and on one that binds none.
 @pytest.mark.parametrize(
-    "warehouse", ["pigeon_postgres", "pigeon_bigquery"], ids=["postgres", "bigquery"]
+    "warehouse", ["pigeon_postgres", "pigeon_athena"], ids=["postgres", "athena"]
 )
 def test_a_view_has_the_same_faults_on_every_warehouse(request, pigeon, warehouse):
     faulty = view(
@@ -383,11 +387,11 @@ def test_a_view_has_the_same_faults_on_every_warehouse(request, pigeon, warehous
 
 
 @pytest.mark.parametrize(
-    "warehouse", ["pigeon_postgres", "pigeon_bigquery"], ids=["postgres", "bigquery"]
+    "warehouse", ["pigeon_postgres", "pigeon_athena"], ids=["postgres", "athena"]
 )
 def test_a_sound_row_condition_is_no_fault_of_the_view_on_a_warehouse_that_binds_nothing(
     request, warehouse
 ):
-    # that BigQuery cannot bind it is `bind_view`'s refusal (`unsupported`), never a fault of the view
+    # that Athena cannot bind it is `bind_view`'s refusal (`unsupported`), never a fault of the view
     sound = view(account=("region = :region", {"region": "EU"}))
     assert check_view(request.getfixturevalue(warehouse), sound) == ()

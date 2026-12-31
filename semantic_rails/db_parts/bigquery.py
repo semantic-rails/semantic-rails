@@ -25,22 +25,24 @@ Connection contract:
 - ``limits.statement_timeout_ms`` maps to ``QueryJobConfig
   .job_timeout_ms`` — BigQuery's native job timeout: the service
   attempts to stop the job server-side once the timeout elapses.
+- The values of a statement go as query parameters of the job, by position and each with its type,
+  never in the SQL.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import suppress
 from itertools import islice
 from typing import Any
 
 from ..dialects import BIGQUERY_CONNECTION_OPTIONS
 from ..errors import SemanticLayerError, query_execution_error
-from ..sql_preparation import PreparedQuery
+from ..sql_preparation import PreparedQuery, checked_qmark_values
 from .base import (
     WarehouseAdapter,
     _clip_rows,
     _limit_timeout_seconds,
-    reject_parameters,
     restore_column_names,
 )
 from .common import (
@@ -57,6 +59,8 @@ from .common import (
 _ENGINE = "bigquery"
 _KIND = "bigquery_native"
 _LABEL = "BigQuery"
+# BigQuery has no UUID type: such a value is compared as its text.
+_PARAMETER_TYPES = {"string": "STRING", "uuid": "STRING", "boolean": "BOOL", "integer": "INT64"}
 
 
 def _export_type(field: Any, arrow: Any) -> Any:
@@ -93,6 +97,7 @@ class BigQueryNativeAdapter(WarehouseAdapter):
     # Honors limits.statement_timeout_ms via QueryJobConfig.job_timeout_ms,
     # BigQuery's server-side job timeout.
     supports_statement_timeout = True
+    supports_parameters = True
 
     def __init__(self, options: dict[str, Any] | None = None) -> None:
         self.options = normalize_connection_options(
@@ -158,15 +163,24 @@ class BigQueryNativeAdapter(WarehouseAdapter):
 
     # -- WarehouseAdapter contract ---------------------------------------
     def query_prepared(
-        self, prepared: PreparedQuery, *, limits: dict[str, Any] | None = None
+        self,
+        prepared: PreparedQuery,
+        *,
+        limits: dict[str, Any] | None = None,
+        parameters: Sequence[Any] = (),
     ) -> list[dict[str, Any]]:
-        reject_parameters(prepared, self)
+        values = checked_qmark_values(prepared, parameters)
         timeout_s = _limit_timeout_seconds(limits)
         try:
             client = self.client()
             bigquery = self._bigquery()
             job_config = bigquery.QueryJobConfig()
             job_config.connection_properties = [bigquery.ConnectionProperty("time_zone", "UTC")]
+            if values:
+                job_config.query_parameters = [
+                    bigquery.ScalarQueryParameter(None, _PARAMETER_TYPES[slot.type], value)
+                    for slot, value in zip(prepared.parameters, values, strict=True)
+                ]
             default_dataset = self.default_dataset_id()
             if default_dataset:
                 job_config.default_dataset = default_dataset
