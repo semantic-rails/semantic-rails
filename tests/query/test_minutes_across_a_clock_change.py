@@ -39,6 +39,7 @@ PASSED = [
     ("2026-06-10 06:10", "2026-06-10 05:50"),  # the second one first
     ("2026-01-10 00:00", "2026-07-10 00:00"),
     ("2026-06-10 05:50", None),
+    ("2026-06-10 18:40", "2026-06-10 19:50"),  # Kolkata: 00:10, then 01:20
 ]
 ZONES = ["America/New_York", "Europe/Berlin", "Asia/Kolkata", "Australia/Lord_Howe", "UTC"]
 MODEL = """\
@@ -141,7 +142,8 @@ def test_the_evidence_for_new_york():
     assert all(row[9] == 48 for row in right("America/New_York"))
 
 
-# What an `if`, a `coalesce` or a `nullif` picks, a chain of moves, and a moved date.
+# What an `if`, a `coalesce` or a `nullif` picks, a chain of moves, and a moved date; and a moved
+# timestamp as the first of the two, beside a date, and beside a time in quotes.
 PICKED = {
     "or_moved": "date_diff('hour', started_at, coalesce(ended_at, date_add('hour', 48, started_at)))",
     "moved_or": "date_diff('minute', started_at, date_add('minute', 5, coalesce(ended_at, ended_utc)))",
@@ -151,6 +153,9 @@ PICKED = {
     "to_midnight": "date_diff('hour', started_at, date_add('day', 1, date_trunc('day', started_at)))",
     "from_the_first": "date_diff('hour', date_add('day', 1, started_on), started_at)",
     "to_a_text": "date_diff('hour', started_at, '2026-12-01 00:00:00')",
+    "from_moved": "date_diff('hour', date_add('minute', 30, started_at), ended_at)",
+    "day_to_moved": "date_diff('hour', started_on, date_add('hour', 1, started_at))",
+    "moved_to_a_text": "date_diff('minute', date_add('minute', 10, started_at), '2026-06-10 16:00:00')",
 }
 
 
@@ -166,10 +171,14 @@ def picked_right(zone: str) -> list[list[int | None]]:
         def hours(passed: dt.timedelta, shown=shown) -> int:
             return begun("hour", shown, shown + passed)
 
+        def later(minutes: int, start=start) -> dt.datetime:
+            moved = start + dt.timedelta(minutes=minutes)
+            return moved.astimezone(there).replace(tzinfo=None)
+
         in_two_days = (shown + dt.timedelta(days=2)).replace(tzinfo=there, fold=1)
         stepped = in_two_days.astimezone(dt.UTC) + dt.timedelta(hours=1) - start
         midnight = dt.datetime.combine(shown.date() + dt.timedelta(days=1), dt.time())
-        next_day = dt.datetime.fromisoformat(started[:10]) + dt.timedelta(days=1)
+        its_day = dt.datetime.fromisoformat(started[:10])
         rows.append(
             [
                 number,
@@ -179,8 +188,11 @@ def picked_right(zone: str) -> list[list[int | None]]:
                 round((end - start) / dt.timedelta(minutes=1)) if end else None,
                 hours(stepped),
                 begun("hour", shown, midnight),
-                begun("hour", next_day, shown),
+                begun("hour", its_day + dt.timedelta(days=1), shown),
                 begun("hour", shown, dt.datetime(2026, 12, 1)),
+                hours(end - start - dt.timedelta(minutes=30), later(30)) if end else None,
+                begun("hour", its_day, later(60)),
+                begun("minute", later(10), dt.datetime(2026, 6, 10, 16)),
             ]
         )
     return rows
@@ -237,14 +249,15 @@ def test_a_sum_under_a_row_condition_adds_the_same_minutes(zone, duckdb_built, t
 # How each warehouse names DuckDB's types, its session's zone, and its functions by their documented
 # meaning. A keyword that names a unit is written as a text first.
 UNIT = r"\((DAY|HOUR|MINUTE|SECOND), |, (DAY|HOUR|MINUTE|SECOND)\)"
-SECONDS = "CASE lower(part) WHEN 'hour' THEN 3600 WHEN 'minute' THEN 60 WHEN 'second' THEN 1 END"
+SECONDS = "epoch(CAST('1 ' || part AS INTERVAL))"
 HOSTED = {
     "snowflake": (
         {"DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ", "TIMESTAMP WITH TIME ZONE": "TIMESTAMP_TZ"},
         "Asia/Tokyo",
         [
             "to_variant(x) AS x",
-            "convert_timezone(zone, x) AS timezone(zone, CAST(x AS TIMESTAMPTZ))",
+            "convert_timezone(zone, x) AS timezone(zone, CAST(x AS TIMESTAMPTZ)),"
+            " (source, zone, x) AS timezone(zone, timezone(source, x))",
             f"dateadd(part, n, x) AS x + to_seconds(CAST(n * {SECONDS} AS BIGINT))",
         ],
     ),
@@ -255,6 +268,8 @@ HOSTED = {
             "datetime(x, zone) AS timezone(zone, CAST(x AS TIMESTAMPTZ))",
             "datetime_diff(b, a, part) AS date_diff(part, a, b)",
             "datetime_add(x, by_this) AS x + by_this",
+            "datetime_trunc(x, part) AS date_trunc(part, x)",
+            "read_in(x, zone) AS timezone(zone, x)",
         ],
     ),
     "databricks": (
@@ -274,18 +289,26 @@ HOSTED = {
 
 @pytest.mark.parametrize("zone", ZONES[:4])
 @pytest.mark.parametrize("warehouse", HOSTED)
+@pytest.mark.parametrize("kind", ["shifts", "picked"])
 def test_the_sql_of_a_hosted_warehouse_gives_the_same(
-    package_writer, table_sql, tmp_path, warehouse, zone
+    package_writer, table_sql, tmp_path, warehouse, zone, kind
 ):
-    files = written("shifts", zone)
+    names, answers = (NAMES, right(zone)) if kind == "shifts" else ([*PICKED], picked_right(zone))
+    if kind == "picked" and warehouse != "bigquery":  # there a day that is added has 24 hours
+        at = names.index("in_steps")
+        names = names[:at] + names[at + 1 :]
+        answers = [row[: at + 1] + row[at + 2 :] for row in answers]
+    call = {"by": ["shift", *names], "order": ["shift"]}
+    files = written(kind, zone)
     tables = files.pop("tables")
-    sql = query(package_writer(tmp_path, warehouse, "main", **files), LISTED, dry_run=True).sql
-    names, session, macros = HOSTED[warehouse]
+    sql = query(package_writer(tmp_path, warehouse, "main", **files), call, dry_run=True).sql
+    types, session, macros = HOSTED[warehouse]
     if warehouse != "snowflake":  # where TIMESTAMP is an instant
         sql = sql.replace("`", '"').replace(" AS TIMESTAMP)", " AS TIMESTAMPTZ)")
         sql = sql.replace(" AS DATETIME)", " AS TIMESTAMP)")
+        sql = sql.replace("TIMESTAMP(", "read_in(")  # DuckDB reads a type there
     sql = re.sub(UNIT, lambda m: f"('{m[1]}', " if m[1] else f", '{m[2]}')", sql)
-    named = " ".join(f"WHEN '{ours}' THEN '{theirs}'" for ours, theirs in names.items())
+    named = " ".join(f"WHEN '{ours}' THEN '{theirs}'" for ours, theirs in types.items())
     with duckdb.connect() as db:
         db.execute("CREATE TYPE TIMESTAMP_NTZ AS TIMESTAMP")
         db.execute("CREATE TYPE TIMESTAMP_LTZ AS TIMESTAMPTZ")
@@ -294,4 +317,4 @@ def test_the_sql_of_a_hosted_warehouse_gives_the_same(
         for statement in table_sql("duckdb", "main", tables):
             db.execute(statement)
         db.execute(f"SET TimeZone = '{session}'")
-        assert [list(row) for row in db.execute(sql).fetchall()] == right(zone)
+        assert [list(row) for row in db.execute(sql).fetchall()] == answers

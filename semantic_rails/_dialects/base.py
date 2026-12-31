@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -279,6 +280,14 @@ class SqlDialect:
         """``moment``, a time in UTC, moved by what the wall time ``shown`` is ahead of ``in_utc``,
         the time in UTC of the same moment: ``moment`` on the clock that showed that one."""
         return self.date_add("second", self.date_diff("second", in_utc, shown), moment)
+
+    def moved_moment(
+        self, moves: Sequence[tuple[str, Any]], clock: Any, at: Any, zone: str
+    ) -> tuple[Any, Any] | None:
+        """The wall time in ``zone`` and the time in UTC of ``clock`` after ``moves``, where
+        ``date_add`` gives an instant as a time with no zone (``_MovesToPlainTime``). None here:
+        what it gives keeps its type, and ``shown_in`` and ``utc_time`` read that."""
+        return None
 
     def shown_in(self, value: Any, zone: str) -> Any:
         """An operand of an authored ``DATE_DIFF`` in a package whose ``zone`` is not UTC: an

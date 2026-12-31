@@ -26,6 +26,7 @@ from .expressions import (
     backslash_quoted_string_literal,
     hash_joinable_null_safe_eq,
 )
+from .mixins import _MovesToPlainTime
 
 # docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical#reserved_keywords
 _RESERVED = """
@@ -40,7 +41,7 @@ WITH WITHIN
 
 
 @dataclass(frozen=True)
-class BigQueryDialect(SqlDialect):
+class BigQueryDialect(_MovesToPlainTime, SqlDialect):
     """Google BigQuery (Standard SQL).
 
     Known quirks the implementation must cover: ``DATE_TRUNC(ts, unit)``
@@ -95,10 +96,12 @@ class BigQueryDialect(SqlDialect):
         a_day = SqlCaseWhen(is_date, SqlLiteral(None))
         return SqlCase([a_day], self.convert_timezone("UTC", "UTC", clock))
 
+    def is_instant(self, clock: Any) -> Any:
+        return SqlBinary(SqlCall("TYPEOF", [clock]), "=", SqlLiteral("TIMESTAMP"))
+
     def shown_in(self, value: Any, zone: str) -> Any:
-        instant = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
         shown = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral(zone)])
-        return SqlCase([SqlCaseWhen(instant, shown)], SqlCast(value, "DATETIME"))
+        return SqlCase([SqlCaseWhen(self.is_instant(value), shown)], SqlCast(value, "DATETIME"))
 
     def quote_table_part(self, part: str) -> str:
         # In backticks here, since `prepare_query` takes a double-quoted name for a field's and

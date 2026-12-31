@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from semantic_rails.dialects import BigQueryDialect, PostgresDialect, SnowflakeDialect
+from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -221,8 +221,9 @@ def _on_a_clock(
     at = ctx.utc(clock)
     if not moves:
         return wall, at
-    if isinstance(dialect, PostgresDialect):
-        there, then = dialect.moved_moment(moves, clock, at, ctx.zone)
+    moment = dialect.moved_moment(moves, clock, at, ctx.zone)
+    if moment is not None:
+        there, then = moment
         return SqlCase([SqlCaseWhen(_not_blank(at), there)], wall), then
     return wall, SqlCase([SqlCaseWhen(_not_blank(at), ctx.utc(moved))])
 
