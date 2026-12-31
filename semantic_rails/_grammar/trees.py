@@ -18,6 +18,7 @@ Form = Literal[
     "condition",  # a condition                              -> Condition
     "row_condition",  # a caller's RowCondition.where          -> Condition, every value a Parameter
     "for_entry",  # a for: entry                             -> ForEntry
+    "call_for_entry",  # a for entry of a call               -> ForEntry or AnyEntry
     "reference",  # a by entry, a chain, a clock as listed   -> Reference
     "order_entry",  # an order entry                           -> OrderEntry
     "period",  # a period literal                         -> Period
@@ -229,6 +230,15 @@ class DistinctCount:  # count_distinct(<dimension>), composed in a call only
 
 
 @dataclass(frozen=True)
+class Extremum(DistinctCount):  # min(<dimension>) or max(<dimension>), composed in a call only
+    """Read from the rows a `count_distinct` of the same dimension counts, so whatever finds,
+    routes or permits a distinct count finds this too. The text parses as a `Statistic` of a
+    name: only the package says that the name is a dimension (`_routing.names_read`)."""
+
+    function: Literal["min", "max"]
+
+
+@dataclass(frozen=True)
 class MetricLine:  # formula [ as unit ]
     formula: Any
     unit: str | None
@@ -250,6 +260,20 @@ class ForEntry:  # <entity> with <measure> | (<measure> where ...) <cmp> <number
     number: int | Decimal
     where: Condition | None  # on the rows the measure counts
     scope: Any  # None (nothing written), "window", "all_time", or a Period
+
+
+@dataclass(frozen=True)
+class AnyEntry(ForEntry):
+    """`<entity> with [not] any(<member> [where ...]) [scope]`: whether the entity has a member that
+    passes, or has none. Read as the entry that counts the rows of the table that joins the two,
+    `any(<member>)`, above 0, or at 0 with `not`."""
+
+    member: str = ""  # the entity whose members are tested
+    model: str = ""  # the table that joins them, once the package is read; "" while it is not
+
+    @property
+    def negated(self) -> bool:
+        return self.op == "="
 
 
 @dataclass(frozen=True)

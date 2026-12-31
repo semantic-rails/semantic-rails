@@ -42,9 +42,10 @@ The engine accepts the following call keys and the six keys of `time`.
 | `order` | a result column, a reachable attribute or a governed measure or metric, followed by `asc` or `desc` (`asc` if left out); with none, the grouping columns' order, the period first; text sorts by code point everywhere |
 | `limit`, `offset` | rows in this page (at least 1; default 50), rows skipped before it (default 0) |
 | `distinct` | listings default to `true`; use `false` to return one row per anchor observation |
+| `include_empty` | `true` or `false` (default): also list the groups that no counted row falls in ([below](#groups-with-no-rows)) |
 | `dry_run` | `true` or `false` (default): compile and describe, run nothing |
 
-Every key but `time`, `limit`, `offset`, `distinct` and `dry_run` takes a list of strings (`metrics` objects
+Every key but `time`, `limit`, `offset`, `distinct`, `include_empty` and `dry_run` takes a list of strings (`metrics` objects
 too); a list holding one string sends one entry. There is no `routes` key: a prefix in
 `by` or `where` chooses the way (`campaign.account.plan`). `connection`, `timeout_s`, `query_tag`
 and `caller_view` are arguments of `query()`, never keys of the call.
@@ -64,6 +65,7 @@ the same typed result with `rows` and every field that needs the warehouse null,
 | a defined name | a measure or a metric, by its own name, with no table or package prefix: `"emails_sent"`; an `internal: true` name is `not_defined` |
 | a composition | `{"emails_per_account": "emails_sent / sending_accounts"}`: a new column's name and any formula of a metric file over defined names and the new names given before it (below), marked `composed`; a form the measure does not allow says what is allowed instead |
 | a distinct count | `{"statuses": "count_distinct(status)"}`: of a dimension, an entity, a role or a chain, on the table of the call's other measures (none, or more than one table: `not_available`, `unsupported`); never added up across groups or periods |
+| a least or greatest value | `{"newest_plan": "max(account.plan)"}`: `min` or `max` of a dimension or an attribute, by the ways and on the rows a distinct count of it reads ([below](#the-least-and-the-greatest-value-of-a-dimension)) |
 
 Every result column has its own name. A call with no metric lists the values of its `by` entries
 ([below](#listings-with-no-metric)); a call with neither a metric nor a `by` entry is
@@ -102,6 +104,36 @@ A comparison may read two ordinary result columns (`revenue > budget`) or two ra
 (`r1 < r2`). Mixing stages in one comparison (`r > orders`) gives `invalid_request`.
 An `and` inside one entry is staged the same way; an `or` or a `not` over both kinds is refused.
 `show` lists output columns in display order. Grouping, sorting, paging, and repeated rows are preserved.
+
+### The least and the greatest value of a dimension
+
+`min(<name>)` and `max(<name>)` read a dimension or an attribute that no measure is defined on:
+
+```json
+{"metrics": ["emails_sent", {"first_country": "min(user.country)"},
+             {"last_status": "max(status)"}],
+ "by": ["account.plan"]}
+```
+
+The name and the rows are those of a `count_distinct` of the same name. A bare name (`status`) is a
+dimension of the one table the call's other measures count. An attribute with its entity or a chain
+(`account.plan`) is looked up from the rows those measures count, one row each, so nothing is
+counted twice; asked with no other measure, it is read from the entity's own table. A dated
+attribute is read at each row's own moment, and a snapshot table on its closing day.
+
+- Texts compare by code point, as they sort; a time with a zone by its moment; `false` is less than
+  `true`. A blank value is passed over.
+- Over no rows, or rows whose every value is blank, the answer is blank, never `0`, `fill: zero`
+  included. A period outside the covered days is blank too.
+- The column is `composed`, and `may_be_added_up` is false across groups and across periods.
+- A caller's row conditions hold on the counted table and on every table looked up.
+- `sum`, `avg`, `median` and `percentile` of a dimension stay `raw_column`: define the measure. So
+  do `min` and `max` of a clock, of a key and of a column no line lists.
+- A name a measure or a metric has is that definition: `max(revenue)` is a statistic of its rows.
+- A condition inside the brackets is `invalid_request`: write it in `where`.
+
+Arithmetic takes a number only. A statistic of one is taken over periods
+(`avg(max(product.price) per month)`), never over the rows again.
 
 ## Compositions that build on each other
 
@@ -312,6 +344,44 @@ on an earlier new name that holds `conversion(...)` or `count_distinct(...)` is 
 `where`, or on a measure. To filter the converted side, the package defines a filtered measure
 and the conversion names it.
 
+## Groups with no rows
+
+A grouped answer lists the groups its counted rows fall in, so an account that sent nothing is not
+in it. With `"include_empty": true` it is:
+
+```json
+{"metrics": ["emails_sent", "delivery_rate"], "by": ["account.account_name"],
+ "include_empty": true, "order": ["emails_sent asc"]}
+```
+
+The groups come from the table of the entity's own members, its `primary` table, and stand beside
+the groups that have rows. Rows whose key is blank or names no member keep their group. A
+member with no rows reads `0` or blank by [the rule above](#where): `0` for a count, a
+distinct count and a sum that may be added up, blank for an average, a least or greatest value and
+a ratio, and what `empty:` says where the package sets it. Totals do not change. `having`,
+`order`, `limit`, `offset`, `rows_total`, `share` and `rank` read these rows as any other, so
+`"having": ["emails_sent = 0"]` finds the accounts that sent nothing.
+
+- **Which `where` narrows the list.** A condition on the member (`account.plan = 'pro'`) narrows
+  the members and the counted rows. A condition on the counted rows (`status = 'delivered'`) narrows
+  those rows only: the member stays, at `0`. Conditions joined by `and` are taken apart; an `or`
+  that reads both is one on the counted rows. A name that reaches the entity's attribute by another
+  way than `by` does is on the counted rows too. A `for` entry on an entity the member reaches
+  keeps the members that pass.
+- **A window is no condition on the members.** With a `grain`, `fill: zero` is needed: each member
+  is then listed in each filled period, up to `data_through`.
+- **`0` is never made up.** A measure reads blank for a member with no rows when the window lies
+  outside the days its table is declared to hold, or when those [covered days](#the-covered-days)
+  could not be read.
+- **Under a caller's view** the row conditions hold for the members and for the counted rows. A
+  condition that the member table cannot reach is `not_permitted`, unless that table is `shared`.
+
+It is refused, `not_available`, when no one table says which groups are missing: a `by` entry that
+starts from a dimension, a role, `any()` or an entity with no `primary` table; entries of
+entities that no one member holds (write the chain, `campaign.account.plan`, when one leads to
+the other), or that two member tables could list; a name read from a dated table; an `order`
+attribute the members do not reach; and a call with no `by` or no metric.
+
 ## for
 
 Each entry keeps the entities whose measure passes a test:
@@ -323,6 +393,35 @@ Each entry keeps the entities whose measure passes a test:
 
 The measure may be a measure or a metric. A `where` after the number is refused; its fix shows the
 entry rewritten.
+
+With no measure to count them, `any()` tests the members themselves:
+
+```text
+<entity> with [not] any(<member>)[.<name> <test>] [over <scope>]
+<entity> with [not] any(<member> where <condition>) [over <scope>]
+```
+
+- `account with any(user).country = 'US'` keeps the accounts that have a user in the US, each once,
+  however many of its users pass. A test is one `where` takes: `=`, `<`, `in`, `contains`,
+  `is null` and the others.
+- `not any(user).country = 'US'` keeps the accounts with no such user, those with no user at all
+  among them. `any(user).country != 'US'` is another question: some user is elsewhere.
+- One member must pass the whole of `any(user where country = 'US' and role = 'admin')`. Where
+  different members may pass, write one entry for each test. Two tests joined outside the brackets
+  are refused, since they could mean either.
+- A name is an attribute of the member or a way on from it (`any(order).store.city`), else a column
+  or a clock of the table that joins the two.
+- The members are found as `by` finds them for `any()`: through the `->` or `<->` link between the
+  two entities; with no such link, from the member's `primary` table. An entity that has one of the
+  other (`user with any(account)`) is refused: test it in `where`.
+- The scope is the one a count of the members would have, below. **Members dated by a clock are read
+  in the call's window unless the entry ends with `over all time`.** A joining table with no clock is read
+  whole. One that keeps versions (`valid:`) is read as of now, which
+  `time.measures[].moments` says. Neither takes `over window` or a period. A daily snapshot is refused.
+- The caller's row conditions hold for the joining table and the member's: a member the caller may
+  not see is no member. If the loaded days of the joining table are not known, a value that would
+  read `0` is blank.
+- An entry of a metric's own `for:` in a package counts a measure and takes no `any()`.
 
 | Scope written | The measure is counted over |
 |---|---|
@@ -806,10 +905,10 @@ every one.
 | a wrong type (a bare string for a list, a `limit` below 1, a negative `offset`) | the accepted type; "wrap it in a list" |
 | a `grain`, `clock`, `order` or `having` entry that names nothing of its kind | the grain words, the clocks of the call's tables, the result columns (for `having`, those it compares) |
 | a formula with no name (`"emails_sent / sending_accounts"`), or a name a definition has | give it a new name: `{"emails_per_account": "..."}` |
-| a composed column that names itself or one given later; a filter on one that holds `count_distinct` or `conversion`, or no measure or metric; compositions past 2,000 terms in all | give it before; write the condition inside it, or on a measure or a metric; name fewer composed columns, or write shorter formulas ([above](#compositions-that-build-on-each-other)) |
+| a composed column that names itself or one given later; a filter on one that holds `count_distinct`, `conversion` or `min` or `max` of a dimension, or no measure or metric; compositions past 2,000 terms in all | give it before; write the condition inside it, or on a measure or a metric; name fewer composed columns, or write shorter formulas ([above](#compositions-that-build-on-each-other)) |
 | neither a metric nor a `by` entry | name a measure or metric, or list with `by` alone |
 | a table or model name where an entity belongs | "write the entity or role" |
-| a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`; the `for` form |
+| a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`, by a measure or by `any()`; the `for` form |
 | a literal the warehouse will not compare with its column (`frame_size < 56` on a text column), found when the call runs | the comparison with a literal of the column's type: `frame_size < '56'` |
 | `like`; a function the grammar does not know | `contains`, `starts_with`, `ends_with`; the functions it knows |
 | the same key twice in the JSON text | send it once |

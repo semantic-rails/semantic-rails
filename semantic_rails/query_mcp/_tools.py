@@ -90,10 +90,14 @@ CALL_PROPERTIES: dict[str, Any] = {
     "where": _texts(
         "\"status = 'x'\"; contains, starts_with, ends_with ignore case (no like, ilike)"
     ),
-    "for": _texts('Entity filters: "account with sms_sent > 1"'),
+    "for": _texts('Entity filters: "account with sms_sent > 1", "account with any(user)"'),
     "having": _texts('Result filters; rank aliases filter after ranking: "r = 1"'),
     "show": _texts("Output columns in this order; omit keys used only to group, every row stays"),
     "distinct": {"type": "boolean", "description": "False keeps duplicate rows in a listing"},
+    "include_empty": {
+        "type": "boolean",
+        "description": "True adds members with no rows: counts and sums 0, averages blank",
+    },
     "time": {
         "type": "object",
         "properties": {
@@ -128,8 +132,8 @@ QUERY_DESCRIPTION = (
     'Use catalog names. {"metrics":["<measure>"],"by":["<entity>.<attribute>"],'
     '"time":{"from":"2026-01","to":"2026-03","grain":"month"}}. '
     'With "metrics": [] the query lists the by columns. Formulas include '
-    "share(m across key), rolling(m, 7 days), running(m). "
-    "One may use an earlier new name."
+    "share(m across key), rolling(m, 7 days), running(m), max(dimension). "
+    "One may name an earlier one."
 )
 CATALOG_DESCRIPTION = (
     "Find measures, metrics, dimensions, entity.attribute, roles, entities and clocks. "

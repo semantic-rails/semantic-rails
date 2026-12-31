@@ -8,6 +8,7 @@ from typing import Any
 from .literals import _show_number
 from .trees import (
     And,
+    AnyEntry,
     Arithmetic,
     At,
     CallNode,
@@ -15,6 +16,7 @@ from .trees import (
     Comparison,
     Conversion,
     DistinctCount,
+    Extremum,
     ForEntry,
     If,
     InList,
@@ -178,6 +180,8 @@ def _print_formula(node: Any) -> str:
             f"conversion({node.base}, {node.converted} per {' + '.join(node.per)}, "
             f"within {_units(node.count, node.unit)})"
         )
+    if isinstance(node, Extremum):
+        return f"{node.function}({_print_reference(node.dimension)})"
     if isinstance(node, DistinctCount):
         return f"count_distinct({_print_reference(node.dimension)})"
     if isinstance(node, Arithmetic | Negative):
@@ -221,10 +225,13 @@ def print_tree(tree: Tree) -> str:
     if isinstance(tree, Lit | Arithmetic | Negative):
         return _print_formula(tree) if _is_formula(tree) else _print_row(tree)
     if isinstance(tree, ForEntry):
-        measure = tree.measure
-        if tree.where is not None:
-            measure = f"({measure} where {_print_condition(tree.where)})"
-        text = f"{tree.entity} with {measure} {tree.op} {_show_number(tree.number)}"
+        where = "" if tree.where is None else f" where {_print_condition(tree.where)}"
+        if isinstance(tree, AnyEntry):
+            none = "not " if tree.negated else ""
+            text = f"{tree.entity} with {none}any({tree.member}{where})"
+        else:
+            measure = f"({tree.measure}{where})" if where else tree.measure
+            text = f"{tree.entity} with {measure} {tree.op} {_show_number(tree.number)}"
         if tree.scope == "window":
             text += " over window"
         elif tree.scope == "all_time":

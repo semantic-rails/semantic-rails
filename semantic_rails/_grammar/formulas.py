@@ -79,7 +79,7 @@ def _per_target() -> pp.ParserElement:
         if any(step.any for step in ref.steps):
             _fail(
                 "unknown_word",
-                "per any(...) is refused: any() is for by only.",
+                "per any(...) is refused: any() is for by and for only.",
                 "per <entity>, per <role>, per <chain> or per <grain>, such as per account",
                 s,
                 loc,
@@ -199,7 +199,7 @@ def _formula(allow_distinct: bool) -> pp.ParserElement:
             if any(step.any for step in ref.steps):
                 _fail(
                     "unknown_word",
-                    "any() is for by only.",
+                    "any() is for by and for only.",
                     "count_distinct(<dimension>), such as count_distinct(status)",
                     s,
                     loc,

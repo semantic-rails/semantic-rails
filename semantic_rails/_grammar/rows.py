@@ -319,7 +319,7 @@ def _measure_line() -> pp.ParserElement:
         if any(step.any for step in ref.steps):
             _fail(
                 "unknown_word",
-                "any() is for by only; a measure counts each member once by one way.",
+                "any() is for by and for only; a measure counts each member once by one way.",
                 f"count_distinct({ref.steps[-1].name})",
                 s,
                 loc,

@@ -17,6 +17,8 @@ def _words(text: str) -> str:
     [
         ("show", ["in this order", "used only to group", "every row stays"]),
         ("where", ["contains, starts_with, ends_with ignore case", "no like, ilike"]),
+        ("include_empty", ["members with no rows", "counts and sums 0", "averages blank"]),
+        ("for", ["account with sms_sent > 1", "account with any(user)"]),
         ("metrics", ["count_distinct(dim)", "rank(a desc)", "at(a, key)", '{"n": "formula"}']),
     ],
 )
@@ -42,15 +44,15 @@ def test_the_keys_keep_their_types():
         ("models", "every column with one value per key"),
         ("models", "belongs to no entity"),
         ("models", "Keep the sibling for row measures"),
-        ("models", "cannot aggregate a raw dimension"),
-        ("models", "min and max measures"),
+        ("models", "min and max of a dimension, never its sum or avg"),
         ("models", "say what a row is, how fresh and complete the table is"),
         ("graph", "with concat, substr, trim or if"),
         ("graph", 'source_column="account_ref", suggest_links=true'),
         ("graph", "`a <-> b:` only when both sides repeat"),
         ("check", "stranded_sibling_dimensions"),
         ("query", "there is no like or ilike"),
-        ("query", "count_distinct(<dimension>)"),
+        ("query", "include_empty: true with by adds the members of by's entity"),
+        ("query", "count_distinct(<dimension>), min(<dimension>) and max(<dimension>)"),
     ],
 )
 def test_a_card_gives_the_advice(topic, said):
@@ -81,7 +83,8 @@ def ask(pigeon_load):
         ({"metrics": ["emails_sent", {"n": "rank(emails_sent desc)"}], "by": ["user"]}, "composed"),
         ({"metrics": ["emails_sent"], "where": ["status starts_with 'DELIV'"]}, "defined"),
         ({"metrics": ["emails_sent"], "where": ["status like 'deliv%'"]}, "invalid_request"),
-        ({"metrics": ["accounts", {"n": "max(plan)"}]}, "not_available"),
+        ({"metrics": ["accounts", {"n": "max(plan)"}]}, "composed"),
+        ({"metrics": ["accounts", {"n": "sum(plan)"}]}, "not_available"),
         (
             {"metrics": ["emails_sent"], "by": ["user", "status"], "show": ["emails_sent"]},
             "defined",

@@ -31,6 +31,7 @@ from semantic_rails._grammar.printer import (
 )
 from semantic_rails._grammar.trees import (
     And,
+    AnyEntry,
     Arithmetic,
     At,
     CallNode,
@@ -40,6 +41,7 @@ from semantic_rails._grammar.trees import (
     Condition,
     Conversion,
     DistinctCount,
+    Extremum,
     ForEntry,
     Form,
     Formula,
@@ -88,6 +90,7 @@ from semantic_rails._grammar.words import (
 
 __all__ = [
     "And",
+    "AnyEntry",
     "Arithmetic",
     "CallNode",
     "ChainStep",
@@ -96,6 +99,7 @@ __all__ = [
     "Condition",
     "Conversion",
     "DistinctCount",
+    "Extremum",
     "FORMULA_FUNCTIONS",
     "ForEntry",
     "Form",

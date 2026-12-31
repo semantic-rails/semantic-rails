@@ -43,10 +43,12 @@ from semantic_rails.caller_view import CallerView
 from semantic_rails.compiler import build_statements
 from semantic_rails.dialects import CLICKHOUSE_OUT_OF_DAYS
 from semantic_rails.grammar import (
+    AnyEntry,
     Arithmetic,
     At,
     Conversion,
     DistinctCount,
+    Extremum,
     Lit,
     MetricLine,
     NameRef,
@@ -330,15 +332,20 @@ def computed_text(call: ParsedCall) -> str:
     grain = None if call.time is None or not call.metrics else call.time.grain
     keys: list[str] = [] if grain is None else [grain]
     keys += [print_tree(reference) for reference in call.by]
-    return _what_computed([m.name for m in call.metrics], keys, call.distinct)
+    return _what_computed(call, keys)
 
 
-def _what_computed(names: list[str], keys: list[str], distinct: bool) -> str:
-    """`emails_sent by account.plan`; with no metric, `distinct account.plan`."""
+def _what_computed(call: ParsedCall, keys: list[str]) -> str:
+    """`emails_sent by account.plan`, with `, empty groups included` under `include_empty`; with
+    no metric, `distinct account.plan`."""
+    names = ", ".join(m.name for m in call.metrics)
     if not names:
-        grain = "distinct" if distinct else "observations of"
+        grain = "distinct" if call.distinct else "observations of"
         return f"{grain} {', '.join(keys)}" if keys else ""
-    return ", ".join(names) if not keys else f"{', '.join(names)} by {', '.join(keys)}"
+    if not keys:
+        return names
+    empty = ", empty groups included" if call.include_empty else ""
+    return f"{names} by {', '.join(keys)}{empty}"
 
 
 def refusal_time(loaded: LoadedPackage, call: ParsedCall) -> ResultTime:
@@ -858,9 +865,7 @@ class _Shape:
     def _computed(self) -> str:
         """What was computed, in call words: `emails_sent by account.plan`; a listing,
         `distinct account.plan`."""
-        return _what_computed(
-            [m.name for m in self.call.metrics], self._key_names(), self.call.distinct
-        )
+        return _what_computed(self.call, self._key_names())
 
     def _key_names(self) -> list[str]:
         call = self.call
@@ -1083,6 +1088,8 @@ class _Shape:
             if measure is None:
                 return None
             return "integer" if measure.tree.function in ("count", "count_distinct") else None
+        if isinstance(node, Extremum):
+            return None
         if isinstance(node, DistinctCount | Rank):
             return "integer"
         if isinstance(node, Conversion | Share):
@@ -1339,9 +1346,9 @@ class _Shape:
         )
 
     def _shown(self, name: str) -> str:
-        """A composed count is reported under its column's own name, or by what it counts where
+        """A composed count, min or max is reported under its column's own name, or by what it counts where
         a measure the call reads has that name (an internal one, which leaves its name free)."""
-        if not name.startswith("count_distinct("):
+        if not name.startswith(("count_distinct(", "min(", "max(")):
             return name
         read = {measure.name for measure in self.routed.measures}
         for metric in self.call.metrics:
@@ -1365,6 +1372,8 @@ class _Shape:
             sent = raw[index] if index < len(call.for_) and index < len(raw) else None
             scope_word, text = _scope(entry.scope, time, has_window)
             names = self._names_in(NameRef(entry.measure))
+            if isinstance(entry, AnyEntry):
+                names = [entry.measure]
             clock = next((routed[n].clock for n in names if n in routed and routed[n].clock), None)
             per_period = entry.scope is None and grain is not None
             known = not any(n in routed and routed[n].model in self._undated for n in names)
@@ -1483,6 +1492,12 @@ class _Shape:
                         }:
                             found.setdefault(f"{link.source} {link.arrow} {link.target}")
                             break
+        for entry in self.call.for_:  # the link by which an any() entry finds the members
+            if isinstance(entry, AnyEntry):
+                pair = {entry.entity, entry.member}
+                for link in self.loaded.graph.links:
+                    if link.model == entry.model and {link.source, link.target} == pair:
+                        found.setdefault(f"{link.source} {link.arrow} {link.target}")
         return list(found)
 
 
@@ -1809,7 +1824,7 @@ class _Read:
         and is never blank, so a blank one is a value the engine cannot read and fails the call."""
         formula = self._formulas_by_name.get(name)
         if composed and isinstance(formula, DistinctCount):
-            return True
+            return not isinstance(formula, Extremum)
         if not isinstance(formula, NameRef):
             return False
         measure = self.shape.loaded.measures.get(formula.name)

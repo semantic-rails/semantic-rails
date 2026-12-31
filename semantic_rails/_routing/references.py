@@ -188,7 +188,7 @@ def _model_name_fault(
 
 
 _MODEL_NAME_FIX = "write the entity or role, such as account.plan or owner.country"
-_ANY_IN_WHERE_FIX = "filter entities in for, such as account with (users where country = 'US') > 0"
+_ANY_IN_WHERE_FIX = "filter entities in for, such as account with any(user).country = 'US'"
 _MEASURE_IN_WHERE_FIX = "filter entities by it in for, such as account with sms_sent > 1"
 
 
@@ -209,7 +209,7 @@ def _read(
         return _invalid(f"{text} names a table, where the call names entities.", _MODEL_NAME_FIX)
     if any(step.any for step in reference.steps):
         if place in ("where", "for"):
-            return _invalid(f"any() is for by only: {text}.", _ANY_IN_WHERE_FIX)
+            return _invalid(f"any() is for by and for only: {text}.", _ANY_IN_WHERE_FIX)
         if place != "by":
             return _refuse("unsupported", text, f"any() is read in by only: {text}.")
     if len(reference.steps) == 1 and not reference.steps[0].any:

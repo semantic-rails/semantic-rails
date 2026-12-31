@@ -57,8 +57,10 @@ from semantic_rails.routing import (
     counted_entities,
     drop_unreached,
     members_read,
+    names_read,
     route_call_ranked,
     route_listing,
+    route_members,
     unlisted_column_message,
 )
 from semantic_rails.seam import queried_tables
@@ -78,7 +80,7 @@ def order_inputs(
 ) -> ParsedCall:
     """Resolve additional sort inputs and the detail rows once, before authorization and
     routing. `hidden` holds the names the caller's view hides, which no date is chosen from."""
-    call = replace(call, hidden=frozenset(hidden))
+    call = replace(names_read(package, call), hidden=frozenset(hidden))
     columns = _result_columns(call)
     metrics = []
     attributes = []
@@ -114,7 +116,7 @@ def package_faults(
     """Every `invalid_request` fault of a call that read, that needs the package. `hidden` holds
     the names the caller's view hides."""
     loaded: LoadedPackage = package._loaded
-    parsed = parse_call(call)
+    parsed = names_read(loaded, parse_call(call))
     sorts = order_inputs(loaded, parsed)
     asked = replace(parsed, order_metrics=sorts.order_metrics)
     errors = list(call_faults(loaded, asked, hidden))
@@ -413,6 +415,10 @@ def _route(
             if not call.distinct and listing.verdict == "more_than_one_meaning":
                 return Refusal("not_available", "unsupported", listing.subject, listing.message)
             return listing
+        if call.include_empty:
+            refused = route_members(package, listing, fill=False)
+            assert isinstance(refused, Refusal)
+            return refused
         if not call.order_metrics:
             return _repeated_by_columns(listing) or listing
         listed = listing.listing
@@ -448,7 +454,11 @@ def _route(
         listing=listed,
         routing=(*listing.routing, *routed.routing) if listed else routed.routing,
     )
-    return fault or _repeated_by_columns(routed) or routed
+    fault = fault or _repeated_by_columns(routed)
+    if fault is not None:
+        return fault
+    fill = None if call.time is None else call.time.fill
+    return route_members(package, routed, fill=(fill or package.empty_periods) == "zero")
 
 
 def listing_fault(call: ParsedCall) -> Refusal | None:

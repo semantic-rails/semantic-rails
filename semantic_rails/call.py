@@ -266,6 +266,7 @@ class Call(StrictShape):
     offset: int = Field(default=0, ge=0)
     dry_run: bool = False
     distinct: bool = Field(default=True, exclude_if=lambda value: value)
+    include_empty: bool = Field(default=False, exclude_if=lambda value: not value)
     show: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("show")
@@ -303,7 +304,7 @@ class Call(StrictShape):
     @field_validator("for_")
     @classmethod
     def _for(cls, values: list[str]) -> list[str]:
-        return _each(values, "for", _reader("for_entry"))
+        return _each(values, "for", _reader("call_for_entry"))
 
     @field_validator("having")
     @classmethod
@@ -738,6 +739,7 @@ class ParsedCall:
     offset: int
     dry_run: bool
     distinct: bool = True
+    include_empty: bool = False
     order_metrics: tuple[ParsedMetric, ...] = ()
     order_attributes: tuple[Reference, ...] = ()
     show: tuple[str, ...] | None = None
@@ -809,7 +811,7 @@ def parse_call(call: Call) -> ParsedCall:
         metrics=_metrics_of(call.metrics),
         by=tuple(parse(text, "reference") for text in call.by),  # type: ignore[misc]
         where=tuple(parse(text, "condition") for text in call.where),
-        for_=tuple(parse(text, "for_entry") for text in call.for_),  # type: ignore[misc]
+        for_=tuple(parse(text, "call_for_entry") for text in call.for_),  # type: ignore[misc]
         having=tuple(parse(text, "condition") for text in call.having),
         time=None if call.time is None else _time(call.time),
         order=tuple(parse(text, "order_entry") for text in call.order),  # type: ignore[misc]
@@ -817,5 +819,6 @@ def parse_call(call: Call) -> ParsedCall:
         offset=call.offset,
         dry_run=call.dry_run,
         distinct=call.distinct,
+        include_empty=call.include_empty,
         show=None if call.show is None else tuple(call.show),
     )

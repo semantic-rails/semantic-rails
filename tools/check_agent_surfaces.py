@@ -646,6 +646,7 @@ _ALLOWED_HELD_OUT = "composite_key"  # a known false hit of the substring search
 _CALL_KEYS = {
     "show",
     "distinct",
+    "include_empty",
     "metrics",
     "by",
     "where",
