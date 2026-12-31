@@ -58,7 +58,7 @@ def members_read(
     """The package a routed call's statements are built from: each table whose members it looks up
     past `any()` lists, of its own clocks, those of `member_clocks_for`. The same package when
     that leaves none out."""
-    reads = (*routed.measures, *(() if routed.listing is None else (routed.listing,)))
+    reads = (*routed.measures, *routed.listed)
     counted = [measure.name for measure in reads]
     ways = [r.way for measure in reads for r in measure.readings if r.way is not None]
     models = dict(package.models)

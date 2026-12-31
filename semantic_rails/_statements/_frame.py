@@ -59,7 +59,7 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._coverage import Covering, cohort_unknown, unknown
+from ._coverage import Covering, cohort_unknown, past_coverage, unknown, unread
 from ._formula import (
     Atom,
     Converted,
@@ -102,6 +102,9 @@ class Shape:
     filters: bool = True  # whether the call's where entries apply (not to a for entry's measure)
     fill_members: bool = True  # false for the count of observed period/group pairs
     keep_empty_periods: bool = False  # the inner grain of a per-period statistic counts zeros
+    every_member: bool = False  # whether a filled inner period is filled for each member too
+    # the where entries of a read that takes some of the call's; None takes them all
+    where: tuple[Any, ...] | None = None
 
 
 @dataclass
@@ -204,10 +207,16 @@ def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
 def _not_known(ctx: Ctx, shape: Shape, leaf: Leaf) -> bool:
     """Whether a dated read of a measure cannot tell no rows from rows not loaded, of its own table
     or of one that picks the entities it counts. What a ``for`` entry counts is read as the table
-    holds it."""
-    return _asks_days(shape) and (
-        unknown(ctx, leaf.measure) or cohort_unknown(ctx, (*shape.for_, *leaf.for_))
-    )
+    holds it. With ``include_empty`` a read with no days is asked the same: it lists the members
+    that have no rows, and a window that starts after the covered days holds none for any."""
+    if not shape.filters:
+        return False
+    members = ctx.routed.members is not None
+    if _asks_days(shape) or members:
+        lost = unread(ctx, leaf.measure) if members else unknown(ctx, leaf.measure)
+        if lost or cohort_unknown(ctx, (*shape.for_, *leaf.for_)):
+            return True
+    return members and past_coverage(ctx, leaf.measure, shape.window)
 
 
 def _asks_days(shape: Shape) -> bool:
@@ -352,7 +361,7 @@ class Reader:
                 # counted as blank_clock.
                 self.source.where.append(SqlBinary(self.local, "IS NOT", SqlLiteral(None)))
         if shape.filters:
-            for item in ctx.call.where:
+            for item in ctx.call.where if shape.where is None else shape.where:
                 self.source.where.append(self.filter(item, lead))
         self.source.apply_view(self.local)
         self._show_keys()
@@ -1058,7 +1067,7 @@ def _filled_members(
     """Fill the inner time grain before reducing its values. Two period keys describe
     their intersection, which is identified by its first day. This also holds for a
     week split across two months."""
-    from ._answer import fill_periods
+    from ._answer import fill_periods, member_groups
 
     outer = shape.keys[0].grain if shape.keys and shape.keys[0].kind == "period" else None
     grain_order = ("day", "week", "month", "quarter", "year")
@@ -1086,6 +1095,7 @@ def _filled_members(
         "day" if split_week else grain,
         shape.window,
         period_key=split if split_week else None,
+        members=member_groups(ctx, shape.keys, []) if shape.every_member else None,
     )
     anchor = layer.keys[0]
     keys = list(layer.keys[1:])

@@ -60,6 +60,7 @@ from semantic_rails.routing import (
     members_read,
     route_call_ranked,
     route_listing,
+    route_members,
     unlisted_column_message,
 )
 from semantic_rails.seam import queried_tables
@@ -414,6 +415,10 @@ def _route(
             if not call.distinct and listing.verdict == "more_than_one_meaning":
                 return Refusal("not_available", "unsupported", listing.subject, listing.message)
             return listing
+        if call.include_empty:
+            refused = route_members(package, listing, fill=False)
+            assert isinstance(refused, Refusal)
+            return refused
         if not call.order_metrics:
             return _repeated_by_columns(listing) or listing
         listed = listing.listing
@@ -449,7 +454,11 @@ def _route(
         listing=listed,
         routing=(*listing.routing, *routed.routing) if listed else routed.routing,
     )
-    return fault or _repeated_by_columns(routed) or routed
+    fault = fault or _repeated_by_columns(routed)
+    if fault is not None:
+        return fault
+    fill = None if call.time is None else call.time.fill
+    return route_members(package, routed, fill=(fill or package.empty_periods) == "zero")
 
 
 def listing_fault(call: ParsedCall) -> Refusal | None:

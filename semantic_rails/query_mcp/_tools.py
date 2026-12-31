@@ -94,6 +94,10 @@ CALL_PROPERTIES: dict[str, Any] = {
     "having": _texts('Result filters; rank aliases filter after ranking: "r = 1"'),
     "show": _texts("Output columns in this order; omit keys used only to group, every row stays"),
     "distinct": {"type": "boolean", "description": "False keeps duplicate rows in a listing"},
+    "include_empty": {
+        "type": "boolean",
+        "description": "True adds members with no rows: counts and sums 0, averages blank",
+    },
     "time": {
         "type": "object",
         "properties": {

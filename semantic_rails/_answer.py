@@ -331,15 +331,20 @@ def computed_text(call: ParsedCall) -> str:
     grain = None if call.time is None or not call.metrics else call.time.grain
     keys: list[str] = [] if grain is None else [grain]
     keys += [print_tree(reference) for reference in call.by]
-    return _what_computed([m.name for m in call.metrics], keys, call.distinct)
+    return _what_computed(call, keys)
 
 
-def _what_computed(names: list[str], keys: list[str], distinct: bool) -> str:
-    """`emails_sent by account.plan`; with no metric, `distinct account.plan`."""
+def _what_computed(call: ParsedCall, keys: list[str]) -> str:
+    """`emails_sent by account.plan`, with `, empty groups included` under `include_empty`; with
+    no metric, `distinct account.plan`."""
+    names = ", ".join(m.name for m in call.metrics)
     if not names:
-        grain = "distinct" if distinct else "observations of"
+        grain = "distinct" if call.distinct else "observations of"
         return f"{grain} {', '.join(keys)}" if keys else ""
-    return ", ".join(names) if not keys else f"{', '.join(names)} by {', '.join(keys)}"
+    if not keys:
+        return names
+    empty = ", empty groups included" if call.include_empty else ""
+    return f"{names} by {', '.join(keys)}{empty}"
 
 
 def refusal_time(loaded: LoadedPackage, call: ParsedCall) -> ResultTime:
@@ -859,9 +864,7 @@ class _Shape:
     def _computed(self) -> str:
         """What was computed, in call words: `emails_sent by account.plan`; a listing,
         `distinct account.plan`."""
-        return _what_computed(
-            [m.name for m in self.call.metrics], self._key_names(), self.call.distinct
-        )
+        return _what_computed(self.call, self._key_names())
 
     def _key_names(self) -> list[str]:
         call = self.call

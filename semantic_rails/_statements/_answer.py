@@ -208,9 +208,11 @@ def build_answer(
     ordered: bool,
     members: bool = False,
     fill_allowed: bool = True,
+    every_member: bool = False,
 ) -> Answer:
     """The answer statement for the given grouping columns and value columns; with
-    ``fill_allowed`` false, the rows that have rows only, whatever the call's fill."""
+    ``fill_allowed`` false, the rows that have rows only, whatever the call's fill; with
+    ``every_member``, the groups of the call's member table beside the ones that have rows."""
     grain = next((k.grain for k in keys if k.kind == "period"), None)
     window = ctx.call_window()
     calcs = [p for c in columns for p in parts(ctx, c.formula) if isinstance(p, Calc)]
@@ -231,7 +233,18 @@ def build_answer(
     held: list[Calc | Earlier] = (
         [p for c in columns for p in split_calcs(ctx, c.formula)] if cut else list(calcs)
     )
-    shape = Shape(keys, read_window, grain, ctx.call.for_, fill_members=fill_allowed)
+    shape = Shape(
+        keys,
+        read_window,
+        grain,
+        ctx.call.for_,
+        fill_members=fill_allowed,
+        every_member=every_member,
+    )
+    listed: list[Atom] = []  # what sorts a member is read from its own row
+    if every_member:
+        listed = [a for a in atoms if isinstance(a, Leaf) and a.sort_attribute is not None]
+        atoms = [a for a in atoms if a not in listed]
     if detail:
         reader = Reader(ctx, shape, ctx.measure(""))
         reader.prepare(())
@@ -246,8 +259,10 @@ def build_answer(
         frame = _beside_earlier(ctx, shape, window, atoms)
     else:
         frame = grouped(ctx, shape, atoms)
+    if every_member and grain is None:
+        frame = side_by_side(ctx, shape, [frame, member_groups(ctx, keys, listed)])
     fill = grain is not None and fill_allowed and ctx.fill_zero
-    if fill and frame.periods_filled and grain is not None:
+    if fill and not every_member and frame.periods_filled and grain is not None:
         # The inner calendar ordinarily covers every output period. If the window
         # starts partway through its first output period, coverage can end earlier
         # in that same period: the outer period still qualifies even with no inner days.
@@ -301,7 +316,12 @@ def build_answer(
     if fill or unfilled:
         assert grain is not None
         fill_ctes, layer = fill_periods(
-            ctx, layer, grain, read_window, mark=bool(totals or between)
+            ctx,
+            layer,
+            grain,
+            read_window,
+            mark=bool(totals or between),
+            members=member_groups(ctx, keys, []) if every_member else None,
         )
         ctes += fill_ctes
     elif totals or between:
@@ -442,7 +462,13 @@ def _beside_earlier(ctx: Ctx, shape: Shape, window: Window, atoms: list[Atom]) -
 def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Answer:
     """Compute hidden keys at the displayed grain, then project the requested columns only."""
     sorts: list[Column] = []
-    if ctx.call.order_attributes:
+    every_member = ctx.routed.members is not None
+    if every_member:
+        sorts = [
+            Column(name, Leaf("", sort_attribute=name, stat="max" if desc else "min"))
+            for name, desc in _attribute_sorts(ctx)
+        ]
+    elif ctx.call.order_attributes:
         leaves = [Leaf("")] if ctx.call.detail_model else _atoms(ctx, columns, False)
         if not leaves or not all(isinstance(a, Leaf) for a in leaves):
             raise Unsupported(
@@ -470,17 +496,53 @@ def sorted_answer(ctx: Ctx, keys: tuple[Key, ...], columns: list[Column]) -> Ans
                 "order", "an attribute sort needs one unambiguous set of contributing rows"
             )
         first = next(iter(rows.values()))
-        for ref in ctx.call.order_attributes:
-            name = written(ref)
-            desc = next(o.descending for o in ctx.call.order if o.column == name)
+        for name, desc in _attribute_sorts(ctx):
             sorts.append(
                 Column(name, replace(first, sort_attribute=name, stat="max" if desc else "min"))
             )
-    answer = build_answer(ctx, keys, columns + sorts, ordered=True)
+    answer = build_answer(ctx, keys, columns + sorts, ordered=True, every_member=every_member)
     if not (sorts or ctx.call.order_metrics):
         return answer
     count = len(keys) + len(columns)
     return _sort_projection(ctx, keys, answer.names[:count], replace(answer.tree, order_by=[]))
+
+
+def _attribute_sorts(ctx: Ctx) -> list[tuple[str, bool]]:
+    """Each attribute the call sorts by and does not show, and whether it sorts descending."""
+    descending = {entry.column: entry.descending for entry in reversed(ctx.call.order)}
+    names = [written(ref) for ref in ctx.call.order_attributes]
+    return [(name, descending[name]) for name in names]
+
+
+def member_groups(ctx: Ctx, keys: tuple[Key, ...], sorts: list[Atom]) -> Grouped:
+    """The groups of the call's member table (``include_empty``), under the caller's view and the
+    conditions that test a member: the group columns but the period, and for each sort attribute
+    the least or the greatest value its members hold. It holds no measure, so beside the groups
+    that have rows it adds a row to the answer and nothing to a value."""
+    scan = ctx.routed.members
+    assert scan is not None
+    if any(_view_reads_dated(ctx, bound) for bound in conditions_on(ctx, scan.lead.model)):
+        raise Unsupported(
+            "include_empty", f"the members of {scan.entity} cannot be listed under a dated table"
+        )
+    own = tuple(key for key in keys if key.kind != "period")
+    shape = Shape(own, ctx.call_window(), None, scan.for_, where=scan.where)
+    reader = Reader(ctx, shape, scan.lead)
+    reader.prepare(())
+    values: dict[Atom, SqlExpr] = {}
+    for sort in sorts:
+        assert isinstance(sort, Leaf) and sort.sort_attribute is not None
+        value = reader.read(scan.lead, sort.sort_attribute, ("by",))
+        bound = ctx.dialect.greatest if sort.stat == "max" else ctx.dialect.least
+        values[sort] = bound(value)
+    return Grouped(
+        reader.source.select([]),
+        reader.keys,
+        values,
+        dict.fromkeys(values, False),
+        shown=reader.source.shown(),
+        guarded=reader.guarded,
+    )
 
 
 def build_listing(ctx: Ctx, keys: tuple[Key, ...]) -> Answer:
@@ -530,7 +592,9 @@ def _sort_projection(
     joins = []
     if ctx.call.order_metrics:
         metrics = [Column(m.name, m.formula) for m in ctx.call.order_metrics]
-        grouped_sorts = build_answer(ctx, keys, metrics, ordered=False).tree
+        grouped_sorts = build_answer(
+            ctx, keys, metrics, ordered=False, every_member=ctx.routed.members is not None
+        ).tree
         source = ctx.name("sort_values")
         joins.append(
             _attach_groups(
@@ -1259,6 +1323,27 @@ def _groups_seen(layer: Relation) -> SqlSelect:
     )
 
 
+def _with_members(ctx: Ctx, name: str, seen: SqlSelect, members: Grouped) -> list[SqlCte]:
+    """The groups ``seen`` and those of the member table, each once, under the names ``seen``
+    gives its columns."""
+    columns = [f.alias for f in seen.select]
+    fields = [SqlField(key, column) for key, column in zip(members.keys, columns, strict=True)]
+    listed, every = ctx.name("members"), ctx.name("every_group")
+    both = [replace(seen, ctes=[]), _named_rows(listed, columns)]
+    return [
+        *members.base.ctes,
+        *seen.ctes,
+        SqlCte(listed, members.select(fields, ctes=[])),
+        SqlCte(every, SqlSetQuery("UNION ALL", both)),
+        SqlCte(name, replace(_named_rows(every, columns), distinct=True)),
+    ]
+
+
+def _named_rows(name: str, columns: list[str]) -> SqlSelect:
+    fields = [SqlField(SqlIdentifier([name, column]), column) for column in columns]
+    return SqlSelect(select=fields, from_table=SqlTableRef(name, name))
+
+
 def _filled(ctx: Ctx, layer: Relation, atom: Atom, added: SqlExpr) -> SqlExpr:
     """An atom in a row that may be ``added`` (no row of the layer): 0 there for a count and a sum
     that may be added up; a period with rows keeps its own value, a blank sum blank."""
@@ -1278,9 +1363,10 @@ def fill_periods(
     *,
     period_key: Callable[[SqlExpr], SqlExpr] | None = None,
     mark: bool = False,
+    members: Grouped | None = None,
 ) -> tuple[list[SqlCte], Relation]:
-    """Every period of the window up to the earliest data_through, crossed with the groups seen,
-    each count and sum 0 where the group has no rows. ``mark`` keeps every period-group pair
+    """Every period of the window up to the earliest data_through, crossed with the groups seen
+    and those of ``members``, each count and sum 0 where the group has no rows. ``mark`` keeps every period-group pair
     (including those after data_through) and tells the rows read (``has_row``) from those the
     fill added up to data_through (``filled``)."""
     periods = ctx.name("periods")
@@ -1309,7 +1395,11 @@ def fill_periods(
     group_keys: list[SqlExpr] = []
     if len(layer.keys) > 1:
         groups = ctx.name("groups")
-        ctes.append(SqlCte(groups, _groups_seen(layer)))
+        seen_groups = _groups_seen(layer)
+        if members is None:
+            ctes.append(SqlCte(groups, seen_groups))
+        else:
+            ctes += _with_members(ctx, groups, seen_groups, members)
         joins.append(SqlJoin("CROSS", SqlTableRef(groups, groups)))
         group_keys = [SqlIdentifier([groups, f"k{i}"]) for i in range(1, len(layer.keys))]
     tests = [SqlBinary(layer.keys[0], "=", SqlIdentifier([every, "k0"]))]
@@ -1597,8 +1687,8 @@ def _with_pairs(
     """The summaries beside the counts of the unfilled answer: one row per period that has
     pairs, ``e_period`` and ``e_rows`` (its pairs), and one more row with a blank period and 0,
     so there is a row whatever the answer holds; every row carries the summaries,
-    ``e_groups`` (the different combinations of the group columns; 1 with none, when there is a
-    row) and ``e_filled``, the filled rows the answer shows: its rows, after ``having``, whose
+    ``e_groups`` (the different combinations of the group columns, those of the member table among
+    them under ``include_empty``; 1 with none, when there is a row) and ``e_filled``, the filled rows the answer shows: its rows, after ``having``, whose
     (group, period) pair has no rows. The summaries' own CTEs, the
     answer among them, are read at the top, so the answer is read where both use it."""
     rows = ctx.name("unfilled")
@@ -1613,6 +1703,9 @@ def _with_pairs(
         if key.kind != "period"
     ] or [SqlField(SqlLiteral(1), "g0")]
     distinct = SqlSelect(select=group_fields, from_table=SqlTableRef(rows, rows), distinct=True)
+    seen = [SqlCte(groups, distinct)]
+    if ctx.routed.members is not None:  # a member with no rows is a group too
+        seen = _with_members(ctx, groups, distinct, member_groups(ctx, keys, []))
     period = next(key.name for key in keys if key.kind == "period")
     first = SqlIdentifier([rows, period])
     per_period = SqlSelect(
@@ -1666,7 +1759,7 @@ def _with_pairs(
             *summaries.ctes,
             SqlCte(summary, replace(summaries, ctes=[])),
             SqlCte(rows, unfilled),
-            SqlCte(groups, distinct),
+            *seen,
             SqlCte(counts, SqlSetQuery("UNION ALL", [per_period, none])),
             SqlCte(groups_n, group_count),
             SqlCte(filled, shown),

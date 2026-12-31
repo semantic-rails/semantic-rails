@@ -28,6 +28,7 @@ from semantic_rails._routing.calls import (
     route_listing,
 )
 from semantic_rails._routing.clocks import members_read
+from semantic_rails._routing.members import route_members
 from semantic_rails._routing.moments import (
     moment_text,
 )
@@ -42,6 +43,7 @@ from semantic_rails._routing.types import (
     ChosenBy,
     EntityWay,
     Hop,
+    MemberScan,
     MomentRead,
     Place,
     Reading,
@@ -62,6 +64,7 @@ __all__ = [
     "ChosenBy",
     "EntityWay",
     "Hop",
+    "MemberScan",
     "MomentRead",
     "Place",
     "Reading",
@@ -89,6 +92,7 @@ __all__ = [
     "route_call",
     "route_call_ranked",
     "route_listing",
+    "route_members",
     "unlisted_column_message",
     "unmatched_checks",
 ]

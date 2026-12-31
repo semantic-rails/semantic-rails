@@ -17,6 +17,7 @@ def _words(text: str) -> str:
     [
         ("show", ["in this order", "used only to group", "every row stays"]),
         ("where", ["contains, starts_with, ends_with ignore case", "no like, ilike"]),
+        ("include_empty", ["members with no rows", "counts and sums 0", "averages blank"]),
         ("metrics", ["count_distinct(dim)", "rank(a desc)", "at(a, key)", '{"n": "formula"}']),
     ],
 )
@@ -49,6 +50,7 @@ def test_the_keys_keep_their_types():
         ("graph", "`a <-> b:` only when both sides repeat"),
         ("check", "stranded_sibling_dimensions"),
         ("query", "there is no like or ilike"),
+        ("query", "include_empty: true with by adds the members of by's entity"),
         ("query", "count_distinct(<dimension>), min(<dimension>) and max(<dimension>)"),
     ],
 )

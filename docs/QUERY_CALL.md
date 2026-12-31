@@ -42,9 +42,10 @@ The engine accepts the following call keys and the six keys of `time`.
 | `order` | a result column, a reachable attribute or a governed measure or metric, followed by `asc` or `desc` (`asc` if left out); with none, the grouping columns' order, the period first; text sorts by code point everywhere |
 | `limit`, `offset` | rows in this page (at least 1; default 50), rows skipped before it (default 0) |
 | `distinct` | listings default to `true`; use `false` to return one row per anchor observation |
+| `include_empty` | `true` or `false` (default): also list the groups that no counted row falls in ([below](#groups-with-no-rows)) |
 | `dry_run` | `true` or `false` (default): compile and describe, run nothing |
 
-Every key but `time`, `limit`, `offset`, `distinct` and `dry_run` takes a list of strings (`metrics` objects
+Every key but `time`, `limit`, `offset`, `distinct`, `include_empty` and `dry_run` takes a list of strings (`metrics` objects
 too); a list holding one string sends one entry. There is no `routes` key: a prefix in
 `by` or `where` chooses the way (`campaign.account.plan`). `connection`, `timeout_s`, `query_tag`
 and `caller_view` are arguments of `query()`, never keys of the call.
@@ -342,6 +343,44 @@ on an earlier new name that holds `conversion(...)` or `count_distinct(...)` is 
 ([compositions](#compositions-that-build-on-each-other)): write the condition in the call's
 `where`, or on a measure. To filter the converted side, the package defines a filtered measure
 and the conversion names it.
+
+## Groups with no rows
+
+A grouped answer lists the groups its counted rows fall in, so an account that sent nothing is not
+in it. With `"include_empty": true` it is:
+
+```json
+{"metrics": ["emails_sent", "delivery_rate"], "by": ["account.account_name"],
+ "include_empty": true, "order": ["emails_sent asc"]}
+```
+
+The groups come from the table of the entity's own members, its `primary` table, and stand beside
+the groups that have rows. Rows whose key is blank or names no member keep their group. A
+member with no rows reads `0` or blank by [the rule above](#where): `0` for a count, a
+distinct count and a sum that may be added up, blank for an average, a least or greatest value and
+a ratio, and what `empty:` says where the package sets it. Totals do not change. `having`,
+`order`, `limit`, `offset`, `rows_total`, `share` and `rank` read these rows as any other, so
+`"having": ["emails_sent = 0"]` finds the accounts that sent nothing.
+
+- **Which `where` narrows the list.** A condition on the member (`account.plan = 'pro'`) narrows
+  the members and the counted rows. A condition on the counted rows (`status = 'delivered'`) narrows
+  those rows only: the member stays, at `0`. Conditions joined by `and` are taken apart; an `or`
+  that reads both is one on the counted rows. A name that reaches the entity's attribute by another
+  way than `by` does is on the counted rows too. A `for` entry on an entity the member reaches
+  keeps the members that pass.
+- **A window is no condition on the members.** With a `grain`, `fill: zero` is needed: each member
+  is then listed in each filled period, up to `data_through`.
+- **`0` is never made up.** A measure reads blank for a member with no rows when the window lies
+  outside the days its table is declared to hold, or when those [covered days](#the-covered-days)
+  could not be read.
+- **Under a caller's view** the row conditions hold for the members and for the counted rows. A
+  condition that the member table cannot reach is `not_permitted`, unless that table is `shared`.
+
+It is refused, `not_available`, when no one table says which groups are missing: a `by` entry that
+starts from a dimension, a role, `any()` or an entity with no `primary` table; entries of
+entities that no one member holds (write the chain, `campaign.account.plan`, when one leads to
+the other), or that two member tables could list; a name read from a dated table; an `order`
+attribute the members do not reach; and a call with no `by` or no metric.
 
 ## for
 

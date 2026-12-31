@@ -266,6 +266,7 @@ class Call(StrictShape):
     offset: int = Field(default=0, ge=0)
     dry_run: bool = False
     distinct: bool = Field(default=True, exclude_if=lambda value: value)
+    include_empty: bool = Field(default=False, exclude_if=lambda value: not value)
     show: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("show")
@@ -738,6 +739,7 @@ class ParsedCall:
     offset: int
     dry_run: bool
     distinct: bool = True
+    include_empty: bool = False
     order_metrics: tuple[ParsedMetric, ...] = ()
     order_attributes: tuple[Reference, ...] = ()
     show: tuple[str, ...] | None = None
@@ -817,5 +819,6 @@ def parse_call(call: Call) -> ParsedCall:
         offset=call.offset,
         dry_run=call.dry_run,
         distinct=call.distinct,
+        include_empty=call.include_empty,
         show=None if call.show is None else tuple(call.show),
     )

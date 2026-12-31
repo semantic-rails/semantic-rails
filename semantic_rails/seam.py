@@ -874,8 +874,8 @@ def _read_models(
 
 
 def _routed_reads(routed: RoutedCall) -> tuple[RoutedMeasure, ...]:
-    """Every routed read of a call: its measures, and a listing's anchor."""
-    return routed.measures if routed.listing is None else (*routed.measures, routed.listing)
+    """Every routed read of a call: its measures, and the table it lists members from."""
+    return (*routed.measures, *routed.listed)
 
 
 def _clock_models(package: LoadedPackage, model: str, borrowed: Reference | None) -> list[str]:

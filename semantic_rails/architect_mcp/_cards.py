@@ -304,6 +304,9 @@ measure. Only count_distinct(<dimension>), min(<dimension>) and max(<dimension>)
 measure of the same table, or by a way, max(customer.tier).
 - metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
 keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
+- include_empty: true with by adds the members of by's entity that no counted row names: counts \
+and sums read 0, averages blank. It needs that entity's primary table, and with a grain fill zero. \
+A where on the member narrows the list; one on the counted rows does not.
 - order: sort by a reachable attribute or governed measure without adding an output column.
 - at(m, key) attaches a parent value, at(m) the overall value. With at() values only, the groups are the rows a listing of by reads.
 - rank(m desc) and dense_rank(m desc) follow ordinary having filters. having on a rank keeps ties.

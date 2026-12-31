@@ -36,6 +36,7 @@ CALL_KEYS = {
     "dry_run",
     "show",
     "distinct",
+    "include_empty",
 }
 INCLUDE_WORDS = ["definitions", "lineage", "sql"]
 DEFINITIONS, READ, SQL_ = "Definitions used", "Read from the warehouse:", "SQL:"
