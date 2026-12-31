@@ -374,7 +374,7 @@ def test_the_same_view_gives_the_same_faults_twice(pigeon):
 # checked (`check_view`), then ...". The view is checked before anything about binding, so its
 # faults are the same on a warehouse that binds parameters and on one that binds none.
 @pytest.mark.parametrize(
-    "warehouse", ["pigeon_postgres", "pigeon_bigquery"], ids=["postgres", "bigquery"]
+    "warehouse", ["pigeon_postgres", "pigeon_athena"], ids=["postgres", "athena"]
 )
 def test_a_view_has_the_same_faults_on_every_warehouse(request, pigeon, warehouse):
     faulty = view(
@@ -387,11 +387,11 @@ def test_a_view_has_the_same_faults_on_every_warehouse(request, pigeon, warehous
 
 
 @pytest.mark.parametrize(
-    "warehouse", ["pigeon_postgres", "pigeon_bigquery"], ids=["postgres", "bigquery"]
+    "warehouse", ["pigeon_postgres", "pigeon_athena"], ids=["postgres", "athena"]
 )
 def test_a_sound_row_condition_is_no_fault_of_the_view_on_a_warehouse_that_binds_nothing(
     request, warehouse
 ):
-    # that BigQuery cannot bind it is `bind_view`'s refusal (`unsupported`), never a fault of the view
+    # that Athena cannot bind it is `bind_view`'s refusal (`unsupported`), never a fault of the view
     sound = view(account=("region = :region", {"region": "EU"}))
     assert check_view(request.getfixturevalue(warehouse), sound) == ()

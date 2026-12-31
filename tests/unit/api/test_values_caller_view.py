@@ -123,17 +123,15 @@ def test_a_refusal_for_the_view_needs_no_connection(pkg):
     ids=["account.plan", "account.region", "user.country"],
 )
 def test_on_a_warehouse_that_binds_nothing_a_listing_under_a_row_condition_is_unsupported(
-    pkg_on_bigquery, attribute, view
+    pkg_on_athena, attribute, view
 ):
     # each attribute's table reaches the filtered entity, so only the binding stops the listing
-    out = refused_page(
-        values(pkg_on_bigquery, attribute, caller_view=view), attribute, "unsupported"
-    )
+    out = refused_page(values(pkg_on_athena, attribute, caller_view=view), attribute, "unsupported")
     assert out["refusal"]["not_permitted"] is None
 
 
 @pytest.mark.parametrize("supports", [None, False], ids=["absent", "false"])
-@pytest.mark.parametrize("package", ["pkg", "pkg_on_bigquery"])
+@pytest.mark.parametrize("package", ["pkg", "pkg_on_athena"])
 def test_through_an_executor_that_binds_nothing_a_listing_under_a_row_condition_is_unsupported(
     request, package, supports
 ):
@@ -149,7 +147,7 @@ def test_through_an_executor_that_binds_nothing_a_listing_under_a_row_condition_
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("package", ["pkg", "pkg_on_bigquery"])
+@pytest.mark.parametrize("package", ["pkg", "pkg_on_athena"])
 def test_unsupported_is_only_for_a_listing_that_would_otherwise_have_run(request, package):
     # "`unsupported` is only for a call that would otherwise have run": the same listing through an
     # executor that binds is sent, its condition's value apart from the text
@@ -216,7 +214,7 @@ def test_a_view_with_no_row_condition_is_not_refused_by_an_executor_that_binds_n
     "hidden", [(), ("account.plan",)], ids=["a fault alone", "a fault and a hidden name"]
 )
 def test_a_fault_in_the_view_raises_argument_invalid_before_anything_else(
-    pkg, pkg_on_bigquery, hidden
+    pkg, pkg_on_athena, hidden
 ):
     # "A fault in the view raises `ArgumentInvalid`; then `not_permitted`; then `unsupported`". Its
     # findings have file and line null
@@ -224,7 +222,7 @@ def test_a_fault_in_the_view_raises_argument_invalid_before_anything_else(
     fake = Recording()
     for run in (
         lambda: values(pkg, "account.plan", connection=fake, caller_view=view),
-        lambda: values(pkg_on_bigquery, "account.plan", caller_view=view),
+        lambda: values(pkg_on_athena, "account.plan", caller_view=view),
     ):
         with pytest.raises(ArgumentInvalid) as caught:
             run()
@@ -234,10 +232,10 @@ def test_a_fault_in_the_view_raises_argument_invalid_before_anything_else(
 
 
 def test_on_a_warehouse_that_binds_nothing_a_table_that_cannot_reach_is_not_permitted_not_unsupported(
-    pkg_on_bigquery,
+    pkg_on_athena,
 ):
     not_permitted(
-        values(pkg_on_bigquery, "account.plan", caller_view=ON_USER),
+        values(pkg_on_athena, "account.plan", caller_view=ON_USER),
         "account.plan",
         "cannot_reach",
         "user",
@@ -245,11 +243,11 @@ def test_on_a_warehouse_that_binds_nothing_a_table_that_cannot_reach_is_not_perm
 
 
 def test_on_a_warehouse_that_binds_nothing_a_hidden_attribute_under_a_row_condition_is_not_permitted(
-    pkg_on_bigquery,
+    pkg_on_athena,
 ):
     view = hide("account.plan", row_conditions=ON_ACCOUNT.row_conditions)
     not_permitted(
-        values(pkg_on_bigquery, "account.plan", caller_view=view),
+        values(pkg_on_athena, "account.plan", caller_view=view),
         "account.plan",
         "hidden_name",
         None,

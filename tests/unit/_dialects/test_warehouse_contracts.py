@@ -154,7 +154,7 @@ def test_parameterized_executor_keeps_values_separate_and_in_sql_order(
         assert all(value not in sql for value in values)
 
 
-@pytest.mark.parametrize("warehouse", ("bigquery", "databricks", "athena"))
+@pytest.mark.parametrize("warehouse", ("databricks", "athena"))
 def test_native_connection_without_binding_refuses_before_open(
     package_on, warehouse, regional_view, monkeypatch
 ):
@@ -499,6 +499,38 @@ def test_bigquery_native_tags_job_sql_and_sets_job_timeout(package_on, monkeypat
         assert 0 < call.kwargs["job_config"].job_timeout_ms <= 3000
         # The package is in Denver, and its SQL reads a DATETIME in UTC by the job's default zone.
         assert call.kwargs["job_config"].connection_properties == [("time_zone", "UTC")]
+
+
+def test_bigquery_native_sends_the_values_of_a_row_condition_beside_the_statement(
+    package_on, monkeypatch, regional_view
+):
+    client = Mock()
+
+    def job(sql, **_):  # the types of the two columns compared, and else no rows
+        rows = [{"takes0": "STRING", "takes1": "STRING"}] if "takes0" in sql else []
+        return Mock(result=Mock(return_value=rows))
+
+    client.query.side_effect = job
+    driver = SimpleNamespace(
+        Client=Mock(return_value=client),
+        QueryJobConfig=SimpleNamespace,
+        ConnectionProperty=Mock(),
+        ScalarQueryParameter=lambda name, kind, value: (name, kind, value),
+    )
+    monkeypatch.setattr(
+        "semantic_rails.db_parts.bigquery.import_driver", lambda *args, **kw: driver
+    )
+    connection = {"project": "example"}
+    out = query(package_on("bigquery"), COUNT, connection=connection, caller_view=regional_view)
+    assert out.verdict == "defined", out.warehouse_error
+    assert any("/* semantic-rails: answer */" in c.args[0] for c in client.query.call_args_list)
+    expected = {"region": "O'Brien region", "plan": "subscriber-plan"}
+    for call in client.query.call_args_list:
+        sql, bound = call.args[0], call.kwargs["job_config"].query_parameters
+        slots = re.findall(r"\.(region|plan) END = \?", sql)
+        assert bound == [(None, "STRING", expected[slot]) for slot in slots]
+        assert bound and sql.count("?") == len(bound)
+        assert not any(value in sql for value in expected.values())
 
 
 def test_databricks_native_tags_statement_and_sets_timeout(package_on, monkeypatch):

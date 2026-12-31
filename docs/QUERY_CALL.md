@@ -550,9 +550,9 @@ print(result.verdict, result.rows_total)
   - On an entity whose only table is dated, two versions of one member that overlap in time
     count a row once for each version. `check` reports the overlap as `valid_overlaps`.
 
-  The ClickHouse adapter binds typed parameters for both `query` and `values`. DuckDB, MotherDuck,
-  DuckLake, PostgreSQL and both Snowflake connectors also support native binding. An injected
-  executor that declares `supports_parameters = True` receives the SQL and its values
+  The ClickHouse and BigQuery adapters bind typed parameters for both `query` and `values`. DuckDB,
+  MotherDuck, DuckLake, PostgreSQL and both Snowflake connectors also support native binding. An
+  injected executor that declares `supports_parameters = True` receives the SQL and its values
   separately: the SQL marks each value with `?` in the order the values are given (`$1`, `$2`
   on PostgreSQL), on every warehouse. A ClickHouse client takes no `?`, so an executor for
   ClickHouse writes each one as a parameter of its own client. When the selected connection

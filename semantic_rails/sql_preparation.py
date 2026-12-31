@@ -248,6 +248,27 @@ def check_snowflake_parameters(prepared: PreparedQuery) -> None:
         raise parameters_denied("parameter_placeholder_mismatch")
 
 
+# BigQuery and Databricks: a backslash escapes in a literal, and a name is quoted in backticks.
+_QMARK_TOKEN = re.compile(
+    r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`|--[^\n]*|/\*.*?\*/|\?", re.DOTALL
+)
+
+
+def checked_qmark_values(
+    prepared: PreparedQuery, values: Sequence[Any]
+) -> tuple[ParameterValue, ...]:
+    """The values BigQuery or Databricks binds: one for each `?` of the statement, in its order, and
+    no whole number past the 64 bits of their integer type. Anything else is denied here, since
+    neither says of every version that its server would."""
+    bound = checked_bound_values(prepared, values)
+    if sum(m[0] == "?" for m in _QMARK_TOKEN.finditer(prepared.sql)) != len(bound):
+        raise parameters_denied("parameter_placeholder_mismatch")
+    for slot, value in zip(prepared.parameters, bound, strict=True):
+        if type(value) is int and not -(1 << 63) <= value < 1 << 63:
+            raise parameters_denied("attribute_type_mismatch", attribute=slot.attribute)
+    return bound
+
+
 def quoted_end(sql: str, start: int, *, backslash: bool = False) -> int:
     """The index just past the string literal or the quoted name that opens at ``start``.
 
