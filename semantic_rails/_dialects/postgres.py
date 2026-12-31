@@ -167,6 +167,20 @@ class PostgresDialect(_MovesToPlainTime, _OrderedSetPercentile, _NestedTimezone,
     def greatest(self, expr: Any) -> Any:
         return self.last_value(expr, expr)
 
+    def extremum(self, function: str, expr: Any) -> Any:
+        # The database's collation may not be C: a text is ordered by its code points first.
+        from ..sql_ast import SqlCallWithOrder, SqlIndexAccess
+
+        is_text = SqlIn(_pg_type_name(expr), [SqlLiteral(n) for n in _PG_TEXT_TYPES])
+        text = SqlCollate(SqlCase([SqlCaseWhen(is_text, SqlCast(expr, "VARCHAR"))]), "C")
+        direction = "DESC" if function == "max" else "ASC"
+        ordered = SqlCallWithOrder(
+            SqlCall("ARRAY_AGG", [expr]),
+            order_by=[SqlOrderTerm(expr=key, direction=direction) for key in (text, expr)],
+        )
+        known = SqlBinary(expr, "IS NOT", SqlLiteral(None))
+        return SqlIndexAccess(SqlAggregateFilter(ordered, known), SqlLiteral(1))
+
     def median(self, expr: Any) -> Any:
         # PG has no MEDIAN; PERCENTILE_CONT(0.5) is the exact equivalent.
         return self.percentile_cont(expr, 0.5)

@@ -362,10 +362,11 @@ measures:
     internal: true
 ```
 
-A call never applies `min`, `max`, `sum` or `avg` to a dimension: a formula reads measures and
-metrics. For an amount, a year, a capacity or any other column with an order, define a `min` and a
-`max` measure, and `sum`, `avg` or `count_distinct` where the result means something. `min` and
-`max` give the same answer on a table that repeats the value; `sum` and `avg` count each repeat.
+A call may take `min` and `max` of a dimension, and never its `sum` or `avg`: any other formula
+reads measures and metrics. For an amount, a year, a capacity or any other column with an order,
+define `sum`, `avg` or `count_distinct` where the result means something, and a `min` or a `max`
+measure where the answer deserves a name and a unit. `min` and `max` give the same answer on a
+table that repeats the value; `sum` and `avg` count each repeat.
 
 | Written | Finding | Instead |
 |---|---|---|

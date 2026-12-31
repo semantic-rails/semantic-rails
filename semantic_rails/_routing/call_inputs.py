@@ -14,6 +14,7 @@ from semantic_rails.grammar import (
     Comparison,
     Conversion,
     DistinctCount,
+    Extremum,
     InList,
     IsNull,
     MetricLine,
@@ -27,6 +28,8 @@ from semantic_rails.grammar import (
     Statistic,
     TextMatch,
     TimeFunction,
+    _children,
+    _rebuilt,
     print_tree,
 )
 from semantic_rails.package_files import references_in
@@ -35,6 +38,68 @@ from semantic_rails.refusal import CallError
 
 from .references import _ANY_IN_WHERE_FIX, _MEASURE_IN_WHERE_FIX, _MODEL_NAME_FIX, _model_name_fault
 from .types import RoutedCall, RoutedMeasure
+
+
+# ---------------------------------------------------------------- min and max of a dimension
+def extrema_read(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
+    """The call with each composed `min(<name>)` or `max(<name>)` of a dimension or an attribute
+    read as one (`Extremum`). The text alone cannot tell it from a statistic of a measure: a name
+    a definition has is that definition's, a name with its way (`customer.tier`) never is one,
+    and a bare name is a dimension where a table lists it. Any other name is left as it is, for
+    the refusal it has always had. A call already read comes back as it was."""
+    metrics = tuple(
+        replace(metric, formula=_extrema_in(package, metric.formula)) if metric.composed else metric
+        for metric in call.metrics
+    )
+    return call if metrics == call.metrics else replace(call, metrics=metrics)
+
+
+def _extrema_in(package: LoadedPackage, node: Any) -> Any:
+    if (
+        isinstance(node, Statistic)
+        and node.stat in ("min", "max")
+        and node.per is None
+        and isinstance(node.input, NameRef)
+        and node.input.where is None
+        and (dimension := _dimension_named(package, node.input.name)) is not None
+    ):
+        return Extremum(dimension, "min" if node.stat == "min" else "max")
+    children = _children(node)
+    rebuilt = [_extrema_in(package, child) for child in children]
+    if all(new is old for new, old in zip(rebuilt, children, strict=True)):
+        return node
+    return _rebuilt(node, rebuilt)
+
+
+def _filtered_extremum(package: LoadedPackage, formula: Any) -> str | None:
+    """The dimension of the first `min(<name> where ...)` or `max(<name> where ...)` of a formula,
+    written so or by a filter on an earlier composed column; None when there is none."""
+    stack = [formula]
+    while stack:
+        node = stack.pop()
+        inner = node.input if isinstance(node, Statistic) and node.stat in ("min", "max") else None
+        if (
+            isinstance(inner, NameRef)
+            and inner.where is not None
+            and _dimension_named(package, inner.name) is not None
+        ):
+            return inner.name
+        stack += reversed(_children(node))
+    return None
+
+
+def _dimension_named(package: LoadedPackage, name: str) -> Reference | None:
+    """The dimension or attribute a formula's name stands for, or None. An `internal: true`
+    definition leaves its name free."""
+    if "." not in name:
+        for definitions in (package.measures, package.metrics):
+            if name in definitions and not definitions[name].internal:
+                return None
+        if not any(name in m.dimensions or name in m.derived for m in package.models.values()):
+            return None
+    reference = Reference(tuple(ChainStep(step) for step in name.split(".")))
+    # a column written with its table (`orders.amount`) is a raw column still
+    return None if _model_name_fault(package, reference) else reference
 
 
 # ---------------------------------------------------------------- a whole call
@@ -59,6 +124,15 @@ def call_faults(
                     )
                 )
                 break
+        name = _filtered_extremum(package, metric.formula)
+        if name is not None and name not in hidden:
+            errors.append(
+                CallError(
+                    at=f"metrics[{index}]",
+                    problem=f"a condition cannot stand inside min() or max() of {name}",
+                    fix="write the condition in where, or define the measure",
+                )
+            )
     for index, reference in enumerate(call.by):
         if _model_name_fault(package, reference):
             text = print_tree(reference)

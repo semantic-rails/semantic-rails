@@ -11,6 +11,7 @@ from semantic_rails._grammar.classification import row_family
 from semantic_rails.grammar import (
     At,
     Comparison,
+    Extremum,
     InList,
     MetricLine,
     NameRef,
@@ -38,6 +39,7 @@ from semantic_rails.sql_ast import (
 )
 
 from ._context import ComparisonOperand, Ctx, Unsupported, written
+from ._formula import extremum_operand
 
 
 def check_pairs(
@@ -147,6 +149,8 @@ def result_operand(ctx: Ctx, ref: Reference) -> ComparisonOperand | None:
             node = ctx.package.metrics[node.name].tree
         else:
             break
+    if isinstance(node, Extremum):
+        return extremum_operand(ctx, node)
     if isinstance(node, NameRef) and (definition := ctx.package.measures.get(node.name)):
         tree = definition.tree
         if tree.function in {"min", "max"}:  # first/last snapshot outputs sum the selected rows

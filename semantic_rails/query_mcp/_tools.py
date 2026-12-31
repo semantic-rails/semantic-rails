@@ -128,8 +128,8 @@ QUERY_DESCRIPTION = (
     'Use catalog names. {"metrics":["<measure>"],"by":["<entity>.<attribute>"],'
     '"time":{"from":"2026-01","to":"2026-03","grain":"month"}}. '
     'With "metrics": [] the query lists the by columns. Formulas include '
-    "share(m across key), rolling(m, 7 days), running(m). "
-    "One may use an earlier new name."
+    "share(m across key), rolling(m, 7 days), running(m), max(dimension). "
+    "One may name an earlier one."
 )
 CATALOG_DESCRIPTION = (
     "Find measures, metrics, dimensions, entity.attribute, roles, entities and clocks. "

@@ -229,6 +229,15 @@ class DistinctCount:  # count_distinct(<dimension>), composed in a call only
 
 
 @dataclass(frozen=True)
+class Extremum(DistinctCount):  # min(<dimension>) or max(<dimension>), composed in a call only
+    """Read from the rows a `count_distinct` of the same dimension counts, so whatever finds,
+    routes or permits a distinct count finds this too. The text parses as a `Statistic` of a
+    name: only the package says that the name is a dimension (`_routing.extrema_read`)."""
+
+    function: Literal["min", "max"]
+
+
+@dataclass(frozen=True)
 class MetricLine:  # formula [ as unit ]
     formula: Any
     unit: str | None

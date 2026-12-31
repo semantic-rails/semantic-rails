@@ -47,6 +47,7 @@ from semantic_rails.grammar import (
     At,
     Conversion,
     DistinctCount,
+    Extremum,
     Lit,
     MetricLine,
     NameRef,
@@ -1083,6 +1084,8 @@ class _Shape:
             if measure is None:
                 return None
             return "integer" if measure.tree.function in ("count", "count_distinct") else None
+        if isinstance(node, Extremum):
+            return None
         if isinstance(node, DistinctCount | Rank):
             return "integer"
         if isinstance(node, Conversion | Share):
@@ -1339,9 +1342,9 @@ class _Shape:
         )
 
     def _shown(self, name: str) -> str:
-        """A composed count is reported under its column's own name, or by what it counts where
+        """A composed count, min or max is reported under its column's own name, or by what it counts where
         a measure the call reads has that name (an internal one, which leaves its name free)."""
-        if not name.startswith("count_distinct("):
+        if not name.startswith(("count_distinct(", "min(", "max(")):
             return name
         read = {measure.name for measure in self.routed.measures}
         for metric in self.call.metrics:
@@ -1809,7 +1812,7 @@ class _Read:
         and is never blank, so a blank one is a value the engine cannot read and fails the call."""
         formula = self._formulas_by_name.get(name)
         if composed and isinstance(formula, DistinctCount):
-            return True
+            return not isinstance(formula, Extremum)
         if not isinstance(formula, NameRef):
             return False
         measure = self.shape.loaded.measures.get(formula.name)

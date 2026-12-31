@@ -15,6 +15,7 @@ from .trees import (
     Comparison,
     Conversion,
     DistinctCount,
+    Extremum,
     ForEntry,
     If,
     InList,
@@ -178,6 +179,8 @@ def _print_formula(node: Any) -> str:
             f"conversion({node.base}, {node.converted} per {' + '.join(node.per)}, "
             f"within {_units(node.count, node.unit)})"
         )
+    if isinstance(node, Extremum):
+        return f"{node.function}({_print_reference(node.dimension)})"
     if isinstance(node, DistinctCount):
         return f"count_distinct({_print_reference(node.dimension)})"
     if isinstance(node, Arithmetic | Negative):

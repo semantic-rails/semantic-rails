@@ -24,6 +24,7 @@ from semantic_rails.grammar import (
     At,
     Conversion,
     DistinctCount,
+    Extremum,
     ForEntry,
     Lit,
     NameRef,
@@ -36,7 +37,7 @@ from semantic_rails.grammar import (
 )
 from semantic_rails.sql_ast import SqlBinary, SqlExpr, SqlLiteral
 
-from ._context import Ctx, Unsupported, divide, literal, written
+from ._context import Ctx, Unsupported, divide, literal, reading_for, written
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,8 @@ class Leaf:
     # count_distinct(...) composed in a call: what it counts, as written (a dimension, or an
     # entity, role or chain whose key is counted)
     distinct: str | None = None
+    # min(...) or max(...) composed the same way: the function `distinct` is read with
+    extremum: str | None = None
     sort_attribute: str | None = None
 
 
@@ -139,12 +142,25 @@ def require_numeric(ctx: Ctx, formula: Any) -> None:
                 ctx.numeric_inputs[formula.name] = None
             elif measure and measure.governance.numeric is False:
                 raise Unsupported(formula.name, "This operation requires a numeric min/max input.")
+        elif isinstance(formula, Extremum):
+            ctx.numeric_inputs[extremum_operand(ctx, formula)] = None
         elif isinstance(formula, At | TimeFunction) or (
             isinstance(formula, Statistic) and formula.stat in {"min", "max"}
         ):
             formula = formula.input
             continue
         return
+
+
+def extremum_operand(ctx: Ctx, formula: Extremum) -> tuple[str, str, bool]:
+    """The model and the column a composed min or max of a dimension reads."""
+    name = written(formula.dimension)
+    measure = ctx.measure(f"{formula.function}({name})")
+    reading = reading_for(measure, name, ("measure",))
+    last = formula.dimension.steps[-1]
+    if reading is None:
+        return measure.model, last.name, last.quoted
+    return reading.supplier, reading.columns[0], last.quoted
 
 
 def evaluate(
@@ -252,6 +268,9 @@ _ARITHMETIC: dict[str, Callable[[Fraction, Fraction], Fraction]] = {
 
 def _distinct(formula: DistinctCount, where: tuple[Any, ...], for_: tuple[ForEntry, ...]) -> Leaf:
     name = written(formula.dimension)
+    if isinstance(formula, Extremum):
+        function = formula.function
+        return Leaf(f"{function}({name})", where, for_, distinct=name, extremum=function)
     return Leaf(f"count_distinct({name})", where, for_, distinct=name)
 
 

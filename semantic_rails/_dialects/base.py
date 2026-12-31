@@ -248,6 +248,11 @@ class SqlDialect:
     def greatest(self, expr: Any) -> Any:
         return SqlCall("MAX", [self.orderable(expr)])
 
+    def extremum(self, function: str, expr: Any) -> Any:
+        """``min`` or ``max`` of a dimension of any type: ``least`` or ``greatest``, a text by
+        code point, as a text sorts."""
+        return self.greatest(expr) if function == "max" else self.least(expr)
+
     def date_trunc(self, grain: str, ts_expr: Any) -> Any:
         return SqlCall("DATE_TRUNC", [SqlLiteral(grain), self.timestamp_cast(ts_expr)])
 

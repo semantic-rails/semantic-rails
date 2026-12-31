@@ -127,8 +127,8 @@ A measure line: count(), count_distinct(<entity or dimension>), sum(x), avg(x), 
 median(x), percentile(x, 0.9); then optional `where <condition>`, `by <clock>`, `as <unit>` \
 (usd, percent, ratio, count, number), in that order. x is a column, a number, or +, -, *, / and \
 calls such as coalesce(a, 0), if(cond, a, b), cast(x, 'double').
-A call cannot aggregate a raw dimension. Give each amount, year, capacity or rank min and max \
-measures too, beside sum, avg or count_distinct where they mean something.
+A call may take min and max of a dimension, never its sum or avg: give each amount, year, \
+capacity or rank sum or avg measures where they mean something.
 
 description: one line. Where tables overlap, say what a row is, how fresh and complete the table \
 is, and which one to use first.
@@ -299,8 +299,9 @@ query sends one call, as the Query server takes it:
 
 - metrics: names, or {"new_name": "formula"} to compose one. A formula may name a new_name \
 given earlier in the list, read as if written out; a new_name is never a measure's or metric's name.
-- a formula reads measures, not columns: max(price) of a dimension is refused, so define the \
-measure. Only count_distinct(<dimension>) needs none, beside a measure of the same table.
+- a formula reads measures, not columns: sum(price) of a dimension is refused, so define the \
+measure. Only count_distinct(<dimension>), min(<dimension>) and max(<dimension>) need none: beside a \
+measure of the same table, or by a way, max(customer.tier).
 - metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
 keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
 - order: sort by a reachable attribute or governed measure without adding an output column.

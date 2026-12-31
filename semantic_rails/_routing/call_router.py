@@ -13,6 +13,7 @@ from semantic_rails.grammar import (
     ChainStep,
     Conversion,
     DistinctCount,
+    Extremum,
     ForEntry,
     MetricLine,
     NameRef,
@@ -226,6 +227,22 @@ class _CallRouter:
         shown = print_tree(reference)
         steps = reference.steps
         key = ("metrics", index)
+        if isinstance(node, Extremum) and self.counts_key(reference):
+            self.fail(
+                _refuse(
+                    "unsupported",
+                    text,
+                    f"{shown} is an entity, and {node.function}() reads a dimension or an "
+                    "attribute.",
+                    instead=(
+                        Instead(send=None, means=f"name an attribute, such as {shown}.<attribute>"),
+                    ),
+                ),
+                key,
+                text,
+                text,
+            )
+            return None
         if self.counts_key(reference) or (len(steps) > 1 and others):
             return self.key_model(node, reference, key, others)
         if len(steps) > 1:
@@ -275,8 +292,8 @@ class _CallRouter:
                     instead=(
                         Instead(
                             send=None,
-                            means=f"count {shown} beside a measure of {entity.name}'s table, "
-                            "or define the count as a measure in the model",
+                            means=f"ask for {text} beside a measure of {entity.name}'s table, "
+                            "or define it as a measure in the model",
                         ),
                     ),
                 ),
@@ -319,12 +336,12 @@ class _CallRouter:
                 _refuse(
                     "unsupported",
                     text,
-                    f"{text} asked alone counts the values reached from the rows that list "
+                    f"{text} asked alone reads the values reached from the rows that list "
                     f"{start}, and no one table lists them.",
                     instead=(
                         Instead(
                             send=None,
-                            means=f"count {shown} beside a measure whose rows reach it",
+                            means=f"ask for {text} beside a measure whose rows reach it",
                         ),
                     ),
                 ),
@@ -407,11 +424,11 @@ class _CallRouter:
                 _refuse(
                     "unsupported",
                     text,
-                    f"{text} needs one table of the call's other measures to count, and has {'none' if not tables else 'several'}.",
+                    f"{text} needs one table of the call's other measures to read, and has {'none' if not tables else 'several'}.",
                     instead=(
                         Instead(
                             send=None,
-                            means=f"define the count of {shown} as a measure in the model that lists it",
+                            means=f"define {text} as a measure in the model that lists it",
                         ),
                     ),
                 ),
@@ -454,7 +471,7 @@ class _CallRouter:
                 _refuse(
                     "unsupported",
                     text,
-                    f"{text} needs one table of the call's other measures to count, and has {'none' if not tables else 'several'}.",
+                    f"{text} needs one table of the call's other measures to read, and has {'none' if not tables else 'several'}.",
                     instead=(
                         Instead(
                             send=None,
@@ -487,7 +504,7 @@ class _CallRouter:
         written = print_tree(metric.formula)
 
         def send(new: str) -> dict[str, Any]:
-            entry = written.replace(text, f"count_distinct({new})")
+            entry = written.replace(text, text.replace(print_tree(node.dimension), new))
             return {"metrics": [{metric.name: entry}]}
 
         refusal = _with_options(got, send, "by", f"metrics[{key[1]}]")
