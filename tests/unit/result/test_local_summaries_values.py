@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -48,6 +49,18 @@ def test_a_single_key_by_type(values, found):
 def test_several_keys_count_their_different_values():
     found = summaries(["a", "a", "b"], [1, 2, 2], [DAY, DAY, None], keys=3)
     assert (found["c0_values"], found["c1_values"], found["c2_values"]) == (2, 2, 1)
+
+
+@pytest.mark.parametrize("warehouse", ["duckdb", "ducklake", "postgres", "clickhouse"])
+@pytest.mark.parametrize("minutes", [50, 60], ids=["an earlier clock", "the same clock"])
+def test_times_of_one_zone_are_ordered_by_their_moment(warehouse, minutes):
+    # New York's clocks go back at 06:00 UTC: 01:40 comes before 01:30, and 01:40 comes twice.
+    first = dt.datetime(2026, 11, 1, 5, 40, tzinfo=dt.UTC)
+    moments = [first, first + dt.timedelta(minutes=minutes)]
+    shown = [moment.astimezone(ZoneInfo("America/New_York")) for moment in moments]
+    for times in (shown, shown[::-1]):
+        found = summaries(["a", "b"], times, warehouse=warehouse)
+        assert [found[key].astimezone(dt.UTC) for key in ("c1_min", "c1_max")] == moments
 
 
 @pytest.mark.parametrize(

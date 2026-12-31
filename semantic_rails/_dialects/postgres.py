@@ -21,7 +21,7 @@ from ..sql_ast import (
 from ..sql_preparation import PreparedQuery, postgres_compat_sql
 from .base import SqlDialect
 from .expressions import PORTABLE_CALL_NAMES, _value_and_key_known, hash_joinable_null_safe_eq
-from .mixins import _NestedTimezone, _OrderedSetPercentile
+from .mixins import _MovesToPlainTime, _NestedTimezone, _OrderedSetPercentile
 
 # PostgreSQL's names (regtype) of the number types and of the text types.
 _PG_NUMBER_TYPES = ("smallint", "integer", "bigint", "numeric", "real", "double precision")
@@ -34,7 +34,7 @@ def _pg_type_name(value: Any) -> Any:
 
 
 @dataclass(frozen=True)
-class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
+class PostgresDialect(_MovesToPlainTime, _OrderedSetPercentile, _NestedTimezone, SqlDialect):
     """PostgreSQL (ADBC, ``postgres_native``).
 
     Quirks covered here (each verified against PostgreSQL 16):
@@ -87,6 +87,14 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
     }
 
     _MONTHS_PER_UNIT = {"month": 1, "quarter": 3, "year": 12}
+
+    def quote_string_literal(self, value: str) -> str:
+        # With `standard_conforming_strings` off, a backslash escapes in '...' as well, and an
+        # executor's session is its own. In E'...' it escapes in either setting: doubled there, as
+        # the quote is, a text reads the same on every session.
+        if "\\" not in value:
+            return super().quote_string_literal(value)
+        return "E" + super().quote_string_literal(value.replace("\\", "\\\\"))
 
     def prepare_query(self, sql: str) -> PreparedQuery:
         sql, alias_map = postgres_compat_sql(sql)
@@ -364,6 +372,9 @@ class PostgresDialect(_OrderedSetPercentile, _NestedTimezone, SqlDialect):
         aware = SqlBinary(_pg_type_name(moment), "=", SqlLiteral("timestamp with time zone"))
         instant = SqlBinary(SqlCast(moment, "TIMESTAMPTZ"), "+", span)
         return SqlCase([SqlCaseWhen(aware, SqlCast(instant, "TIMESTAMP"))], moved)
+
+    def is_instant(self, clock: Any) -> Any:
+        return SqlBinary(_pg_type_name(clock), "=", SqlLiteral("timestamp with time zone"))
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on PG.

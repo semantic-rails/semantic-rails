@@ -71,7 +71,7 @@ from ._formula import (
     parts,
     require_numeric,
 )
-from ._lower import condition, row_value
+from ._lower import condition
 from ._shown import Shown
 from ._source import Source
 
@@ -592,7 +592,7 @@ class Reader:
             line.argument,
             lambda ref: (measure.model, ref.steps[0].name, ref.steps[0].quoted),
         )
-        return line.function, row_value(self.ctx, line.argument, self.source.column)
+        return line.function, self.source.value(line.argument)
 
     def aggregate(self, leaf: Leaf, test: SqlExpr | None) -> tuple[SqlExpr, bool]:
         """A leaf's aggregate over the rows ``test`` keeps of the group's, and whether a missing

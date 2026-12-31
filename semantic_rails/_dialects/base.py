@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -171,9 +172,9 @@ class SqlDialect:
 
         Standard-conforming default: the single quote is the only
         character with meaning inside a literal, and it is escaped by
-        doubling it. This is correct for DuckDB, MotherDuck, DuckLake,
-        Postgres (``standard_conforming_strings=on``, the default since
-        9.1) and Trino/Athena. Dialects that also honour backslash
+        doubling it. This is correct for DuckDB, MotherDuck, DuckLake
+        and Trino/Athena, and for Postgres where the text holds no
+        backslash. Dialects that also honour backslash
         escapes override this with
         :func:`backslash_escaped_string_literal` or
         :func:`backslash_quoted_string_literal` — doubling backslashes
@@ -270,6 +271,23 @@ class SqlDialect:
         day and no moment. Here the clock is read as a plain timestamp. Each hosted warehouse
         reads its type where the statement runs, by the tests of ``wall_time``."""
         return self.timestamp_cast(clock)
+
+    def wall_type_name(self) -> str:
+        """The type of a time with no zone of its own, as ``wall_time`` and ``utc_time`` give it."""
+        return self.timestamp_type_name()
+
+    def moved_alike(self, moment: Any, in_utc: Any, shown: Any) -> Any:
+        """``moment``, a time in UTC, moved by what the wall time ``shown`` is ahead of ``in_utc``,
+        the time in UTC of the same moment: ``moment`` on the clock that showed that one."""
+        return self.date_add("second", self.date_diff("second", in_utc, shown), moment)
+
+    def moved_moment(
+        self, moves: Sequence[tuple[str, Any]], clock: Any, at: Any, zone: str
+    ) -> tuple[Any, Any] | None:
+        """The wall time in ``zone`` and the time in UTC of ``clock`` after ``moves``, where
+        ``date_add`` gives an instant as a time with no zone (``_MovesToPlainTime``). None here:
+        what it gives keeps its type, and ``shown_in`` and ``utc_time`` read that."""
+        return None
 
     def shown_in(self, value: Any, zone: str) -> Any:
         """An operand of an authored ``DATE_DIFF`` in a package whose ``zone`` is not UTC: an

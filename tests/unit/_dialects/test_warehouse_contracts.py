@@ -919,6 +919,20 @@ def test_a_bigquery_call_reads_a_project_by_its_own_name(pigeon_texts):
     assert "mail_prod" not in out.sql
 
 
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("plain", "'plain'"),
+        ("it's", "'it''s'"),
+        ("C:\\new", "E'C:\\\\new'"),
+        ("it\\'s", "E'it\\\\''s'"),
+    ],
+)
+def test_postgres_writes_a_text_that_reads_the_same_in_either_string_setting(text, written):
+    read = SqlSelect([SqlField(SqlLiteral(text), "note")], SqlTableRef("shop.notes"))
+    assert render_statement(read, "postgres").sql.startswith(f"SELECT\n  {written} AS ")
+
+
 # Words each warehouse reserves and the others do not, as its own documentation lists them.
 RESERVED = {
     "bigquery": ("`", ("groups", "hash", "window")),

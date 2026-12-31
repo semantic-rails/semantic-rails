@@ -1594,17 +1594,14 @@ def _scope(scope: Any, time: Any, has_window: bool) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- reading the warehouse's rows
 def _cell(value: Any, *, period: bool = False) -> Any:
-    """One value as the reply holds it: a decimal as a string, a
-    date in ISO form, a time column's value as its period's first day."""
+    """One value as the reply holds it: a decimal as a string, a float JSON cannot hold (NaN, an
+    infinity) as its name, a date in ISO form, a time column's value as its period's first day."""
     if value is None or isinstance(value, bool | int | str):
         return value
-    if isinstance(value, float):
-        return value if value == value and value not in (float("inf"), float("-inf")) else None
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            return None
-        text = format(value, "f")
-        return text
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    if isinstance(value, float | Decimal):
+        return format(Decimal(value), "f")
     if isinstance(value, dt.datetime):
         if period:
             return value.date().isoformat()

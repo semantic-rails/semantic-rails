@@ -117,4 +117,6 @@ Ordinary `list_tables` and `profile_table` calls without `keys_only`
 Once a package checks clean, the agent that asks questions uses the Query server (see the
 top-level [README](../README.md)), which shows SQL only on a dry run or when `include` asks.
 `--typed` adds the typed result as `structuredContent` beside a one-line text; without it a reply
-is the rendered text alone. `--timeout-s` and `--query-tag` are the operator's, never the agent's.
+is the rendered text alone. Start it with `--typed` only for a client that reads
+`structuredContent`: the one line holds the verdict, and no row, reason or fix.
+`--timeout-s` and `--query-tag` are the operator's, never the agent's.

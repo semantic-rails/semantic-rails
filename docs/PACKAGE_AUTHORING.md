@@ -543,7 +543,7 @@ the list is `unknown_function`; `try_cast` names `cast`.
 | `replace(t, from, to)` | three values |
 | `substr(t, start[, length])`, `substring` the same | `start` counts from 1 |
 | `now()` | the call's UTC timestamp, fixed once per call. Set `time.now` to replay it. For a package-local calendar day use `date_trunc('day', now())`. On Databricks, comparisons with zoned timestamps use UTC microseconds, so values within the same microsecond compare equal. |
-| `date_diff('<unit>', start, end)` | a unit (`minute` to `year`), then two values. Athena supports `day`, counting crossed midnight boundaries. |
+| `date_diff('<unit>', start, end)` | a unit (`minute` to `year`), then two values. It counts how many of the unit begin between them. Days and longer units are the calendar's, in the package's `timezone`. Minutes and hours between two timestamps last as long as they say where the clocks change too, so `date_diff('hour', x, date_add('hour', 48, x))` is 48; the hours are those of the clock at `start`. A date or a time in quotes has no zone: beside one, the two clocks are compared. Athena supports `day`, counting crossed midnight boundaries. |
 | `date_trunc('<grain>', x)` | a grain (`day` to `year`), then one value; a week starts on `week_start` |
 | `date_add('<unit>', n, date)` | a unit, a number, then a value |
 | `cast(x, '<type>')` | `double`, `integer`, `bigint`, `varchar`, `decimal(p,s)`. A cast to `integer` or `bigint` rounds to the nearest whole number on every warehouse; `floor(x)` gives the one below. |

@@ -47,7 +47,7 @@ from functools import partial
 from typing import Any
 
 from semantic_rails._statements._context import Ctx, Unsupported, paired
-from semantic_rails._statements._lower import condition, row_value
+from semantic_rails._statements._lower import condition
 from semantic_rails._statements._source import Source
 from semantic_rails.call import ParsedCall
 from semantic_rails.grammar import (
@@ -486,7 +486,7 @@ class _Walker:
             else:
                 values += list(source.carried_key(source.walk(way, self._moment())))
         elif tree.argument is not None:
-            values.append(row_value(self.ctx, tree.argument, source.column))
+            values.append(source.value(tree.argument))
         self._condition(source, model, tree.where, "where")
         if tree.by is not None:
             values.append(source.reading(self._reading(model, tree.by, "clock"), self._moment()))
