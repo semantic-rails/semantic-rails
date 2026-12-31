@@ -10,7 +10,7 @@ Use GitHub issues for:
 - Questions about authoring or running packages.
 
 Before opening an issue, please include the command you ran, the package you used, and the relevant
-error output or response body. For security concerns, use [SECURITY.md](SECURITY.md) instead of a
+error output or reply. For security concerns, use [SECURITY.md](SECURITY.md) instead of a
 public issue.
 
 Community support is best-effort. The repository does not promise hosted service support, private

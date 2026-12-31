@@ -57,8 +57,10 @@ written as a value (`password: ...`) is `unknown_key`, whose fix names `password
 | `motherduck` | `database`, `token_env`, `token_file` |
 | `ducklake` | `catalog_path`, `catalog_path_env`, `data_path`, `data_path_env` |
 
-DuckDB, PostgreSQL and ClickHouse are the tested warehouses. The other six are experimental:
-the adapter and its SQL dialect ship, and CI runs no test on a live one.
+DuckDB, PostgreSQL, ClickHouse, Snowflake, BigQuery, Databricks, Athena and MotherDuck are supported.
+The first three are tested on every code change, the other five live on real accounts before each
+release. DuckLake, and Snowflake through the `snowflake-adbc` extra, are experimental: they are tested
+offline only.
 
 For embedded DuckDB, `connection: {path: shop.duckdb, memory_limit: 512MB}` limits buffer memory.
 Use a positive whole number with MB, GB, MiB or GiB. Both MCP servers also hold a connection to

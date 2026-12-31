@@ -6,7 +6,8 @@
 # Credentials here are local-only test values; they match the defaults
 # documented in .env.example (SR_POSTGRES_*, SR_CLICKHOUSE_*). DuckLake
 # needs no service — it is the DuckDB extension with a local catalog and
-# data path. BigQuery / Databricks / MotherDuck / Athena are cloud-side.
+# data path. Snowflake / BigQuery / Databricks / MotherDuck / Athena are
+# hosted.
 services:
   postgres:
     image: postgres:16
