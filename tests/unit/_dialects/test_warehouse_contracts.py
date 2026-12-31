@@ -12,12 +12,18 @@ import pytest
 
 from semantic_rails import CallerView, RowCondition, export, profile, query
 from semantic_rails._compatibility_data import _counts
+from semantic_rails._connection import resolve
 from semantic_rails._connection_adapters import binds_parameters, connection_kind
 from semantic_rails._view_slots import values_for
 from semantic_rails.api import check_package
 from semantic_rails.call import Call, parse_call
 from semantic_rails.compiler import build_statements
-from semantic_rails.dialects import dialect_for_warehouse, supported_warehouses
+from semantic_rails.dialects import (
+    SNOWFLAKE_ADBC_CONNECTION_OPTIONS,
+    SNOWFLAKE_NATIVE_CONNECTION_OPTIONS,
+    dialect_for_warehouse,
+    supported_warehouses,
+)
 from semantic_rails.errors import SemanticLayerError
 from semantic_rails.loader import load_package_texts
 from semantic_rails.renderer import render_statement
@@ -366,29 +372,73 @@ NATIVE_ONLY = [
     "read_timeout_seconds",
     "cert_revocation_check_mode",
 ]
-ADBC_ONLY = ["password_file", "private_key_passphrase_file", "use_high_precision"]
+ADBC = {"use_high_precision": "true"}
+# Every way of writing who connects, and every secret of a package.yml.
+NAMES = [
+    WHO,
+    NAMED,
+    {"account": "a", "user_env": "U"},
+    {"account_env": "A", "user": "u"},
+    {**WHO, **NAMED},
+]
+SECRETS = [
+    {"password_env": "P"},
+    {"password_file": "f"},
+    {"private_key_env": "K"},
+    {"private_key_file": "f"},
+    {"private_key_file": "f", "private_key_passphrase_env": "P"},
+    {"private_key_file": "f", "private_key_passphrase_file": "f"},
+    {"token_env": "T"},
+    {"token_file": "f"},
+    {"authenticator": "externalbrowser"},
+]
+REST = {"database": "d", "schema": "s", "warehouse": "w", "role": "r", "query_tag": "q"}
 
 
 @pytest.mark.parametrize(
     ("options", "kind"),
     [
         *(({**WHO, key: "x"}, "snowflake_native") for key in NATIVE_ONLY),
-        *(({**WHO, key: "x", ADBC_ONLY[0]: "f"}, "snowflake_native") for key in NATIVE_ONLY),
-        *(({**NAMED, key: "x"}, "snowflake_adbc") for key in ADBC_ONLY),
-        *(({**WHO, key: "x", "password": "p"}, "snowflake_adbc") for key in ADBC_ONLY),
+        *(({**who, **secret}, "snowflake_native") for who in NAMES for secret in SECRETS),
+        *(({**who, **secret, **REST}, "snowflake_native") for who in NAMES for secret in SECRETS),
+        *(({**who, **SECRETS[0], **ADBC}, "snowflake_adbc") for who in NAMES),
+        ({**WHO, "password": "p", **ADBC}, "snowflake_adbc"),
         ({**WHO, "password": "p"}, "snowflake_native"),
         ({**WHO, "private_key": "k"}, "snowflake_native"),
         ({**WHO, "private_key_file": "f", "private_key_passphrase": "p"}, "snowflake_native"),
-        ({**WHO, "password_env": "P"}, "snowflake_adbc"),
-        ({"account": "a", "user_env": "U", "password_env": "P"}, "snowflake_adbc"),
-        ({"account_env": "A", "user": "u", "password_env": "P"}, "snowflake_adbc"),
-        ({**NAMED, "password_env": "P"}, "snowflake_native"),
         ({}, "snowflake_native"),
     ],
 )
 def test_the_options_pick_the_snowflake_connector_that_takes_them(options, kind):
     assert connection_kind("snowflake", options) == kind
     assert binds_parameters("snowflake", options)
+
+
+def test_only_an_option_the_native_connector_does_not_take_picks_adbc():
+    """An option added to either list later has to be given a side here."""
+    every = {*SNOWFLAKE_NATIVE_CONNECTION_OPTIONS, *SNOWFLAKE_ADBC_CONNECTION_OPTIONS}
+    picked = {key for key in every if connection_kind("snowflake", {key: "x"}) == "snowflake_adbc"}
+    assert picked == set(ADBC)
+    assert not picked & set(SNOWFLAKE_NATIVE_CONNECTION_OPTIONS)
+
+
+@pytest.mark.parametrize(
+    ("line", "kind"),
+    [("", "snowflake_native"), ("  use_high_precision: true\n", "snowflake_adbc")],
+)
+@pytest.mark.parametrize("secret", SECRETS[:-1])
+def test_a_package_file_gets_the_tested_connector_unless_it_asks_for_adbc(
+    pigeon_texts, secret, line, kind
+):
+    pigeon_texts["package.yml"] = (
+        "package: pigeon\nwarehouse: snowflake\nschema: pigeon\nconnection:\n"
+        "  account: my_org-my_account\n  user: reporting\n  database: shop\n  warehouse: small\n"
+        + "".join(f"  {key}: {value}\n" for key, value in secret.items())
+        + line
+    )
+    loaded = load_package_texts(pigeon_texts)
+    assert loaded.package is not None, loaded.findings
+    assert resolve(loaded.package, None).kind == kind
 
 
 @pytest.mark.parametrize(

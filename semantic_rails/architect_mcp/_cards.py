@@ -26,7 +26,7 @@ No SQL anywhere: every definition is one line of a small grammar.
 After create_project:
 1. list_tables(keys_only=true) inventories the schema. profile_table clarifies keys and grain.
 2. Group plausible keys across the entire inventory by business entity. Include lookups, foreign-only and multi-key tables. Keep roles separate and tuple order consistent.
-3. Test with solve_links(entities={"order":["orders.(shop + id)","items.(shop + order_id)"]}). Review pair counts, fanout and orphans. For duplicate lookups verify a distinct: projection. Preserve raw measures.
+3. Test with solve_links(entities={"order":["orders.(shop + id)","items.(shop + order_id)"]}). Review pair counts, fanout and orphans. For duplicate lookups verify a distinct: projection that holds every lookup attribute. Preserve raw measures.
 4. write_files with whole YAML files, then check with project alone. For remaining gaps inspect untested tables, repeat solve_links on plausible keys, review competing routes, write approved links and check again. Never infer identity from names or force unrelated links.
 5. Smoke-test with query, including totals and groups with no children. dry_run shows SQL.
 
@@ -116,7 +116,9 @@ Model-level `unique: [store_id, order_id]` lists the columns that identify a row
 entity or link. Omit it when a primary key already identifies rows or the grain is unknown.
 
 `distinct: [order_id, fee]` keeps each pair once. List all physical inputs. Lookup models only, \
-without measures, valid, snapshot or rollups. Run check to detect conflicting fees per order.
+without measures, valid, snapshot or rollups. Give the lookup every column with one value per key, \
+not just the key and a name: one left on a sibling model with only foreign keys belongs to no \
+entity. Keep the sibling for row measures. check's key_unique fails if a column varies per key.
 
 clocks: the time columns. With more than one, a measure pins its own: `count() by paid_at`.
 dimensions: the columns a call may split or filter by. A column keeps the warehouse's spelling.
@@ -125,6 +127,11 @@ A measure line: count(), count_distinct(<entity or dimension>), sum(x), avg(x), 
 median(x), percentile(x, 0.9); then optional `where <condition>`, `by <clock>`, `as <unit>` \
 (usd, percent, ratio, count, number), in that order. x is a column, a number, or +, -, *, / and \
 calls such as coalesce(a, 0), if(cond, a, b), cast(x, 'double').
+A call cannot aggregate a raw dimension. Give each amount, year, capacity or rank min and max \
+measures too, beside sum, avg or count_distinct where they mean something.
+
+description: one line. Where tables overlap, say what a row is, how fresh and complete the table \
+is, and which one to use first.
 
 The long form: `is: <line>` with description, internal: true (a helper no call may \
 name) and allow: [...] (narrows the operations; leaving out sum makes it not additive). On a \
@@ -147,9 +154,7 @@ count_distinct(...); a sum or avg of a balance is an error. valid: [valid_from, 
 versioned rows. snapshot.of needs a single-column key. Grouping a balance by its member can show \
 rows its own where excludes, with a blank or empty: zero balance.
 
-Look at the sampled text values of dimensions as well as keys for a prefix or other noise (such \
-as EU-), and clean them with a derived: column.
-
+Look at the sampled text of dimensions and keys for a prefix or other noise (such as EU-).
 derived: names a cleaned column, one line each, that a key line, a dimension or a measure may \
 use as a column of the table:
 
@@ -161,28 +166,13 @@ derived:
   signup_month: date_trunc('month', created_at)
 keys:
   account_id: primary account
-  owner_user_id: foreign user as owner
-  billing_user_id: foreign user as billing
 clocks: [created_at]
 dimensions: [account_name, plan, region, region_code, signup_month]
 measures:
   accounts: count()
 ```
 
-A key column whose values carry a prefix the member table lacks is cleaned the same way, then \
-keyed by its derived name:
-
-```yaml
-# models/invoices.yml
-table: invoices
-derived:
-  account_key: if(account_ref starts_with 'ACC-', substr(account_ref, 5), account_ref)
-keys:
-  account_key: foreign account
-clocks: [issued_at]
-measures:
-  invoices: count()
-```"""
+A key in another format is cleaned the same way: guide("graph")."""
 
 GRAPH = """\
 graph.yml names the entities, the links between them, and the routes.
@@ -207,8 +197,30 @@ Role keys never supply a link. The long form takes `model` and an optional `desc
 - A table reaches an entity by its own key, or along links from the many side to the one side. \
 When a model reaches one entity by two ways, a route line names the one the business means: \
 `email_sends -> account: through user`. A role is chosen with `as`: `accounts -> user: as owner`.
+- A crosswalk table may still hold each a once. Compare solve_links' pair counts first: if so, key \
+a as unique (or primary), b as foreign, and write `a -> b:`, which groups without any(). Write \
+`a <-> b:` only when both sides repeat.
 - A metric whose reading has two ways and no route does not load (route_needed); the error names \
-the lines to choose from. check's route_divergence shows how often the two ways disagree."""
+the lines to choose from. check's route_divergence shows how often the two ways disagree.
+
+A key may be written in another format than the member table's: a prefix, padding, or several \
+columns in one text. Probe the raw column with check(project, models=["invoices"], \
+source_column="account_ref", suggest_links=true); source_column takes a column of the table, not a \
+derived name. If few rows match, compare both sides in profile_table, build the member's format \
+under derived: with concat, substr, trim or if, and key the derived name. key_orphans then counts \
+what is still unmatched.
+
+```yaml
+# models/invoices.yml
+table: invoices
+derived:
+  account_key: if(account_ref starts_with 'ACC-', substr(account_ref, 5), account_ref)
+keys:
+  account_key: foreign account
+clocks: [issued_at]
+measures:
+  invoices: count()
+```"""
 
 METRICS = """\
 A metric is a formula over measures and other metrics, one line or a long form. A file in \
@@ -257,6 +269,10 @@ and last date, and on each month's closing day.
 - valid_overlaps: two versions of one key valid at once.
 - load_dates: with loads: in package.yml, that table has one row per table name with usable days (from on or before through, through not after today); warn when a model holds rows outside them.
 
+The file checks come first. Their note stranded_sibling_dimensions names dimensions of a model \
+with no primary or unique key whose table another model keys. Move those with one value per key to \
+the keyed model, in dimensions and distinct, and run key_unique. Leave those that change by row.
+
 Parameters: only (check names), models (model names), full (read whole tables above max_rows), \
 counts_only (no values), max_rows. A table above max_rows is sampled: uniqueness is then not \
 measured. Read the reason for each “not measured” item. If an entity only appears as foreign keys,
@@ -283,16 +299,20 @@ query sends one call, as the Query server takes it:
 
 - metrics: names, or {"new_name": "formula"} to compose one. A formula may name a new_name \
 given earlier in the list, read as if written out; a new_name is never a measure's or metric's name.
+- a formula reads measures, not columns: max(price) of a dimension is refused, so define the \
+measure. Only count_distinct(<dimension>) needs none, beside a measure of the same table.
 - metrics left out or [], with by: the distinct values of by, verdict defined (an entity alone: its \
 keys). Use distinct: false for repeated observations from one anchor. where and for filter listings.
 - order: sort by a reachable attribute or governed measure without adding an output column.
 - at(m, key) attaches a parent value, at(m) the overall value. With at() values only, the groups are the rows a listing of by reads.
 - rank(m desc) and dense_rank(m desc) follow ordinary having filters. having on a rank keeps ties.
-- show lists output columns in order and preserves each grouped or listed row.
+- show lists output columns in order and preserves each grouped or listed row, so a key that is in \
+by only to keep two members of one name apart can be left out.
 - by: an entity (account), a dimension (status), entity.attribute (account.plan), a prefix that \
 picks the way (campaign.account.plan), a role (owner.country), any(user).country.
 - where compares rows, for filters entities, having compares result columns. A word on the
-right names a column (credits_used > credit_limit). Quote a text value (status = 'active').
+right names a column (credits_used > credit_limit). Quote a text value (status = 'active'). \
+contains, starts_with and ends_with ignore letter case; there is no like or ilike.
 - time: from and to are periods, both included (2026, 2026-Q1, 2026-06, 2026-06-30); grain day \
 to year; clock; fill none or zero; now. The period column takes the grain’s name, such as month.
 - dry_run: true returns the SQL and the verdict, and runs nothing.

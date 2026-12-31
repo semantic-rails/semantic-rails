@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 
 from semantic_rails._loader.formulas import _bare_entities
+from semantic_rails._loader.models import _stored
 from semantic_rails._loader.state import _LoadState, _Metric
+from semantic_rails._routing.references import _row_entity
+from semantic_rails.findings import Finding
 from semantic_rails.grammar import GrammarError, NameRef, RouteKey, RouteValue, parse
-from semantic_rails.package_model import KeyLine, LoadedPackage, ModelDef, RouteDef
+from semantic_rails.package_model import (
+    DerivedColumn,
+    KeyLine,
+    LoadedPackage,
+    ModelDef,
+    RouteDef,
+    physical_table,
+)
 from semantic_rails.routing import EntityWay, plain_ways
+
+# How many dimensions a finding names before it counts the rest.
+_NAMED = 12
+
+
+def _columns(names: Iterable[str], derived: Mapping[str, DerivedColumn]) -> set[str]:
+    """The names, and the table's own column behind each one that is a rename, in any case."""
+    return {column.casefold() for name in names for column in (name, _stored(name, derived))}
 
 
 def _route_text(model: str, entity: str, way: EntityWay) -> str:
@@ -343,6 +362,72 @@ class _RouteChecks(_LoadState):
                 continue
             for model, entity in self.metric_needs(metric, package):
                 self.metric_way(metric, package, model, entity)
+
+    # ------------------------------------------------------------ dimensions no entity offers
+    def stranded_siblings(self, package: LoadedPackage) -> None:
+        """A model with no `primary` or `unique` key whose table another model keys, and that lists
+        dimensions the keyed model does not: no other table's rows can be grouped by them. The
+        files cannot tell an attribute of the entity from a value that changes by row, so it is
+        information, and only for a package that loads."""
+        if any(f.severity == "error" for f in self.findings):
+            return
+        by_table: dict[tuple[str, ...], list[ModelDef]] = {}
+        for model in package.models.values():
+            place = physical_table(package.warehouse, package.schema, model.table)
+            by_table.setdefault(place, []).append(model)
+        for models in by_table.values():
+            keyed = {m.name: entity for m in models if (entity := _row_entity(m)) is not None}
+            if not keyed:
+                continue
+            for model in models:
+                if all(key.kind == "foreign" for key in model.keys):
+                    self.stranded_sibling(package, model, keyed)
+
+    def stranded_sibling(
+        self, package: LoadedPackage, model: ModelDef, keyed: Mapping[str, str]
+    ) -> None:
+        """`stranded_sibling_dimensions` for one model; `keyed` holds the models that key its
+        table, each with its entity."""
+        offered = _columns(model.unique, model.derived)  # they tell the rows apart
+        for defn in (model, *(package.models[name] for name in keyed)):
+            offered |= _columns((c for key in defn.keys for c in key.columns), defn.derived)
+            if defn is not model:
+                offered |= _columns(defn.dimensions, defn.derived)
+        left = [d for d in model.dimensions if not _columns([d], model.derived) & offered]
+        if not left:
+            return
+        # An attribute of that name on another table that these rows reach by a key or a link.
+        own = {key.entity for key in model.keys}
+        for entity, held in package.graph.entities.items():
+            if any(d in held.attributes for d in left) and (
+                entity in own
+                or any(plain_ways(package, name, entity) for name in (model.name, *keyed))
+            ):
+                left = [d for d in left if d not in held.attributes]
+        if not left:
+            return
+        lines = self.models[model.name].text.lines
+        named = ", ".join(left[:_NAMED]) + (
+            f" and {len(left) - _NAMED} more" if len(left) > _NAMED else ""
+        )
+        targets = " or ".join(
+            f"per {entity} to {package.models[name].file}" for name, entity in keyed.items()
+        )
+        holders = " and ".join(f"{package.models[name].file} ({e})" for name, e in keyed.items())
+        distinct = any(package.models[name].distinct for name in keyed)
+        self.findings.append(
+            Finding(
+                code="stranded_sibling_dimensions",
+                severity="info",
+                file=model.file,
+                line=lines.line(("dimensions", model.dimensions.index(left[0]))),
+                problem=f"{model.name} lists {named}, and has no primary or unique key, so rows of "
+                f"other tables cannot be grouped by them. The same table has such a key in {holders}.",
+                fix=f"move each dimension with one value {targets}"
+                + (", and list its column under distinct: there" if distinct else "")
+                + f"; keep in {model.file} the measures, and each dimension that changes by row",
+            )
+        )
 
     def chosen(self, package: LoadedPackage, model: str, entity: str) -> bool:
         defn = package.models.get(model)
