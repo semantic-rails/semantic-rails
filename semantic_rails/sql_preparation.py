@@ -248,36 +248,41 @@ def check_snowflake_parameters(prepared: PreparedQuery) -> None:
         raise parameters_denied("parameter_placeholder_mismatch")
 
 
-def literal_end(sql: str, start: int, *, backslash: bool = False) -> int:
-    """The index just past the single-quoted literal that opens at ``start``.
+def quoted_end(sql: str, start: int, *, backslash: bool = False) -> int:
+    """The index just past the string literal or the quoted name that opens at ``start``.
 
-    Inside a literal ``''`` is an escaped quote, or, where ``backslash`` (BigQuery, Spark),
-    ``\\`` escapes the next character and a quote always closes the literal: those
-    dialects render a quote as ``\\'`` (see
-    :meth:`semantic_rails.dialects.SqlDialect.quote_string_literal`). An unterminated
-    literal runs to the end.
+    Inside either, its own quote doubled is an escaped quote. In a literal where ``backslash``
+    (BigQuery, Spark), ``\\`` escapes the next character and a quote always closes the literal:
+    those dialects render a quote as ``\\'`` (see
+    :meth:`semantic_rails.dialects.SqlDialect.quote_string_literal`). One that is never closed
+    runs to the end.
     """
+    quote = sql[start]
+    backslash = backslash and quote == "'"
     j = start + 1
     while j < len(sql):
         if backslash and sql[j] == "\\":
             j += 2
-        elif sql[j] != "'":
+        elif sql[j] != quote:
             j += 1
-        elif not backslash and sql[j + 1 : j + 2] == "'":
+        elif not backslash and sql[j + 1 : j + 2] == quote:
             j += 2
         else:
             return j + 1
     return len(sql)
 
 
-def literal_spans(sql: str, *, backslash: bool = False) -> list[tuple[int, int]]:
-    """Spans of single-quoted string literals (see :func:`literal_end`)."""
+_QUOTE = re.compile("['\"`]")
+
+
+def quoted_spans(sql: str, *, backslash: bool = False) -> list[tuple[int, int]]:
+    """Spans of string literals and quoted names (see :func:`quoted_end`)."""
     spans: list[tuple[int, int]] = []
-    start = sql.find("'")
-    while start != -1:
-        end = literal_end(sql, start, backslash=backslash)
-        spans.append((start, end))
-        start = sql.find("'", end)
+    opening = _QUOTE.search(sql)
+    while opening is not None:
+        end = quoted_end(sql, opening.start(), backslash=backslash)
+        spans.append((opening.start(), end))
+        opening = _QUOTE.search(sql, end)
     return spans
 
 
@@ -287,7 +292,7 @@ def map_double_quoted_identifiers(
     """Quote-aware scanning core for identifier-re-quoting compat passes.
 
     The renderer emits ANSI ``"identifier"`` quoting; string literals are single-quoted, so
-    a quote-aware scan (single-quoted spans copied verbatim, see :func:`literal_end` for
+    a quote-aware scan (single-quoted spans copied verbatim, see :func:`quoted_end` for
     ``backslash``) can safely rewrite every double-quoted span. Each identifier's inner text
     (with ``""`` escapes collapsed) is passed to ``replace``; its return value is emitted
     verbatim in place of the original quoted span. Callers own the target quoting/escaping
@@ -300,7 +305,7 @@ def map_double_quoted_identifiers(
     while i < n:
         ch = sql[i]
         if ch == "'":
-            j = literal_end(sql, i, backslash=backslash)
+            j = quoted_end(sql, i, backslash=backslash)
             out.append(sql[i:j])
             i = j
             continue
@@ -355,13 +360,13 @@ def float_nullif_divisions(sql: str, *, cast_type: str = "DOUBLE", backslash: bo
     ``cast_type`` is the warehouse's float-ish type — ``DOUBLE``
     (Spark, Trino) or ``DOUBLE PRECISION`` (Postgres).
 
-    Quote-aware paren matching (see :func:`literal_end` for ``backslash``);
-    ``/ NULLIF(`` occurrences inside single-quoted literals are skipped and nested
-    occurrences are rewritten recursively.
+    Quote-aware paren matching (see :func:`quoted_end` for ``backslash``);
+    ``/ NULLIF(`` occurrences inside a string literal or a quoted name are skipped and
+    nested occurrences are rewritten recursively.
     """
-    spans = literal_spans(sql, backslash=backslash)
+    spans = quoted_spans(sql, backslash=backslash)
 
-    def _inside_literal(position: int) -> bool:
+    def _inside_quotes(position: int) -> bool:
         return any(start <= position < end for start, end in spans)
 
     out: list[str] = []
@@ -371,7 +376,7 @@ def float_nullif_divisions(sql: str, *, cast_type: str = "DOUBLE", backslash: bo
         if match is None:
             out.append(sql[pos:])
             return "".join(out)
-        if _inside_literal(match.start()):
+        if _inside_quotes(match.start()):
             out.append(sql[pos : match.end()])
             pos = match.end()
             continue
@@ -379,8 +384,8 @@ def float_nullif_divisions(sql: str, *, cast_type: str = "DOUBLE", backslash: bo
         index = match.end()
         while index < len(sql) and depth:
             char = sql[index]
-            if char == "'":
-                index = literal_end(sql, index, backslash=backslash)
+            if char in "'\"`":
+                index = quoted_end(sql, index, backslash=backslash)
                 continue
             if char == "(":
                 depth += 1
