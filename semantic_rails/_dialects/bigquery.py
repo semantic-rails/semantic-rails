@@ -88,6 +88,13 @@ class BigQueryDialect(SqlDialect):
         own_day = SqlCaseWhen(is_date, SqlCast(clock, self.timestamp_type_name()))
         return SqlCase([own_day], self.convert_timezone("UTC", zone, clock))
 
+    def utc_time(self, clock: Any) -> Any:
+        # As ``wall_time``, with UTC for the zone: a DATETIME is read in UTC and a TIMESTAMP keeps
+        # its instant.
+        is_date = SqlBinary(SqlCall("TYPEOF", [clock]), "=", SqlLiteral("DATE"))
+        a_day = SqlCaseWhen(is_date, SqlLiteral(None))
+        return SqlCase([a_day], self.convert_timezone("UTC", "UTC", clock))
+
     def shown_in(self, value: Any, zone: str) -> Any:
         instant = SqlBinary(SqlCall("TYPEOF", [value]), "=", SqlLiteral("TIMESTAMP"))
         shown = SqlCall("DATETIME", [SqlCast(value, "TIMESTAMP"), SqlLiteral(zone)])

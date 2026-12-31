@@ -101,6 +101,10 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
             super().wall_time(clock, zone),
         )
 
+    def utc_time(self, clock: Any) -> Any:
+        is_date = SqlBinary(self._type_name(clock), "=", SqlLiteral("date"))
+        return SqlCase([SqlCaseWhen(is_date, SqlLiteral(None))], self.replay_peer(clock))
+
     def shown_in(self, value: Any, zone: str) -> Any:
         shown = self.convert_timezone("UTC", zone, self._utc_instant(value))
         wall = SqlCase([SqlCaseWhen(self._aware(value), shown)], SqlCast(value, "TIMESTAMP_NTZ"))

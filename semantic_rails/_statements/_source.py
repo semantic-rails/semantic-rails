@@ -184,17 +184,32 @@ class Source:
     def covers(self, alias: str, model: str, moment: SqlExpr) -> list[SqlExpr]:
         """A version covers the moment: from blank or at or before it, to blank or after it. The
         version's dates are read as a clock is, as wall times in the package's zone, like the
-        moment."""
+        moment: a date begins at midnight on the zone's clock.
+
+        Where a date of the version and the moment both have a time of day, the two are compared
+        as moments, in UTC (``Ctx.utc``). Their wall times may stand in another order: when the
+        zone sets its clocks back, an hour is shown twice."""
         valid = self.ctx.model(model).valid
         assert valid is not None
-        start = self.ctx.local(SqlIdentifier([alias, valid[0]]))
-        end = self.ctx.local(SqlIdentifier([alias, valid[1]]))
+        dates = [SqlIdentifier([alias, column]) for column in valid]
+        start, end = (self.ctx.local(date) for date in dates)
         if isinstance(moment, SqlLiteral) and not isinstance(self.ctx.dialect, BigQueryDialect):
             # now, with its time of day, which BigQuery does not compare with a date
             start, end = SessionTime.stored(start), SessionTime.stored(end)
+        tests: list[SqlExpr] = [SqlBinary(start, "<=", moment), SqlBinary(end, ">", moment)]
+        at = self.ctx.utc_of(moment)
+        if at is not None:
+            for i, (date, test) in enumerate(zip(dates, ("<=", ">"), strict=True)):
+                # A moment is blank where its clock is a date: then the wall times decide, as a
+                # day is counted. Written with tests alone, and the same for a clock as for now,
+                # so that the check of a caller's view finds its conditions in it (``seam``).
+                own = self.ctx.utc(date)
+                a_day = SqlBinary(SqlIsNull(own), "OR", SqlIsNull(at))
+                by_wall = SqlBinary(a_day, "AND", tests[i])
+                tests[i] = SqlBinary(SqlBinary(own, test, at), "OR", by_wall)
         return [
-            SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", moment)),
-            SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", moment)),
+            SqlBinary(SqlIsNull(start), "OR", tests[0]),
+            SqlBinary(SqlIsNull(end), "OR", tests[1]),
         ]
 
     def key_on(self, at: Carried, on: Sequence[str], entity: str) -> tuple[SqlExpr, ...]:

@@ -116,6 +116,18 @@ class AthenaDialect(SqlDialect):
             super().wall_time(clock, zone),
         )
 
+    def utc_time(self, clock: Any) -> Any:
+        kind = SqlCall("LOWER", [SqlCall("TYPEOF", [clock])])
+        aware = SqlBinary(kind, "LIKE", SqlLiteral("%with time zone"))
+        instant = SqlCast(clock, "TIMESTAMP WITH TIME ZONE")
+        return SqlCase(
+            [
+                SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("date")), SqlLiteral(None)),
+                SqlCaseWhen(aware, self._wall_time_of(instant, "UTC")),
+            ],
+            self.timestamp_cast(clock),
+        )
+
     def shown_in(self, value: Any, zone: str) -> Any:
         kind = SqlCall("LOWER", [SqlCall("TYPEOF", [value])])
         aware = SqlBinary(kind, "LIKE", SqlLiteral("%with time zone"))

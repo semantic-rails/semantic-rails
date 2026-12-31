@@ -79,6 +79,11 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
             super().wall_time(clock, zone),
         )
 
+    def utc_time(self, clock: Any) -> Any:
+        kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [clock])])
+        a_day = SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("DATE")), SqlLiteral(None))
+        return SqlCase([a_day], self.replay_peer(clock))
+
     def replay_peer(self, value: Any, zone: str = "UTC") -> Any:
         """An instant as its wall time in ``zone``, and a plain timestamp or a date as stored."""
         kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [value])])

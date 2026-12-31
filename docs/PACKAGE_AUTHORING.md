@@ -458,6 +458,10 @@ table's own columns (`level`); its entity's attributes read back from the same r
 (`customer.level`) are refused.
 An empty `valid_to` means still valid; an empty `valid_from`, valid since the beginning. `primary`
 with `valid:` is `primary_with_valid`: write `unique`.
+Where `valid_from` or `valid_to` and the row's clock both have a time of day, the two are compared
+as moments, also in the hour that a zone's clocks show twice when they go back. A date among them
+begins at midnight on the package's clock. On ClickHouse they are compared as the package's clock
+shows them, so there a row in that hour may read the version before or after its own.
 
 For a slowly changing dimension (SCD Type 2), one account can have several rows with different
 service tiers. The first model below supplies the tier at the event time. The interval includes

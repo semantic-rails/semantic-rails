@@ -59,6 +59,33 @@ WALL_TIME = {
         + " END"
     ),
 }
+# `{at}` as its moment in UTC, blank for a date, which has no time of day.
+UTC_TIME = {
+    "snowflake": (
+        "CASE WHEN TYPEOF(TO_VARIANT({at})) = 'DATE' THEN NULL ELSE "
+        "CASE WHEN (TYPEOF(TO_VARIANT({at})) IN ('TIMESTAMP_LTZ', 'TIMESTAMP_TZ')) "
+        "THEN CAST(CONVERT_TIMEZONE('UTC', {at}) AS TIMESTAMP_NTZ) "
+        "ELSE CAST({at} AS TIMESTAMP_NTZ) END END"
+    ),
+    "bigquery": (
+        "CASE WHEN TYPEOF({at}) = 'DATE' THEN NULL "
+        "ELSE DATETIME(CAST({at} AS TIMESTAMP), 'UTC') END"
+    ),
+    "databricks": (
+        "CASE WHEN SUBSTRING_INDEX(LOWER(TYPEOF({at})), '(', 1) = 'date' THEN NULL ELSE "
+        "CASE WHEN (SUBSTRING_INDEX(LOWER(TYPEOF({at})), '(', 1) IN ('timestamp', 'timestamp_ltz')) "
+        "THEN CAST('1970-01-01' AS TIMESTAMP_NTZ) + "
+        "MAKE_DT_INTERVAL(0, 0, 0, UNIX_MICROS(CAST({at} AS TIMESTAMP_LTZ)) "
+        "* CAST('0.000001' AS DECIMAL(7,6))) "
+        "ELSE CAST({at} AS TIMESTAMP_NTZ) END END"
+    ),
+    "athena": (
+        "CASE WHEN LOWER(TYPEOF({at})) = 'date' THEN NULL "
+        "WHEN LOWER(TYPEOF({at})) LIKE '%with time zone' "
+        "THEN CAST(AT_TIMEZONE(CAST({at} AS TIMESTAMP WITH TIME ZONE), 'UTC') AS TIMESTAMP) "
+        "ELSE CAST({at} AS TIMESTAMP) END"
+    ),
+}
 CLOCKS = ("bills.billed_on", "stock.stock_day", "plans.starts_on", "plans.ends_on")
 MODELS = {
     "graph.yml": "entities: [account, bill, shop]\nlinks:\n  bill -> account: bills\n  bill -> shop: bills\n",
@@ -137,6 +164,65 @@ def test_every_read_of_a_clock_takes_its_wall_time_by_its_type(warehouse, call):
         assert "America/Denver" not in sql
 
 
+def _by_moment(since, test, at, by_wall):
+    """A version's date against the moment it is read at: as moments, or by `by_wall` where the
+    moment of either is blank, which it is for a date."""
+    return f"OR ({since} {test} {at} OR (({since} IS NULL) OR ({at} IS NULL)) AND {by_wall})"
+
+
+@pytest.mark.parametrize("warehouse", WALL_TIME)
+def test_a_dated_lookup_compares_moments_and_a_date_by_its_wall_time(warehouse):
+    """Where the zone sets its clocks back, an hour of wall time comes twice. So a version's date
+    and the moment it is read at are compared in UTC where both have a time of day; where one is
+    a date, its moment is blank and their wall times decide."""
+    call = {"metrics": ["billed"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
+    page = _statements(warehouse, "America/Denver", call)[0]
+    row = "bills_1.billed_on"
+    for column, test in (("starts_on", "<="), ("ends_on", ">")):
+        date = f"plans_1.{column}"
+        walls = (
+            f"{WALL_TIME[warehouse].format(at=date)} {test} {WALL_TIME[warehouse].format(at=row)}"
+        )
+        moments = _by_moment(
+            UTC_TIME[warehouse].format(at=date), test, UTC_TIME[warehouse].format(at=row), walls
+        )
+        assert moments in page
+
+
+@pytest.mark.parametrize("warehouse", ["duckdb", "postgres"])
+def test_a_dated_lookup_compares_moments_where_the_session_tells_the_type(warehouse):
+    call = {"metrics": ["billed"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
+    page = _statements(warehouse, "America/Denver", call)[0]
+
+    def read(at, instant, date):
+        kind = f"CAST(PG_TYPEOF({at}) AS VARCHAR)"
+        return (
+            f"CASE WHEN {kind} = 'timestamp with time zone' THEN {instant} "
+            f"WHEN {kind} = 'date' THEN {date} ELSE "
+        )
+
+    def moment(at):
+        shown = f"TIMEZONE('UTC', CAST({at} AS TIMESTAMPTZ))"
+        return read(at, shown, "NULL") + f"CAST({at} AS TIMESTAMP) END"
+
+    def wall(at):
+        shown = f"TIMEZONE('America/Denver', CAST({at} AS TIMESTAMPTZ))"
+        stored = f"TIMEZONE('America/Denver', TIMEZONE('UTC', CAST({at} AS TIMESTAMP))) END"
+        return read(at, shown, f"CAST({at} AS TIMESTAMP)") + stored
+
+    row = "bills_1.billed_on"
+    for date, test in (("plans_1.starts_on", "<="), ("plans_1.ends_on", ">")):
+        by_wall = f"{wall(date)} {test} {wall(row)}"
+        assert _by_moment(moment(date), test, moment(row), by_wall) in page
+
+
+def test_on_clickhouse_a_dated_lookup_still_compares_wall_times():
+    # its lookup is keyed by the row's wall time, so the moment is not there to compare
+    call = {"metrics": ["billed"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
+    for sql in _statements("clickhouse", "America/Denver", call):
+        assert "IS NULL)) AND " not in sql
+
+
 @pytest.mark.parametrize("warehouse", WALL_TIME)
 def test_the_window_compares_the_wall_time(warehouse):
     page = _statements(warehouse, "America/Denver", {"metrics": ["billed"], "time": MONTHS})[0]
@@ -187,6 +273,41 @@ def test_in_utc_a_condition_on_the_clock_compares_with_the_column(warehouse):
     assert "AND bills_1.billed_on >= '2026-01-05'" in page
 
 
+def _visits_by_plan_now(warehouse, zone):
+    """The statement of visits, which have no clock, by their shop's plan: the plan of now."""
+    visits = """\
+table: visits
+keys:
+  visit_id: primary visit
+  shop_id: foreign shop
+measures:
+  visits: count()
+"""
+    package = f"package: days\nwarehouse: {warehouse}\nschema: main\ntimezone: {zone}\n"
+    models = {
+        "graph.yml": "entities: [visit, shop]\nlinks:\n  visit -> shop: visits\n",
+        "models/visits.yml": visits,
+        "models/plans.yml": MODELS["models/plans.yml"],
+    }
+    loaded = load_package_texts({"package.yml": package, **models})
+    assert loaded.package is not None, loaded.findings
+    call = {"metrics": ["visits"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
+    return query(loaded.package, call, dry_run=True).sql
+
+
+@pytest.mark.parametrize("warehouse", [*WALL_TIME, "duckdb", "postgres"])
+def test_a_dated_table_read_at_now_compares_with_now_in_utc(warehouse):
+    """Now is 12:00 UTC and 05:00 in Denver: the version's moment stands beside the first, and its
+    wall time, for a version dated by days, beside the second."""
+    page = _visits_by_plan_now(warehouse, "America/Denver")
+    typed = "TIMESTAMP " if warehouse == "athena" else ""
+    assert page is not None
+    for test in ("<=", ">"):
+        assert f" {test} {typed}'2026-03-01 12:00:00' OR ((" in page
+        assert f" IS NULL) OR ({typed}'2026-03-01 12:00:00' IS NULL)) AND " in page
+        assert f" {test} {typed}'2026-03-01 05:00:00')" in page
+
+
 @pytest.mark.parametrize(
     ("warehouse", "starts", "ends"),
     [
@@ -196,24 +317,7 @@ def test_in_utc_a_condition_on_the_clock_compares_with_the_column(warehouse):
     ],
 )
 def test_in_utc_a_dated_table_read_at_now_compares_its_columns(warehouse, starts, ends):
-    visits = """\
-table: visits
-keys:
-  visit_id: primary visit
-  shop_id: foreign shop
-measures:
-  visits: count()
-"""
-    package = f"package: days\nwarehouse: {warehouse}\nschema: main\n"
-    models = {
-        "graph.yml": "entities: [visit, shop]\nlinks:\n  visit -> shop: visits\n",
-        "models/visits.yml": visits,
-        "models/plans.yml": MODELS["models/plans.yml"],
-    }
-    loaded = load_package_texts({"package.yml": package, **models})
-    assert loaded.package is not None, loaded.findings
-    call = {"metrics": ["visits"], "by": ["shop.plan"], "time": {"now": MONTHS["now"]}}
-    page = query(loaded.package, call, dry_run=True).sql
+    page = _visits_by_plan_now(warehouse, "UTC")
     assert page is not None and "TIMESTAMP_LTZ" not in page
     assert f" {starts} <= '2026-03-01 12:00:00'" in page
     assert f" {ends} > '2026-03-01 12:00:00'" in page

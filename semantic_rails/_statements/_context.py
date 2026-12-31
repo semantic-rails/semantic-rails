@@ -214,6 +214,9 @@ class Ctx:
     # What `_computed` reads the finished statements by: the model of each table alias. What it leaves for the type check: the columns the short list relies on, and
     # the reads that give their types, each with the columns it lists.
     aliases: dict[str, str] = field(default_factory=dict, init=False)
+    # A wall time of the package's zone, by its id, with what tells its moment (`utc_of`): the
+    # clock it was read from, or the column of an earlier step that holds the moment (True).
+    walls: dict[int, tuple[SqlExpr, SqlExpr, bool]] = field(default_factory=dict, init=False)
     read_at: dict[tuple[str, str], Any] = field(default_factory=dict, init=False)
     relied_on: set[Any] = field(default_factory=set, init=False)
     typed_by: list[tuple[SqlSelect, list[tuple[str, str]]]] = field(
@@ -356,16 +359,63 @@ class Ctx:
         stamped = clock if is_now else dialect.timestamp_cast(clock)
         naive = dialect.convert_timezone("UTC", self.zone, stamped)
         if not isinstance(dialect, DuckDbDialect | PostgresDialect):
-            return naive if is_now else dialect.wall_time(clock, self.zone)
+            wall = naive if is_now else dialect.wall_time(clock, self.zone)
+            return self.carries(wall, clock, False)
         kind = SqlCast(SqlCall("PG_TYPEOF", [clock]), "VARCHAR")
         instant = SqlCall("TIMEZONE", [SqlLiteral(self.zone), SqlCast(clock, "TIMESTAMPTZ")])
-        return SqlCase(
+        wall = SqlCase(
             [
                 SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("timestamp with time zone")), instant),
                 SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("date")), stamped),
             ],
             naive,
         )
+        return self.carries(wall, clock, False)
+
+    def carries(self, wall: SqlExpr, moment: SqlExpr, held: bool) -> SqlExpr:
+        """Keeps what tells the moment of a wall time: the clock it was read from, or with
+        ``held`` a column of an earlier step that holds the moment already (``utc_of``)."""
+        self.walls[id(wall)] = (wall, moment, held)
+        return wall
+
+    def utc(self, clock: SqlExpr) -> SqlExpr:
+        """A clock that has a time of day as its moment, a time in UTC with no zone of its own:
+        a plain timestamp is stored in UTC and is itself, an instant (a timestamp with a time
+        zone) is shown in UTC, and a date is blank, since it is a day and no moment. The clock's
+        type is read where the statement runs, by the tests ``local`` reads it with."""
+        dialect = self.dialect
+        if isinstance(clock, ReplayTimestamp):  # a plain timestamp in UTC, whatever it reads
+            return clock
+        if not isinstance(dialect, DuckDbDialect | PostgresDialect):
+            return dialect.utc_time(clock)
+        kind = SqlCast(SqlCall("PG_TYPEOF", [clock]), "VARCHAR")
+        instant = SqlCall("TIMEZONE", [SqlLiteral("UTC"), SqlCast(clock, "TIMESTAMPTZ")])
+        return SqlCase(
+            [
+                SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("timestamp with time zone")), instant),
+                SqlCaseWhen(SqlBinary(kind, "=", SqlLiteral("date")), SqlLiteral(None)),
+            ],
+            dialect.timestamp_cast(clock),
+        )
+
+    def utc_of(self, wall: SqlExpr) -> SqlExpr | None:
+        """The moment that a wall time of the package's zone stands for, as a time in UTC
+        (``utc``): blank where what it was read from is a date. None where no moment is known
+        apart from the wall time: in a UTC package, where the two are one; on ClickHouse; and
+        for a wall time that ``local`` did not read from one clock.
+
+        Where a zone sets its clocks back, an hour of wall time comes twice, so two wall times
+        do not say which of two moments is the earlier. What compares two moments reads this
+        (``Source.covers``)."""
+        if self.zone == "UTC" or isinstance(self.dialect, ClickHouseDialect):
+            return None
+        if wall == self.now_literal():
+            now = self.now if self.now.tzinfo else self.now.replace(tzinfo=dt.UTC)
+            return self.day_literal(now.astimezone(dt.UTC).replace(tzinfo=None, microsecond=0))
+        known = self.walls.get(id(wall))
+        if known is None or known[0] is not wall:
+            return None
+        return known[1] if known[2] else self.utc(known[1])
 
     def bucket(self, grain: str, value: SqlExpr) -> SqlExpr:
         """The first instant of the period of ``grain`` that holds ``value``; a week starts on the

@@ -630,6 +630,9 @@ def _inputs(ctx: Ctx, item: _Measure, plan: _Rows) -> tuple[list[SqlCte], str, l
     fields: list[SqlField] = []
     if moment is not None and any(s.lookup and s.lookup.dated for s in item.steps.values()):
         fields.append(SqlField(moment, "t"))
+        at = None if reader.local is None else ctx.utc_of(reader.local)
+        if at is not None:  # the same moment in UTC, which a version's dates are compared with
+            fields.append(SqlField(at, "tu"))
     elif moment is not None and any(check.case == "blank_clock" for _, check in item.checks):
         fields.append(SqlField(_known(moment), "t"))
     inside = None
@@ -852,7 +855,9 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
     walked: dict[str, tuple[SqlExpr, ...]] = {}  # chain -> the key carried there
     versions: dict[str, str] = {}  # chain of a dated join -> its versions column
     clocks: dict[str, SqlExpr | None] = {}  # chain of an any() step -> the member's own clock
-    row_time = SqlIdentifier([rows, "t"])
+    row_time: SqlExpr = SqlIdentifier([rows, "t"])
+    if "tu" in item.inputs:
+        row_time = ctx.carries(row_time, SqlIdentifier([rows, "tu"]), True)
     dated = any(step.lookup is not None and step.lookup.dated for step in item.steps.values())
     # the chains of what is read at the moment of a member of an any() step
     at_member = {m.reads for m in measure.moments if m.moment == "member_time"}

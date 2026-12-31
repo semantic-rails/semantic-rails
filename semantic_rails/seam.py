@@ -1181,6 +1181,8 @@ def _models_of_tables(package: LoadedPackage, *, rollups: bool) -> dict[str, set
 # The moment a dated table on a condition's way is read at: the statement's own (a row's clock or
 # now). The test made again matches it to whatever the statement reads it at.
 _MOMENT = SqlIdentifier(["the moment of the read"])
+# The same moment in UTC, which a version's dates are compared with outside UTC (`Source.covers`).
+_MOMENT_UTC = SqlIdentifier(["the moment of the read, in UTC"])
 _OUTER = "the table looked up"  # the alias of a table looked up, in the test made again
 
 
@@ -1193,6 +1195,7 @@ class _Expected:
 
         self.package = package
         self.ctx = Ctx(package, cast(RoutedCall, None), dt.datetime(2000, 1, 1), bound)
+        self.ctx.carries(_MOMENT, _MOMENT_UTC, True)
         self.ctes: Mapping[str, Any] = {}  # the statement's own, by name
 
     def in_where(self, select: SqlSelect, alias: str, condition: TableCondition) -> bool:
@@ -1282,7 +1285,7 @@ class _Names:
         return _Names({}, self.made_ctes, self.actual_ctes).same(one, two)
 
     def same(self, made: Any, actual: Any) -> bool:
-        if made is _MOMENT:
+        if made is _MOMENT or made is _MOMENT_UTC:
             return True
         if type(made) is not type(actual):
             return False
