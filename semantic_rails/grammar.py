@@ -31,6 +31,7 @@ from semantic_rails._grammar.printer import (
 )
 from semantic_rails._grammar.trees import (
     And,
+    AnyEntry,
     Arithmetic,
     At,
     CallNode,
@@ -89,6 +90,7 @@ from semantic_rails._grammar.words import (
 
 __all__ = [
     "And",
+    "AnyEntry",
     "Arithmetic",
     "CallNode",
     "ChainStep",

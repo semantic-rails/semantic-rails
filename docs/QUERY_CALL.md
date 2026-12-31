@@ -394,6 +394,35 @@ Each entry keeps the entities whose measure passes a test:
 The measure may be a measure or a metric. A `where` after the number is refused; its fix shows the
 entry rewritten.
 
+With no measure to count them, `any()` tests the members themselves:
+
+```text
+<entity> with [not] any(<member>)[.<name> <test>] [over <scope>]
+<entity> with [not] any(<member> where <condition>) [over <scope>]
+```
+
+- `account with any(user).country = 'US'` keeps the accounts that have a user in the US, each once,
+  however many of its users pass. A test is one `where` takes: `=`, `<`, `in`, `contains`,
+  `is null` and the others.
+- `not any(user).country = 'US'` keeps the accounts with no such user, those with no user at all
+  among them. `any(user).country != 'US'` is another question: some user is elsewhere.
+- One member must pass the whole of `any(user where country = 'US' and role = 'admin')`. Where
+  different members may pass, write one entry for each test. Two tests joined outside the brackets
+  are refused, since they could mean either.
+- A name is an attribute of the member or a way on from it (`any(order).store.city`), else a column
+  or a clock of the table that joins the two.
+- The members are found as `by` finds them for `any()`: through the `->` or `<->` link between the
+  two entities; with no such link, from the member's `primary` table. An entity that has one of the
+  other (`user with any(account)`) is refused: test it in `where`.
+- The scope is the one a count of the members would have, below. **Members dated by a clock are read
+  in the call's window unless the entry ends with `over all time`.** A joining table with no clock is read
+  whole. One that keeps versions (`valid:`) is read as of now, which
+  `time.measures[].moments` says. Neither takes `over window` or a period. A daily snapshot is refused.
+- The caller's row conditions hold for the joining table and the member's: a member the caller may
+  not see is no member. If the loaded days of the joining table are not known, a value that would
+  read `0` is blank.
+- An entry of a metric's own `for:` in a package counts a measure and takes no `any()`.
+
 | Scope written | The measure is counted over |
 |---|---|
 | nothing | each result row's own period, at the call's grain; with no grain, the whole window |
@@ -879,7 +908,7 @@ every one.
 | a composed column that names itself or one given later; a filter on one that holds `count_distinct`, `conversion` or `min` or `max` of a dimension, or no measure or metric; compositions past 2,000 terms in all | give it before; write the condition inside it, or on a measure or a metric; name fewer composed columns, or write shorter formulas ([above](#compositions-that-build-on-each-other)) |
 | neither a metric nor a `by` entry | name a measure or metric, or list with `by` alone |
 | a table or model name where an entity belongs | "write the entity or role" |
-| a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`; the `for` form |
+| a measure or metric in `where`, or `any()` in `where` | filter entities by it in `for`, by a measure or by `any()`; the `for` form |
 | a literal the warehouse will not compare with its column (`frame_size < 56` on a text column), found when the call runs | the comparison with a literal of the column's type: `frame_size < '56'` |
 | `like`; a function the grammar does not know | `contains`, `starts_with`, `ends_with`; the functions it knows |
 | the same key twice in the JSON text | send it once |

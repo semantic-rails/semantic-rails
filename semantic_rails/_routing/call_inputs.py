@@ -8,6 +8,7 @@ from semantic_rails._hidden import written_hidden
 from semantic_rails.call import ParsedCall
 from semantic_rails.grammar import (
     And,
+    AnyEntry,
     Arithmetic,
     At,
     ChainStep,
@@ -15,6 +16,7 @@ from semantic_rails.grammar import (
     Conversion,
     DistinctCount,
     Extremum,
+    ForEntry,
     InList,
     IsNull,
     MetricLine,
@@ -33,20 +35,98 @@ from semantic_rails.grammar import (
     print_tree,
 )
 from semantic_rails.package_files import references_in
-from semantic_rails.package_model import UNNAMED, LoadedPackage
+from semantic_rails.package_model import UNNAMED, LoadedPackage, ModelDef
 from semantic_rails.refusal import CallError
 
-from .references import _ANY_IN_WHERE_FIX, _MEASURE_IN_WHERE_FIX, _MODEL_NAME_FIX, _model_name_fault
+from .references import (
+    _ANY_IN_WHERE_FIX,
+    _MEASURE_IN_WHERE_FIX,
+    _MODEL_NAME_FIX,
+    _model_name_fault,
+    _own_columns,
+)
 from .types import RoutedCall, RoutedMeasure
+from .ways import _hangs_off, _member_role, _plain_keys
 
 
-# ---------------------------------------------------------------- min and max of a dimension
-def extrema_read(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
+# ---------------------------------------------------------------- what the text alone cannot tell
+def names_read(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
+    """The call with each composed min or max of a dimension (`_extrema_read`) and each `any()`
+    entry of its `for` (`_members_read`) read from the package. A call already read comes back as
+    it was."""
+    return _members_read(package, _extrema_read(package, call))
+
+
+def _members_read(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
+    """The call with the table each `any()` entry counts, and the names of its `where` as that
+    table reads them. Two entries that test the same member on different tables are told apart by
+    name. An entry with no such table is left as it is, for the router to refuse."""
+    tables: dict[str, str] = {}
+    entries: list[ForEntry] = []
+    for entry in call.for_:
+        if isinstance(entry, AnyEntry) and not entry.model:
+            entry = _member_table(package, entry)
+            if tables.setdefault(entry.measure, entry.model) != entry.model:
+                entry = replace(entry, measure=f"{entry.measure} of {entry.entity}")
+                tables.setdefault(entry.measure, entry.model)
+        entries.append(entry)
+    return call if tuple(entries) == call.for_ else replace(call, for_=tuple(entries))
+
+
+def _member_table(package: LoadedPackage, entry: AnyEntry) -> AnyEntry:
+    """An entry with its table: the one that holds the link by which the members hang off the
+    entity, as `by` reads any(), else the members' own, whose rows reach the entity by its default
+    way. A table with no clock, or with versions, holds no row of a period, so its entry is over
+    all time unless it says otherwise."""
+    member = package.graph.entities.get(entry.member)
+    if member is None:
+        return entry
+    link = _hangs_off(package, entry.member, entry.entity)
+    model = member.primary_model if link is None else link.model
+    holder = None if model is None else package.models.get(model)
+    if holder is None or entry.member not in _plain_keys(holder):
+        return entry
+    timeless = holder.valid is not None or not holder.clocks
+    scope = "all_time" if entry.scope is None and timeless else entry.scope
+    where = None if entry.where is None else _of_member(package, entry.member, holder, entry.where)
+    return replace(entry, model=holder.name, scope=scope, where=where)
+
+
+def _of_member(package: LoadedPackage, member: str, holder: ModelDef, node: Any) -> Any:
+    """A condition with each name as the holder's rows read it: an attribute or a role of the
+    member with the member before it, and a column that only the holder lists by itself."""
+    if isinstance(node, Reference):
+        first, *rest = node.steps
+        attributes = package.graph.entities[member].attributes
+        if first.name == member and len(rest) == 1:
+            name = rest[0].name
+            own = name in _own_columns(holder) or any(c.name == name for c in holder.clocks)
+            return Reference((rest[0],)) if own and name not in attributes else node
+        theirs = (not rest and first.name in attributes) or (
+            first.name not in package.graph.entities
+            and _member_role(package, member, first.name) is not None
+        )
+        return Reference((ChainStep(member), *node.steps)) if theirs else node
+    if isinstance(node, tuple):
+        return tuple(_of_member(package, member, holder, item) for item in node)
+    if isinstance(node, Comparison):
+        value = _of_member(package, member, holder, node.value)
+        return replace(node, name=_of_member(package, member, holder, node.name), value=value)
+    if isinstance(node, InList | IsNull | TextMatch):
+        return replace(node, name=_of_member(package, member, holder, node.name))
+    if isinstance(node, And | Or):
+        return replace(node, args=_of_member(package, member, holder, node.args))
+    if isinstance(node, Not):
+        return replace(node, arg=_of_member(package, member, holder, node.arg))
+    return node
+
+
+def _extrema_read(package: LoadedPackage, call: ParsedCall) -> ParsedCall:
     """The call with each composed `min(<name>)` or `max(<name>)` of a dimension or an attribute
     read as one (`Extremum`). The text alone cannot tell it from a statistic of a measure: a name
     a definition has is that definition's, a name with its way (`customer.tier`) never is one,
     and a bare name is a dimension where a table lists it. Any other name is left as it is, for
-    the refusal it has always had. A call already read comes back as it was."""
+    the refusal it has always had."""
     metrics = tuple(
         replace(metric, formula=_extrema_in(package, metric.formula)) if metric.composed else metric
         for metric in call.metrics
@@ -145,9 +225,15 @@ def call_faults(
             errors.append(CallError(at=f"where[{index}]", problem=fault[0], fix=fault[1]))
     for index, entry in enumerate(call.for_):
         fault = None
-        slot = Reference((ChainStep(entry.entity),))
-        if entry.entity not in hidden and _model_name_fault(package, slot, entity_slot=True):
-            fault = (f"{entry.entity} names a table.", _MODEL_NAME_FIX)
+        slots = [entry.entity, *([entry.member] if isinstance(entry, AnyEntry) else [])]
+        tables = [
+            slot
+            for slot in slots
+            if slot not in hidden
+            and _model_name_fault(package, Reference((ChainStep(slot),)), entity_slot=True)
+        ]
+        if tables:
+            fault = (f"{tables[0]} names a table.", _MODEL_NAME_FIX)
         elif entry.where is not None:
             fault = _condition_fault(package, entry.where, hidden)
         if fault is not None:
@@ -202,7 +288,7 @@ def _condition_fault(
         if _model_name_fault(package, reference):
             return f"{text} names a table.", _MODEL_NAME_FIX
         if any(step.any for step in reference.steps):
-            return f"any() is for by only: {text}.", _ANY_IN_WHERE_FIX
+            return f"any() is for by and for only: {text}.", _ANY_IN_WHERE_FIX
         if text in hidden:
             continue
         if len(reference.steps) == 1 and (
@@ -247,19 +333,18 @@ def _call_clocks(
         names += _formula_names(package, metric.formula, hidden=hidden)
     for entry in call.for_:
         names += _formula_names(package, NameRef(entry.measure), hidden=hidden)
+    tested = [entry.model for entry in call.for_ if isinstance(entry, AnyEntry) and entry.model]
     if call.needs_detail_model and call.detail_model is None:
         return None  # the inferred model's clocks will be checked during routing
     anchor = package.models.get(call.detail_model) if call.detail_model else None
     clocks = [clock.name for clock in anchor.clocks] if anchor else []
-    for name in names:
-        measure = package.measures.get(name)
-        if measure is None:
-            continue
-        for clock in package.models[measure.model].clocks:
+    measured = [m.model for name in names if (m := package.measures.get(name)) is not None]
+    for model in (*measured, *tested):
+        for clock in package.models[model].clocks:
             if clock.name not in clocks:
                 clocks.append(clock.name)
     clocks = [name for name in clocks if not name.startswith(UNNAMED)]
-    return clocks if names or anchor else None
+    return clocks if names or tested or anchor else None
 
 
 def answer_measures(

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import pyparsing as pp
 
 from .atoms import (
     _CONDITION,
     _LP,
+    _MEMBER_CONDITION,
     _ROW_CONDITION,
     _RP,
     _kw,
@@ -20,17 +22,24 @@ from .atoms import (
 )
 from .formulas import _CALL_FORMULA, _METRIC_FORMULA
 from .literals import _check_name, _fail, _number
-from .printer import _print_reference
+from .printer import _print_reference, print_tree
 from .rows import _ROW, _measure_line, _unit
 from .trees import (
+    And,
+    AnyEntry,
     ChainStep,
+    CmpOp,
     ForEntry,
     KeySpec,
     LinkKey,
     MetricLine,
+    Not,
+    Or,
     OrderEntry,
+    Reference,
     RouteKey,
     RouteValue,
+    _walk,
 )
 from .words import _FORM_SHAPES, _IDENT, GRAINS, RESERVED
 
@@ -70,6 +79,49 @@ def _for_entry() -> pp.ParserElement:
     filtered = _LP + _name()("measure") + _skw("where") + _CONDITION("where") + _RP
     entry = head + (filtered | _name()("measure")) + comparison + scope
     return entry.set_parse_action(_build_for)
+
+
+def _any_entry(entity: str, member: str, where: Any, scope: Any, *, none: bool) -> AnyEntry:
+    op: CmpOp = "=" if none else ">"
+    return AnyEntry(entity, f"any({member})", op, 0, where, scope, member)
+
+
+def _build_any(s: str, loc: int, toks: pp.ParseResults) -> AnyEntry:
+    """`any(tag where ...)` as it stands, or a test of `any(tag).label`, which one member passes."""
+    entity, scope = str(_named(toks, "entity")), _named(toks, "scope")
+    if "member" in toks:
+        member, where = str(_named(toks, "member")), _named(toks, "where")
+        return _any_entry(entity, member, where, scope, none="none" in toks)
+    test, none = _named(toks, "test"), False
+    while isinstance(test, Not):
+        test, none = test.arg, not none
+    members = list(
+        dict.fromkeys(ref.steps[0].name for ref in _walk(test) if isinstance(ref, Reference))
+    )
+    if isinstance(test, And | Or):
+        one = _any_entry(entity, members[0], test, scope, none=none)
+        _fail(
+            "unknown_word",
+            "One for entry tests one member: it does not say whether the same member passes both "
+            "tests, or a different one each.",
+            f"{print_tree(one)} when the same member passes both; else one entry for each test"
+            if len(members) == 1
+            else "write one entry for each member tested",
+            s,
+            loc,
+        )
+    return _any_entry(entity, members[0], test, scope, none=none)
+
+
+def _call_for_entry() -> pp.ParserElement:
+    """A for entry of a call: a package's, or whether an entity has any member that passes a test,
+    `account with any(user).country = 'US'` or `account with not any(user where country = 'US')`."""
+    head, _, scope = _for_parts()
+    ahead = pp.FollowedBy(pp.Regex(r"(?:not\b\s*|\(\s*)*any\b"))
+    where = pp.Optional(_skw("where") + _CONDITION("where"))
+    whole = pp.Optional(_kw("not")("none")) + _skw("any") + _LP + _name()("member") + where + _RP
+    entry = head + ahead + (whole + ~pp.Literal(".") | _MEMBER_CONDITION("test")) + scope
+    return entry.set_parse_action(_build_any) | _for_entry()
 
 
 def _old_for_entries() -> pp.ParserElement:
@@ -200,6 +252,7 @@ _PARSERS: dict[str, pp.ParserElement] = {
     "condition": _CONDITION,
     "row_condition": _ROW_CONDITION,
     "for_entry": _for_entry(),
+    "call_for_entry": _call_for_entry(),
     "reference": _reference(),
     "order_entry": _order_entry(),
     "period": _period_literal(),

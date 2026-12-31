@@ -18,6 +18,7 @@ def _words(text: str) -> str:
         ("show", ["in this order", "used only to group", "every row stays"]),
         ("where", ["contains, starts_with, ends_with ignore case", "no like, ilike"]),
         ("include_empty", ["members with no rows", "counts and sums 0", "averages blank"]),
+        ("for", ["account with sms_sent > 1", "account with any(user)"]),
         ("metrics", ["count_distinct(dim)", "rank(a desc)", "at(a, key)", '{"n": "formula"}']),
     ],
 )

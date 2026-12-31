@@ -140,7 +140,7 @@ Pigeon's: [`examples/pigeon/graph.yml`](../examples/pigeon/graph.yml).
   [live check](#recheck-keys-and-relationships). Both forms preserve rows with a missing
   lookup in a grouping. An account can have no users under either form.
 - `user <-> account:` describes membership through a model with two `foreign` keys.
-  A call uses this bridge only with `any()` in `by`. First check whether the crosswalk table
+  A call uses this bridge only with `any()`, in `by` or in `for`. First check whether the crosswalk table
   holds each user once, with `solve_links` or a `unique` key and `key_unique`. If it does, write
   that key as `unique` or `primary` and the link as `user -> account:`, which needs no `any()`.
 - Declare each link once, in `graph.yml`. The loader infers the source for a declared link

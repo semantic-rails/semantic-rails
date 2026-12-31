@@ -84,6 +84,9 @@ class RoutedMeasure:
     )  # False: the call has a window and the table has no clock; None: no window
     readings: tuple[Reading, ...]  # one per reference this measure had to reach
     moments: tuple[MomentRead, ...]
+    # the entity whose members an any() entry of `for` tests: the rows that hold one are counted,
+    # of a dated table the versions valid now
+    member: str | None = None
 
 
 @dataclass(frozen=True)

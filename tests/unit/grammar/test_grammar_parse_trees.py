@@ -25,6 +25,7 @@ import pytest
 
 from semantic_rails.grammar import (
     And,
+    AnyEntry,
     Arithmetic,
     CallNode,
     ChainStep,
@@ -610,6 +611,34 @@ FOR_ENTRIES = [
 @pytest.mark.parametrize("entry, tree", FOR_ENTRIES, ids=[t for t, _ in FOR_ENTRIES])
 def test_a_for_entry_parses_into_entity_measure_comparison_number_where_and_scope(entry, tree):
     assert parse(entry, "for_entry") == tree
+
+
+def _country(op="="):
+    name = Reference((ChainStep("user"), ChainStep("country")))
+    return Comparison(name, op, Lit("text", "US"))
+
+
+ANY_ENTRIES = [
+    ("any(user)", ">", None, None),
+    ("not any(user) over all time", "=", None, "all_time"),
+    ("any(user).country = 'US'", ">", _country(), None),
+    ("any(user).country != 'US' over window", ">", _country("!="), "window"),
+    ("not any(user).country = 'US'", "=", _country(), None),
+    ("not not any(user).country = 'US'", ">", _country(), None),
+    ("any(user where user.country = 'US')", ">", _country(), None),
+    ("not any(user where not user.country = 'US')", "=", Not(_country()), None),
+]
+
+
+@pytest.mark.parametrize("test, op, where, scope", ANY_ENTRIES, ids=[t for t, *_ in ANY_ENTRIES])
+def test_an_entry_of_any_member_reads_as_a_count_above_0_or_at_0(test, op, where, scope):
+    tree = parse(f"account with {test}", "call_for_entry")
+    assert tree == AnyEntry("account", "any(user)", op, 0, where, scope, "user")
+
+
+@pytest.mark.parametrize("entry, tree", FOR_ENTRIES, ids=[t for t, _ in FOR_ENTRIES])
+def test_a_call_reads_an_entry_of_a_measure_as_a_package_does(entry, tree):
+    assert parse(entry, "call_for_entry") == tree
 
 
 # ---------------------------------------------------------------- references

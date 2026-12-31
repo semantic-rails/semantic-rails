@@ -56,8 +56,8 @@ from semantic_rails.routing import (
     column_readers,
     counted_entities,
     drop_unreached,
-    extrema_read,
     members_read,
+    names_read,
     route_call_ranked,
     route_listing,
     route_members,
@@ -80,7 +80,7 @@ def order_inputs(
 ) -> ParsedCall:
     """Resolve additional sort inputs and the detail rows once, before authorization and
     routing. `hidden` holds the names the caller's view hides, which no date is chosen from."""
-    call = replace(extrema_read(package, call), hidden=frozenset(hidden))
+    call = replace(names_read(package, call), hidden=frozenset(hidden))
     columns = _result_columns(call)
     metrics = []
     attributes = []
@@ -116,7 +116,7 @@ def package_faults(
     """Every `invalid_request` fault of a call that read, that needs the package. `hidden` holds
     the names the caller's view hides."""
     loaded: LoadedPackage = package._loaded
-    parsed = extrema_read(loaded, parse_call(call))
+    parsed = names_read(loaded, parse_call(call))
     sorts = order_inputs(loaded, parsed)
     asked = replace(parsed, order_metrics=sorts.order_metrics)
     errors = list(call_faults(loaded, asked, hidden))

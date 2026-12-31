@@ -348,6 +348,10 @@ _FORM_SHAPES: dict[str, str] = {
     "for_entry": "<entity> with <measure> <comparison> <number>, or <entity> with (<measure> where "
     "<condition>) <comparison> <number>, then [ over window | over all time | over <period>], such "
     "as account with (users where country = 'US') > 0",
+    "call_for_entry": "<entity> with <measure> <comparison> <number>, or <entity> with (<measure> "
+    "where <condition>) <comparison> <number>, or <entity> with [not ]any(<entity>[ where "
+    "<condition>]), then [ over window | over all time | over <period>], such as account with "
+    "any(user where country = 'US')",
     "reference": "a name, or a chain of names joined by dots, such as account.plan or any(user).country",
     "order_entry": "<result column>[ asc | desc], such as emails_sent desc",
     "period": "a period literal: 2026, 2026-Q1, 2026-06 or 2026-06-30; a week is written as its first day",

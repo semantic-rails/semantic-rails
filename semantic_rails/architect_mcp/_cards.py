@@ -190,7 +190,7 @@ routes:
 - entities: a list, or a map for an option: `customer_account: {disallowed_names: [caid]}`.
 - `a -> b:` means each a has one b. A model holds a as primary or unique and b as foreign \
 (many to one) or unique (one to one). `a ->? b:` allows a missing b.
-- `a <-> b:` is a membership bridge. A model holds foreign keys of both. Use only in by with any().
+- `a <-> b:` is a membership bridge. A model holds foreign keys of both. Use only with any(), in by or for.
 - Declare each link once. Exactly one model with both plain keys allows inference. Select a \
 source with `user -> account: users.yml` when several qualify. \
 Role keys never supply a link. The long form takes `model` and an optional `description`.
@@ -380,6 +380,9 @@ A call groups by an attribute of any one of many members with any():
 
 - any(): group by an attribute reached through the many side; an account counts once in each \
 country one of its users holds.
+- in for, account with any(user).country = 'US' keeps the accounts with such a user, each once, and \
+account with not any(user where ...) those with none. No measure is needed. A call only, never a \
+metric's for:.
 
 A measure's long form narrows its operations with allow:
 

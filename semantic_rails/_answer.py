@@ -43,6 +43,7 @@ from semantic_rails.caller_view import CallerView
 from semantic_rails.compiler import build_statements
 from semantic_rails.dialects import CLICKHOUSE_OUT_OF_DAYS
 from semantic_rails.grammar import (
+    AnyEntry,
     Arithmetic,
     At,
     Conversion,
@@ -1371,6 +1372,8 @@ class _Shape:
             sent = raw[index] if index < len(call.for_) and index < len(raw) else None
             scope_word, text = _scope(entry.scope, time, has_window)
             names = self._names_in(NameRef(entry.measure))
+            if isinstance(entry, AnyEntry):
+                names = [entry.measure]
             clock = next((routed[n].clock for n in names if n in routed and routed[n].clock), None)
             per_period = entry.scope is None and grain is not None
             known = not any(n in routed and routed[n].model in self._undated for n in names)
@@ -1489,6 +1492,12 @@ class _Shape:
                         }:
                             found.setdefault(f"{link.source} {link.arrow} {link.target}")
                             break
+        for entry in self.call.for_:  # the link by which an any() entry finds the members
+            if isinstance(entry, AnyEntry):
+                pair = {entry.entity, entry.member}
+                for link in self.loaded.graph.links:
+                    if link.model == entry.model and {link.source, link.target} == pair:
+                        found.setdefault(f"{link.source} {link.arrow} {link.target}")
         return list(found)
 
 

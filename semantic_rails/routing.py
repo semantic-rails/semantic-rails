@@ -12,7 +12,7 @@ from __future__ import annotations
 from semantic_rails._routing.call_inputs import (
     answer_measures,
     call_faults,
-    extrema_read,
+    names_read,
 )
 from semantic_rails._routing.call_router import (
     VERDICT_RANK,
@@ -82,7 +82,7 @@ __all__ = [
     "counted_entities",
     "default_way",
     "drop_unreached",
-    "extrema_read",
+    "names_read",
     "listing_anchor",
     "listing_candidates",
     "listing_possible",

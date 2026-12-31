@@ -360,6 +360,9 @@ class Reader:
                 # Asked by grain, a row with a blank clock is left out, of the total too, and
                 # counted as blank_clock.
                 self.source.where.append(SqlBinary(self.local, "IS NOT", SqlLiteral(None)))
+        if lead.member is not None and ctx.model(lead.model).valid is not None:
+            now = self.source.covers(self.source.alias, lead.model, ctx.now_literal())
+            self.source.where.extend(now)
         if shape.filters:
             for item in ctx.call.where if shape.where is None else shape.where:
                 self.source.where.append(self.filter(item, lead))
@@ -584,6 +587,15 @@ class Reader:
                 moment = self.moment(measure, leaf.distinct)
                 return function, self.source.reading(reading, moment)
             return function, self.source.column(leaf.distinct.rsplit(".", 1)[-1])
+        if measure.member is not None:  # a row with a blank key holds no member
+            key = self.ctx.entity_key(measure.model, measure.member)
+            key = key or self.ctx.foreign_key(measure.model, measure.member)
+            assert key is not None
+            columns = [self.source.column(k) for k in key]
+            if len(columns) == 1:
+                return "count", columns[0]
+            held = [SqlBinary(column, "IS NOT", SqlLiteral(None)) for column in columns]
+            return "count", SqlCase([SqlCaseWhen(boolean_chain("AND", held), SqlLiteral(1))])
         definition = self.ctx.package.measures.get(leaf.measure)
         if definition is None:
             raise Unsupported(leaf.measure, f"{leaf.measure} is not a measure")

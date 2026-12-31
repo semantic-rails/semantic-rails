@@ -185,9 +185,10 @@ def _build_atom(s: str, loc: int, toks: pp.ParseResults) -> Any:
     if any(step.any for ref in refs for step in ref.steps):
         _fail(
             "unknown_word",
-            "any() is for by only; a condition cannot read many members as one.",
+            "any() is for by and for only; a condition cannot read many members as one.",
             # the for form
-            "filter entities in for, such as account with (users where country = 'US') > 0",
+            "filter entities in for, such as account with (users where country = 'US') > 0, or in a "
+            "call account with any(user).country = 'US'",
             s,
             loc,
         )
@@ -320,6 +321,22 @@ _MODEL_CONDITION = _conditions(
     _LITERAL | _NAME_IN_MATCH,
     _text() | _NAME_IN_MATCH,
     reference=_reference(keep_quotes=True),
+)
+
+
+def _member_reference() -> pp.ParserElement:
+    """`any(tag).label` in a `for` entry of a call, read as `tag.label` of the member tested."""
+    member = _skw("any") + _LP + _name() + _RP + pp.Suppress(".") + _reference()
+    return member.set_parse_action(
+        lambda s, loc, toks: Reference((ChainStep(str(toks[0])), *toks[1].steps))
+    )
+
+
+_MEMBER_CONDITION = _conditions(
+    _LITERAL | _WORD_FOR_A_VALUE,
+    _LITERAL | _NAME_IN_MATCH,
+    _text() | _NAME_IN_MATCH,
+    reference=_member_reference(),
 )
 _ROW_CONDITION = _conditions(_parameter(), _parameter(), _parameter())
 

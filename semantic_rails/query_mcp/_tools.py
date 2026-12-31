@@ -90,7 +90,7 @@ CALL_PROPERTIES: dict[str, Any] = {
     "where": _texts(
         "\"status = 'x'\"; contains, starts_with, ends_with ignore case (no like, ilike)"
     ),
-    "for": _texts('Entity filters: "account with sms_sent > 1"'),
+    "for": _texts('Entity filters: "account with sms_sent > 1", "account with any(user)"'),
     "having": _texts('Result filters; rank aliases filter after ranking: "r = 1"'),
     "show": _texts("Output columns in this order; omit keys used only to group, every row stays"),
     "distinct": {"type": "boolean", "description": "False keeps duplicate rows in a listing"},

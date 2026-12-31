@@ -304,7 +304,7 @@ class Call(StrictShape):
     @field_validator("for_")
     @classmethod
     def _for(cls, values: list[str]) -> list[str]:
-        return _each(values, "for", _reader("for_entry"))
+        return _each(values, "for", _reader("call_for_entry"))
 
     @field_validator("having")
     @classmethod
@@ -811,7 +811,7 @@ def parse_call(call: Call) -> ParsedCall:
         metrics=_metrics_of(call.metrics),
         by=tuple(parse(text, "reference") for text in call.by),  # type: ignore[misc]
         where=tuple(parse(text, "condition") for text in call.where),
-        for_=tuple(parse(text, "for_entry") for text in call.for_),  # type: ignore[misc]
+        for_=tuple(parse(text, "call_for_entry") for text in call.for_),  # type: ignore[misc]
         having=tuple(parse(text, "condition") for text in call.having),
         time=None if call.time is None else _time(call.time),
         order=tuple(parse(text, "order_entry") for text in call.order),  # type: ignore[misc]

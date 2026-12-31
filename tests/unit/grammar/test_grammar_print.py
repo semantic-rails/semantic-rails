@@ -85,6 +85,11 @@ CORPUS = [
     ("account with (users where country = 'US') > 0 over window", "for_entry"),
     ("account with sms_sent > 1 over 2025-12", "for_entry"),
     ("account with sms_sent > 1 over window", "for_entry"),
+    ("account with sms_sent > 1 over window", "call_for_entry"),
+    ("account with any(user)", "call_for_entry"),
+    ("account with not any(user) over all time", "call_for_entry"),
+    ("account with any(user).country = 'US' over 2025-12", "call_for_entry"),
+    ("account with not any(user where country = 'US' or not role is null)", "call_for_entry"),
     ("any(user).country", "reference"),
     ("account.any(user).country", "reference"),
     ("emails_sent desc", "order_entry"),
@@ -141,6 +146,16 @@ SAME = [
         "account with (users where country = 'US') > 0",
         "account with ( users  where country='US' )>0",
         "for_entry",
+    ),
+    (
+        "account with any(user).country = 'US'",
+        "account with any( user where user.country='US' )",
+        "call_for_entry",
+    ),
+    (
+        "account with not any(user).country = 'US'",
+        "account with not (any(user).country = 'US')",
+        "call_for_entry",
     ),
 ]
 
