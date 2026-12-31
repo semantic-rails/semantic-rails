@@ -324,6 +324,10 @@ def map_double_quoted_identifiers(
             out.append(replace("".join(ident)))
             i = j + 1
             continue
+        if ch == "`" and (part := _TABLE_PART_RE.match(sql, i)):
+            out.append(part[0])
+            i = part.end()
+            continue
         out.append(ch)
         i += 1
     return "".join(out)
@@ -459,6 +463,10 @@ def postgres_compat_sql(sql: str) -> tuple[str, dict[str, str]]:
     rewritten = _shorten_long_identifiers(sql, alias_map)
     return float_nullif_divisions(rewritten, cast_type="DOUBLE PRECISION"), alias_map
 
+
+# A part of a table's path as `BigQueryDialect.quote_table_part` writes it. An apostrophe in one is
+# no start of a text: the names after it would keep their double quotes, a text's in BigQuery.
+_TABLE_PART_RE = re.compile(r"`(?:[^`\\]|\\.)*`", re.DOTALL)
 
 # Legal BigQuery column-name characters (conservative classic set —
 # letters, digits, underscore; must not start with a digit).
