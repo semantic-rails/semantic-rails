@@ -130,7 +130,10 @@ class BigQueryDialect(SqlDialect):
         ]
 
     def quote_string_literal(self, value: str) -> str:
-        return backslash_quoted_string_literal(value)
+        # "Quoted strings can't contain newlines", so a line break is written as its escape
+        # (docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical).
+        text = backslash_quoted_string_literal(value)
+        return text.replace("\n", "\\n").replace("\r", "\\r")
 
     def percentile_cont(self, expr: Any, percentile: float) -> Any:
         """EXACT linear-interpolation percentile (DuckDB QUANTILE_CONT

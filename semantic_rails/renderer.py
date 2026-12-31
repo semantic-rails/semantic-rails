@@ -113,7 +113,7 @@ def _render_string_literal(value: str) -> str:
     return dialect.quote_string_literal(value)
 
 
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")  # `$` would pass a line break at the end
 _RESERVED_WORDS = {
     "ALL",
     "AND",
