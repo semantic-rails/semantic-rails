@@ -318,3 +318,126 @@ def test_a_row_with_no_clock_reads_the_version_of_now(tmp_path, duckdb_built, no
     call = {"metrics": ["visits"], "by": ["account.tier"], "time": {"now": f"2026-11-01T{now}:00Z"}}
     result = query(built.package, call, connection=built.connection)
     assert result.rows == [["basic" if now < "05:50" else "gold", 1]], result.message
+
+
+JOINED = {
+    "events": """\
+table: events
+keys: {event_id: primary event, org_id: foreign org}
+measures: {events: count()}
+""",
+    "members": """\
+table: members
+keys: {member_id: primary member, org_id: foreign org, plan_id: foreign plan}
+clocks: [joined_at]
+""",
+    "guests": "table: guests\nkeys: {guest_id: primary guest, plan_id: foreign plan}\n",
+    "visits": """\
+table: visits
+keys: {guest_id: foreign guest, org_id: foreign org}
+clocks: [visited_at]
+""",
+    "plan_tiers": """\
+table: plan_tiers
+keys: {plan_id: unique plan, level_id: foreign level}
+valid: [valid_from, valid_to]
+dimensions: [tier]
+""",
+}
+JOINED_GRAPH = """\
+entities: [event, org, member, guest, plan, level]
+links:
+  event -> org: events
+  guest <-> org: visits
+  guest -> plan: guests
+  member -> org: members
+  member -> plan: members
+  plan -> level: plan_tiers
+"""
+FROM_0550 = [("gold", "05:50", None)]
+FROM_0620 = [("gold", "06:20", None)]
+IN_TURN = [("basic", None, "05:50"), ("silver", "05:50", "06:20"), ("gold", "06:20", None)]
+
+
+def _events_by_plan(tmp_path, duckdb_built, day, kind, at_times, versions, name):
+    """One event of an org whose member joined at the first of the times, and whose guest came at
+    each of them, by a name read past any(): the rows, and how many rows and keys each check of
+    the plan's versions counts."""
+    end = "+00" if kind == "instant" else ""
+
+    def at(time):
+        return None if time is None else f"{day} {time}:00{end}"
+
+    levels = {"basic": 1, "silver": 2, "gold": 3}
+    tables = {
+        "events": ([("event_id", "int"), ("org_id", "int")], [(1, 1)]),
+        "members": (
+            [("member_id", "int"), ("org_id", "int"), ("plan_id", "int"), ("joined_at", kind)],
+            [(1, 1, 7, at(at_times[0]))],
+        ),
+        "guests": ([("guest_id", "int"), ("plan_id", "int")], [(5, 7)]),
+        "visits": (
+            [("guest_id", "int"), ("org_id", "int"), ("visited_at", kind)],
+            [(5, 1, at(time)) for time in at_times],
+        ),
+        "plan_tiers": (
+            [
+                ("plan_id", "int"),
+                ("level_id", "int"),
+                ("tier", "text"),
+                ("valid_from", f"{kind}?"),
+                ("valid_to", f"{kind}?"),
+            ],
+            [(7, levels[tier], tier, at(start), at(stop)) for tier, start, stop in versions],
+        ),
+    }
+    built = duckdb_built(
+        tmp_path, graph=JOINED_GRAPH, models=JOINED, tables=tables, timezone="America/New_York"
+    )
+    call = {"metrics": ["events"], "by": [name], "time": NOW}
+    result = query(built.package, call, connection=built.connection)
+    assert result.rows is not None, result.message
+    names = {None: None} | {level: tier for tier, level in levels.items()}
+    rows = [[names[key] if name.endswith("level") else key, count] for key, count in result.rows]
+    checks = {"no_version", "two_versions"}
+    counts = {u.case: (u.rows, u.keys) for u in result.unmatched if u.case in checks}
+    return sorted(rows, key=str), counts
+
+
+@pytest.mark.parametrize(
+    "name", ["org.any(member).plan.tier", "org.any(member).plan.level", "org.any(guest).plan.tier"]
+)
+@pytest.mark.parametrize("kind", ["instant", "timestamp"])
+@pytest.mark.parametrize("day", ["2026-11-01", "2026-10-31"], ids=["back", "the day before"])
+@pytest.mark.parametrize(
+    ("time", "versions", "tier"),
+    [
+        ("06:10", FROM_0550, "gold"),  # shows 01:10, before the 01:50 that 05:50 shows
+        ("05:30", FROM_0620, None),  # shows 01:30, after the 01:20 that 06:20 shows
+        ("05:30", IN_TURN, "basic"),  # shows a time that basic and gold both hold
+    ],
+    ids=["found", "not found", "one of three"],
+)
+def test_the_counts_past_any_read_the_version_of_the_members_moment(
+    tmp_path, duckdb_built, time, versions, tier, day, kind, name
+):
+    """The counts beside the answer say what the answer shows: the plan has no version at the
+    moment the member joined, or the guest came, only where the tier is blank, and never has two."""
+    rows, counts = _events_by_plan(tmp_path, duckdb_built, day, kind, [time], versions, name)
+    assert rows == [[tier, 1]]
+    missing = int(tier is None)
+    assert counts == {"no_version": (missing, missing), "two_versions": (0, 0)}
+
+
+@pytest.mark.parametrize("kind", ["instant", "timestamp"])
+@pytest.mark.parametrize("day", ["2026-11-01", "2026-10-31"], ids=["back", "the day before"])
+def test_a_guest_who_came_twice_at_one_shown_time_meets_one_version_each_time(
+    tmp_path, duckdb_built, day, kind
+):
+    """On 1 November both 05:30 and 06:30 UTC show 01:30 in New York. The guest's plan was
+    basic at the first and gold at the second, and had one version at each."""
+    rows, counts = _events_by_plan(
+        tmp_path, duckdb_built, day, kind, ["05:30", "06:30"], IN_TURN, "org.any(guest).plan.tier"
+    )
+    assert rows == [["basic", 1], ["gold", 1]]
+    assert counts == {"no_version": (0, 0), "two_versions": (0, 0)}
