@@ -288,7 +288,9 @@ def test_call_time_reads_from_by_its_alias():
 
 # ---------------------------------------------------------------- the result
 def test_query_result_has_the_references_keys_in_order_less_caveats():
-    assert [f.alias or name for name, f in QueryResult.model_fields.items()] == RESULT_KEYS
+    names = [f.alias or name for name, f in QueryResult.model_fields.items()]
+    names.remove("sql_remembered")  # a key only when a statement was not sent
+    assert names == RESULT_KEYS
     assert len(RESULT_KEYS) == 36 and "caveats" not in RESULT_KEYS
 
 

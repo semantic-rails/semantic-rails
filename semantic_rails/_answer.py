@@ -21,6 +21,7 @@ from functools import cached_property, wraps
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, get_args
 from zoneinfo import ZoneInfo
 
+from semantic_rails import _kept_checks
 from semantic_rails._literal_faults import LiteralFaults
 from semantic_rails._load_dates import (
     LoadDates,
@@ -265,12 +266,17 @@ def answer(
         return message_withheld(failed) if fault.conditioned else failed
     while True:
         try:
-            return shape.reply(ran)
+            reply = shape.reply(ran)
+            for index, kept in ran.to_keep.items():
+                if index in ran.rows:
+                    _kept_checks.keep(kept, ran.rows[index][1])
+            return reply
         except _UnreadableCheck as fault:  # its rows are dropped, so no check comes here twice
             ran.drop(fault.check, shape.built)
         except Unreadable:
             error = WarehouseError(kind="warehouse_error", message=UNREADABLE_VALUE, code=None)
-            return failed_result(shape.reply(None), error, statement_sent=ran.reached)
+            unread = shape.reply(None, remembered=frozenset(ran.remembered))
+            return failed_result(unread, error, statement_sent=ran.reached)
 
 
 def _compiled(
@@ -395,6 +401,10 @@ class _Ran:
     shape: _Shape | None = None  # the call as written with them
     # the checks with a statement that gave nothing, and why the first of them did not
     missed: dict[Check, NotMeasuredReason] = field(default_factory=dict)
+    # the statements that were not sent: their rows were held from an earlier call
+    remembered: set[int] = field(default_factory=set)
+    # the statements whose rows are kept for a later call, once the reply has read them
+    to_keep: dict[int, _kept_checks.Check] = field(default_factory=dict)
 
     @property
     def reached(self) -> bool:
@@ -407,6 +417,7 @@ class _Ran:
         for index, statement in enumerate(built.statements):
             if _check(statement) == check:
                 self.rows.pop(index, None)
+                self.remembered.discard(index)
 
 
 def _names(tree: Any) -> tuple[str, ...]:
@@ -600,6 +611,15 @@ def _run_statements(
             ran.missed.setdefault(check, reason)
             continue
         names = _names(statement.tree)
+        kept = None
+        if "unmatched" in statement.purposes:
+            kept = _kept_checks.look_up(
+                conn, rendered_all[index], bound_values[index], loaded.timezone
+            )
+            if kept is not None and kept.rows is not None:
+                ran.remembered.add(index)
+                ran.rows[index] = (names, kept.rows)
+                continue
         ran.sent.add(index)
         try:
             got = conn.run(
@@ -635,6 +655,8 @@ def _run_statements(
             if problem:
                 raise _Refused(problem)
         ran.rows[index] = (names, got.rows)
+        if kept is not None and _kept_checks.steady(conn, kept, statement.tree):
+            ran.to_keep[index] = kept
         if "page" in statement.purposes:
             page_rows = len(got.rows)
             until = conn.seconds + max(_checks_s(loaded.warehouse), got.seconds)
@@ -767,7 +789,10 @@ class _Shape:
         return {name: metric.tree for name, metric in self.loaded.metrics.items()}
 
     # ------------------------------------------------------------ the whole reply
-    def reply(self, ran: _Ran | None) -> QueryResult:
+    def reply(self, ran: _Ran | None, remembered: frozenset[int] = frozenset()) -> QueryResult:
+        """The reply of a run, or of none. `remembered` are the statements a run that failed had
+        answered from held rows; a run's own are in `ran`."""
+        remembered = remembered if ran is None else frozenset(ran.remembered)
         call = self.call
         loaded = self.loaded
         verdict = "composed" if any(m.composed for m in call.metrics) else "defined"
@@ -786,13 +811,17 @@ class _Shape:
             next_offset = following if more else None
         sql = render_statement(self.built.answer, loaded.warehouse).sql
         also = []
+        sql_remembered = []
         for index, statement in enumerate(statements):
             purpose = _purpose(statement)
             if purpose is None:
                 continue
-            if ran is not None and index not in ran.sent:
+            if ran is not None and index not in ran.sent | remembered:
                 continue
             text = render_statement(statement.tree, loaded.warehouse).sql
+            if index in remembered:  # not sent by this call, so never among those that ran
+                sql_remembered.append({"for": purpose, "sql": text})
+                continue
             also.append((_ALSO.index(purpose), index, {"for": purpose, "sql": text}))
         sql_also = [entry for _, _, entry in sorted(also, key=lambda item: item[:2])]
         if self.loads is not None and (ran is None or ran.loads_sent):
@@ -847,6 +876,7 @@ class _Shape:
                 "physical_lineage": self._lineage(),
                 "sql": sql,
                 "sql_also": sql_also,
+                "sql_remembered": sql_remembered,
                 "caller_view": self.view_echo,
                 "dry_run": ran is None,
                 "statement_sent": ran is not None,

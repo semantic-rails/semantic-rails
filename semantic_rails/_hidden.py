@@ -660,7 +660,8 @@ def shows_hidden_column(
         return True
     if any(_reads_hidden(read, columns) for read in (result.physical_lineage or {}).values()):
         return True
-    texts = [result.sql or "", *(other.sql or "" for other in result.sql_also or [])]
+    others = [*(result.sql_also or []), *result.sql_remembered]
+    texts = [result.sql or "", *(other.sql or "" for other in others)]
     if result.warehouse_error is not None:
         texts.append(result.warehouse_error.message or "")
     for text in texts:

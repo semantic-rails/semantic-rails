@@ -890,6 +890,31 @@ those of `check` and `profile` say `profile`. The comment never changes, so a wa
 cache still works. `sql` and `sql_also` hold the text without it, and an executor is sent the text
 without it.
 
+### Counting unmatched rows once
+
+Experimental, and off by default. With the environment variable `SEMANTIC_RAILS_READ_ONCE` set to
+`checks`, the engine holds the rows of the `unmatched` statements in memory while a DuckDB file is
+unchanged, and a later call that would send the same statement with the same values uses them
+instead of sending it. With the variable unset, or set to anything else, every call sends every
+statement, and its reply is as described above.
+
+`sql_also` still lists only what the call sent. A statement that it did not send is in
+`sql_remembered`, a key that is there only when there is one: a list like `sql_also`, of the
+statements whose rows an earlier call read from the same state of the file. The counts are the same
+either way, except that a call can have counts where the check would have run out of time. A caller
+with `sees_sql: false` gets neither list.
+
+Rows are held in one process, for a statement whose every table is a plain table of the file. A
+view may read other files or the clock, so a statement that reads one is always sent, as is every
+statement to another warehouse or an executor, to a file that has a second hard link or changed less
+than two seconds ago, and on Windows. To tell plain tables from views, the engine reads the file's
+own catalog once for each state of the file. That read holds no row of a table, and the reply
+doesn't list it.
+
+The engine tells that a file changed by its path, identity, size and times, and those of the logs
+beside it. A program other than DuckDB that writes into the file, or a network disk that reports old
+times, can hide a change: leave the variable unset there.
+
 ## What is refused
 
 Each of these is `invalid_request`, with `at`, `problem` and `fix`; a call with several faults gets
