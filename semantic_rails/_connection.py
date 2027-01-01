@@ -339,6 +339,13 @@ class WarehouseConnection:
         return isinstance(self.adapter, ExecutorAdapter)
 
     @property
+    def file_state(self) -> tuple[Any, ...] | None:
+        """The state of the DuckDB file when the engine opened it (`_kept_checks.py`); None for
+        every other connection, an embedder's executor among them."""
+        state = getattr(self.adapter, "file_state", None) if self.warehouse == "duckdb" else None
+        return state if isinstance(state, tuple) else None
+
+    @property
     def seconds(self) -> float:
         """The warehouse time the call's statements have taken so far."""
         return round(self._spent, 3)

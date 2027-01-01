@@ -31,6 +31,7 @@ from semantic_rails.result import (
     Unmatched,
     ValueColumn,
     WarehouseError,
+    withhold_from_caller,
 )
 
 REPLIES = [
@@ -644,6 +645,18 @@ def test_nested_models_refuse_unknown_keys(ex):
     j["routing"][0]["tables"] = ["email_sends"]
     with pytest.raises(ValidationError):
         QueryResult.model_validate(j)
+
+
+def test_sql_remembered_is_a_key_only_when_a_statement_was_not_sent(ex):
+    j = ex.reply_6_1()
+    plain = QueryResult.model_validate(j)
+    assert plain.sql_remembered == [] and "sql_remembered" not in plain.model_dump(mode="json")
+    j["sql_remembered"] = [{"for": "unmatched", "sql": "SELECT 1"}]
+    told = QueryResult.model_validate(j)
+    assert told.model_dump(mode="json")["sql_remembered"] == j["sql_remembered"]
+    withheld = withhold_from_caller(told)
+    assert withheld == withhold_from_caller(plain)
+    assert "sql_remembered" not in withheld.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------- python names

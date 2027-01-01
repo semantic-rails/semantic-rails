@@ -7,8 +7,8 @@ SQL. The text of the four reports is in `_report_text`.
 
 It reads only its argument: no package, no warehouse, no clock, no environment. A control
 character in any value or name is printed as a visible escape. A table name reaches the text
-only from five places (`tables_read`, `sql`, `sql_also`, `to_set_one`, `warehouse_error.message`);
-`physical_lineage` is never printed.
+only from six places (`tables_read`, `sql`, `sql_also`, `sql_remembered`, `to_set_one`,
+`warehouse_error.message`); `physical_lineage` is never printed.
 """
 
 from __future__ import annotations
@@ -193,6 +193,10 @@ def _query_text(r: QueryResult, include: set[str], *, verbose: bool) -> str:
         sections.append(next_page)
     if sql_printed and "sql" in include:
         sections += [[f"SQL ({other.for_}):", other.sql] for other in r.sql_also or ()]
+        sections += [
+            [f"SQL ({other.for_}), not run by this call, which used the rows held:", other.sql]
+            for other in r.sql_remembered
+        ]
     if not definitions:
         sections.append([f"Package {r.package}, revision {r.revision}."])
     return "\n\n".join("\n".join(lines) for lines in sections if lines)

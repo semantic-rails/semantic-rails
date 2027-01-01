@@ -254,7 +254,7 @@ class NotMeasured(Shape):  # a check that gave nothing: its field is null, never
     reason: NotMeasuredReason
 
 
-class OtherStatement(Shape):  # one sql_also entry
+class OtherStatement(Shape):  # one sql_also or sql_remembered entry
     for_: Literal[
         "rows_total",
         "total",
@@ -310,6 +310,12 @@ class QueryResult(Shape):
         list[OtherStatement] | None
     )  # the other statements the call ran or would run; null when
     # withheld with sql
+    # the statements this call did not send, since it held their rows from an earlier call that did
+    # (`SEMANTIC_RAILS_READ_ONCE`); the key is there only when there is one, and never when `sql` is
+    # withheld
+    sql_remembered: list[OtherStatement] = Field(
+        default_factory=list, exclude_if=lambda statements: not statements
+    )
     caller_view: CallerViewEcho | None
 
     dry_run: bool
@@ -479,6 +485,7 @@ def withhold_from_caller(result: QueryResult) -> QueryResult:
     `warehouse_error.message`. The caller's `caller_view` echo is the assembler's to set.
     """
     data = result.model_dump(mode="json")
+    data.pop("sql_remembered", None)  # with no word of it: it would say what another call asked
     reasons: dict[str, Any] = dict(data["null_reasons"])
     for key in _TABLE_NAMING:
         data[key] = None

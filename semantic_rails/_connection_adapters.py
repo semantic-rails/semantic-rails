@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from semantic_rails._kept_checks import file_state, wanted
 from semantic_rails.errors import SemanticLayerError
 
 if TYPE_CHECKING:
@@ -217,6 +218,8 @@ def _attached_duckdb(
 
     class AttachedDuckDB(DuckDBAdapter):
         def __init__(self, db_path: str) -> None:
+            # Read before the file is opened, so a change from here on shows (`_kept_checks.py`).
+            self.file_state = file_state(db_path) if wanted() else None
             # Under a limit DuckDB moves larger work to disk. An in-memory database would write
             # it to `.tmp` in the working folder, so the call gets a folder of its own instead.
             config = None
@@ -242,6 +245,7 @@ def _attached_duckdb(
                 self._remove_spill()
                 raise
             self._db = Database(conn=_UsingCatalog(connection, catalog))
+            self.catalog = catalog
 
         def close(self) -> None:
             try:
@@ -303,6 +307,8 @@ class SharedFiles:
         class Reader(DuckDBAdapter):
             def __init__(self) -> None:
                 self._db = shared.adapter._db
+                self.file_state = shared.adapter.file_state
+                self.catalog = shared.adapter.catalog
 
             def close(self) -> None:
                 leave(shared)
