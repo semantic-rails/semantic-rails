@@ -133,6 +133,10 @@ _LITERAL_FIX = (
     "Write each value as a parameter, such as `region = :region`, and pass it in `params`."
 )
 _ENGINE_FAULT = "This is an engine fault. Report the call."
+_COMPUTED_KEY_FIX = (
+    "Ask the package author to link these tables by a stored column. A key computed under "
+    "derived: cannot be checked in this call."
+)
 Detail = Literal["several", "dated"]
 
 
@@ -737,6 +741,8 @@ def not_permitted_message(found: NotPermitted) -> str:
             f"{joined} cannot be answered under your row condition on {found.entity}: its rows "
             f"have no single plain way to {found.entity}."
         )
+    if found.fix == _COMPUTED_KEY_FIX:
+        return "This call cannot be checked against your row conditions, so nothing ran."
     return "A statement would have read rows outside your row conditions, so nothing ran."
 
 
@@ -931,30 +937,40 @@ def verify_statement(
     table that carries the condition the same way, or, for a table whose key several rows share
     (a dated table's versions, a bridge's rows), one such test for each distinct column its
     conditions start from, every one of them there. A test made otherwise, a part widened by an OR,
-    negated or changed in any way, or a tree the check cannot read is `unchecked_read`."""
+    negated or changed in any way, or a tree the check cannot read is `unchecked_read`.
+
+    A read by a computed key may be written in a form this check does not know. When every read
+    that does not pass is one of those, the refusal says so, and its fix is the package author's."""
     tree = getattr(statement, "tree", statement)
     try:
         tables = physical_lineage(tree)
         fault = _verify_tree(package, tree, bound, set(tables))
     except Exception:  # noqa: BLE001 - a tree the check cannot read is never sent
-        fault = True
-    return _not_permitted("unchecked_read", None, []) if fault else None
+        fault = "unread"
+    if fault is None:
+        return None
+    refused = _not_permitted("unchecked_read", None, [])
+    return refused.model_copy(update={"fix": _COMPUTED_KEY_FIX}) if fault == "key" else refused
 
 
-def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: set[str]) -> bool:
-    """True when the tree reads anything outside its conditions."""
+def _verify_tree(
+    package: LoadedPackage, tree: Any, bound: BoundView, tables: set[str]
+) -> Literal["unread", "key"] | None:
+    """None when the tree reads nothing outside its conditions; ``key`` when each read that does
+    not pass is by a computed key; ``unread`` for any other."""
     strict = bool(bound.conditions or bound.unconditioned)
     models_of = _models_of_tables(package, rollups=not strict)
     if any(table not in models_of for table in tables):
-        return True
+        return "unread"
     nodes = list(_tree_nodes(tree))  # walked once, read by every test below
     if not strict:
-        return False
+        return None
     expected = _Expected(package, bound)
     ctes = {cte.name for node in nodes if isinstance(node, SqlSelect) for cte in node.ctes}
     unshared = {m for m in bound.unconditioned if not package.models[m].shared}
     labels = _Labels(nodes, expected, models_of, set(bound.any_members))
     expected.ctes = labels.ctes
+    fault: Literal["key"] | None = None
     for select in (n for n in nodes if isinstance(n, SqlSelect)):
         reads: list[tuple[SqlTableRef, SqlJoin | None]] = []
         if isinstance(select.from_table, SqlTableRef):
@@ -965,14 +981,16 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
                 continue
             models = labels.models_for(ref)
             if not models:
-                return True
+                return "unread"
             wanted = [c for c in bound.conditions if c.model in models]
             if not wanted:
                 if not models & set(bound.unconditioned):
-                    return True
+                    return "unread"
                 read_for_attributes = models & set(bound.unconditioned) <= unshared
                 if read_for_attributes and not labels.only_labels(select, ref, join, models):
-                    return True
+                    if not expected.key_computed(models):
+                        return "unread"
+                    fault = "key"
                 continue
             alias = ref.alias or ref.name
             if join is None:
@@ -984,10 +1002,15 @@ def _verify_tree(package: LoadedPackage, tree: Any, bound: BoundView, tables: se
                     all(expected.in_where(select, alias, c) for c in given)
                     for given in by_model.values()
                 ):
-                    return True
+                    if not any(
+                        all(expected.in_where(select, alias, c, computed_key=True) for c in given)
+                        for given in by_model.values()
+                    ):
+                        return "unread"
+                    fault = "key"
             elif ref.distinct or not expected.in_lookup(join, alias, {c.model for c in wanted}):
-                return True
-    return False
+                return "unread"
+    return fault
 
 
 class _Labels:
@@ -1205,17 +1228,27 @@ class _Expected:
         self.ctx.carries(_MOMENT, _MOMENT_UTC, True)
         self.ctes: Mapping[str, Any] = {}  # the statement's own, by name
 
-    def in_where(self, select: SqlSelect, alias: str, condition: TableCondition) -> bool:
+    def in_where(
+        self,
+        select: SqlSelect,
+        alias: str,
+        condition: TableCondition,
+        *,
+        computed_key: bool = False,
+    ) -> bool:
         """The table the select reads under `alias` carries the condition: one entry of its
-        WHERE is the condition's test, its lookups joined as the condition joins them."""
+        WHERE is the condition's test, its lookups joined as the condition joins them. With
+        ``computed_key`` a table read before its lookup counts as the same by its table alone,
+        which passes no statement: it only tells why one did not pass."""
         from semantic_rails._statements._source import Source
 
         source = Source(self.ctx.fresh(), condition.model)
         test = source.view_test(condition, _MOMENT)
         joins = source.joins()
         made = {cte.name: cte.query for cte in source.ctes}
+        first = {cte.name: cte.query for cte in source.lookup_ctes()} if computed_key else {}
         for entry in select.where:
-            names = _Names({source.alias: alias}, made, self.ctes)
+            names = _Names({source.alias: alias}, made, self.ctes, first)
             if names.same(test, entry) and _joined(joins, select.joins, names):
                 return True
         return False
@@ -1238,6 +1271,18 @@ class _Expected:
                 ):
                     return True
         return False
+
+    def key_computed(self, models: set[str]) -> bool:
+        """Whether one of ``models`` has a computed key whose value alone does not tell whether a
+        row was found, so that the builder reads the table before it looks it up."""
+        from semantic_rails._statements._shown import blank_without_a_row
+
+        return any(
+            not blank_without_a_row(self.key_read(m, _OUTER, c))
+            for m in models
+            for key in self.package.models[m].keys
+            for c in key.columns
+        )
 
     def key_read(self, model: str, alias: str, column: str) -> Any:
         """A key column of ``model`` as the builder reads it under ``alias``."""
@@ -1266,14 +1311,16 @@ class _Names:
         seed: Mapping[str, str],
         made_ctes: Mapping[str, Any] | None = None,
         actual_ctes: Mapping[str, Any] | None = None,
+        read_first: Mapping[str, Any] | None = None,
     ) -> None:
         self.forward = dict(seed)
         self.backward = {actual: made for made, actual in seed.items()}
         self.made_ctes = made_ctes or {}
         self.actual_ctes = actual_ctes or {}
+        self.read_first = read_first or {}
 
     def copy(self) -> _Names:
-        twin = _Names({}, self.made_ctes, self.actual_ctes)
+        twin = _Names({}, self.made_ctes, self.actual_ctes, self.read_first)
         twin.forward, twin.backward = dict(self.forward), dict(self.backward)
         return twin
 
@@ -1287,6 +1334,9 @@ class _Names:
         """A statement that builds one lookup twice numbers the second name. The two stand for
         each other only when the whole queries match."""
         one, two = self.made_ctes.get(made), self.actual_ctes.get(actual)
+        first = self.read_first.get(made)
+        if first is not None and two is not None:
+            return bool(first.from_table.name == getattr(two.from_table, "name", None))
         if one is None or two is None:
             return False
         return _Names({}, self.made_ctes, self.actual_ctes).same(one, two)
