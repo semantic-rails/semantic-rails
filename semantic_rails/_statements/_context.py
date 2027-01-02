@@ -185,10 +185,12 @@ _MONTHS = {"month": 1, "quarter": 3, "year": 12}
 
 @dataclass(frozen=True)
 class Window:
-    """The days a statement reads, both ends included; None on a side that is open."""
+    """The days a statement reads, both ends included; None on a side that is open. ``opens`` is
+    the day the call itself needs when a total over all time opens the start."""
 
     start: dt.date | None
     end: dt.date | None
+    opens: dt.date | None = None
 
 
 # A computed measure name, or (model, column[, quoted]). An empty model names a known result family.

@@ -291,12 +291,12 @@ def _what(r: QueryResult) -> list[str]:
         return lines
     t = r.time
     listing = next((m for m in t.measures if not m.measure), None)
+    today = t.now.astimezone(ZoneInfo(t.timezone)).date()
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
         declared = any(m.declared_through for m in t.measures)
         late: dict[dt.date, list[str]] = {}
         incomplete = next((p for p in t.partial_periods or () if p.why == "data_not_through"), None)
-        today = t.now.astimezone(ZoneInfo(t.timezone)).date()
         for m in t.measures if t.grain is None else ():
             if incomplete and (not incomplete.measures or m.measure in incomplete.measures):
                 day = m.effective_through(today)
@@ -322,6 +322,13 @@ def _what(r: QueryResult) -> list[str]:
         elif partial.why == "before_coverage":
             span = "The window" if t.grain is None else f"The {t.grain} of {partial.period}"
             parts.append(f"{span} has days before the first covered day of {affected}.")
+        elif partial.why == "data_not_through" and t.grain is not None:
+            read = [m for m in t.measures if not partial.measures or m.measure in partial.measures]
+            days = {m.effective_through(today) for m in read} - {None}
+            on = f" ({days.pop()})" if len(days) == 1 else ""
+            scope = f" for {affected}" if affected else ""
+            what = "coverage date" if any(m.declared_through for m in read) else "data's last day"
+            parts.append(f"The {t.grain} of {partial.period} ends after the {what}{on}{scope}.")
     for m in t.measures:
         if m.declared_through is not None and (t.as_of is None or (listing and m.measure)):
             source = f" (model {m.coverage_model})" if m.coverage_model else ""
@@ -617,27 +624,40 @@ def _unmatched_line(u: Unmatched) -> str:
     chain = u.step.split(".")
     last, earlier = chain[-1], chain[:-1]
     through = f", through {' and '.join(earlier)}," if earlier else ""
-    rows = plural(u.rows or 0, "row")
+    count = u.rows or 0
+    one = count == 1
+    rows = plural(count, "row")
     keys = plural(u.keys, last) if u.keys is not None else f"some {last}s"
     if u.case == "no_member":
-        verb = "reach" if earlier else "name"
+        verb = ("reaches" if one else "reach") if earlier else ("names" if one else "name")
         return f"{rows} {verb} {_a(last)}{through} that is not in the {last} list ({keys})."
     if u.case == "blank_key":
         if earlier:
-            return f"{rows} reach {_a(earlier[-1])} with no {last}."
-        return f"{rows} name no {last}."
+            verb = "reaches" if one else "reach"
+            return f"{rows} {verb} {_a(earlier[-1])} with no {last}."
+        verb = "names" if one else "name"
+        return f"{rows} {verb} no {last}."
     if u.case == "no_version":
-        return f"{rows} find no version of their {last}{through} at the row's moment ({keys})."
+        find = "finds" if one else "find"
+        their = "its" if one else "their"
+        return f"{rows} {find} no version of {their} {last}{through} at the row's moment ({keys})."
     if u.case == "two_versions":
+        find = "finds" if one else "find"
+        their = "its" if one else "their"
+        stand = "stands" if one else "stand"
         return (
-            f"{rows} find two versions of their {last}{through} at the row's moment and stand in"
-            f" each group ({keys})."
+            f"{rows} {find} two versions of {their} {last}{through} at the row's moment and"
+            f" {stand} in each group ({keys})."
         )
     if u.case == "no_any_member":
-        return f"{rows} have no member for {u.step}."
+        have = "has" if one else "have"
+        return f"{rows} {have} no member for {u.step}."
     if u.case == "filter_untested":
-        return f"{rows} could not be tested by {u.filter or 'a filter'} and are not in the answer."
-    return f"{rows} have a blank {u.step} and are left out of the window."  # blank_clock
+        be = "is" if one else "are"
+        return f"{rows} could not be tested by {u.filter or 'a filter'} and {be} not in the answer."
+    have = "has" if one else "have"
+    be = "is" if one else "are"
+    return f"{rows} {have} a blank {u.step} and {be} left out of the window."  # blank_clock
 
 
 def _a(word: str) -> str:

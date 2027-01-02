@@ -24,9 +24,51 @@ def plain_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityW
     return found
 
 
+def shadowed_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityWay, ...]:
+    """Indirect plain ways from a model to an entity that the model also holds an own key for,
+    so callers can see alternatives shadowed by own-key precedence. Worked out once. Those of an
+    edition are the whole package's that pass no name left out."""
+    if package.whole is not None:
+        every = shadowed_ways(package.whole, model, entity)
+        return tuple(w for w in every if not _passes(w, package.unknown))
+    found: tuple[EntityWay, ...] = _once(
+        package, ("shadowed_ways", model, entity), lambda: _shadowed_ways(package, model, entity)
+    )
+    return found
+
+
 def _passes(way: EntityWay, names: frozenset[str]) -> bool:
     """Whether a way takes a step one of the names writes: a role, or the entity it lands on."""
     return any(hop.name in names or hop.entity in names for hop in way.hops)
+
+
+_MAX_SHADOWED_WAYS = 64
+
+
+def _shadowed_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityWay, ...]:
+    """Indirect plain ways to an entity when `model` holds its own plain key for `entity`,
+    bounded to `_MAX_SHADOWED_WAYS` paths."""
+    defn = package.models[model]
+    package.graph.entities[entity]
+    plain = _plain_keys(defn)
+    if entity not in plain:
+        return ()
+    links = _links(package)
+    leading = _leading_to(links, entity, frozenset(plain))
+    ways: dict[tuple[tuple[str, tuple[str, ...]], ...], EntityWay] = {}
+    for start, key in plain.items():
+        if start == entity:
+            continue
+        first = _own_hop(model, start, key)
+        for hops in _along_links(links, (first,), leading, entity):
+            if any(h.model == model for h in hops[1:]):
+                continue
+            ways.setdefault(
+                tuple((h.model, h.columns) for h in hops), EntityWay(model, entity, hops)
+            )
+            if len(ways) >= _MAX_SHADOWED_WAYS:
+                return tuple(ways.values())
+    return tuple(ways.values())
 
 
 def _plain_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityWay, ...]:

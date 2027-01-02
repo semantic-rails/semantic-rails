@@ -42,6 +42,7 @@ import sys
 
 import pytest
 
+import semantic_rails
 from semantic_rails import (
     CheckReport,
     PackageInvalid,
@@ -156,20 +157,18 @@ def test_a_path_holding_a_null_byte_is_package_invalid(function, tmp_path):
 # ---------------------------------------------------------------- What the process may not read
 @pytest.fixture
 def locked(pigeon_dir, tmp_path):
-    """lock(relative path) sets the mode of that file or folder of a copy of Pigeon to 000 and returns the
-    package folder; every mode is put back after the test."""
+    """lock(relative path) sets the mode of that file or folder of a copy of Pigeon to 000, or to
+    the mode given, and returns the package folder; every mode is put back after the test."""
     root = tmp_path / "pigeon"
     shutil.copytree(pigeon_dir, root)
     done = []
 
-    def lock(relative: str) -> pathlib.Path:
+    def lock(relative: str, mode: int = 0) -> pathlib.Path:
         target = root / relative if relative else root
         done.append((target, stat.S_IMODE(target.stat().st_mode)))
-        target.chmod(0)
-        if os.access(target, os.R_OK):
-            pytest.skip(
-                "the process reads a file whose mode is 000 (it runs as root): nothing here can be seen"
-            )
+        target.chmod(mode)
+        if os.access(target, os.X_OK if mode else os.R_OK):
+            pytest.skip("the process reads what its mode forbids (it runs as root)")
         return root
 
     yield lock
@@ -193,6 +192,56 @@ def test_a_model_file_the_process_may_not_read_is_package_invalid_with_an_error_
     with pytest.raises(PackageInvalid) as caught:
         load_package(root)
     assert "models/users.yml" in [f["file"] for f in _errors(caught.value)]
+
+
+def test_a_folder_that_may_be_listed_and_not_entered_has_an_error_on_each_of_its_files(locked):
+    root = locked("models", 0o444)
+    with pytest.raises(PackageInvalid) as caught:
+        load_package(root)
+    unread = [f["file"] for f in _errors(caught.value) if f["code"] == "yaml_unreadable"]
+    assert unread == sorted(f"models/{name}" for name in os.listdir(root / "models"))
+
+
+def test_a_model_file_linked_from_a_folder_the_process_may_not_enter_has_an_error(locked):
+    root = locked("")  # a copy whose folder is closed: nothing in it can be read
+    linked = root.parent / "linked"
+    (linked / "models").mkdir(parents=True)
+    (linked / "package.yml").write_text("warehouse: duckdb\nschema: main\n")
+    (linked / "models" / "users.yml").symlink_to(root / "models" / "users.yml")
+    with pytest.raises(PackageInvalid) as caught:
+        load_package(linked)
+    assert [(f["code"], f["file"]) for f in _errors(caught.value)] == [
+        ("yaml_unreadable", "models/users.yml")
+    ]
+
+
+def test_a_link_that_leads_nowhere_is_no_file(pigeon_dir, tmp_path):
+    root = tmp_path / "pigeon"
+    shutil.copytree(pigeon_dir, root)
+    revision = load_package(root).revision
+    (root / "models" / "gone.yml").symlink_to(tmp_path / "gone.yml")
+    (root / "models" / "loop.yml").symlink_to(root / "models" / "loop.yml")
+    assert load_package(root).revision == revision
+
+
+def test_a_relative_path_is_package_invalid_when_the_working_folder_is_gone(tmp_path):
+    code = (
+        "import os, sys; from semantic_rails import PackageInvalid, load_package\n"
+        "os.chdir(sys.argv[1]); os.rmdir(sys.argv[1])\n"
+        "try: load_package('pigeon')\n"
+        "except PackageInvalid as refused: print(refused.report.static.findings[0].code)\n"
+    )
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    here = str(pathlib.Path(semantic_rails.__file__).parents[1])
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(gone)],
+        env={**os.environ, "PYTHONPATH": here},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.stdout == "missing_key\n", done.stderr
 
 
 def test_check_package_reports_a_model_file_the_process_may_not_read(locked):

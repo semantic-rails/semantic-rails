@@ -2752,7 +2752,8 @@ def package_facts(package: object) -> PackageFacts:
     raise PackageInvalid(report)
 
 
-# The warehouses whose names keep their letter case (the live checks read the same list).
+# The warehouses whose names keep their letter case. The live checks add PostgreSQL, where a call
+# reads a name as the package writes it; a profile lists what the catalog holds.
 _CASE_SENSITIVE_NAMES = frozenset({"clickhouse"})
 
 NO_CONNECTION = (  # in words true on every surface, as _connection.NO_CONNECTION
@@ -2825,9 +2826,8 @@ def profile_of(
     # a dotted `schema:` names its catalog, `catalog.schema`: the listing
     # and the table are read in that catalog's schema, as the live checks read them
     catalog, _, schema = facts.schema.rpartition(".")
-    # Names are matched ignoring letter case, as the warehouse matches them and as the live
-    # checks read them (`schema: SHOP.MAIN` names the file's `shop.main`), except on ClickHouse,
-    # whose names keep their case.
+    # Names are matched ignoring letter case (`schema: SHOP.MAIN` names the file's `shop.main`),
+    # except on ClickHouse, whose names keep their case.
     ignore_case = facts.warehouse not in _CASE_SENSITIVE_NAMES
     if table is None:
         listing = list_tables(

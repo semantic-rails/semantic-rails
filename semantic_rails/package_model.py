@@ -234,6 +234,10 @@ class LoadedPackage:
     # also where a table or a column of the warehouse is spelled the same. A clock it has to keep
     # is named with `UNNAMED` before it, so no call writes it and no reply can show it unseen
     whole: LoadedPackage | None = None  # the package the names were left out of
+    # Set only on the copy a call is written with again, once PostgreSQL has said that it has no
+    # MIN or MAX of a type the call reads (`_answer.bounds_of_any_type`): a measure's min or max
+    # of a column whose type the package does not say is then written for a value of any type
+    bounds_of_any_type: bool = False
 
 
 class Package(Shape):  # public

@@ -714,3 +714,42 @@ def test_window_requires_additive_operands_through_named_metrics(expression):
 )
 def test_window_keeps_scaling_and_linear_totals(expression):
     assert check(parse(expression, "call_formula")) is None
+
+
+def test_quotient_refusal_prepends_named_metric_and_valid_avg():
+    refusal = check(parse("sum(delivery_rate per day)", "call_formula"))
+    assert refusal is not None and refusal.reason == "forbidden_by_rule"
+    assert refusal.instead[0].send == {"metrics": ["delivery_rate"]}
+    assert refusal.instead[0].means == "delivery_rate as defined"
+    assert refusal.instead[1].send == {
+        "metrics": [{"avg_delivery_rate_per_day": "avg(delivery_rate per day)"}]
+    }
+    assert check(parse("avg(delivery_rate per day)", "call_formula")) is None
+
+    # Row-level statistic on a named quotient metric prepends the metric itself without per-avg.
+    row_refusal = check(parse("avg(delivery_rate)", "call_formula"))
+    assert row_refusal is not None and row_refusal.reason == "forbidden_by_rule"
+    assert row_refusal.instead[0].send == {"metrics": ["delivery_rate"]}
+    assert row_refusal.instead[0].means == "delivery_rate as defined"
+    assert all("avg(delivery_rate" not in s for s in instead_texts(row_refusal))
+
+    # Inline quotient prepends valid avg(...) when allowed.
+    inline = check(parse("sum(emails_delivered / emails_sent per day)", "call_formula"))
+    assert inline is not None and inline.reason == "forbidden_by_rule"
+    assert inline.instead[0].send == {
+        "metrics": [
+            {
+                "avg_emails_delivered_emails_sent_per_day": (
+                    "avg(emails_delivered / emails_sent per day)"
+                )
+            }
+        ]
+    }
+
+    # When a leaf measure's allow: omits avg, avg(<metric> per day) is not suggested.
+    no_avg = Governance("event_count", EVENT_OPS - {"avg"}, True, True)
+    narrow = dict(MEASURES, emails_delivered=facts("emails_delivered", no_avg))
+    narrow_refusal = check(parse("sum(delivery_rate per day)", "call_formula"), measures=narrow)
+    assert narrow_refusal is not None and narrow_refusal.reason == "forbidden_by_rule"
+    assert narrow_refusal.instead[0].send == {"metrics": ["delivery_rate"]}
+    assert all("avg(delivery_rate" not in s for s in instead_texts(narrow_refusal))

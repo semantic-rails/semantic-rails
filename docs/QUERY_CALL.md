@@ -57,6 +57,8 @@ that the row limit clipped this page. The default order returns older periods fi
 `query()`) reads the call, chooses the ways, builds the SQL and makes no warehouse call; it returns
 the same typed result with `rows` and every field that needs the warehouse null, the reason in
 `null_reasons`, and its text prints the SQL. A refusal needing no data is the same either way.
+PostgreSQL has no `MIN` or `MAX` of a boolean: a run that meets one writes the call again, so its
+SQL differs from the dry run's there.
 
 ## metrics
 
@@ -450,6 +452,9 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   quarter `2026-Q1`, a month `2026-06` or a day `2026-06-30` (a week: its first day); `from` and
   `to` may differ in size.
 - Write both `from` and `to`, or neither; with a grain and no window, every period that has rows.
+- A window that starts inside a period counts that period from the window's first day. `previous`
+  reads the whole of the earlier period all the same, and `rolling`, `ytd`, `qtd` and `mtd` the days
+  before the window that they add up.
 - With `fill: none` a period is shown when it has a row, and lists the groups that have one there.
   A `rolling`, `running`, `ytd`, `qtd` or `mtd` column, and a `share` of a `previous`, also lists
   each group with a row in an earlier period that it reads. In that row a count or a sum beside it reads `0`, as in a filled
@@ -473,13 +478,18 @@ clock on that model. An ambiguous choice returns `more_than_one_meaning`.
   source model separately for its freshness. With different declarations, read each measure's date.
   For a dated call, `time.data_through` still describes the last observed rows. A declared
   model uses its coverage date for filling, up to the call's local day. The earliest of
-  these bounds and the other dated models' last rows is `time.coverage_through`.
+  these bounds and the other dated models' last rows is `time.coverage_through`. A call with no
+  window and no grain has it too when every model its metrics read declares a day.
   If one of those other models has no dated rows, there is no common fill horizon.
   With declared coverage, this bound follows the selected metrics' period clocks.
   A cohort filter can read its own interval, and a conversion follows the base events'
   clock. Check the converted model's date separately when judging follow-up completeness.
   A model written `as_of: loads` takes its day from the warehouse on each run
   ([below](#the-covered-days)).
+- With no window and no grain, no statement reads the last observed rows, so
+  `time.data_through` is null. A call that reads only balances of `snapshot:` tables has it all
+  the same, on each measure too: the day is read with the closing day. It stays null where a
+  `where` reads the snapshot's own clock, or where a row is dated after now.
 - For a window with no grain, `time.partial_periods` lists the window's first day with
   `why: "data_not_through"` when the window ends after coverage (by default, `data_through`). If the window
   starts after that day, the text gives the coverage date for each affected measure. The mark
@@ -527,16 +537,27 @@ covered from 2026-01-10, visits with no first day, and `fill: zero`:
 - The period that holds the first covered day keeps the value of the days it has, and
   `time.partial_periods` lists it with `why: "before_coverage"` and the `measures` it is partial
   for. With no grain, a window that starts before the first covered day is listed the same way.
+- **After a measure's last covered day no `0` is made up either.** A period or a window that starts
+  after it reads the rows the table holds there, and blank where it holds none: the load that would
+  say so has not ended. So does a conversion rate with no match, when its second event is not
+  loaded that far.
 - `running`, `ytd`, `qtd`, `mtd` and `rolling` add up the covered periods only. They read blank up
-  to the first of them, and a `rolling` window that reaches back past it adds up the part it has.
+  to the first of them and after the one that holds the last covered day, and a `rolling` window
+  that reaches back past the first adds up the part it has.
 - `previous` reads blank when the earlier period ends before the first covered day, and so does any
   change worked out from it. A `share` reads blank in such a period.
-- `avg(orders per day)` divides by the covered days: earlier ones are not days with 0 orders.
+- `avg(orders per day)` divides by the covered days: earlier ones are not days with 0 orders. With
+  `fill: zero` it counts each covered day of its own table, also beside a table loaded less far.
 - A formula over several measures is covered from the latest of their first days, and a conversion
-  from the later of its two events'.
+  from the later of its two events'. A total of the formula starts there too, and ends with the
+  earliest of their last days: `running(revenue - spend)` adds up neither measure in a period
+  before both are covered.
 - A column's `total` still counts every row of the window. If periods of the answer may lie before
   the first covered day, `may_be_added_up.across_periods` is `false`.
 - A call with no window and no grain counts every row, as before.
+- Rows after the last covered day, such as those of a day that is still loading, count as they are.
+  The period of the last one is listed with `why: "data_not_through"`, as is the period in which
+  the covered days end. If a period is partial for some of the measures only, `measures` names them.
 
 If the days of any table the call reads cannot be used, `not_measured` lists `coverage` with its
 reason, and the call fills no period. That holds for a table read only by a `for` entry or as the
@@ -800,9 +821,13 @@ way each entity was reached (`routing`), the scope of each `for` entry, how many
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
 added up (`may_be_added_up`). A sum or difference is not marked so when a measure in it reads blank
 where no row matched: its row is blank there, while the total counts the other side. Nor is `previous`
-across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label (a metric without `as <unit>` inherits the unit of the measure or metric it filters or aggregates): `as percent` is a label
+across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50), and `render_text(result)` prints the unit in
-the column header (`delivery_rate (percent)`). `render_text(result)` prints it as text,
+the column header (`delivery_rate (percent)`). A metric or a composed column with no label of its
+own has the unit its formula keeps: that of the measure under a `where`, a statistic, a time
+function or `at`, and that of both sides of a `+` or a `-` when they have the same one. A product, a
+ratio, a share, a rank and a conversion have none: label the metric (`revenue / orders as usd`).
+`render_text(result)` prints it as text,
 compact by default; `include` adds the definitions used, the tables read and the SQL: the
 answer's, and that of each [statement beside it](#the-statements-a-call-runs).
 
@@ -831,7 +856,7 @@ Rows may be missing from this answer.`
 
 | `check` | Null in the reply |
 |---|---|
-| `unmatched` | `unmatched`, and a snapshot column's `read_on`. A row no filter could test is not in the answer, and nothing else in the reply says so |
+| `unmatched` | `unmatched`, a snapshot column's `read_on` and, with no window and no grain, the `data_through` of balances. A row no filter could test is not in the answer, and nothing else in the reply says so |
 | `rows_total` | `rows_total`. A full page still gives `next_offset`, since more rows may follow it |
 | `data_through` | `time.data_through`, `time.partial_periods` and the missing `time.measures[].data_through`: the last period may be incomplete |
 | `for` | `for[].passing` and `for[].of` |

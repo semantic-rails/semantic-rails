@@ -17,6 +17,7 @@ through a LEFT join on the counted row's key for that entity.
 
 from __future__ import annotations
 
+import datetime as dt
 import operator
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -25,7 +26,7 @@ from typing import Any, Literal
 from semantic_rails.dialects import BigQueryDialect
 from semantic_rails.grammar import And, ForEntry, NameRef, Period, Reference
 from semantic_rails.package_files import references_in
-from semantic_rails.routing import Reading, RoutedMeasure, resolve_reference
+from semantic_rails.routing import Reading, RoutedMeasure, answer_measures, resolve_reference
 from semantic_rails.sql_ast import (
     SqlBinary,
     SqlCall,
@@ -61,6 +62,8 @@ from ._context import (
 )
 from ._coverage import (
     Covering,
+    _dated,
+    _measures,
     cohort_unknown,
     has_data_from,
     past_coverage,
@@ -70,10 +73,12 @@ from ._coverage import (
 )
 from ._formula import (
     Atom,
+    Calc,
     Converted,
     Leaf,
     Members,
     PerStat,
+    bound_of_any_type,
     evaluate,
     of_a_dimension,
     over_no_rows,
@@ -201,6 +206,39 @@ def zero_where_no_row(ctx: Ctx, value: SqlExpr, none: SqlExpr) -> SqlExpr:
     return SqlCase([SqlCaseWhen(none, SqlLiteral(ctx.dialect.zero_sum))], value)
 
 
+def _last_day(ctx: Ctx, atom: Atom | Calc) -> dt.date | None:
+    """The last day the loads table covers of an atom's tables (``as_of: loads``), the earliest of
+    them; None when it gives none."""
+    models = [ctx.model(ctx.measure(n).model) for n in _measures(ctx, atom) if _dated(ctx, n)]
+    return min((m.as_of for m in models if m.from_loads and m.as_of is not None), default=None)
+
+
+def _opens_late(ctx: Ctx, window: Window, atom: Atom) -> bool:
+    """Whether a window starts after the last covered day of an atom's tables."""
+    last = _last_day(ctx, atom)
+    return last is not None and window.start is not None and window.start > last
+
+
+def after_last_day(
+    ctx: Ctx, window: Window, grain: str | None, atom: Atom | Calc, period: SqlExpr | None
+) -> SqlExpr | None:
+    """The test of a period that starts after the last covered day of an atom's tables; None when
+    the window holds none."""
+    last = None if period is None or grain is None else _last_day(ctx, atom)
+    if last is None or (window.end is not None and window.end <= last):
+        return None
+    assert period is not None and grain is not None
+    return SqlBinary(period, ">", ctx.bucket(grain, ctx.day_literal(last)))
+
+
+def unless_late(value: SqlExpr, none: SqlExpr, late: SqlExpr | None) -> SqlExpr:
+    """A value that reads 0 where no row was read (``none`` holds there), blank instead in a
+    ``late`` period: its rows are not loaded yet, so nobody knows that it holds none."""
+    if late is None:
+        return value
+    return SqlCase([SqlCaseWhen(SqlBinary(late, "AND", none), SqlLiteral(None))], value)
+
+
 def no_row(rows: SqlExpr) -> SqlExpr:
     """``rows`` (a count of the rows a measure counts) is 0."""
     return SqlBinary(rows, "=", SqlLiteral(0))
@@ -218,8 +256,9 @@ def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
 def _not_known(ctx: Ctx, shape: Shape, leaf: Leaf) -> bool:
     """Whether a dated read of a measure cannot tell no rows from rows not loaded, of its own table
     or of one that picks the entities it counts. What a ``for`` entry counts is read as the table
-    holds it. With ``include_empty`` a read with no days is asked the same: it lists the members
-    that have no rows, and a window that starts after the covered days holds none for any."""
+    holds it. A window that starts after the last day the loads table covers holds rows of no load
+    that has ended. With ``include_empty`` a read with no days is asked the same: it lists the
+    members that have no rows, and such a window holds none for any, whatever declares the day."""
     if not shape.filters:
         return False
     members = ctx.routed.members is not None
@@ -227,6 +266,8 @@ def _not_known(ctx: Ctx, shape: Shape, leaf: Leaf) -> bool:
         lost = unread(ctx, leaf.measure) if members else unknown(ctx, leaf.measure)
         if lost or cohort_unknown(ctx, (*shape.for_, *leaf.for_)):
             return True
+    if _opens_late(ctx, shape.window, leaf):
+        return True
     return members and past_coverage(ctx, leaf.measure, shape.window)
 
 
@@ -234,6 +275,14 @@ def _asks_days(shape: Shape) -> bool:
     """Whether a read is one of the call's own, over a window or by period."""
     dated = shape.window != Window(None, None) or any(key.grain for key in shape.keys)
     return shape.filters and dated
+
+
+def _period(shape: Shape, keys: list[SqlExpr]) -> SqlExpr | None:
+    """The period a read of the call's own groups by; none for a read that takes none of the
+    call's filters, or that reads the members or the periods of a statistic one by one."""
+    if not shape.filters or any(key.kind == "per" for key in shape.keys):
+        return None
+    return keys[0] if shape.keys and shape.keys[0].kind == "period" else None
 
 
 def _blank_over_no_rows(value: SqlExpr, counted: SqlExpr) -> SqlExpr:
@@ -318,6 +367,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     values: dict[Atom, SqlExpr] = {}
     summed: set[Atom] = set()
     summed_guards: dict[Atom, SqlExpr] = {}
+    period = _period(shape, reader.keys)
     for leaf, (value, additive) in aggregates.items():
         if additive and not _is_count(value):
             summed.add(leaf)
@@ -336,6 +386,11 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
                 if guard is not None:
                     none = SqlBinary(none, "AND", guard)
                 value = zero_where_no_row(ctx, value, none)
+        if additive and conditions[leaf] is not None:
+            late = after_last_day(ctx, shape.window, shape.grain, leaf, period)
+            value = unless_late(
+                value, no_row(SqlCall("COUNT", [_each_row(conditions[leaf])])), late
+            )
         values[leaf] = value
     return Grouped(
         base,
@@ -663,6 +718,7 @@ class Reader:
             return bound(value), False
         definition = self.ctx.package.measures.get(leaf.measure)
         p = leaf.p
+        any_type = bound_of_any_type(self.ctx, leaf)
         if leaf.stat is not None:
             if function == "count" and leaf.stat == "sum":
                 # The row-level sum of an event count is the count.
@@ -670,7 +726,8 @@ class Reader:
             if function not in {"sum", "avg", "min", "max", "median", "percentile"}:
                 raise Unsupported(leaf.stat, f"a statistic of {leaf.measure}'s rows")
             whole = definition is not None and whole_row_value(definition.tree.argument)
-            return aggregate(self.ctx, leaf.stat, value, test, p, whole=whole), False
+            made = aggregate(self.ctx, leaf.stat, value, test, p, whole=whole, any_type=any_type)
+            return made, False
         if function == "percentile" and definition is not None:
             p = definition.tree.p  # a measure line's own p
         additive = function in {"count", "count_distinct"} or (
@@ -682,7 +739,8 @@ class Reader:
         if function == "sum" and _empty(self.ctx, leaf) is not None:
             additive = _empty(self.ctx, leaf) == "zero"
         whole = definition is not None and whole_row_value(definition.tree.argument)
-        return aggregate(self.ctx, function, value, test, p, whole=whole), additive
+        made = aggregate(self.ctx, function, value, test, p, whole=whole, any_type=any_type)
+        return made, additive
 
     def _for(self, entry: ForEntry, index: int) -> None:
         """Keep the rows whose entity passes the entry."""
@@ -756,10 +814,12 @@ def aggregate(
     p: Any = None,
     *,
     whole: bool = False,
+    any_type: bool = False,
 ) -> SqlExpr:
     """One aggregate over the rows ``test`` keeps (all rows when it is None). ``whole`` says the
     values are whole numbers, so their sum is one on every warehouse; an average is a float on
-    every warehouse."""
+    every warehouse. ``any_type`` says that the warehouse may have no MIN or MAX of them: the
+    least and the greatest are then picked in the same order."""
     input_value = value
     if test is not None:
         value = SqlCase([SqlCaseWhen(test, value if value is not None else SqlLiteral(1))])
@@ -773,7 +833,10 @@ def aggregate(
     if function == "avg":
         return ctx.dialect.mean(SqlCall("AVG", [value]))
     if function in ("min", "max"):  # a text by code point, as it sorts
-        result = SqlCall(_STATS[function], [ctx.dialect.orderable(value)])
+        if any_type:
+            result = ctx.dialect.greatest(value) if function == "max" else ctx.dialect.least(value)
+        else:
+            result = SqlCall(_STATS[function], [ctx.dialect.orderable(value)])
         return ReplayTimestamp.result(result, input_value)
     if function in _STATS:
         return SqlCall(_STATS[function], [value])
@@ -832,8 +895,13 @@ def _conversion_part(ctx: Ctx, shape: Shape, atom: Converted) -> Grouped:
     event = reader.source.column(own)
     inside = boolean_chain("AND", [SqlBinary(at, ">=", starts), SqlBinary(at, "<", ends)])
     converted: SqlExpr = SqlCall("COUNT", [SqlCase([SqlCaseWhen(inside, event)])], distinct=True)
-    if _asks_days(shape) and unknown(ctx, node.converted):  # no match says nothing: blank, never 0
+    match = Leaf(node.converted)
+    lost = _asks_days(shape) and unknown(ctx, node.converted)
+    if lost or _opens_late(ctx, shape.window, match):  # no match says nothing: blank, never 0
         converted = SqlCase([SqlCaseWhen(SqlBinary(converted, ">", SqlLiteral(0)), converted)])
+    else:
+        late = after_last_day(ctx, shape.window, shape.grain, match, _period(shape, reader.keys))
+        converted = unless_late(converted, no_row(converted), late)
     value = divide(ctx.dialect, converted, SqlCall("COUNT", [event], distinct=True))
     return Grouped(
         reader.source.select([]),
@@ -981,10 +1049,17 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         for leaf in leaves
         if _empty(ctx, leaf) == "zero" and leaf not in not_known and leaf not in past
     }
+    # Nor does a period after the last covered day count them as 0.
+    period = _period(shape, reader.keys)
+    late = {
+        leaf
+        for leaf in leaves
+        if after_last_day(ctx, shape.window, shape.grain, leaf, period) is not None
+    }
     fields += [
         SqlField(_each_row(test), f"c{leaves.index(leaf)}")
         for leaf, test in conditions.items()
-        if test is not None and (leaf in zero or leaf in not_known)
+        if test is not None and (leaf in zero or leaf in not_known or leaf in late)
     ]
     rows = ctx.name("snapshot_rows")
     dated = SqlBinary(day, "IS NOT", SqlLiteral(None))
@@ -1027,6 +1102,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
             where=[SqlBinary(col(carried, "d"), "=", col(carried, "md"))],
         )
         source = carried
+    keys = [ReplayTimestamp.result(col(source, f"k{i}"), k) for i, k in enumerate(reader.keys)]
     atoms: dict[Atom, SqlExpr] = {}
     additive: dict[Atom, bool] = {}
     summed_guards: dict[Atom, SqlExpr] = {}
@@ -1057,9 +1133,11 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
+        if additive[leaf] and leaf in late and conditions[leaf] is not None:
+            after = after_last_day(ctx, shape.window, shape.grain, leaf, _period(shape, keys))
+            atoms[leaf] = unless_late(atoms[leaf], no_row(SqlCall("COUNT", [counted])), after)
         if leaf in not_known:
             atoms[leaf], additive[leaf] = _blank_over_no_rows(atoms[leaf], counted), False
-    keys = [ReplayTimestamp.result(col(source, f"k{i}"), k) for i, k in enumerate(reader.keys)]
     return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero), summed_guards)
 
 
@@ -1124,12 +1202,25 @@ def _gaps(ctx: Ctx, leaves: list[Leaf], table_gaps: str | None) -> str:
 
 
 # ---------------------------------------------------------------- per statistics
+def _own_last_day(ctx: Ctx, stat: PerStat) -> dt.date | None:
+    """The day a statistic's periods are filled to where the answer's are filled to another: the
+    last covered day of its tables, today at the latest, when the loads table gives it for each of
+    them and the answer reads a table beside them. None where both are filled to the same day."""
+    own = {ctx.measure(n).model for n in _measures(ctx, stat) if _dated(ctx, n)}
+    days = [model.as_of if model.from_loads else None for model in map(ctx.model, own)]
+    beside = {m.model for m in answer_measures(ctx.package, ctx.routed) if m.clock} - own
+    known = [day for day in days if day is not None]
+    if not beside or not known or len(known) < len(days):
+        return None
+    return min(*known, ctx.now_local().date())
+
+
 def _filled_members(
-    ctx: Ctx, inner: Grouped, shape: Shape, per: str
+    ctx: Ctx, inner: Grouped, shape: Shape, per: str, own: dt.date | None
 ) -> tuple[list[SqlCte], Relation]:
-    """Fill the inner time grain before reducing its values. Two period keys describe
-    their intersection, which is identified by its first day. This also holds for a
-    week split across two months."""
+    """Fill the inner time grain before reducing its values, to a last day of its ``own`` if it has
+    one. Two period keys describe their intersection, which is identified by its first day. This
+    also holds for a week split across two months."""
     from ._answer import fill_periods, member_groups
 
     outer = shape.keys[0].grain if shape.keys and shape.keys[0].kind == "period" else None
@@ -1158,7 +1249,10 @@ def _filled_members(
         "day" if split_week else grain,
         shape.window,
         period_key=split if split_week else None,
+        mark=own is not None,
         members=member_groups(ctx, shape.keys, []) if shape.every_member else None,
+        inner=True,
+        own=own,
     )
     anchor = layer.keys[0]
     keys = list(layer.keys[1:])
@@ -1170,6 +1264,8 @@ def _filled_members(
 
 def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     """A statistic over members or periods: each one's value, then the statistic of them."""
+    from ._counts import through_period
+
     first = atoms[0]
     assert isinstance(first, PerStat | Members)
     stat = first if isinstance(first, PerStat) else first.of
@@ -1204,8 +1300,10 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         and shape.fill_members
         and (shape.grain is not None or any(inner.additive.values()))
     )
+    own: dt.date | None = None
     if isinstance(stat.per, str) and periods_filled:
-        ctes, relation = _filled_members(ctx, inner, shape, stat.per)
+        own = _own_last_day(ctx, stat)
+        ctes, relation = _filled_members(ctx, inner, shape, stat.per, own)
     else:
         ctes, relation = materialize(ctx, inner, "per_member")
         periods_filled = False
@@ -1225,9 +1323,32 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     fields.append(SqlField(value, "v"))
     if held is not None:
         fields.append(SqlField(SqlCase([SqlCaseWhen(held, SqlLiteral(1))]), "m"))
+    listed: list[SqlExpr] = []
+    joins: list[SqlJoin] = []
+    shown: list[SqlExpr] = []
+    if relation.has_row is not None and relation.filled is not None:
+        # Filled past the answer's own last day: a period of the answer after it is listed only
+        # where the statistic read a row, as any period is that the answer does not fill.
+        one = SqlLiteral(1)
+        read_or_filled = [SqlBinary(mark, "=", one) for mark in (relation.has_row, relation.filled)]
+        listed.append(boolean_chain("OR", read_or_filled))
+        if shape.grain is not None:
+            any_row = SqlWindow(SqlCall("MAX", [relation.has_row]), list(relation.keys[:-1]))
+            fields.append(SqlField(any_row, "h"))
+            through_ctes, through = through_period(ctx, shape.grain)
+            ctes.extend(through_ctes)
+            joins.append(SqlJoin("CROSS", SqlTableRef(through, through)))
+            within = SqlBinary(SqlIdentifier([values, "k0"]), "<=", SqlIdentifier([through, "p"]))
+            has_row = SqlBinary(SqlIdentifier([values, "h"]), "=", one)
+            shown.append(boolean_chain("OR", [has_row, within]))
     ctes.append(
         SqlCte(
-            values, SqlSelect(select=fields, from_table=SqlTableRef(relation.name, relation.name))
+            values,
+            SqlSelect(
+                select=fields,
+                from_table=SqlTableRef(relation.name, relation.name),
+                where=listed,
+            ),
         )
     )
     group = [
@@ -1262,10 +1383,13 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             found[atom] = SqlCall("COUNT", [counted])
         else:
             whole = whole_valued(ctx, stat.input)
-            if of_a_dimension(ctx, stat):
+            any_type = bound_of_any_type(ctx, stat)
+            if of_a_dimension(ctx, stat) and not any_type:
                 found[atom] = ReplayTimestamp.result(ctx.dialect.extremum(stat.stat, read), read)
             else:
-                found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
+                found[atom] = aggregate(
+                    ctx, stat.stat, read, None, stat.p, whole=whole, any_type=any_type
+                )
             if zero:
                 members = SqlCall("COUNT", [counted])
                 none: SqlExpr = no_row(members)
@@ -1276,7 +1400,8 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     base = SqlSelect(
         select=[],
         from_table=SqlTableRef(values, values),
-        where=[SqlBinary(member_key, "IS NOT", SqlLiteral(None))],
+        joins=joins,
+        where=[SqlBinary(member_key, "IS NOT", SqlLiteral(None)), *shown],
         ctes=ctes,
     )
     sums = frozenset(atom for atom in atoms if zero and isinstance(atom, PerStat))
@@ -1342,24 +1467,28 @@ def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         )
     ctes.append(SqlCte(stacked, SqlSetQuery("UNION ALL", branches)))
     owned = {atom: r for r, part in enumerate(built) for atom in part.atoms}
+    keys = [
+        ReplayTimestamp.result(SqlIdentifier([stacked, f"k{i}"]), key)
+        for i, key in enumerate(built[0].keys)
+    ]
+    period = _period(shape, keys)
     atoms: dict[Atom, SqlExpr] = {}
     for j, atom in enumerate(order):
         held = SqlIdentifier([stacked, f"a{j}"])  # blank but in its own part's branch
         top = ctx.dialect.greatest(held) if of_a_dimension(ctx, atom) else SqlCall("MAX", [held])
+        late = after_last_day(ctx, shape.window, shape.grain, atom, period)
         if atom in summed:
             rows = SqlCall("COUNT", [SqlIdentifier([stacked, f"n{owned[atom]}"])])
             none: SqlExpr = no_row(rows)
             if atom in summed_guards:
                 none = SqlBinary(none, "AND", summed_guards[atom])
-            atoms[atom] = zero_where_no_row(ctx, top, none)
+            atoms[atom] = unless_late(zero_where_no_row(ctx, top, none), no_row(rows), late)
         elif additive[atom]:
-            atoms[atom] = SqlCall("COALESCE", [top, SqlLiteral(0)])
+            atoms[atom] = unless_late(
+                SqlCall("COALESCE", [top, SqlLiteral(0)]), SqlIsNull(top), late
+            )
         else:
             atoms[atom] = ReplayTimestamp.result(top, built[owned[atom]].atoms[atom])
-    keys = [
-        ReplayTimestamp.result(SqlIdentifier([stacked, f"k{i}"]), key)
-        for i, key in enumerate(built[0].keys)
-    ]
     base = SqlSelect(select=[], from_table=SqlTableRef(stacked, stacked), ctes=ctes)
     return Grouped(
         base, keys, atoms, additive, summed, summed_guards, all(p.periods_filled for p in built)

@@ -87,7 +87,7 @@ def past_coverage(ctx: Ctx, name: str, window: Window) -> bool:
     last = ctx.model(ctx.measure(name).model).as_of
     if last is None or window.start is None:
         return False
-    return _dated(ctx, name) and window.start > min(last, ctx.now_local().date())
+    return _dated(ctx, name) and window.start > last
 
 
 def past_ungrained_coverage(ctx: Ctx, name: str, window: Window, grain: str | None) -> bool:
@@ -95,10 +95,11 @@ def past_ungrained_coverage(ctx: Ctx, name: str, window: Window, grain: str | No
     coverage: after its declared `as_of` (clipped by today), or after today when undeclared."""
     if grain is not None or window.start is None or not _dated(ctx, name):
         return False
-    if past_coverage(ctx, name, window):
-        return True
     model = ctx.model(ctx.measure(name).model)
-    return model.as_of is None and not model.from_loads and window.start > ctx.now_local().date()
+    today = ctx.now_local().date()
+    if model.as_of is not None:
+        return window.start > min(model.as_of, today)
+    return not model.from_loads and window.start > today
 
 
 def has_data_from(ctx: Ctx, name: str, window: Window, grain: str | None) -> SqlExpr | None:

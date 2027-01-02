@@ -236,6 +236,82 @@ def test_a_period_before_the_first_covered_day_is_blank_for_that_measure_alone(s
     assert "The month of 2026-01-01 has days before the first covered day of orders" in text
 
 
+def test_with_no_window_the_first_covered_day_marks_its_period_too(shop):
+    """Spend begins on February 15, after orders end."""
+    shop.loads(("orders", "2026-01-10", "2026-01-31"), *COVERED[1:])
+    marks = [
+        (JAN, "before_coverage", ["orders"]),
+        (FEB, "before_coverage", ["spend"]),
+        (MAR, "data_not_through", []),
+    ]
+    months = {"grain": "month", "now": NOW}
+    window = {**months, "from": JAN, "to": "2026-03-31"}
+    for time in (months, window, {**months, "fill": "zero"}):
+        assert partial(shop.ask("orders", "spend", time=time)) == marks
+    # nor does a table hide it that has no row the caller may see, and so no last day
+    second = RowCondition(where="account_id = :id", params={"id": 2})
+    view = CallerView(row_conditions={"account": second})
+    reply = shop.ask("orders", "calls", time=months, caller_view=view)
+    assert reply.time.coverage_through is None
+    assert partial(reply) == marks[:1]
+    # a period with no row is not in the answer, and has no mark
+    shop.loads(("orders", "2026-01-10", "2026-01-31"), ("spend", "2026-04-15", "2026-05-31"))
+    assert partial(shop.ask("orders", "spend", time=months)) == [marks[0], marks[2]]
+
+
+def test_rows_after_the_last_covered_day_mark_their_period(shop):
+    """Orders are covered through February, and one of March 5 is there already."""
+    shop.loads(("orders", "2026-01-10", "2026-02-28"))
+    begun = (JAN, "before_coverage", ["orders"])
+    late = (MAR, "data_not_through", [])
+    months = {"grain": "month", "now": NOW}
+    for time in (MONTHS, FILLED, months, {**months, "fill": "zero"}):
+        assert partial(shop.ask("orders", time=time)) == [begun, late]
+    # a table that declares no day has the mark at its last row, on March 9
+    assert partial(shop.ask("calls", time=MONTHS)) == [late]
+    # a window that cuts the period says so, and one that ends before it has no mark of it
+    cut = {**MONTHS, "from": "2026-02-01", "to": "2026-03-20"}
+    assert partial(shop.ask("orders", time=cut)) == [(MAR, "window_cuts_it", [])]
+    assert partial(shop.ask("orders", time={**cut, "to": "2026-02-28"})) == []
+    # account 2 has no order in March, so a caller who sees no other has no mark of it either
+    second = RowCondition(where="account_id = :id", params={"id": 2})
+    view = CallerView(row_conditions={"account": second})
+    assert partial(shop.ask("orders", time=MONTHS, caller_view=view)) == [begun]
+    # covered through a Sunday, as on a Monday morning
+    shop.loads(("orders", "2026-01-10", "2026-03-01"))
+    window = {"from": "2026-02-23", "to": "2026-03-08", "now": NOW}
+    for grain, period in (("week", "2026-03-02"), ("day", "2026-03-05")):
+        reply = shop.ask("orders", time={**window, "grain": grain})
+        assert [[row[0], _plain(row[1])] for row in reply.rows] == [[period, 1]]
+        assert partial(reply) == [(period, "data_not_through", [])]
+    # a row after today is covered where the loads table says so: February holds today
+    shop.loads(("orders", "2026-01-10", "2026-12-31"))
+    planned = shop.ask("orders", time={**MONTHS, "now": "2026-02-10T12:00:00Z"})
+    assert partial(planned) == [begun, (FEB, "data_not_through", [])]
+
+
+def test_each_measure_marks_the_periods_that_are_partial_for_it(shop):
+    """Visits are loaded through February 10 only. The half March of orders is partial all the same,
+    as it is when orders are asked alone."""
+    shop.loads(("orders", "2026-01-10", "2026-03-10"), ("visits", None, "2026-02-10"))
+    begun = (JAN, "before_coverage", ["orders"])
+    for time in (MONTHS, FILLED, {"grain": "month", "now": NOW}):
+        assert partial(shop.ask("orders", "visits", time=time)) == [
+            begun,
+            (FEB, "data_not_through", ["visits"]),
+            (MAR, "data_not_through", ["orders"]),
+        ]
+        assert partial(shop.ask("orders", time=time)) == [begun, (MAR, "data_not_through", [])]
+        assert partial(shop.ask("visits", time=time)) == [(FEB, "data_not_through", [])]
+    # the order of March 5 is not covered, whatever day the visits are loaded through
+    shop.loads(("orders", "2026-01-10", "2026-03-01"), ("visits", None, "2026-03-10"))
+    weeks = {"from": "2026-02-23", "to": "2026-03-15", "grain": "week", "now": NOW}
+    assert partial(shop.ask("orders", "visits", time=weeks)) == [
+        ("2026-03-02", "data_not_through", ["orders"]),
+        ("2026-03-09", "data_not_through", ["visits"]),
+    ]
+
+
 def test_with_no_fill_a_measure_beside_another_is_blank_before_its_coverage(shop):
     assert shop.rows("orders", "visits", "spend", time=MONTHS) == [
         [DEC, None, 0, None],
@@ -316,6 +392,163 @@ def test_arithmetic_is_covered_from_the_latest_first_day_and_does_not_add_up(sho
     )
 
 
+def test_a_total_of_a_formula_adds_up_the_periods_in_which_all_of_it_is_covered(shop):
+    """Spend is covered from February 15. January's 30 of revenue has no spend to stand beside, so
+    no total of the two holds it: each is the sum of the formula's own periods."""
+    reply = shop.ask(
+        {"net": "revenue - spend"},
+        {"run": "running(net)"},
+        {"year": "ytd(net)"},
+        {"two": "rolling(net, 2 months)"},
+        {"ever": "running(net over all time)"},
+        {"before": "previous(running(net))"},
+        {"alone": "running(revenue)"},
+        time=FILLED,
+    )
+    assert [[_plain(v) for v in row] for row in reply.rows] == [
+        [DEC, None, None, None, None, None, None, None],
+        [JAN, None, None, None, None, None, None, 30],
+        [FEB, -7, -7, -7, -7, -7, None, 30],
+        [MAR, -3, -10, -10, -10, -10, -7, 35],
+    ]
+    # seven for the spend of February by no revenue, fifteen for both months' by five
+    rate = [
+        {"rate": "spend / revenue"},
+        {"run": "running(rate)"},
+        {"two": "rolling(rate, 2 months)"},
+    ]
+    assert shop.rows(*rate, time=FILLED) == [
+        [DEC, None, None, None],
+        [JAN, None, None, None],
+        [FEB, None, None, None],
+        [MAR, 1.6, 3, 3],
+    ]
+
+
+def test_the_groups_of_such_a_total_add_up_to_it(shop):
+    metrics = [{"run": "running(revenue - spend)"}, {"two": "rolling(revenue - spend, 2 months)"}]
+    filled = shop.rows(*metrics, by=["account"], time=FILLED)
+    assert filled[4:] == [[FEB, 1, -7, -7], [FEB, 2, 0, 0], [MAR, 1, -2, -2], [MAR, 2, -8, -8]]
+    assert all(row[2:] == [None, None] for row in filled[:4])
+    whole = {row[0]: row[1:] for row in shop.rows(*metrics, time=MONTHS)}
+    for period in (FEB, MAR):
+        shown = [r[2:] for r in shop.rows(*metrics, by=["account"], time=MONTHS) if r[0] == period]
+        assert [sum(values) for values in zip(*shown, strict=True)] == whole[period]
+
+
+def test_a_total_of_a_formula_by_day_starts_with_its_first_covered_day(shop):
+    days = {"from": "2026-02-13", "to": "2026-02-21", "grain": "day", "fill": "zero", "now": NOW}
+    metrics = [{"ever": "running(revenue - spend over all time)"}, {"year": "ytd(revenue - spend)"}]
+    assert [row[1:] for row in shop.rows(*metrics, time=days)] == (
+        [[None, None]] * 2 + [[0, 0]] * 5 + [[-7, -7]] * 2
+    )
+
+
+# Orders whose load is late, beside visits and spend loaded through March 10.
+LATE = [("orders", "2026-01-10", "2026-01-31"), *COVERED[1:]]
+
+
+def test_a_period_after_the_last_covered_day_reads_its_rows_and_never_0(shop):
+    shop.loads(*LATE)
+    metrics = ["orders", "revenue", "paid", "buyers", "visits"]
+    expected = [
+        [DEC, None, None, None, None, 0],
+        [JAN, 2, 30, 1, 2, 1],
+        [FEB, None, None, None, None, 1],  # not loaded yet
+        [MAR, 1, 5, 1, 1, 0],  # a row that came early counts, and visits are loaded
+    ]
+    assert shop.rows(*metrics, time=MONTHS) == expected
+    assert shop.rows(*metrics, time=FILLED) == expected
+    assert shop.rows("orders", "visits", by=["account"], time=MONTHS) == [
+        [DEC, 1, None, 0],
+        [JAN, 1, 1, 1],
+        [JAN, 2, 1, 0],
+        [FEB, 2, None, 1],
+        [MAR, 1, 1, 0],
+    ]
+    second = RowCondition(where="account_id = :id", params={"id": 2})
+    view = CallerView(row_conditions={"account": second})
+    assert shop.rows("orders", "visits", time=MONTHS, caller_view=view) == [
+        [JAN, 1, 0],
+        [FEB, None, 1],
+    ]
+    # a row of another kind is no row of `paid`
+    shop.loads(("orders", "2026-01-10", "2026-01-15"))
+    days = {"from": "2026-01-11", "to": "2026-01-22", "grain": "day", "now": NOW}
+    assert shop.rows("orders", "paid", time=days) == [["2026-01-12", 1, 1], ["2026-01-20", 1, None]]
+
+
+def test_a_loads_table_with_no_first_day_gives_a_last_one_all_the_same(shop):
+    package = shop.declared(LOADS.replace("from: loaded_from, ", ""))
+    shop.loads(*LATE)
+    late = shop.ask("orders", "buyers", "visits", package=package, time=MONTHS)
+    alone = shop.ask(
+        *("orders", "buyers"),
+        package=package,
+        time={"from": "2026-02-01", "to": "2026-02-28", "now": NOW},
+    )
+    shop.declared(LOADS)
+    assert [[_plain(value) for value in row] for row in late.rows] == [
+        [DEC, 1, 1, 0],
+        [JAN, 2, 2, 1],
+        [FEB, None, None, 1],
+        [MAR, 1, 1, 0],
+    ]
+    assert alone.rows == [[None, None]]
+
+
+def test_a_window_after_the_last_covered_day_is_blank_where_it_holds_no_row(shop):
+    shop.loads(*LATE)
+    february = {"from": "2026-02-01", "to": "2026-02-28", "now": NOW}
+    reply = shop.ask("orders", "revenue", "paid", "visits", time=february)
+    assert [_plain(v) for v in reply.rows[0]] == [None, None, None, 1]
+    assert partial(reply) == [(FEB, "data_not_through", ["orders", "revenue", "paid"])]
+    # a window that holds a covered day has looked, and says 0
+    assert shop.rows("orders", time={**february, "from": "2026-01-25"}) == [[0]]
+    assert shop.rows("orders", time={**february, "from": "2026-03-01", "to": "2026-03-10"}) == [[1]]
+
+
+def test_time_functions_read_nothing_after_the_last_covered_day(shop):
+    shop.loads(*LATE)
+    totals = [
+        {"run": "running(orders)"},
+        {"ytd": "ytd(orders)"},
+        {"two": "rolling(orders, 2 months)"},
+        {"before": "previous(orders)"},
+    ]
+    for window in (MONTHS, FILLED):
+        assert shop.rows(*totals, "visits", time=window) == [
+            [DEC, None, None, None, None, 0],
+            [JAN, 2, 2, 2, None, 1],
+            [FEB, None, None, None, 2, 1],
+            [MAR, None, None, None, None, 0],  # February, which it compares with, is not loaded
+        ]
+    # a formula ends with the earliest last day of its tables, and its own periods read their rows
+    shop.loads(("orders", "2026-01-10", "2026-02-28"), *COVERED[1:])
+    net = [{"net": "revenue - spend"}, {"run": "running(revenue - spend)"}]
+    assert shop.rows(*net, time=MONTHS) == [
+        [DEC, None, None],
+        [JAN, None, None],
+        [FEB, -7, -7],
+        [MAR, -3, None],
+    ]
+
+
+def test_a_last_covered_day_after_today_makes_no_later_period_blank(shop):
+    shop.loads(("orders", "2026-01-10", "2026-12-31"), *COVERED[1:])
+    window = {**MONTHS, "now": "2026-02-10T12:00:00Z"}  # March, which visits leave out, is to come
+    assert shop.rows("paid", {"run": "running(paid)"}, "spend", time=window) == [
+        [DEC, None, None, None],
+        [JAN, 1, 1, None],
+        [FEB, 0, 1, 7],
+        [MAR, 1, 2, 8],
+    ]
+    march = {"from": "2026-03-10", "to": "2026-03-31", "now": window["now"]}
+    assert shop.rows("orders", "visits", time=march) == [[0, 0]]
+    shop.loads(("orders", "2026-01-10", "2026-02-09"), *COVERED[1:])
+    assert shop.rows("orders", "visits", time=march) == [[None, 0]]
+
+
 def test_a_daily_average_leaves_out_the_days_before_coverage(shop):
     reply = shop.ask({"daily": "avg(orders per day)"}, time=FILLED)
     # 22 covered days of January, all of February, ten days of March
@@ -328,6 +561,49 @@ def test_a_daily_average_leaves_out_the_days_before_coverage(shop):
     column = reply.columns[1]
     assert column.per.members == 22 + 28 + 10
     assert _plain(column.total) == round(3 / 60, 6)
+
+
+def test_a_daily_average_counts_its_own_covered_days_beside_a_table_loaded_less_far(shop):
+    """Orders are covered on 22 days of January, all of February and 10 days of March. How far
+    spend is loaded changes nothing of that."""
+    daily = {"daily": "avg(orders per day)"}
+    each = [None, pytest.approx(2 / 22, abs=1e-6), 0, 0.1]
+    assert [row[1] for row in shop.rows(daily, time=FILLED)] == each
+    shop.loads(*COVERED[:2], ("spend", "2026-02-15", "2026-02-20"))
+    assert shop.rows(daily, "spend", time=FILLED) == [
+        [DEC, each[0], None],
+        [JAN, each[1], None],
+        [FEB, each[2], 7],
+        [MAR, each[3], 8],
+    ]
+    # Spend ends inside this quarter: 3 orders in 60 days
+    quarters = {**FILLED, "grain": "quarter"}
+    assert shop.rows(daily, "spend", time=quarters) == [["2025-10-01", None, None], [JAN, 0.05, 15]]
+    # No group is filled after spend's last period: account 2 spent in March and ordered nothing.
+    march = {**FILLED, "from": "2026-03-01"}
+    assert shop.rows(daily, "spend", by=["account"], time=march) == [
+        [MAR, 1, 0.1, None],
+        [MAR, 2, None, 8],
+    ]
+    shop.loads(*COVERED[:2], ("spend", "2026-01-01", "2026-01-31"))
+    assert shop.rows(daily, "spend", time={**FILLED, "to": "2026-02-28"}) == [
+        [DEC, None, None],
+        [JAN, each[1], 0],
+        [FEB, None, 7],  # not filled, and listed for its spend alone
+    ]
+
+
+@pytest.mark.parametrize("per", ["day", "week", "month"])
+@pytest.mark.parametrize("grain", ["week", "month", "quarter"])
+def test_a_statistic_of_periods_reads_the_same_beside_a_table_loaded_less_far(shop, per, grain):
+    stat = {"stat": f"avg(orders per {per})"}
+    time = {**FILLED, "grain": grain}
+    alone = {row[0]: row[1] for row in shop.rows(stat, time=time)}
+    shop.loads(*COVERED[:2], ("spend", "2026-02-15", "2026-02-20"))
+    beside = shop.rows(stat, "orders", "spend", time=time)
+    filled_to = {"week": "2026-02-16", "month": FEB, "quarter": JAN}[grain]
+    with_rows = [row for row in beside if row[0] <= filled_to or row[2]]
+    assert with_rows and all(row[1] == alone[row[0]] for row in with_rows)
 
 
 def test_a_total_is_blank_when_its_window_ends_before_coverage(shop):
@@ -399,6 +675,21 @@ def test_days_that_cannot_be_used_fill_nothing_and_give_no_zero(shop, rows):
     undated = shop.ask("orders")
     assert undated.rows == [[4]] and undated.time.as_of is None
     assert undated.not_measured[0].check == "coverage"
+    assert undated.time.coverage_through is None
+    assert undated.null_reasons["time.coverage_through"] == "failed"
+
+
+def test_a_call_with_no_window_has_the_earliest_last_day_of_the_loads_table(shop):
+    shop.loads(("orders", "2026-01-10", "2026-03-10"), ("spend", "2026-02-15", "2026-03-08"))
+    reply = shop.ask("orders", "spend")
+    assert reply.time.as_of is None and str(reply.time.coverage_through) == "2026-03-08"
+    assert reply.time.coverage_from is None  # every row counts, before the first day too
+    dry = shop.ask("orders", "spend", dry_run=True)
+    assert dry.time.coverage_through is None
+    assert dry.null_reasons["time.coverage_through"] == "dry_run"
+    # calls declares no days, so a run gives none for the two of them
+    assert shop.ask("orders", "calls").time.coverage_through is None
+    assert "time.coverage_through" not in shop.ask("orders", "calls", dry_run=True).null_reasons
 
 
 def test_a_cohort_whose_days_are_not_known_fills_nothing(shop):
@@ -736,7 +1027,8 @@ FUNNEL_COVERED = [
 
 @pytest.fixture
 def funnel_loads(verifier_warehouse):
-    """The funnel's loads table without one table's row, for as long as the block runs."""
+    """The funnel's loads table without one table's row, or with another last day for some, for as
+    long as the block runs."""
     table = f"{verifier_warehouse.schema}.funnel_loads"
 
     def put(rows):
@@ -746,8 +1038,13 @@ def funnel_loads(verifier_warehouse):
             verifier_warehouse.run(f"INSERT INTO {table} VALUES ({values})")
 
     @contextmanager
-    def given(*, without):
-        put(row for row in FUNNEL_COVERED if row[0] != without)
+    def given(*, without=None, through=()):
+        last = dict(through)
+        put(
+            (table, first, last.get(table, day))
+            for table, first, day in FUNNEL_COVERED
+            if table != without
+        )
         try:
             yield
         finally:
@@ -868,3 +1165,32 @@ def test_a_balance_whose_days_are_not_known_counts_the_rows_of_the_day_read(funn
             assert funnel("balance", "notes", time=january)[1] == [[11, 0]]
             held = funnel("balance", "notes", time=march)[1]
             assert held == ([[None, None]] if without else [[0, 0]])
+
+
+def test_a_balance_after_its_last_covered_day_reads_its_rows_and_never_0(funnel, funnel_loads):
+    noted = {"noted": "holders where note = 'x'"}
+    march = {"from": "2026-03-01", "to": "2026-03-10", "now": NOW}
+    with funnel_loads(through={"balances": "2026-01-15"}):
+        assert funnel("balance", "holders", noted, "signups", time=MONTHS)[1] == [
+            [DEC, None, None, None, None],
+            [JAN, 11, 2, 0, 1],  # January is covered in part, and its closing day holds no note
+            [FEB, None, None, None, 2],
+        ]
+        days = {"from": "2026-01-10", "to": "2026-01-31", "grain": "day", "now": NOW}
+        assert funnel("balance", "holders", noted, "signups", time=days)[1] == [
+            ["2026-01-10", 0, 0, 0, 1],
+            ["2026-01-31", 11, 2, None, 0],
+        ]
+        assert funnel("balance", "holders", time=march)[1] == [[None, None]]
+
+
+def test_a_conversion_after_the_last_covered_day_of_its_second_event(funnel, funnel_loads):
+    rate = {"rate": "conversion(signups, purchases per customer, within 7 days)"}
+    days = {"from": "2026-02-12", "to": "2026-02-13", "grain": "day", "now": NOW}
+    thirteenth = {"from": "2026-02-13", "to": "2026-02-13", "now": NOW}
+    assert funnel("signups", rate, time=days)[1] == [["2026-02-12", 1, 1], ["2026-02-13", 1, 0]]
+    with funnel_loads(through={"purchases": "2026-02-12"}):
+        # the purchase of February 14 came early and is a match; that there is no other is not known
+        late = [["2026-02-12", 1, 1], ["2026-02-13", 1, None]]
+        assert funnel("signups", rate, time=days)[1] == late
+        assert funnel("signups", rate, time=thirteenth)[1] == [[1, None]]

@@ -111,7 +111,9 @@ def call_date_diff_unit(
     )
 
 
-def hash_joinable_null_safe_eq(left: Any, right: Any, *, text_cast_type: str) -> Any:
+def hash_joinable_null_safe_eq(
+    left: Any, right: Any, *, text_cast_type: str, trimmed: str = ""
+) -> Any:
     """Null-safe equality paired with a planner-friendly plain equality.
 
     Some planners (PostgreSQL, BigQuery) reject or refuse to hash/merge
@@ -124,15 +126,21 @@ def hash_joinable_null_safe_eq(left: Any, right: Any, *, text_cast_type: str) ->
     - the exact ``IS NOT DISTINCT FROM`` predicate (the filter).
 
     The first clause is implied by the second (equal values of one type
-    render identical text; two NULLs both coalesce to the sentinel), so
-    sentinel collisions can only produce candidate pairs that the exact
+    render identical text, but for the characters of ``trimmed`` at its
+    ends; two NULLs both coalesce to the sentinel), so texts that only
+    look alike can only produce candidate pairs that the exact
     predicate filters out — semantics are unchanged while the planner
     gets its joinable clause. ``text_cast_type`` is the dialect's text
-    type (``TEXT`` on Postgres, ``STRING`` on BigQuery).
+    type (``TEXT`` on Postgres, ``STRING`` on BigQuery). ``trimmed`` is
+    for Postgres, where 1, 1.0 and 1.00 are one NUMERIC, and -0 and 0
+    one float, each with a text of its own.
     """
 
     def _text_of(operand: Any) -> Any:
-        return SqlCall("COALESCE", [SqlCast(operand, text_cast_type), SqlLiteral("__sr_null__")])
+        text: Any = SqlCast(operand, text_cast_type)
+        if trimmed:
+            text = SqlCall("TRIM", [text, SqlLiteral(trimmed)])
+        return SqlCall("COALESCE", [text, SqlLiteral("__sr_null__")])
 
     return SqlBinary(
         SqlBinary(_text_of(left), "=", _text_of(right)),

@@ -157,6 +157,35 @@ def test_a_column_of_a_table_that_ends_earlier_leaves_no_group_out(built):
     assert beside == unfilled
 
 
+@pytest.mark.parametrize("by", [[], ["region.name"]])
+def test_a_total_over_all_time_leaves_no_period_of_the_window_out(built, by):
+    """The first sale of all is on November 3, 2025, two months into the window. The periods before
+    it are listed, and the columns beside the total read what they read without it."""
+    time = {"from": "2025-09", "to": "2025-12", "fill": "zero"}
+    beside = ["sold", {"before": "previous(sold, 2 months)"}, {"daily": "avg(sales_n per day)"}]
+    expected = [
+        ["2025-09-01", 0, 0, 0],
+        ["2025-10-01", 0, 0, 0],
+        ["2025-11-01", 1, 0, pytest.approx(1 / 30)],
+        ["2025-12-01", 0, 0, 0],
+    ]
+    alone = _asked(built, beside, by, **time).rows
+    total = _asked(built, [*beside, {"ever": "running(sold over all time)"}], by, **time).rows
+    for rows in (alone, [row[:-1] for row in total]):
+        assert [[str(row[0])[:10], *row[-3:]] for row in rows] == expected
+    assert [row[-1] for row in total] == [0, 0, 1, 1]
+
+
+def test_a_window_before_the_first_row_is_filled_beside_a_total_over_all_time(built):
+    metrics = ["sold", {"ever": "running(sold over all time)"}]
+    rows = _asked(built, metrics, [], **{"from": "2025-07", "to": "2025-09"}, fill="zero").rows
+    assert [(str(row[0])[:10], *row[1:]) for row in rows] == [
+        ("2025-07-01", 0, 0),
+        ("2025-08-01", 0, 0),
+        ("2025-09-01", 0, 0),
+    ]
+
+
 def test_a_share_beside_rolling_past_data_through_excludes_hidden_groups(duckdb_built, tmp_path):
     """Groups absent in a period past data_through are not counted in a share's denominator."""
     sparse = duckdb_built(

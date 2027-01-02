@@ -248,6 +248,23 @@ def test_future_total_note_uses_a_strict_start_boundary(query_reply, through, fu
     assert ("window lies after" in render_text(QueryResult.model_validate(data))) is future
 
 
+@pytest.mark.parametrize(
+    ("named", "said"),
+    [
+        (["emails_sent"], "ends after the data's last day (2026-06-10) for emails_sent."),
+        ([], "ends after the data's last day."),  # of each measure, and their days differ
+    ],
+)
+def test_a_period_the_data_ends_in_is_named_with_its_day(query_reply, named, said):
+    data = query_reply("6.2 composed")
+    mark = {"period": "2026-06-01", "why": "data_not_through", "measures": named}
+    data["time"]["partial_periods"] = [mark]
+    for measure, day in zip(data["time"]["measures"], ("2026-06-10", "2026-06-20"), strict=True):
+        measure["data_through"] = day
+    text = render_text(QueryResult.model_validate(data))
+    assert f"Window: 2026-01-01 to 2026-06-30. The month of 2026-06-01 {said}" in text
+
+
 # ---------------------------------------------------------------- row 5: rows and numbers
 @pytest.mark.parametrize("name", ["6.1 defined", "6.2 composed", "6.8 paging", "6.8 snapshot"])
 def test_every_row_of_the_page_is_on_a_line_of_its_own(query_reply, name):
@@ -573,3 +590,127 @@ def test_value_column_header_shows_unit_without_rounding_float(ex):
     assert "0.9166666666666666" in text
     # Columns without a unit keep their bare name in the header.
     assert f"{j['columns'][1]['name']} (" not in text
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {"case": "no_member", "step": "account", "rows": 1, "keys": 1},
+            "1 row names an account that is not in the account list (1 account).",
+        ),
+        (
+            {"case": "no_member", "step": "account", "rows": 2, "keys": 2},
+            "2 rows name an account that is not in the account list (2 accounts).",
+        ),
+        (
+            {"case": "no_member", "step": "account.plan", "rows": 1, "keys": 1},
+            "1 row reaches a plan, through account, that is not in the plan list (1 plan).",
+        ),
+        (
+            {"case": "no_member", "step": "account.plan", "rows": 2, "keys": 2},
+            "2 rows reach a plan, through account, that is not in the plan list (2 plans).",
+        ),
+        (
+            {"case": "blank_key", "step": "account", "rows": 1},
+            "1 row names no account.",
+        ),
+        (
+            {"case": "blank_key", "step": "account", "rows": 2},
+            "2 rows name no account.",
+        ),
+        (
+            {"case": "blank_key", "step": "account.plan", "rows": 1},
+            "1 row reaches an account with no plan.",
+        ),
+        (
+            {"case": "blank_key", "step": "account.plan", "rows": 2},
+            "2 rows reach an account with no plan.",
+        ),
+        (
+            {"case": "no_version", "step": "account", "rows": 1, "keys": 1},
+            "1 row finds no version of its account at the row's moment (1 account).",
+        ),
+        (
+            {"case": "no_version", "step": "account", "rows": 2, "keys": 2},
+            "2 rows find no version of their account at the row's moment (2 accounts).",
+        ),
+        (
+            {"case": "two_versions", "step": "account", "rows": 1, "keys": 1},
+            "1 row finds two versions of its account at the row's moment and stands in each group (1 account).",
+        ),
+        (
+            {"case": "two_versions", "step": "account", "rows": 2, "keys": 2},
+            "2 rows find two versions of their account at the row's moment and stand in each group (2 accounts).",
+        ),
+        (
+            {"case": "no_any_member", "step": "any(tag)", "rows": 1},
+            "1 row has no member for any(tag).",
+        ),
+        (
+            {"case": "no_any_member", "step": "any(tag)", "rows": 2},
+            "2 rows have no member for any(tag).",
+        ),
+        (
+            {
+                "case": "filter_untested",
+                "step": "account",
+                "rows": 1,
+                "filter": "account.plan = 'pro'",
+            },
+            "1 row could not be tested by account.plan = 'pro' and is not in the answer.",
+        ),
+        (
+            {
+                "case": "filter_untested",
+                "step": "account",
+                "rows": 2,
+                "filter": "account.plan = 'pro'",
+            },
+            "2 rows could not be tested by account.plan = 'pro' and are not in the answer.",
+        ),
+        (
+            {"case": "blank_clock", "step": "sent_at", "rows": 1},
+            "1 row has a blank sent_at and is left out of the window.",
+        ),
+        (
+            {"case": "blank_clock", "step": "sent_at", "rows": 2},
+            "2 rows have a blank sent_at and are left out of the window.",
+        ),
+    ],
+)
+def test_unmatched_line_uses_singular_and_plural_grammar(fields, expected):
+    from semantic_rails._render_text import _unmatched_line
+    from semantic_rails.result import Unmatched
+
+    base = {
+        "measure": "emails_sent",
+        "rows": None,
+        "keys": None,
+        "filter": None,
+        "period": None,
+        "day": None,
+        "of": None,
+        "gaps": None,
+    }
+    u = Unmatched(**(base | fields))
+    assert _unmatched_line(u) == expected
+
+
+def test_snapshot_line_keeps_existing_plural_form():
+    from semantic_rails._render_text import _snapshot_line
+    from semantic_rails.result import Unmatched
+
+    u = Unmatched(
+        measure="credit_balance",
+        case="snapshot_missing",
+        step="account",
+        rows=None,
+        keys=1,
+        filter=None,
+        period=None,
+        day=None,
+        of=3,
+        gaps=None,
+    )
+    assert _snapshot_line(u) == "1 of 3 accounts have no row on the closing day."

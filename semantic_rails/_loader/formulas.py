@@ -131,15 +131,16 @@ class _MetricReads:
 
 
 def _first_loop(
-    formula: Any, formulas: Mapping[str, Any], clean: list[str]
+    formula: Any,
+    formulas: Mapping[str, Any],
+    clean: dict[str, None],
+    looped: dict[str, tuple[str, ...]],
 ) -> tuple[str, ...] | None:
     """The first loop of metrics the formula reaches, as `names_in(formula, formulas)` finds it
-    (the names from the first that comes back), or None. Walked with no recursion; a metric
-    found to reach no loop is added to `clean`, after every metric it reads, and is not walked
-    again by a later call."""
-    done = set(clean)
-    path: list[str] = []
-    on_path: set[str] = set()
+    (the names from the first that comes back), or None. Walked with no recursion. A metric found
+    to reach no loop is added to `clean`, after every metric it reads, and one found to reach a
+    loop to `looped`, with that loop; neither is walked again by a later call."""
+    path: dict[str, None] = {}
     stack: list[tuple[Iterator[str], str | None]] = [(iter(names_in(formula)), None)]
     while stack:
         names, owner = stack[-1]
@@ -147,16 +148,19 @@ def _first_loop(
         if name is None:
             stack.pop()
             if owner is not None:
-                on_path.discard(path.pop())
-                done.add(owner)
-                clean.append(owner)
+                del path[owner]
+                clean[owner] = None
             continue
-        if name not in formulas or name in done:
+        if name not in formulas or name in clean:
             continue
-        if name in on_path:
-            return (*path[path.index(name) :], name)
-        path.append(name)
-        on_path.add(name)
+        loop = looped.get(name)
+        if name in path:
+            read = list(path)
+            loop = (*read[read.index(name) :], name)
+        if loop is not None:
+            looped.update(dict.fromkeys(path, loop))
+            return loop
+        path[name] = None
         stack.append((iter(names_in(formulas[name])), name))
     return None
 

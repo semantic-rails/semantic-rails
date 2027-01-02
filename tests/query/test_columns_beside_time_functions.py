@@ -10,7 +10,7 @@ import datetime as dt
 import duckdb
 import pytest
 
-from semantic_rails import query
+from semantic_rails import load_package, query
 
 GRAPH = "entities: [sale, account]\n"
 MODELS = {
@@ -169,3 +169,57 @@ def test_a_period_is_kept_for_a_total_that_reads_it(built):
     total = _asked(built, ["sold", {"beside": "ytd(sold)"}], window=window)
     assert total == [["2026-04-01", 0, 9]]
     assert _asked(built, ["sold", {"beside": "previous(sold)"}], window=window) == []
+
+
+@pytest.mark.parametrize(
+    "beside", [None, "rolling(amount, 3 {grain}s)", "running(sold over all time)"]
+)
+@pytest.mark.parametrize(
+    "written, grain, window, expected",
+    [
+        ("previous(amount)", "month", ("2026-02-22", "2026-03-31"), [1, 2]),
+        ("previous(amount, 2 months)", "month", ("2026-03-28", "2026-04-30"), [1, 2]),
+        ("previous(previous(amount))", "month", ("2026-03-28", "2026-04-30"), [1, 2]),
+        ("previous(average)", "month", ("2026-04-20", "2026-04-30"), [140 / 3]),
+        ("previous(avg(sold per day))", "month", ("2026-04-20", "2026-04-30"), [4 / 31]),
+        ("previous(closing)", "month", ("2026-03-28", "2026-03-31"), [3]),
+        ("previous(amount)", "quarter", ("2026-04-21", "2026-06-30"), [143]),
+        ("previous(amount)", "week", ("2026-04-09", "2026-04-20"), [16, 0, 0]),
+    ],
+)
+def test_previous_reads_the_whole_of_an_earlier_period(
+    built, written, grain, window, expected, beside
+):
+    """Wherever in its first period the window starts, and whatever stands beside it. In the rows,
+    what the window leaves out lies in the first days of the earlier period."""
+    metrics = [{"before": written}]
+    metrics += [{"beside": beside.format(grain=grain)}] if beside else []
+    asked = _asked(built, metrics, grain, window, time={"fill": "zero", "now": "2026-04-21"})
+    assert [row[1] for row in asked] == pytest.approx(expected)
+
+
+def test_a_filled_period_with_no_loaded_day_in_the_window_is_shown_beside_previous(built):
+    """The last sale is on 21 April. A window from the 25th holds none of April's loaded days."""
+    metrics = [{"daily": "avg(sold per day)"}, {"before": "previous(avg(sold per day))"}]
+    window = ("2026-04-25", "2026-05-31")
+    asked = _asked(built, metrics, window=window, time={"fill": "zero", "now": "2026-05-05"})
+    assert asked == [["2026-04-01", None, pytest.approx(4 / 31)]]
+
+
+@pytest.mark.parametrize("first, expected", [("0001-01-01", [None, 1]), ("0001-01-09", [1])])
+def test_previous_reads_a_week_that_begins_before_the_first_day(
+    duckdb_built, tmp_path, first, expected
+):
+    """The first day a date can hold is a Monday, so the Sunday week that holds it is cut."""
+    sold = [(1, "0001-01-01", "east", "pen", 1), (2, "0001-01-10", "east", "pen", 2)]
+    tables = {**TABLES, "sales": (TABLES["sales"][0], sold)}
+    made = duckdb_built(tmp_path, graph=GRAPH, models=MODELS, tables=tables)
+    file = made.folder / "package.yml"
+    file.write_text(file.read_text() + "week_start: sunday\n")
+    call = {
+        "metrics": [{"before": "previous(amount)"}],
+        "time": {"grain": "week", "from": first, "to": "0001-01-13"},
+    }
+    result = query(load_package(made.folder), call, connection=made.connection)
+    assert result.rows is not None, result.message
+    assert [row[1] for row in result.rows] == expected

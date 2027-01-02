@@ -411,7 +411,8 @@ class _ReadFiles(_LoadState):
             graph = GraphFile.model_validate({**data, "routes": kept})
         except ValidationError:
             return None
-        self.bad_routes = bad
+        # A key that is not text names no pair of a model and an entity.
+        self.bad_routes = {key: value for key, value in bad.items() if isinstance(key, str)}
         return graph
 
     # ------------------------------------------------------------ models and metrics, steps S and G

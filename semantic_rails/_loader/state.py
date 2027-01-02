@@ -63,7 +63,7 @@ class _LoadState:
         # (model, entity) of every routes line written, valid or not: the census does not ask
         # again for a line the author wrote, whose own finding says what is wrong with it
         self.routes_written: set[tuple[str, str]] = set()
-        self.bad_routes: dict[Any, Any] = {}  # routes lines the grammar refused, as written
+        self.bad_routes: dict[str, Any] = {}  # routes lines the grammar refused, as written
         self.measures: dict[str, MeasureDef] = {}
         self.metric_defs: dict[str, MetricDef] = {}
         self.graph_ok = False

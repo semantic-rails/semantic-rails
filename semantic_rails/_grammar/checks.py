@@ -50,6 +50,7 @@ class _Refused(Exception):
 
 
 _ON_ITS_OWN = Instead(send=None, means="ask for each measure on its own")
+_MAX_OFFERED = 2000  # nodes of a formula a refusal offers in place of the one it refuses
 
 
 def _composed_name(expr: str) -> str:
@@ -90,14 +91,18 @@ class _Checker:
         self._memo: dict[str, dict[int, tuple[Any, Any]]] = {}
 
     # ---- the tree, with metric names opened
-    def nodes(
-        self, node: Any, opened: tuple[str, ...] = (), in_stat: bool = False
-    ) -> Iterator[tuple[Any, bool]]:
+    def nodes(self, node: Any) -> Iterator[tuple[Any, bool]]:
         """Every node in pre-order, metrics opened, each with whether it sits inside a statistic.
-        A metric this checker has already checked clean is not opened again (`trusted`)."""
-        stack: list[tuple[Any, tuple[str, ...], bool]] = [(node, opened, in_stat)]
+        A metric is opened once inside a statistic and once outside, however often it is named, and
+        one this checker has already checked clean not at all (`trusted`)."""
+        stack: list[tuple[Any, bool]] = [(node, False)]
+        path: dict[str, None] = {}  # the metrics open around the item, the outermost first
+        opened: set[tuple[str, bool]] = set()
         while stack:
-            item, path, inside = stack.pop()
+            item, inside = stack.pop()
+            if isinstance(item, str):  # every node of this metric is read
+                del path[item]
+                continue
             yield item, inside
             if (
                 isinstance(item, NameRef)
@@ -110,16 +115,18 @@ class _Checker:
                         item.name,
                         f"The metrics {' and '.join(path)} name each other in a loop.",
                     )
-                if item.name not in self.trusted:
-                    stack.append((self.metrics[item.name], (*path, item.name), inside))
+                if item.name not in self.trusted and (item.name, inside) not in opened:
+                    opened.add((item.name, inside))
+                    path[item.name] = None
+                    stack += [(item.name, inside), (self.metrics[item.name], inside)]
             elif isinstance(item, Statistic):
-                stack.append((item.input, path, True))
+                stack.append((item.input, True))
             elif isinstance(item, TimeFunction | Share | At | Rank):
-                stack.append((item.input, path, inside))
+                stack.append((item.input, inside))
             elif isinstance(item, Arithmetic):
-                stack += [(item.right, path, inside), (item.left, path, inside)]
+                stack += [(item.right, inside), (item.left, inside)]
             elif isinstance(item, Negative):
-                stack.append((item.operand, path, inside))
+                stack.append((item.operand, inside))
 
     def _metric_of(self, node: Any) -> Any:
         """The formula a node stands for when it names a metric, else None."""
@@ -164,21 +171,24 @@ class _Checker:
         return _fold(node, combine, self._memo.setdefault(name, {}))
 
     def leaves(self, node: Any) -> list[MeasureFacts]:
-        """The measures under a node, metrics opened; a composed distinct count is in the distinct
-        class, and a composed min or max of a dimension in a min or max measure's."""
+        """The measures under a node, metrics opened, each once; a composed distinct count is in
+        the distinct class, and a composed min or max of a dimension in a min or max measure's."""
 
-        def combine(item: Any, below: list[list[MeasureFacts]]) -> list[MeasureFacts]:
-            own: list[MeasureFacts] = []
+        def combine(item: Any, below: list[dict[str, MeasureFacts]]) -> dict[str, MeasureFacts]:
+            found: dict[str, MeasureFacts] = {}
             if isinstance(item, NameRef) and item.name in self.measures:
-                own.append(self.measures[item.name])
+                found[item.name] = self.measures[item.name]
             elif isinstance(item, DistinctCount):
                 governance = (
                     _EXTREMUM_GOVERNANCE if isinstance(item, Extremum) else _DISTINCT_GOVERNANCE
                 )
-                own.append(MeasureFacts(print_tree(item), governance, None, None, None))
-            return own + [facts for part in below for facts in part]
+                name = print_tree(item)
+                found[name] = MeasureFacts(name, governance, None, None, None)
+            for part in below:
+                found.update(part)
+            return found
 
-        return list(self.fold("leaves", self.opened(node), combine))
+        return list(self.fold("leaves", self.opened(node), combine).values())
 
     def refuse(
         self, reason: str, subject: str, message: str, instead: Sequence[Instead] = ()
@@ -287,7 +297,7 @@ class _Checker:
     def check_row_level(self, node: Statistic) -> None:
         """A min or max of a dimension is a statistic of rows already: another one is taken over
         periods (`per`), never over the rows again."""
-        taken = next((n for n in _walk(self.opened(node.input)) if isinstance(n, Extremum)), None)
+        taken = self.fold("extremum", self.opened(node.input), _first_extremum)
         if taken is not None:
             self.refuse(
                 "forbidden_by_rule",
@@ -332,7 +342,7 @@ class _Checker:
                         "forbidden_by_rule",
                         print_tree(node),
                         "A quotient of two values never takes a row-level statistic or a sum per members or periods.",
-                        self.forms_of(node.input),
+                        self._quotient_instead(node),
                     )
                 self.check_cells(node, node.stat, form, node.per)
             elif isinstance(node, TimeFunction):
@@ -448,7 +458,7 @@ class _Checker:
             if isinstance(node, Arithmetic | Negative) or node is formula:
                 bad = self.fold("bad_term", self.opened(node), self.bad_term)
                 if bad is not None:
-                    facts = [m for g in bad for m in self.leaves(g)]
+                    facts = list({m.name: m for g in bad for m in self.leaves(g)}.values())
                     self.refuse(
                         "forbidden_by_rule",
                         print_tree(node),
@@ -474,12 +484,14 @@ class _Checker:
 
     def factor_kinds(self, node: Any, below: list[Any]) -> dict[int, tuple[tuple[Any, ...], bool]]:
         """The factors of one term (split at * and /), read at the powers +1 and -1: the guarded
-        factors at each power, in order, and whether a counting factor stands at it."""
+        factors at each power, in order, and whether a counting factor stands at it. A metric named
+        twice gives its factors once."""
         if isinstance(node, Arithmetic) and node.op in "*/":
             left, right = below
             if node.op == "/":
                 right = {1: right[-1], -1: right[1]}
-            return {p: (left[p][0] + right[p][0], left[p][1] or right[p][1]) for p in (1, -1)}
+            guarded = {p: {id(f): f for f in left[p][0] + right[p][0]} for p in (1, -1)}
+            return {p: (tuple(guarded[p].values()), left[p][1] or right[p][1]) for p in (1, -1)}
         if isinstance(node, Negative):
             return cast("dict[int, tuple[tuple[Any, ...], bool]]", below[0])
         kind = self.kind(node)
@@ -714,13 +726,49 @@ class _Checker:
 
     def on_its_own(self, node: Any, means: str) -> list[Instead]:
         """The inner form of a refused formula, offered only when the engine would answer it: it
-        passes the nesting rules, the class table and allow: of every measure under it."""
+        passes the nesting rules, the class table and allow: of every measure under it. One whose
+        metrics open to a longer text than anyone would send is not offered."""
+        if self.fold("terms", node, _terms) > _MAX_OFFERED:
+            return []
         try:
             self.check_nesting(node)
             self.check_operations(node)
         except _Refused:
             return []
         return [_composed(print_tree(node), means)]
+
+    def _quotient_instead(self, node: Statistic) -> list[Instead]:
+        """Suggestions for a refused row-level statistic or per-sum on a quotient: lead with the
+        named metric as defined and a valid `avg(<input> per <per>)` before leaf-measure forms."""
+        out: list[Instead] = []
+        if isinstance(node.input, NameRef) and node.input.name in self.metrics:
+            out.append(
+                Instead(send={"metrics": [node.input.name]}, means=f"{node.input.name} as defined")
+            )
+        if (
+            node.stat == "sum"
+            and node.per is not None
+            and self.fold("terms", node.input, _terms) <= _MAX_OFFERED
+        ):
+            avg_node = Statistic("avg", node.input, node.per, None)
+            avg_form = "stat_grain" if isinstance(node.per, str) else "stat_entity"
+            try:
+                self.check_nesting(avg_node)
+                self.check_cells(avg_node, "avg", avg_form, node.per)
+            except _Refused:
+                pass
+            else:
+                per = node.per if isinstance(node.per, str) else _print_reference(node.per)
+                out.append(
+                    _composed(
+                        print_tree(avg_node),
+                        f"the avg of each {per}'s {print_tree(node.input)}",
+                    )
+                )
+        for item in self.forms_of(node.input):
+            if item not in out:
+                out.append(item)
+        return out or [_ON_ITS_OWN]
 
     def forms_of(self, node: Any) -> list[Instead]:
         out: list[Instead] = []
@@ -810,6 +858,18 @@ def _rebuilt(node: Any, children: list[Any]) -> Any:
     if isinstance(node, Negative):
         return Negative(children[0])
     return node
+
+
+def _terms(node: Any, below: list[int]) -> int:
+    """How many nodes a tree has when it is written out."""
+    return 1 + sum(below)
+
+
+def _first_extremum(node: Any, below: list[Any]) -> Any:
+    """In pre-order, the first min or max of a dimension in a tree."""
+    if isinstance(node, Extremum):
+        return node
+    return next((found for found in below if found is not None), None)
 
 
 def _time_depth(node: Any, below: list[int]) -> int:
@@ -910,6 +970,7 @@ class _FormulaChecks:
     def __init__(self, measures: Mapping[str, MeasureFacts], metrics: Mapping[str, Formula]):
         self._checker = _Checker(measures, metrics, (), None, None)
         self._done: dict[str, Refusal | None] = {}
+        self._named: dict[str, Refusal | None] = {}
 
     def check_metric(self, name: str) -> Refusal | None:
         """The refusal of one metric's formula, or None; worked out once."""
@@ -919,6 +980,12 @@ class _FormulaChecks:
             if self._done[name] is None:
                 self._checker.trusted.add(name)
         return self._done[name]
+
+    def check_name(self, name: str) -> Refusal | None:
+        """The refusal of a formula that is this name alone, or None; worked out once."""
+        if name not in self._named:
+            self._named[name] = self.check(NameRef(name))
+        return self._named[name]
 
     def check(self, formula: Formula) -> Refusal | None:
         if isinstance(formula, MetricLine):

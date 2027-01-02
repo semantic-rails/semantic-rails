@@ -80,8 +80,10 @@ if TYPE_CHECKING:
     from semantic_rails.package_model import KeyLine, LinkDef, LoadedPackage, LoadsDef, ModelDef
 
 CHECKS: tuple[str, ...] = get_args(CheckName)  # in the report's order of checks
-# Warehouses whose catalog names are matched exactly: ClickHouse names are case-sensitive.
-_EXACT_NAMES = frozenset({"clickhouse"})
+# Warehouses whose catalog names are matched exactly, as a call reads them: ClickHouse's names are
+# case-sensitive, and on PostgreSQL a call writes a name with a capital in quotes, and a bare one
+# is read in lower case.
+_EXACT_NAMES = frozenset({"clickhouse", "postgres"})
 
 
 # ---------------------------------------------------------------- the entry function
@@ -315,8 +317,8 @@ class _Run:
         """The model's table from the catalog: one `list_tables` read per table
         (`columns_exist`), in the catalog a dotted `schema:` names. The name is matched
         exactly first, then ignoring letter case, except
-        where names are case-sensitive (ClickHouse); the read is of that one table, so no cut
-        of a large schema's listing can hide it."""
+        where a call reads them exactly (ClickHouse, PostgreSQL); the read is of that one table,
+        so no cut of a large schema's listing can hide it."""
         if model not in self._tables:
             self._tables[model] = self._listed(self.model(model).table)
         return self._tables[model]

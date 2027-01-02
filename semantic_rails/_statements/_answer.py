@@ -113,9 +113,11 @@ from ._frame import (
     Reader,
     Relation,
     Shape,
+    after_last_day,
     grouped,
     materialize,
     side_by_side,
+    unless_late,
     zero_where_no_row,
 )
 from ._lower import condition
@@ -263,7 +265,7 @@ def build_answer(
     if every_member and grain is None:
         frame = side_by_side(ctx, shape, [frame, member_groups(ctx, keys, listed)])
     fill = grain is not None and fill_allowed and ctx.fill_zero
-    if fill and not every_member and frame.periods_filled and grain is not None:
+    if fill and not cut and not every_member and frame.periods_filled and grain is not None:
         # The inner calendar ordinarily covers every output period. If the window
         # starts partway through its first output period, coverage can end earlier
         # in that same period: the outer period still qualifies even with no inner days.
@@ -777,7 +779,7 @@ def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
             raise Unsupported(name, f"having reads a result column; {name} is not one")
         return by_name[name], False
 
-    test = condition(ctx, node, resolve, None)
+    test = condition(ctx, node, resolve, None, of_rows=False)
     if ctx.view is None or not ctx.view.conditions:
         return test
     # A group column read here is blank for a row the view hides.
@@ -852,9 +854,10 @@ def _widened(ctx: Ctx, window: Window, grain: str | None, calcs: list[Calc]) -> 
     if window.start is None or grain is None:
         return window
     starts = [_reads_from(ctx, calc, window.start, grain) for calc in calcs]
+    first = min([window.start, *(s for s in starts if s is not None)])
     if any(start is None for start in starts):
-        return Window(None, window.end)
-    return Window(min([window.start, *(s for s in starts if s is not None)]), window.end)
+        return Window(None, window.end, opens=first)
+    return Window(first, window.end)
 
 
 def _reads_from(ctx: Ctx, calc: Calc, start: dt.date, grain: str) -> dt.date | None:
@@ -864,6 +867,11 @@ def _reads_from(ctx: Ctx, calc: Calc, start: dt.date, grain: str) -> dt.date | N
         return start
     if node.function in {"previous", "rolling"}:
         start = shift(node.unit or grain, -(node.count or 1), start)
+        if node.function == "previous":  # that period is read whole, wherever the window starts
+            try:
+                start = period_start(grain, start, ctx.package.week_start)
+            except OverflowError:  # a week that begins before the first day there is
+                start = dt.date.min
     elif node.function in _TO_DATE:
         start = period_start(_TO_DATE[node.function], start, ctx.package.week_start)
     elif node.function == "running" and node.over_all_time:
@@ -967,10 +975,21 @@ def _calc_layer(
             some = SqlBinary(some, "OR", SqlBinary(relation.filled, ">", SqlLiteral(0)))
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(some, value)]), value)
 
+    # A total of several tables adds up the periods from the latest of their first days on.
+    whole = calc
+    if calc.within is not None and isinstance(node, TimeFunction):
+        whole = replace(calc, node=replace(node, input=calc.within), within=None)
+
     def covered_rows(rows: SqlExpr, period: SqlExpr) -> SqlExpr:
         """The rows a sum over periods counts as read: none of a period before the covered days."""
-        held = covering.test(calc, period)
+        held = covering.test(whole, period)
         return rows if held is None else SqlCase([SqlCaseWhen(held, rows)], SqlLiteral(0))
+
+    def covered_value(value: SqlExpr, period: SqlExpr) -> SqlExpr:
+        """What a sum over periods adds of one of them. A measure is blank before its own first
+        day already, and a part of a formula is left out before the formula's."""
+        held = None if whole is calc else covering.test(whole, period)
+        return value if held is None else SqlCase([SqlCaseWhen(held, value)])
 
     groups = layer.keys[1:] if keys and keys[0].kind == "period" else layer.keys
     period = layer.keys[0] if keys and keys[0].kind == "period" else None
@@ -1020,7 +1039,7 @@ def _calc_layer(
         if node.across is not None:
             across = written(node.across)
             partition += [
-                expr
+                ctx.dialect.partition_key(expr)
                 for key, expr in zip(keys, layer.keys, strict=True)
                 if key.kind == "by" and across not in {key.name, key.reference}
             ]
@@ -1030,9 +1049,9 @@ def _calc_layer(
         computed = divide(ctx.dialect, value, SqlWindow(SqlCall("SUM", [value]), partition))
     elif node.function in {"running", "ytd", "qtd", "mtd"}:
         assert period is not None
-        value = value_over(layer, done)
+        value = covered_value(value_over(layer, done), period)
         reads = None if reads is None else covered_rows(reads, period)
-        partition = list(groups)
+        partition = [ctx.dialect.partition_key(key) for key in groups]
         if node.function in _TO_DATE:
             partition.append(ctx.dialect.period_start(_TO_DATE[node.function], period))
         elif not node.over_all_time and window.start is not None:
@@ -1055,7 +1074,7 @@ def _calc_layer(
             reads = _rows_held(ctx, calc, source.has_row, known)
             if node.function == "rolling":
                 reads = covered_rows(reads, source.keys[0])
-        input_value = value_over(source, known)
+        input_value = covered_value(value_over(source, known), source.keys[0])
         moved_cte, moved = _moved_rows(ctx, source, keys[0].grain, node, input_value, reads)
         ctes.append(moved_cte)
         tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
@@ -1084,11 +1103,17 @@ def _calc_layer(
         )
         no_rows = SqlBinary(rows_read, "=", SqlLiteral(0))
         cases = [SqlCaseWhen(no_rows, none)]
-        if (held := covering.test(calc, period)) is not None:  # nor is a period before coverage 0
+        if (held := covering.test(whole, period)) is not None:  # nor is a period before coverage 0
             # a case of its own: PostgreSQL takes the literal's type from the cases beside it
             covered = SqlCaseWhen(SqlBinary(no_rows, "AND", held), none)
             cases = [covered, SqlCaseWhen(no_rows, SqlLiteral(None))]
         computed = SqlCase(cases, computed)
+    if isinstance(node, TimeFunction) and node.function != "previous":
+        # The covered periods end with the one that holds the last covered day: a total of more
+        # days than were loaded is no total to date.
+        late = after_last_day(ctx, covering.window, covering.grain, calc, period)
+        if late is not None:
+            computed = SqlCase([SqlCaseWhen(late, SqlLiteral(None))], computed)
     name = ctx.name("calc")
     fields = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys)]
     order = list(layer.atoms)
@@ -1292,8 +1317,12 @@ def _with_every_group(
     empty = replace(before, atoms=blank)
     added = [SqlField(period, "k0")]
     added += [SqlField(key, f"k{i}") for i, key in enumerate(before.keys) if i > 0]
+    missing = SqlBinary(row, "IS NOT", SqlLiteral(None))  # each row added here
     added += [
-        SqlField(_filled(ctx, empty, atom, SqlBinary(row, "IS NOT", SqlLiteral(None))), f"a{j}")
+        SqlField(
+            _filled(ctx, empty, atom, missing, after_last_day(ctx, window, grain, atom, period)),
+            f"a{j}",
+        )
         for j, atom in enumerate(blank)
     ]
     query = SqlSetQuery(
@@ -1345,14 +1374,17 @@ def _named_rows(name: str, columns: list[str]) -> SqlSelect:
     return SqlSelect(select=fields, from_table=SqlTableRef(name, name))
 
 
-def _filled(ctx: Ctx, layer: Relation, atom: Atom, added: SqlExpr) -> SqlExpr:
+def _filled(
+    ctx: Ctx, layer: Relation, atom: Atom, added: SqlExpr, late: SqlExpr | None = None
+) -> SqlExpr:
     """An atom in a row that may be ``added`` (no row of the layer): 0 there for a count and a sum
-    that may be added up; a period with rows keeps its own value, a blank sum blank."""
+    that may be added up, but blank in a ``late`` period; a period with rows keeps its own value, a
+    blank sum blank."""
     value = layer.atoms[atom]
     if atom in layer.summed:
-        return zero_where_no_row(ctx, value, added)
+        return unless_late(zero_where_no_row(ctx, value, added), added, late)
     if layer.additive.get(atom, False):
-        return SqlCall("COALESCE", [value, SqlLiteral(0)])
+        return unless_late(SqlCall("COALESCE", [value, SqlLiteral(0)]), SqlIsNull(value), late)
     return value
 
 
@@ -1365,13 +1397,16 @@ def fill_periods(
     period_key: Callable[[SqlExpr], SqlExpr] | None = None,
     mark: bool = False,
     members: Grouped | None = None,
+    inner: bool = False,
+    own: dt.date | None = None,
 ) -> tuple[list[SqlCte], Relation]:
     """Every period of the window up to the earliest data_through, crossed with the groups seen
     and those of ``members``, each count and sum 0 where the group has no rows. ``mark`` keeps every period-group pair
     (including those after data_through) and tells the rows read (``has_row``) from those the
-    fill added up to data_through (``filled``)."""
+    fill added up to data_through (``filled``). ``inner`` periods are those of a statistic, which
+    counts the 0 of a period with rows wherever it lies, and may fill to a last day of its ``own``."""
     periods = ctx.name("periods")
-    through_ctes, through = through_period(ctx, grain)
+    through_ctes, through = through_period(ctx, grain, own)
     spine_ctes, spine = _spine(ctx, layer, grain, window, through)
     period = SqlIdentifier([periods, "k0"])
     spine_query = SqlSelect(
@@ -1419,8 +1454,13 @@ def fill_periods(
     fields = [SqlField(SqlIdentifier([every, "k0"]), "k0")]
     fields += [SqlField(g, f"k{i}") for i, g in enumerate(group_keys, start=1)]
     added = SqlIsNull(layer.keys[0])
+    at = None if inner else SqlIdentifier([every, "k0"])
     fields += [
-        SqlField(_filled(ctx, layer, atom, added), f"a{j}") for j, atom in enumerate(layer.atoms)
+        SqlField(
+            _filled(ctx, layer, atom, added, after_last_day(ctx, window, grain, atom, at)),
+            f"a{j}",
+        )
+        for j, atom in enumerate(layer.atoms)
     ]
     if mark:
         one, zero = SqlLiteral(1), SqlLiteral(0)
@@ -1459,7 +1499,8 @@ def _spine(
 ) -> tuple[list[SqlCte], SqlSetQuery | SqlSelect]:
     """The periods a fill may show, as ``k0``. With both ends of a window, each period of the
     window, written out, when there are at most ``_WRITTEN_PERIODS``. Otherwise from the window's
-    first period, or with no start from the first period that has a row, each period up to the
+    first period, or with no start from the first period that has a row (beside a total over all
+    time, from the window's own first period when that is earlier), each period up to the
     window's last and up to the period of data_through (``through``), written as offsets from the
     first: a window to 9999-12-31 is filled to
     data_through like one with no end."""
@@ -1477,7 +1518,10 @@ def _spine(
         start: SqlExpr = ctx.bucket(grain, ctx.day_literal(window.start))
         first_query = SqlSelect(select=[SqlField(start, "p")])
     else:
-        lowest = SqlCall("MIN", [layer.keys[0]])
+        lowest: SqlExpr = SqlCall("MIN", [layer.keys[0]])
+        if window.opens is not None:
+            opens = ctx.bucket(grain, ctx.day_literal(window.opens))
+            lowest = SqlCase([SqlCaseWhen(SqlBinary(lowest, "<", opens), lowest)], opens)
         first_query = SqlSelect(
             select=[SqlField(lowest, "p")], from_table=SqlTableRef(layer.name, layer.name)
         )
