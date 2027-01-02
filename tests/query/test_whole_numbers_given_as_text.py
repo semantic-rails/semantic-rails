@@ -30,7 +30,7 @@ TEXTS = {
     "models/tickets.yml": """\
 table: tickets
 keys: {ticket_no: primary ticket}
-dimensions: [tenant_no, code, topic]
+dimensions: [owner_no, code, topic]
 measures:
   tickets: count()
 """,
@@ -56,7 +56,7 @@ class Executor:
     def __init__(self, column_type: str, rows: list[tuple[Any, ...]]) -> None:
         self.db = duckdb.connect(config={"threads": 1})
         self.db.execute(
-            f"CREATE TABLE tickets (ticket_no INT, tenant_no {column_type}, code TEXT, topic TEXT)"
+            f"CREATE TABLE tickets (ticket_no INT, owner_no {column_type}, code TEXT, topic TEXT)"
         )
         self.db.executemany(f"INSERT INTO tickets VALUES (?, ?::{column_type}, ?, ?)", rows)
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -110,7 +110,7 @@ ROWS = [
 @pytest.mark.parametrize("column_type", ["BIGINT", "HUGEINT", "DECIMAL(38,0)", "DECIMAL(20,2)"])
 def test_the_value_is_sent_as_a_number_once_the_type_is_known(package, opened, column_type):
     connection = opened(column_type, ROWS)
-    view = only("tenant_no = :tenant", tenant="42")
+    view = only("owner_no = :tenant", tenant="42")
     reply = query(package, CALL, connection=connection, caller_view=view)
     assert reply.rows == [["loan", 1], ["sale", 1]], reply.message
     before, after = connection.carried()
@@ -123,7 +123,7 @@ def test_the_value_is_sent_as_a_number_once_the_type_is_known(package, opened, c
 def test_one_value_beside_a_number_and_a_text(package, opened):
     """`0042` is 42 beside the number, and itself beside the text: row 4 holds the text `42`."""
     connection = opened("BIGINT", ROWS)
-    view = only("tenant_no = :id or code = :id", id="0042")
+    view = only("owner_no = :id or code = :id", id="0042")
     reply = query(package, CALL, connection=connection, caller_view=view)
     assert reply.rows == [["gift", 1], ["loan", 1], ["sale", 1]], reply.message
     before, after = connection.carried()
@@ -141,7 +141,7 @@ def test_a_value_beside_a_text_stays_a_text(package, opened):
 
 def test_values_reads_rows_with_the_number(package, opened):
     connection = opened("BIGINT", ROWS)
-    view = only("tenant_no = :tenant", tenant="42")
+    view = only("owner_no = :tenant", tenant="42")
     found = values(package, "topic", connection=connection, caller_view=view)
     assert sorted(entry.value for entry in found.values) == ["loan", "sale"], found.refusal
     before, after = connection.carried()
@@ -153,7 +153,7 @@ def test_an_export_reads_rows_with_the_number(package, tmp_path, monkeypatch):
     """An export takes no executor, so its statements are kept where the engine sends them."""
     file = tmp_path / "desk.duckdb"
     with duckdb.connect(str(file)) as db:
-        db.execute("CREATE TABLE tickets (ticket_no INT, tenant_no BIGINT, code TEXT, topic TEXT)")
+        db.execute("CREATE TABLE tickets (ticket_no INT, owner_no BIGINT, code TEXT, topic TEXT)")
         db.executemany("INSERT INTO tickets VALUES (?, ?, ?, ?)", ROWS)
     sent: list[tuple[str, tuple[Any, ...]]] = []
     send = WarehouseConnection._send
@@ -163,7 +163,7 @@ def test_an_export_reads_rows_with_the_number(package, tmp_path, monkeypatch):
         return send(self, prepared, bound, limits)
 
     monkeypatch.setattr(WarehouseConnection, "_send", kept)
-    view = only("tenant_no = :tenant", tenant="42")
+    view = only("owner_no = :tenant", tenant="42")
     target = tmp_path / "out.csv"
     report = export(package, CALL, target, connection={"path": str(file)}, caller_view=view)
     assert target.exists(), report
@@ -179,7 +179,7 @@ def test_a_wide_id_finds_its_own_row(package, opened, number):
     beside = number - 1 if number > 0 else number + 1
     rows = [(1, str(number), "a", "own"), (2, str(beside), "b", "beside")]
     connection = opened("DECIMAL(38,0)", rows)
-    view = only("tenant_no = :tenant", tenant=str(number))
+    view = only("owner_no = :tenant", tenant=str(number))
     reply = query(package, CALL, connection=connection, caller_view=view)
     assert reply.rows == [["own", 1]], reply.message
     assert set(connection.carried()[1]) == {number}
@@ -191,7 +191,7 @@ NOT_A_NUMBER = ["", "-", "+42", " 42", "4_2", "4.0", "4e1", "\u0664\u0662", "9" 
 @pytest.mark.parametrize("text", NOT_A_NUMBER)
 def test_a_text_that_writes_no_whole_number_is_refused(package, opened, text):
     connection = opened("DECIMAL(38,0)", ROWS)
-    view = only("tenant_no = :tenant", tenant=text)
+    view = only("owner_no = :tenant", tenant=text)
     reply = query(package, CALL, connection=connection, caller_view=view)
     assert (reply.verdict, reply.reason, reply.rows) == ("not_available", "unsupported", None)
     assert connection.carried()[1] == []
