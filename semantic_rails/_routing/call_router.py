@@ -47,6 +47,7 @@ from .references import (
     _read,
     _refuse,
     _replace_refusal,
+    _split_columns,
     _with_options,
     column_readers,
     left_out,
@@ -459,7 +460,7 @@ class _CallRouter:
                 text,
             )
             return None
-        holders = [d.name for d in package.models.values() if name in _own_columns(d)]
+        holders = [d.name for d in package.models.values() if name in _split_columns(d)]
         tables = list(dict.fromkeys(self.uses[o].model for o in others))
         if not holders and not self.is_column(name) and len(tables) == 1:
             # no dimension and no raw column (a clock, an entity's attribute, a name no table

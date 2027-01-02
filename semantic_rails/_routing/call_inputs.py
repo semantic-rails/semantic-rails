@@ -44,6 +44,7 @@ from .references import (
     _MODEL_NAME_FIX,
     _model_name_fault,
     _own_columns,
+    _split_columns,
 )
 from .types import RoutedCall, RoutedMeasure
 from .ways import _hangs_off, _member_role, _plain_keys
@@ -175,7 +176,7 @@ def _dimension_named(package: LoadedPackage, name: str) -> Reference | None:
         for definitions in (package.measures, package.metrics):
             if name in definitions and not definitions[name].internal:
                 return None
-        if not any(name in _own_columns(m) for m in package.models.values()):
+        if not any(name in _split_columns(m) for m in package.models.values()):
             return None
     reference = Reference(tuple(ChainStep(step) for step in name.split(".")))
     # a column written with its table (`orders.amount`) is a raw column still

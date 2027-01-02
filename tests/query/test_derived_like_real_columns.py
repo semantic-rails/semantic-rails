@@ -157,7 +157,9 @@ CLOCK_CALLS = {
     "order": lambda c: {"by": ["ticket"], "order": [f"{c} desc"]},
     "order, with a metric": lambda c: {"metrics": ["tickets"], "by": ["kind"], "order": [c]},
     "formula, count_distinct": lambda c: {"metrics": [{"x": f"count_distinct({c})"}, "tickets"]},
+    "formula, count_distinct alone": lambda c: {"metrics": [{"x": f"count_distinct({c})"}]},
     "formula, max": lambda c: {"metrics": [{"x": f"max({c})"}]},
+    "formula, max beside a count": lambda c: {"metrics": [{"x": f"max({c})"}, "tickets"]},
     "where, through the entity": lambda c: {
         "by": ["kind"],
         "where": [f"ticket.{c} < '2026-03-01'"],
