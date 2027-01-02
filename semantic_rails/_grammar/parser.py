@@ -8,6 +8,7 @@ from typing import Any
 
 import pyparsing as pp
 
+from ..sql_identifiers import holds_a_variable
 from .forms import _OLD_FOR_ENTRIES, _PARSERS
 from .literals import _fail
 from .printer import print_tree
@@ -259,8 +260,20 @@ _parse_long = functools.lru_cache(maxsize=256)(_parse_once.__wrapped__)
 
 
 def _check_warehouse(tree: Any, warehouse: str, text: str) -> None:
-    """A call the package's warehouse cannot take is bad_call at load."""
+    """A call the package's warehouse cannot take is bad_call at load; a name it reads as a
+    variable is bad_name."""
     for node in _walk(tree):
+        if isinstance(node, Reference):
+            for step in node.steps:
+                if holds_a_variable(step.name, warehouse):
+                    _fail(
+                        "bad_name",
+                        f'"{step.name}" holds ${{, and {warehouse} reads ${{...}} in a statement as a '
+                        "variable, so no statement can name the column.",
+                        "give the column another name in a view of the warehouse, and read the view",
+                        text,
+                        max(text.find(step.name), 0),
+                    )
         if not isinstance(node, CallNode) or node.name == "now":
             continue
         where = max(text.find(node.name + "("), 0)

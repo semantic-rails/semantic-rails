@@ -17,7 +17,9 @@ Three rules, on the shop package and on a small package of its own:
 - What a reply says of the warehouse names no column a hidden name stands for. A measure of a
   snapshot table is read at a day of its clock even with no time, so with that clock hidden it
   is refused; where a statement reads a hidden column the call never named (the key of a hidden
-  entity on the way), the answer is given and its SQL and lineage are withheld.
+  entity on the way), the answer is given and its SQL and lineage are withheld. The warehouse's
+  own error text is withheld where it holds such a column, which DuckDB may offer in place of a
+  missing one.
 - A new name in `metrics` is compared with the definitions the caller may use. Any other name is
   free: the reply is the one an unused name gets, and its column is `composed`.
 - A hidden name in a call is refused before any check of the rest that turns on what it is. The
@@ -43,6 +45,7 @@ from semantic_rails import (
     render_text,
     values,
 )
+from semantic_rails._hidden import _holds_a_name
 
 
 def _hides(*names: str) -> CallerView:
@@ -699,6 +702,95 @@ def test_sql_that_reads_no_hidden_column_is_shown_and_names_none(
     assert result.verdict == "defined", result.message
     assert result.sql is not None and result.tables_read is not None
     assert column not in result.model_dump_json()
+
+
+# The package reads a column `kind` that the table does not have, and DuckDB's error offers the one
+# spelled most like it: `Table "visits_1" does not have a column named "kind"`, then `Candidate
+# bindings: : "client_kind"`.
+OFFERED_MODELS = {
+    "visits": """\
+table: visits
+keys: {visit_id: primary visit}
+dimensions: [kind, client_kind, note]
+measures: {visits: count()}
+""",
+}
+
+
+def _offered(duckdb_built, folder, column: str):
+    columns = [("visit_id", "int"), (column, "text"), ("note", "text")]
+    tables = {"visits": (columns, [(1, "a", "b")])}
+    return duckdb_built(
+        folder, graph="entities: [visit]\n", models=OFFERED_MODELS, tables=tables, name="offered"
+    )
+
+
+def _both_replies(built, view: CallerView | None):
+    """The reply to a query and to `values`, both of the missing column."""
+    call = {"metrics": ["visits"], "by": ["kind"]}
+    options = {"caller_view": view, "connection": built.connection}
+    return query(built.package, call, **options), values(built.package, "kind", **options)
+
+
+@pytest.mark.parametrize("hidden_as", ["not_permitted", "not_defined"])
+@pytest.mark.parametrize("hidden", ["client_kind", "visit.client_kind"])
+@pytest.mark.parametrize("column", ["client_kind", "Client_Kind"])
+def test_a_hidden_column_the_warehouse_offers_in_its_error_is_not_told(
+    tmp_path, duckdb_built, column, hidden, hidden_as
+):
+    built = _offered(duckdb_built, tmp_path, column)
+    for reply in _both_replies(built, None):
+        assert f'"{column}"' in reply.warehouse_error.message
+    view = CallerView(hidden_names=frozenset({hidden}), hidden_as=hidden_as)
+    result, page = _both_replies(built, view)
+    assert result.verdict == "failed" and page.values == []
+    assert result.null_reasons["warehouse_error.message"] == "withheld_from_caller"
+    for reply, text in ((result, render_text(result)), (page, "")):
+        assert reply.warehouse_error.kind == "warehouse_error"
+        assert reply.warehouse_error.message is None
+        assert "client_kind" not in (reply.model_dump_json() + text).casefold()
+
+
+@pytest.mark.parametrize("column", ["client-kind", "client kind", "Client Kind (old)"])
+def test_a_hidden_column_of_several_words_is_not_told(tmp_path, duckdb_built, column):
+    """The package reads the column under a name of one word, and the error has the column's own."""
+    model = OFFERED_MODELS["visits"] + f"derived: {{client_kind: '\"{column}\"'}}\n"
+    columns = [("visit_id", "int"), (f'"{column}"', "text"), ("note", "text")]
+    built = duckdb_built(
+        tmp_path,
+        graph="entities: [visit]\n",
+        models={"visits": model},
+        tables={"visits": (columns, [(1, "a", "b")])},
+        name="offered",
+    )
+    plain = _both_replies(built, None)
+    for reply in plain:
+        assert column in reply.warehouse_error.message
+    for hidden in ("client_kind", "visit.client_kind"):
+        for reply in _both_replies(built, _hides(hidden)):
+            assert reply.warehouse_error.kind == "warehouse_error"
+            assert reply.warehouse_error.message is None
+            assert column not in reply.model_dump_json()
+    for reply, told in zip(_both_replies(built, _hides("note")), plain, strict=True):
+        assert reply.warehouse_error == told.warehouse_error
+
+
+def test_a_name_is_looked_for_whole():
+    """Part of a longer name is another name, with a sign or a space in it too."""
+    for name in ("client-kind", "client kind", "client_kind"):
+        for around in ('"{}"', "{}", "offers.{}, or", "({})"):
+            assert _holds_a_name(around.format(name), {name})
+        for around in ("my{}", "{}s", "{}_2", "old_{}"):
+            assert not _holds_a_name(around.format(name), {name})
+    assert not _holds_a_name("client and kind", {"client-kind", "client kind"})
+    assert not _holds_a_name("client_kind", {"kind", "client", ""})
+
+
+def test_an_error_that_holds_no_hidden_name_is_told(tmp_path, duckdb_built):
+    built = _offered(duckdb_built, tmp_path, "client_kind")
+    replies = zip(_both_replies(built, _hides("note")), _both_replies(built, None), strict=True)
+    for reply, plain in replies:
+        assert reply.warehouse_error == plain.warehouse_error
 
 
 SNAPSHOT_GRAPH = """\

@@ -237,11 +237,6 @@ class SqlDialect:
         compares text by bytes already."""
         return test
 
-    def row_test(self, test: Any) -> Any:
-        """``test``, a condition of the call or the package on rows, as this warehouse tests it
-        right."""
-        return test
-
     def mean(self, average: Any) -> Any:
         """An ``AVG``, as the float DuckDB and ClickHouse give for every input."""
         return average
@@ -320,6 +315,13 @@ class SqlDialect:
         moves by the hours and minutes that are named, whatever the clocks do. ``compared`` says
         that the result only stands beside moments of the type ``moment`` has."""
         return self.date_add(unit, count, moment)
+
+    def moves_as_wall_time(self, start: Any) -> Any | None:
+        """A test, made where the statement runs, whether ``date_add`` counted from ``start`` gives
+        a wall time in the package's zone. A date is its own day in every zone and so is its sum,
+        but the sum may be a TIMESTAMP, which by its own type would pass for one stored in UTC.
+        None where a date and days give a date (Athena, ClickHouse)."""
+        return None
 
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "IS NOT DISTINCT FROM", right)

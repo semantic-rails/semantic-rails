@@ -52,10 +52,12 @@ def resolve_reference(
     reference: Reference,
     *,
     place: Place,
+    in_package: bool = False,
 ) -> Reading | Refusal:
-    """What one written reference reads from one model at one place in a call."""
+    """What one written reference reads from one model at one place in a call. ``in_package``:
+    the package's own text writes it, not the call (``_single``)."""
     package.models[model]  # KeyError for a model the package does not have
-    got = _read(package, model, reference, place)
+    got = _read(package, model, reference, place, in_package)
     if isinstance(got, Reading):
         return got
     return _with_options(got, lambda text: {_call_key(place): [text]}, place).refusal
@@ -146,13 +148,15 @@ def _longest_table(package: LoadedPackage) -> int:
     return parts
 
 
-def _defined_elsewhere(package: LoadedPackage, name: str) -> bool:
+def _defined_elsewhere(package: LoadedPackage, name: str, in_package: bool) -> bool:
     """A name that is something a call may write besides a model: entity, role, measure, metric,
-    dimension or clock."""
+    dimension or clock; in the package's own text any derived column too."""
     if name in package.graph.entities or name in package.measures or name in package.metrics:
         return True
     for defn in package.models.values():
-        if name in _roles(defn) or name in defn.dimensions or name in defn.derived:
+        if name in _roles(defn) or name in _own_columns(defn):
+            return True
+        if in_package and name in defn.derived:
             return True
         if any(clock.name == name for clock in defn.clocks):
             return True
@@ -160,7 +164,11 @@ def _defined_elsewhere(package: LoadedPackage, name: str) -> bool:
 
 
 def _model_name_fault(
-    package: LoadedPackage, reference: Reference, *, entity_slot: bool = False
+    package: LoadedPackage,
+    reference: Reference,
+    *,
+    entity_slot: bool = False,
+    in_package: bool = False,
 ) -> bool:
     """A table or model name where a call names entities. A dotted
     warehouse name (schema.table) is found in the steps it spans. In an entity slot (a for entry's
@@ -178,7 +186,11 @@ def _model_name_fault(
     for step in heads:
         if step.any or not _is_model_name(package, step.name):
             continue
-        if len(steps) == 1 and not entity_slot and _defined_elsewhere(package, step.name):
+        if (
+            len(steps) == 1
+            and not entity_slot
+            and _defined_elsewhere(package, step.name, in_package)
+        ):
             continue
         if step.name in package.graph.entities or any(
             step.name in _roles(d) for d in package.models.values()
@@ -203,10 +215,14 @@ def _disallowed(package: LoadedPackage, name: str) -> str | None:
 
 
 def _read(
-    package: LoadedPackage, model: str, reference: Reference, place: Place
+    package: LoadedPackage,
+    model: str,
+    reference: Reference,
+    place: Place,
+    in_package: bool = False,
 ) -> Reading | _Fail:
     text = print_tree(reference)
-    if _model_name_fault(package, reference):
+    if _model_name_fault(package, reference, in_package=in_package):
         return _invalid(f"{text} names a table, where the call names entities.", _MODEL_NAME_FIX)
     if any(step.any for step in reference.steps):
         if place in ("where", "for"):
@@ -214,13 +230,15 @@ def _read(
         if place != "by":
             return _refuse("unsupported", text, f"any() is read in by only: {text}.")
     if len(reference.steps) == 1 and not reference.steps[0].any:
-        return _single(package, model, reference.steps[0].name, text, place)
+        return _single(package, model, reference.steps[0].name, text, place, in_package)
     return _Chain(package, model, reference, place, text).walk()
 
 
 def _single(
-    package: LoadedPackage, model: str, name: str, text: str, place: Place
+    package: LoadedPackage, model: str, name: str, text: str, place: Place, in_package: bool
 ) -> Reading | _Fail:
+    """A bare name. A call may filter by a model's ``_own_columns`` and split by its
+    ``_split_columns``; the package's own text (``in_package``) may name every derived column."""
     defn = package.models[model]
     clock_names = [clock.name for clock in defn.clocks]
     if name in package.unknown and place != "clock":
@@ -241,7 +259,11 @@ def _single(
         return _entity_reading(package, model, name, text, place, "")
     if left_out(package, model, name):
         return _refuse("not_defined", text, f"{text} is not defined for these rows.")
-    if name in defn.dimensions or (name in defn.derived and not _is_key_column(defn, name)):
+    if in_package:
+        named = set(defn.derived)
+    else:
+        named = _own_columns(defn) if place == "where" else _split_columns(defn)
+    if name in defn.dimensions or (name in named and not _is_key_column(defn, name)):
         return Reading(
             text, text, place, "dimension", None, None, None, None, (), model, (name,), False
         )
@@ -745,10 +767,18 @@ def _print_steps(steps: tuple[ChainStep, ...]) -> str:
     return print_tree(Reference(steps)) if steps else ""
 
 
-def _own_columns(model: Any) -> set[str]:
-    """The columns a model lists for filtering its own rows: its dimensions and derived
-    columns."""
-    return {*model.dimensions, *model.derived}
+def _own_columns(model: ModelDef) -> set[str]:
+    """The columns a call may name of a model's own rows: its dimensions, and the derived columns
+    a clock or a key line names. Any other derived column is a raw column to a call."""
+    lines = {clock.name for clock in model.clocks} | {c for key in model.keys for c in key.columns}
+    return {*model.dimensions, *(name for name in model.derived if name in lines)}
+
+
+def _split_columns(model: ModelDef) -> set[str]:
+    """Those of ``_own_columns`` a call may split or sort by: not a derived column that is a clock
+    and that ``dimensions`` does not list, which is refused there as any clock is."""
+    clocks = {clock.name for clock in model.clocks}
+    return _own_columns(model) - (clocks - set(model.dimensions))
 
 
 def _row_names(node: Any) -> set[str]:

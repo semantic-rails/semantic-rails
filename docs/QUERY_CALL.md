@@ -195,8 +195,12 @@ An earlier new name is read in a formula only, never inside a condition or insid
 An entity (`account`, its key); a dimension of the counted table by its own name (`status`, a
 derived one too); an attribute by the default way (`account.plan`), by a prefix that chooses the way
 (`campaign.account.plan`) or through a role (`owner.country`); or `any(user).country`, an attribute
-of any one of many members: an account counts once in each country one of its users holds. The
-time grain is `time.grain`, never in `by`.
+of any one of many members: an account counts once in each country one of its users holds. When the
+table that says who is a member is dated (`valid:`), the members are those of now (`time.now` when
+the call sends it), whenever the counted rows happened, and the reply says `as of now`. Several
+versions that hold now with one country are one country, and an account that no version names now
+has no member. Such a table with a clock of its own is `not_available`, `unsupported`. The time
+grain is `time.grain`, never in `by`.
 
 A measure of a dated table (one with `valid:`, not a snapshot table) counts every version of its
 rows. An entry that reads the table's entity back from those rows (`customer.level`, counted from
@@ -636,15 +640,22 @@ print(result.verdict, result.rows_total)
   another clock (`by loaded_at`) is dated by that one and answers. A call that names
   nothing hidden is answered even where a statement reads a column a hidden name stands for (the
   key of a hidden entity on the way): `sql`, `sql_also`, `tables_read` and `physical_lineage` are
-  then null with `withheld_from_caller`, as they are with `sees_sql: false`. An answer names
+  then null with `withheld_from_caller`, as they are with `sees_sql: false`. The same holds for
+  them and for `warehouse_error.message` when the warehouse's own error text holds a hidden name or
+  column: DuckDB, for one, offers the column spelled most like a missing one. An answer names
   definitions the caller may use and those the call wrote: a column made by `any()` whose long
   form passes a hidden name is named as the call wrote it, and `order` and `show` take that name;
   `same_as_metric` is a metric the caller may use, or null. Hiding is per table and column: a
   column of another table spelled like a hidden one is a different column, and a reply may show
-  it. Under a row condition, each version of a dated table (`valid:`) the condition applies to is tested on its
-  own: what a call reads from a looked-up version is shown only when that version passes the
-  condition, not when another version of the same member does. A version the condition hides
-  reads blank, as if it were not in the warehouse. A reply does not depend on the rows the
+  it. Under a row condition, a row is shown when its key leads to a member that passes the
+  condition. A row with a blank key is not shown, nor is one whose key has no row in the entity's
+  own table, also where the condition keeps blanks (`not in`, `!=`, `is null`): a view on
+  `customer` leaves out every order with no customer. A blank attribute of a member is tested as
+  in [`where`](#where): `tier not in (:tiers)` keeps a customer with no tier. Each version of a
+  dated table (`valid:`) the condition applies to is tested on its own: what a call reads from a
+  looked-up version is shown only when that version passes the condition, not when another version
+  of the same member does. A version the condition hides reads blank, as if it were not in the
+  warehouse. A reply does not depend on the rows the
   conditions hide, but for [what they do not hide](#what-row-conditions-do-not-hide). A condition tested through a dated table is
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
@@ -754,12 +765,12 @@ hold. Where the engine cannot tell, it refuses the call. Five rules follow:
   where the engine can tell that their types are one.
 - A value beside a column, in a row condition, in the call or in the package, is one that the
   column's type holds. Any other makes the call `not_available` (`unsupported`), before a row is
-  read: a text beside a number column (unless it is a whole number, as `'42'` is), a number with
-  more digits before the point than a decimal column has, a text that is no UUID beside a UUID
-  column, a day before the year 1700 or after 2199 in quotes beside a date or time column. The
-  types are read in a statement of their own (`comparison_types`). A `time` window may reach any
-  year. A text with half of a surrogate pair in it is not UTF-8, and makes the call
-  `invalid_request`.
+  read: a text beside a number column (unless it is a whole number, as `'42'` is, which is then
+  bound as that number: an executor gets an `int`), a number with more digits before the point
+  than a decimal column has, a text that is no UUID beside a UUID column, a day before the year
+  1700 or after 2199 in quotes beside a date or time column. The types are read in a statement of
+  their own (`comparison_types`). A `time` window may reach any year. A text with half of a
+  surrogate pair in it is not UTF-8, and makes the call `invalid_request`.
 - A literal is written as its column's own type, which is settled before a row is read: a number
   without quotes beside a number column (at most 19 digits before the point and 9 after it), a text
   in quotes beside a text column, `true` or `false` beside a true or false column, and a day or a
@@ -820,8 +831,13 @@ and its days, the clock of each measure (and of a listing's rows when it reads a
 way each entity was reached (`routing`), the scope of each `for` entry, how many empty periods were
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
 added up (`may_be_added_up`). A sum or difference is not marked so when a measure in it reads blank
-where no row matched: its row is blank there, while the total counts the other side. Nor is `previous`
-across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label: `as percent` is a label
+where no row matched: its row is blank there, while the total counts the other side. The same holds
+when a row of it is blank because the stored amounts of one side are, and when the reply cannot show
+that none is: the page does not hold every row, or the call has a `having`. A count
+is never blank. Nor is `previous` across groups without `fill: zero`: a group with earlier rows only is
+not listed. Across periods it is marked when every group and period of a closed window is listed: with
+`fill: zero` up to the last period, or with no `by` and rows in each period. A dry run reads no rows,
+so it states what the definitions allow. A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50), and `render_text(result)` prints the unit in
 the column header (`delivery_rate (percent)`). A metric or a composed column with no label of its
 own has the unit its formula keeps: that of the measure under a `where`, a statistic, a time

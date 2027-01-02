@@ -27,7 +27,7 @@ from .call_inputs import _formula_names, call_faults
 from .call_router import _PLACE_RANK, VERDICT_RANK, _CallRouter
 from .clocks import clocks_for
 from .moments import _as_the_rows_hold, _in_listed_row, _moment_words, _moments
-from .references import _BY_NAME, _NOTHING_REACHES, _replace_refusal, _row_entity
+from .references import _BY_NAME, _NOTHING_REACHES, _own_columns, _replace_refusal, _row_entity
 from .types import Place, RoutedCall
 from .ways import _pick, _roles
 
@@ -275,8 +275,8 @@ def _listing_references(call: ParsedCall) -> list[tuple[Reference, Place]]:
 
 def _homes(package: LoadedPackage, reference: Reference) -> list[str]:
     """The models a reference starts from: an entity's primary table, the tables that hold a
-    role, the tables that list a bare dimension or derived column. A name that is none of these
-    has no home."""
+    role, the tables with a bare column a call may name. A name that is none of these has no
+    home."""
     head = reference.steps[0]
     if head.any:
         return []
@@ -287,11 +287,7 @@ def _homes(package: LoadedPackage, reference: Reference) -> list[str]:
         found.append(primary)
     found += [name for name, d in package.models.items() if head.name in _roles(d)]
     if len(reference.steps) == 1:
-        found += [
-            name
-            for name, d in package.models.items()
-            if head.name in d.dimensions or head.name in d.derived
-        ]
+        found += [name for name, d in package.models.items() if head.name in _own_columns(d)]
     return list(dict.fromkeys(found))
 
 

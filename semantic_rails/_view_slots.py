@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, Literal
 
 from semantic_rails.caller_view import CallerView, Value
@@ -78,6 +79,14 @@ def slots_for(view: CallerView) -> dict[str, dict[str, tuple[ParameterSlot, ...]
             name: _slots(_attribute(i, j), params[name]) for j, name in enumerate(sorted(params))
         }
     return out
+
+
+def placed(slots: tuple[ParameterSlot, ...], place: str) -> tuple[ParameterSlot, ...]:
+    """The slots of one parameter in one place of a condition: a text may stand beside a column of
+    numbers there and beside a column of texts elsewhere (``_comparison_types.beside_numbers``)."""
+    if not slots or slots[0].type != "string":
+        return slots
+    return tuple(replace(slot, place=place) for slot in slots)
 
 
 def _by_attribute(view: CallerView) -> Mapping[str, Value]:

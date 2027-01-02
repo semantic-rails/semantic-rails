@@ -35,6 +35,8 @@ from semantic_rails._routing.moments import (
 from semantic_rails._routing.references import (
     UNANSWERED,
     _disallowed,
+    _own_columns,
+    _split_columns,
     column_readers,
     resolve_reference,
     unlisted_column_message,
@@ -76,6 +78,8 @@ __all__ = [
     "members_read",
     "WayChoice",
     "_disallowed",
+    "_own_columns",
+    "_split_columns",
     "answer_measures",
     "call_faults",
     "column_readers",

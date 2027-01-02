@@ -280,6 +280,38 @@ def certain_day(text: str) -> bool:
         return False
 
 
+def beside_numbers(
+    columns: Sequence[str], row: Sequence[Any], written: Sequence[tuple[str, Sequence[Any]]]
+) -> dict[Any, Any]:
+    """Each placeholder of a text that stands beside a column of numbers, and the placeholder of a
+    whole number it becomes (`as_bound`), once the types ``written`` is about are read. ``takes``
+    has let the text through, so it writes a whole number that the column holds."""
+    types = dict(zip(columns, row, strict=True))
+    slots = (
+        value.slot
+        for name, values in written
+        if family(str(types[name])) == "number"
+        for value in values
+        if hasattr(value, "slot")
+    )
+    return {slot: replace(slot, type="integer") for slot in slots if slot.type == "string"}
+
+
+def as_bound(
+    statement: Any, values: Sequence[Any], numbers: Mapping[Any, Any], purpose: str
+) -> tuple[Any, Sequence[Any]]:
+    """A rendered statement and its values as they are bound: a text that writes a whole number is
+    that number beside a column of numbers. The statement that asks for the types is sent before
+    they are known, and reads no row, so there it is `0`, which a column of any size compares."""
+    if numbers:
+        slots = statement.parameters
+        values = [int(v) if slot in numbers else v for slot, v in zip(slots, values, strict=True)]
+        statement = replace(statement, parameters=tuple(numbers.get(slot, slot) for slot in slots))
+    if purpose == "comparison_types":
+        values = ["0" if isinstance(v, str) and _WHOLE.fullmatch(v) else v for v in values]
+    return statement, values
+
+
 def takes(raw: str, value: Any) -> bool:
     """Whether a column of the type ``raw`` holds ``value``, as a condition writes it. A warehouse
     turns the value into the column's type when it compares the first row, so one the type does not

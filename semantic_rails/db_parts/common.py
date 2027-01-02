@@ -263,12 +263,12 @@ def materialized_duckdb_result(
         else:
             is_select = len(statements) == 1 and statements[0].type == duckdb.StatementType.SELECT
         if is_select:
-            # Tokens locate delimiters by UTF-8 byte offset. DuckDB 2.0 also returns comments.
+            # Tokens locate delimiters by UTF-8 byte offset. DuckDB returns comments too.
             encoded = sql.encode()
             starts = [
                 start for start, kind in duckdb.tokenize(sql) if kind != duckdb.token_type.comment
             ]
-            # DuckDB 2.0 also parses DESCRIBE before DESCRIBE, SHOW or SUMMARIZE; 1.5 refused it.
+            # DuckDB also parses DESCRIBE before DESCRIBE, SHOW or SUMMARIZE.
             leading = re.match(rb"[A-Za-z_]*", encoded[starts[0] :]) if starts else None
             is_select = leading is not None and leading[0].upper() not in _METADATA_KEYWORDS
         if is_select and max_rows is not None:

@@ -403,8 +403,9 @@ For a statistic such as `avg(trial_credits per day)`, a day with source rows but
 matching the measure's condition contributes zero when `empty: zero` is set. The same
 applies under `fill: zero` to a measure that reads zero in a missing group. With fill
 enabled, covered days with no source rows also contribute zero, up to the same horizon
-as a daily series. A matched day containing only blank amounts still contributes a blank. The call's own filters
-select the rows before these days are counted.
+as a daily series. A matched day containing only blank amounts still contributes a blank, and a
+`sum` of days whose matched ones are all blank reads blank. The call's own filters select the rows
+before these days are counted.
 For a statistic of a formula with several measures, every input must set `empty: zero`
 to include a day none of them matched, unless the call fills with zero.
 
@@ -487,6 +488,7 @@ Both operands of the condition read columns of the same table.
 
 `valid: [valid_from, valid_to]` marks versioned rows: `unique` then means at most one row per
 member at any one moment, and a call reads an attribute at the moment each counted row happened.
+The members that `any()` reads are those of now.
 A measure on a dated table that is not a snapshot table counts every version: group it by the
 table's own columns (`level`); its entity's attributes read back from the same rows
 (`customer.level`) are refused.
@@ -522,7 +524,8 @@ measures: {tier_versions: count() by valid_from}
 Each line names a cleaned column for a key line, a dimension or a measure. A key column whose
 values carry a prefix the member table lacks is cleaned, then keyed by its derived name:
 `account_key: if(account_ref starts_with 'ACC-', substr(account_ref, 5), account_ref)`, then
-`account_key: foreign account` under `keys:`. A key written in another way, such as padded or made
+`account_key: foreign account` under `keys:`. `derived:` makes a column and never exposes one: a
+call names it only when `dimensions` lists it. A key written in another way, such as padded or made
 of several columns, is built the same way with `concat`, `substr`, `trim` or `if`. To find the
 member table, probe the raw column with the Architect's `check` (`source_column` and
 `suggest_links: true`; a derived name can't be probed). `key_orphans` then counts what the derived

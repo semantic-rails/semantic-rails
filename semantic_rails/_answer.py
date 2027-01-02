@@ -653,6 +653,7 @@ def _run_statements(
         raise _Failed(fault.error, conditioned=True) from None
     if refusal is not None:
         raise _Refused(refusal)
+    conn.numbers = {}  # a call written again reads its types again
     page_rows = 0
     until = 0.0  # the warehouse time of the call at which its checks stop
     for index, statement in enumerate(built.statements):
@@ -703,7 +704,7 @@ def _run_statements(
                 raise _Refused(refusal) from None
             raise _Failed(fault.error, conditioned=conditioned) from None
         if "comparison_types" in statement.purposes:
-            from semantic_rails._comparison_types import probe_problem
+            from semantic_rails._comparison_types import beside_numbers, probe_problem
 
             try:
                 problem = probe_problem(got.rows, names, written_values(view, statement))
@@ -713,6 +714,7 @@ def _run_statements(
                 ) from None
             if problem:
                 raise _Refused(problem)
+            conn.numbers = beside_numbers(names, got.rows[0], statement.written)
         ran.rows[index] = (names, got.rows)
         if kept is not None and _kept_checks.steady(conn, kept, statement.tree):
             ran.to_keep[index] = kept
@@ -1055,7 +1057,7 @@ class _Shape:
         out: list[Column] = []
         keys = self._key_names()
         grain = None if call.time is None else call.time.grain
-        filled_every_period = self._filled_every_period(got, time)
+        earlier = self._lists_earlier_rows(got, time)
         for index, name in enumerate(keys):
             if grain is not None and index == 0:
                 out.append(TimeColumn(name=name, kind="time", type="date", grain=grain))
@@ -1063,7 +1065,7 @@ class _Shape:
                 kind = got.type_of(index) or got.named_type(index)
                 out.append(GroupColumn(name=name, kind="group", type=kind))
         for offset, metric in enumerate(call.metrics):
-            out.append(self._value_column(metric, len(keys) + offset, got, filled_every_period))
+            out.append(self._value_column(metric, len(keys) + offset, got, earlier))
         if call.show is not None:
             by_name = {column.name: column for column in out}
             return [by_name[name] for name in self.built.column_names]
@@ -1074,7 +1076,7 @@ class _Shape:
         metric: ParsedMetric,
         index: int,
         got: _Read,
-        filled_every_period: bool,
+        earlier: tuple[bool, bool],
     ) -> ValueColumn:
         formula = metric.formula
         measures = self._measures_of(formula)
@@ -1082,7 +1084,9 @@ class _Shape:
         grain = None if call.time is None else call.time.grain
         fixed = self._fixed_type(formula)
         kind = got.type_of(index) or fixed or got.type_of_input(formula) or got.named_type(index)
-        addable = self._addable(formula, filled_every_period=filled_every_period)
+        addable = self._addable(formula, earlier)
+        if any(addable) and self._one_side_blank(metric, got):
+            addable = (False, False)
         marks: list[Literal["overlapping_groups", "window_not_applied", "snapshot"]] = []
         if any(self._overlapping(r) for m in measures for r in m.readings if r.place == "by"):
             marks.append("overlapping_groups")
@@ -1266,26 +1270,32 @@ class _Shape:
             return self._fixed_type(node.input)
         return None
 
-    def _filled_every_period(self, got: _Read, time: ResultTime) -> bool:
-        """Whether every period of the answer is covered by fill: zero (at or before the fill
-        horizon), so no group with earlier rows only can be dropped past data_through."""
+    def _lists_earlier_rows(self, got: _Read, time: ResultTime) -> tuple[bool, bool]:
+        """Whether the answer lists each group, and each period, that `previous` finds rows for.
+        A fill with zero lists them up to the last day its tables are known to hold: past it the
+        fill stops, and can drop a group or a period with earlier rows only. Without a fill a
+        period needs rows of its own. On a dry run, whether it can."""
+        filled = time.empty_periods.fill == "zero"
+        if got.ran is None:
+            return filled, filled or not self.call.by
         grain = None if self.call.time is None else self.call.time.grain
-        if grain is None or time.empty_periods.fill != "zero":
-            return False
+        if grain is None:
+            return False, False
+        window = got.window_periods(grain)
+        if not filled:
+            return False, not self.call.by and bool(window) and got.lists_all(window)
         through = time.coverage_through if self._declares_coverage() else time.data_through
         if through is None:
-            return False
-        last_period = got.latest_period()
-        if last_period is None:
-            return got.answer_empty()
-        week_start = self.loaded.week_start
-        return _period_start(grain, last_period, week_start) <= _period_start(
-            grain, through, week_start
-        )
+            return False, False
+        end = _period_start(grain, through, self.loaded.week_start)
+        last = got.latest_period()
+        groups = got.answer_empty() if last is None else last <= end
+        return groups, bool(window) and window[-1] <= end
 
-    def _addable(self, formula: Any, *, filled_every_period: bool = False) -> tuple[bool, bool]:
+    def _addable(self, formula: Any, earlier: tuple[bool, bool]) -> tuple[bool, bool]:
         """Whether a column may be added up across groups and across periods, from its
-        definition."""
+        definition and, for `previous`, from the groups and periods the answer lists
+        (``earlier``, of ``_lists_earlier_rows``)."""
         node = self._expanded(formula)
         if isinstance(node, NameRef):
             measure = self.loaded.measures.get(node.name)
@@ -1293,10 +1303,10 @@ class _Shape:
                 return False, False
             return measure.governance.across_groups, measure.governance.across_periods
         if isinstance(node, Negative):
-            return self._addable(node.operand, filled_every_period=filled_every_period)
+            return self._addable(node.operand, earlier)
         if isinstance(node, Arithmetic):
-            left = self._addable(node.left, filled_every_period=filled_every_period)
-            right = self._addable(node.right, filled_every_period=filled_every_period)
+            left = self._addable(node.left, earlier)
+            right = self._addable(node.right, earlier)
             if node.op in ("+", "-"):
                 # A side that is blank for a group blanks the row, while the total keeps the other.
                 whole = not self._may_read_blank(node)
@@ -1307,11 +1317,9 @@ class _Shape:
                 return right
             return False, False
         if isinstance(node, TimeFunction):
-            inner = self._addable(node.input, filled_every_period=filled_every_period)
+            inner = self._addable(node.input, earlier)
             if node.function == "previous":
-                # A group with earlier rows only is listed only in periods covered by fill: zero;
-                # past data_through the fill stops and can drop groups with non-zero earlier values.
-                return inner[0] and filled_every_period, inner[1]
+                return inner[0] and earlier[0], inner[1] and earlier[1]
             return inner[0], False
         return False, False
 
@@ -1342,6 +1350,34 @@ class _Shape:
         return _period_start(time.grain, time.start.first_day, week_start) < _period_start(
             time.grain, latest, week_start
         )
+
+    def _one_side_blank(self, metric: ParsedMetric, got: _Read) -> bool:
+        """Whether a row of a sum or a difference may be blank for one of its sides, whose other
+        side the total still counts. The definitions do not say where a stored amount is blank,
+        so the rows are read; where not all of them can be, a row may be."""
+        nodes = [self._expanded(node) for node in _walk(metric.formula, self.loaded)]
+        if got.ran is None or not any(
+            isinstance(node, Arithmetic) and node.op in ("+", "-") for node in nodes
+        ):
+            return False
+        measures = [self.loaded.measures[name] for name in self._names_in(metric.formula)]
+        earlier = any(isinstance(n, TimeFunction) and n.function == "previous" for n in nodes)
+        if not earlier and all(m.tree.function in ("count", "count_distinct") for m in measures):
+            return False  # a count is never blank, but there may be no earlier one
+        sides = self._sides(metric.formula)
+        if len(sides) == 1 and not isinstance(next(iter(sides)), TimeFunction):
+            return False  # one measure, blank on both sides at once
+        columns = {self._expanded(m.formula): m.name for m in self.call.metrics}
+        return got.one_side_blank(metric.name, [columns.get(side) for side in sides])
+
+    def _sides(self, formula: Any) -> set[Any]:
+        """What a formula adds, subtracts and scales, each once."""
+        node = self._expanded(formula)
+        if isinstance(node, Negative):
+            return self._sides(node.operand)
+        if isinstance(node, Arithmetic):
+            return self._sides(node.left) | self._sides(node.right)
+        return set() if isinstance(node, Lit) else {node}
 
     def _computed_over(
         self, formula: Any
@@ -2239,7 +2275,7 @@ class _Read:
                 # a period of the window in which the snapshot's table has no row (none at all,
                 # or none a where on its clock keeps) has its entry too, with no closing day
                 # and nothing to find: one entry per period
-                for period in self._window_periods(grain):
+                for period in self.window_periods(grain):
                     entries.setdefault(
                         period,
                         Unmatched(
@@ -2274,7 +2310,7 @@ class _Read:
             )
         return _one_per_filter(out)
 
-    def _window_periods(self, grain: str | None) -> list[dt.date]:
+    def window_periods(self, grain: str | None) -> list[dt.date]:
         """The periods of a grouped call's named window (none when it is not grouped by time or
         either end of the window is open)."""
         time = self.shape.call.time
@@ -2282,6 +2318,34 @@ class _Read:
             return []
         first, last = time.start.first_day, time.end.last_day
         return _periods(grain, first, last, self.shape.loaded.week_start)
+
+    def lists_all(self, periods: Sequence[dt.date]) -> bool:
+        """Whether each of these periods has a row in the answer."""
+        listed = self._pairs()
+        return all(period in listed for period in periods)
+
+    def one_side_blank(self, name: str, sides: Sequence[str | None]) -> bool:
+        """Whether a row of the value column ``name`` may be blank where not all of its ``sides``
+        are: columns beside it, None for a side with no column. Yes when the page does not hold
+        every row, or `having` may have hidden one."""
+        call, page = self.shape.call, self._page()
+        if page is None or call.having or call.offset or self.rows_total() != len(page):
+            return True
+        at = self._page_positions.get(name)
+        if at is None:
+            return False  # `show` leaves the column out of the reply
+        blank = [row for row in page if row[at] is None]
+        if not blank:
+            return False
+        totals = [row[name] for about, row in self._total_rows if name in about and name in row]
+        if len(blank) == len(page):
+            return totals != [None]  # blank in every row and in all: nothing is left out
+        # With periods and groups the total of one period may be blank beside its rows.
+        one_axis = not call.by or call.time is None or call.time.grain is None
+        beside = [None if side is None else self._page_positions.get(side) for side in sides]
+        if not one_axis or not totals or totals[0] is None:
+            return True
+        return any(i is None or row[i] is not None for i in beside for row in blank)
 
     def _sent(self, reference: str) -> str:
         """The `where` or `for` entry, as the call sent it, that reads a reference (a

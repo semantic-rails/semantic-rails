@@ -122,7 +122,16 @@ class WindowRows:
     """How many rows of a group the call's own window holds, where ``Earlier`` ones are read."""
 
 
-Atom = Leaf | PerStat | Members | Converted | Earlier | WindowRows
+@dataclass(frozen=True)
+class Known:
+    """Whether a sum's own value is known: 1; 0 where it has rows and each of their values is
+    blank; blank where it has no row. A sum over periods reads it, because the 0 of a period
+    with no row would else make a sum of unknown amounts 0."""
+
+    of: Leaf | PerStat
+
+
+Atom = Leaf | PerStat | Members | Converted | Known | Earlier | WindowRows
 
 # What a formula's atoms and calcs read as, in the statement that evaluates it.
 AtomSql = Callable[[Atom], SqlExpr]
@@ -375,6 +384,17 @@ def split_calcs(ctx: Ctx, formula: Any) -> list[Calc | Earlier]:
         evaluate(ctx, formula, lambda _: SqlLiteral(0), calc, where, for_)
 
     visit(formula, False, (), ())
+    return list(found)
+
+
+def summed_over_periods(ctx: Ctx, calcs: list[Calc]) -> list[Leaf | PerStat]:
+    """The measures that the sums over earlier periods among ``calcs`` add up, each once."""
+    found: dict[Leaf | PerStat, None] = {}
+    for calc in calcs:
+        if isinstance(calc.node, TimeFunction) and calc.node.function in _SUMMING:
+            for item in parts(ctx, calc.node.input, calc.where, calc.for_):
+                if isinstance(item, Leaf | PerStat):
+                    found[item] = None
     return list(found)
 
 

@@ -25,8 +25,9 @@ view (`ArgumentInvalid`), and refused what the view stops before anything is bui
 - **The connection** is `_connection.opened`, so a map of options, `package.yml`'s map or an
   executor all go through one door; a statement with placeholders on a connection that binds none
   is `unsupported`, nothing sent. A statement the warehouse refuses
-  is the page's `warehouse_error`, its message withheld under `sees_sql` false and when the
-  statement reads a table under a row condition; the values are then empty.
+  is the page's `warehouse_error`, its message withheld under `sees_sql` false, when the
+  statement reads a table under a row condition and when it holds a hidden name; the values are
+  then empty.
 """
 
 from __future__ import annotations
@@ -44,7 +45,13 @@ from semantic_rails.package_model import LoadedPackage, Package
 from semantic_rails.refusal import Refusal
 from semantic_rails.reports import ListRefusal, ValueCount, Values
 from semantic_rails.result import WarehouseError
-from semantic_rails.routing import Reading, RoutedCall, RoutedMeasure, resolve_reference
+from semantic_rails.routing import (
+    Reading,
+    RoutedCall,
+    RoutedMeasure,
+    _own_columns,
+    resolve_reference,
+)
 from semantic_rails.seam import BoundView, bind_view, not_permitted_message, verify_statement
 from semantic_rails.sql_ast import (
     SqlBinary,
@@ -188,15 +195,13 @@ def _listing(loaded: LoadedPackage, name: str, view: CallerView | None) -> _List
     steps = [step.name for step in reference.steps]
     anchor: str | None = None
     if len(steps) == 1:
-        dim_holders = [
-            m for m, d in loaded.models.items() if steps[0] in d.dimensions or steps[0] in d.derived
-        ]
+        dim_holders = [m for m, d in loaded.models.items() if steps[0] in _own_columns(d)]
         if steps[0] in entities:
             anchor = own_table(loaded, steps[0])
         elif dim_holders:
             if len(dim_holders) == 1 and steps[0] in loaded.models[dim_holders[0]].dimensions:
                 anchor = dim_holders[0]
-        elif steps[0] in by_role:
+        elif steps[0] in by_role and not any(steps[0] in d.derived for d in loaded.models.values()):
             holders = [
                 m for m, d in loaded.models.items() if any(k.role == steps[0] for k in d.keys)
             ]
@@ -260,7 +265,7 @@ def _not_an_attribute(loaded: LoadedPackage, name: str, view: CallerView | None)
     )
     # never the name refused itself: a dimension several tables list is in the catalog
     closest = difflib.get_close_matches(name, [n for n in names if n != name], n=3, cutoff=0.5)
-    listing = [m for m in loaded.models.values() if name in m.dimensions or name in m.derived]
+    listing = [m for m in loaded.models.values() if name in _own_columns(m)]
     several = name in names and len(listing) > 1
     no_members = (
         name in loaded.graph.entities
@@ -471,8 +476,9 @@ def _run(
         reads_conditioned,
         whole,
     )
-    from semantic_rails._comparison_types import probe_problem
+    from semantic_rails._comparison_types import beside_numbers, probe_problem
     from semantic_rails._connection import no_connection_error, opened
+    from semantic_rails._hidden import error_names_hidden, hidden_names
     from semantic_rails._view_slots import values_for, written_values
     from semantic_rails._warehouse_errors import ConnectionFailed, StatementFailed
     from semantic_rails.renderer import render_statement
@@ -505,9 +511,13 @@ def _run(
                         column_count=len(names),
                         columns=names,
                     )
-                except StatementFailed as fault:  # a row's value may be quoted
+                except StatementFailed as fault:  # a row's value may be quoted, or a hidden name
                     error = fault.error
-                    if withheld or reads_conditioned(loaded, tree, bound):
+                    if (
+                        withheld
+                        or reads_conditioned(loaded, tree, bound)
+                        or error_names_hidden(loaded, error.message, hidden_names(loaded, view))
+                    ):
                         error = error.model_copy(update={"message": None})
                     return error
 
@@ -529,6 +539,7 @@ def _run(
                     )
                 if problem is not None:
                     return _not_first(problem.message)
+                conn.numbers = beside_numbers(columns, got.rows[0], statement.written)
             got = run(listed_tree, page_sql, [_VALUE, _COUNT, _TOTAL])
             if not hasattr(got, "rows"):
                 return got

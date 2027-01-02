@@ -30,7 +30,18 @@ from semantic_rails.sql_ast import (
 )
 
 from ._context import _CLICKHOUSE_FIRST_DAY, Ctx, ReplayTimestamp, Window, period_start
-from ._formula import Atom, Calc, Converted, Earlier, Leaf, Members, PerStat, WindowRows, parts
+from ._formula import (
+    Atom,
+    Calc,
+    Converted,
+    Earlier,
+    Known,
+    Leaf,
+    Members,
+    PerStat,
+    WindowRows,
+    parts,
+)
 
 
 def _measures(ctx: Ctx, atom: Atom | Calc) -> Iterator[str]:
@@ -41,7 +52,7 @@ def _measures(ctx: Ctx, atom: Atom | Calc) -> Iterator[str]:
             yield atom.measure
     elif isinstance(atom, Earlier):
         yield from _measures(ctx, atom.part)
-    elif isinstance(atom, Members):
+    elif isinstance(atom, Members | Known):  # as many days are covered as of what it tells of
         yield from _measures(ctx, atom.of)
     elif isinstance(atom, Converted):
         yield from (atom.node.base, atom.node.converted)

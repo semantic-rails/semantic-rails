@@ -67,3 +67,13 @@ def test_a_value_outside_one_of_its_tests_is_tested(part, test):
 def test_a_condition_that_is_no_test_is_read_for_shown_rows_only():
     text = written(case([ORDER, A, OTHER], col("a", "x")))
     assert text.count("a.ok = 1") > 1
+
+
+def test_that_a_row_was_found_does_not_say_it_is_shown():
+    """The counted table has no test of its own, so a looked-up row's tests stand alone."""
+    found = SqlBinary(col("a", "id"), "IS NOT", SqlLiteral(None))
+    shown = Shown(dialect_for_warehouse("clickhouse"), "orders", (), {"a": (A, found)})
+    value = SqlCast(col("a", "x"), "Int64")
+    assert "a.ok = 1" in render_expr(shown.value(case([found], value)))
+    whole = case([A, found], value)
+    assert shown.value(whole) == whole
