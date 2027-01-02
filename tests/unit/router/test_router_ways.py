@@ -374,3 +374,18 @@ def test_the_same_arguments_give_equal_answers_in_any_order_of_calls(pigeon):
     forward = {p: (plain_ways(pigeon, *p), default_way(pigeon, *p)) for p in pairs}
     backward = {p: (plain_ways(pigeon, *p), default_way(pigeon, *p)) for p in reversed(pairs)}
     assert forward == backward
+
+
+def test_shadowed_ways_lists_indirect_paths_without_changing_plain_ways(held_midway):
+    from semantic_rails._routing.ways import shadowed_ways
+
+    # deliveries holds own keys for order and store, and order -> store exists on orders.
+    assert [[h.name for h in w.hops] for w in plain_ways(held_midway, "deliveries", "store")] == [
+        ["store"]
+    ]
+    assert default_way(held_midway, "deliveries", "store").chosen_by == "own_key"
+    assert [
+        [h.name for h in w.hops] for w in shadowed_ways(held_midway, "deliveries", "store")
+    ] == [["order", "store"]]
+    # When the model does not hold an own key for the target entity, shadowed_ways is empty.
+    assert shadowed_ways(held_midway, "deliveries", "region") == ()

@@ -25,6 +25,7 @@ from .ways import (
     _roles,
     _suggest,
     plain_ways,
+    shadowed_ways,
 )
 
 
@@ -473,7 +474,7 @@ def _finish(
 ) -> Reading | _Fail:
     """The reading at the end of a way: the key, or an attribute of the entity reached."""
     entity = way.hops[-1].entity
-    ways = plain_ways(package, model, entity)
+    ways = (*plain_ways(package, model, entity), *shadowed_ways(package, model, entity))
     if not attribute:
         last = way.hops[-1]
         return Reading(

@@ -624,27 +624,40 @@ def _unmatched_line(u: Unmatched) -> str:
     chain = u.step.split(".")
     last, earlier = chain[-1], chain[:-1]
     through = f", through {' and '.join(earlier)}," if earlier else ""
-    rows = plural(u.rows or 0, "row")
+    count = u.rows or 0
+    one = count == 1
+    rows = plural(count, "row")
     keys = plural(u.keys, last) if u.keys is not None else f"some {last}s"
     if u.case == "no_member":
-        verb = "reach" if earlier else "name"
+        verb = ("reaches" if one else "reach") if earlier else ("names" if one else "name")
         return f"{rows} {verb} {_a(last)}{through} that is not in the {last} list ({keys})."
     if u.case == "blank_key":
         if earlier:
-            return f"{rows} reach {_a(earlier[-1])} with no {last}."
-        return f"{rows} name no {last}."
+            verb = "reaches" if one else "reach"
+            return f"{rows} {verb} {_a(earlier[-1])} with no {last}."
+        verb = "names" if one else "name"
+        return f"{rows} {verb} no {last}."
     if u.case == "no_version":
-        return f"{rows} find no version of their {last}{through} at the row's moment ({keys})."
+        find = "finds" if one else "find"
+        their = "its" if one else "their"
+        return f"{rows} {find} no version of {their} {last}{through} at the row's moment ({keys})."
     if u.case == "two_versions":
+        find = "finds" if one else "find"
+        their = "its" if one else "their"
+        stand = "stands" if one else "stand"
         return (
-            f"{rows} find two versions of their {last}{through} at the row's moment and stand in"
-            f" each group ({keys})."
+            f"{rows} {find} two versions of {their} {last}{through} at the row's moment and"
+            f" {stand} in each group ({keys})."
         )
     if u.case == "no_any_member":
-        return f"{rows} have no member for {u.step}."
+        have = "has" if one else "have"
+        return f"{rows} {have} no member for {u.step}."
     if u.case == "filter_untested":
-        return f"{rows} could not be tested by {u.filter or 'a filter'} and are not in the answer."
-    return f"{rows} have a blank {u.step} and are left out of the window."  # blank_clock
+        be = "is" if one else "are"
+        return f"{rows} could not be tested by {u.filter or 'a filter'} and {be} not in the answer."
+    have = "has" if one else "have"
+    be = "is" if one else "are"
+    return f"{rows} {have} a blank {u.step} and {be} left out of the window."  # blank_clock
 
 
 def _a(word: str) -> str:

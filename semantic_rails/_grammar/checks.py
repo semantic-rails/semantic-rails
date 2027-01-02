@@ -342,7 +342,7 @@ class _Checker:
                         "forbidden_by_rule",
                         print_tree(node),
                         "A quotient of two values never takes a row-level statistic or a sum per members or periods.",
-                        self.forms_of(node.input),
+                        self._quotient_instead(node),
                     )
                 self.check_cells(node, node.stat, form, node.per)
             elif isinstance(node, TimeFunction):
@@ -736,6 +736,39 @@ class _Checker:
         except _Refused:
             return []
         return [_composed(print_tree(node), means)]
+
+    def _quotient_instead(self, node: Statistic) -> list[Instead]:
+        """Suggestions for a refused row-level statistic or per-sum on a quotient: lead with the
+        named metric as defined and a valid `avg(<input> per <per>)` before leaf-measure forms."""
+        out: list[Instead] = []
+        if isinstance(node.input, NameRef) and node.input.name in self.metrics:
+            out.append(
+                Instead(send={"metrics": [node.input.name]}, means=f"{node.input.name} as defined")
+            )
+        if (
+            node.stat == "sum"
+            and node.per is not None
+            and self.fold("terms", node.input, _terms) <= _MAX_OFFERED
+        ):
+            avg_node = Statistic("avg", node.input, node.per, None)
+            avg_form = "stat_grain" if isinstance(node.per, str) else "stat_entity"
+            try:
+                self.check_nesting(avg_node)
+                self.check_cells(avg_node, "avg", avg_form, node.per)
+            except _Refused:
+                pass
+            else:
+                per = node.per if isinstance(node.per, str) else _print_reference(node.per)
+                out.append(
+                    _composed(
+                        print_tree(avg_node),
+                        f"the avg of each {per}'s {print_tree(node.input)}",
+                    )
+                )
+        for item in self.forms_of(node.input):
+            if item not in out:
+                out.append(item)
+        return out or [_ON_ITS_OWN]
 
     def forms_of(self, node: Any) -> list[Instead]:
         out: list[Instead] = []
