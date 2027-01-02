@@ -653,6 +653,7 @@ def _run_statements(
         raise _Failed(fault.error, conditioned=True) from None
     if refusal is not None:
         raise _Refused(refusal)
+    conn.numbers = {}  # a call written again reads its types again
     page_rows = 0
     until = 0.0  # the warehouse time of the call at which its checks stop
     for index, statement in enumerate(built.statements):
@@ -703,7 +704,7 @@ def _run_statements(
                 raise _Refused(refusal) from None
             raise _Failed(fault.error, conditioned=conditioned) from None
         if "comparison_types" in statement.purposes:
-            from semantic_rails._comparison_types import probe_problem
+            from semantic_rails._comparison_types import beside_numbers, probe_problem
 
             try:
                 problem = probe_problem(got.rows, names, written_values(view, statement))
@@ -713,6 +714,7 @@ def _run_statements(
                 ) from None
             if problem:
                 raise _Refused(problem)
+            conn.numbers = beside_numbers(names, got.rows[0], statement.written)
         ran.rows[index] = (names, got.rows)
         if kept is not None and _kept_checks.steady(conn, kept, statement.tree):
             ran.to_keep[index] = kept

@@ -754,12 +754,12 @@ hold. Where the engine cannot tell, it refuses the call. Five rules follow:
   where the engine can tell that their types are one.
 - A value beside a column, in a row condition, in the call or in the package, is one that the
   column's type holds. Any other makes the call `not_available` (`unsupported`), before a row is
-  read: a text beside a number column (unless it is a whole number, as `'42'` is), a number with
-  more digits before the point than a decimal column has, a text that is no UUID beside a UUID
-  column, a day before the year 1700 or after 2199 in quotes beside a date or time column. The
-  types are read in a statement of their own (`comparison_types`). A `time` window may reach any
-  year. A text with half of a surrogate pair in it is not UTF-8, and makes the call
-  `invalid_request`.
+  read: a text beside a number column (unless it is a whole number, as `'42'` is, which is then
+  bound as that number: an executor gets an `int`), a number with more digits before the point
+  than a decimal column has, a text that is no UUID beside a UUID column, a day before the year
+  1700 or after 2199 in quotes beside a date or time column. The types are read in a statement of
+  their own (`comparison_types`). A `time` window may reach any year. A text with half of a
+  surrogate pair in it is not UTF-8, and makes the call `invalid_request`.
 - A literal is written as its column's own type, which is settled before a row is read: a number
   without quotes beside a number column (at most 19 digits before the point and 9 after it), a text
   in quotes beside a text column, `true` or `false` beside a true or false column, and a day or a

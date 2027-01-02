@@ -471,7 +471,7 @@ def _run(
         reads_conditioned,
         whole,
     )
-    from semantic_rails._comparison_types import probe_problem
+    from semantic_rails._comparison_types import beside_numbers, probe_problem
     from semantic_rails._connection import no_connection_error, opened
     from semantic_rails._view_slots import values_for, written_values
     from semantic_rails._warehouse_errors import ConnectionFailed, StatementFailed
@@ -529,6 +529,7 @@ def _run(
                     )
                 if problem is not None:
                     return _not_first(problem.message)
+                conn.numbers = beside_numbers(columns, got.rows[0], statement.written)
             got = run(listed_tree, page_sql, [_VALUE, _COUNT, _TOTAL])
             if not hasattr(got, "rows"):
                 return got

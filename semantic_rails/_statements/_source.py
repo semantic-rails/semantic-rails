@@ -13,10 +13,12 @@ member's own clock (``member_time``).
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from semantic_rails._view_slots import placed
 from semantic_rails.dialects import BigQueryDialect, ClickHouseDialect
 from semantic_rails.grammar import Reference
 from semantic_rails.routing import EntityWay, Hop, Reading
@@ -497,10 +499,15 @@ class Source:
                 raise Unsupported(name, f"{name} is not an attribute of {entity}")
             return self.attribute(at, entity, supplier, (name,), moment, name), False
 
+        uses: Counter[str] = Counter()
+
         def param(name: str) -> tuple[tuple[SqlExpr, ...], bool]:
             given = bound.slots.get(name, ())
             if not given:  # never a guess
                 raise Unsupported(f":{name}", f"the parameter {name} has no slot to bind")
+            if uses[name]:  # it stands beside another column of the same condition
+                given = placed(given, f"{bound.model}.{uses[name]}")
+            uses[name] += 1
             return tuple(SqlParameter(slot) for slot in given), given[0].index is not None
 
         test = condition(self.ctx, bound.where, resolve, param)

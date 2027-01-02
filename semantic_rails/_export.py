@@ -16,7 +16,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 
 from semantic_rails._answer import _cell, _names, _type_word, bounds_of_any_type, no_bound
-from semantic_rails._comparison_types import probe_problem
+from semantic_rails._comparison_types import beside_numbers, probe_problem
 from semantic_rails._connection import ConnectionFailed, StatementFailed, opened
 from semantic_rails._literal_faults import LiteralFaults
 from semantic_rails._view_slots import values_for, written_values
@@ -28,7 +28,7 @@ from semantic_rails.refusal import Refusal
 from semantic_rails.renderer import render_statement
 from semantic_rails.reports import ExportColumn, ExportReport
 from semantic_rails.result import Check, NotMeasured, NotMeasuredReason
-from semantic_rails.sql_ast import RenderedStatement, StatementSet
+from semantic_rails.sql_ast import RenderedStatement, Statement, StatementSet
 from semantic_rails.sql_identifiers import quote_identifier
 
 _TIMED_OUT = "The export timed out."
@@ -71,7 +71,7 @@ def export(
     statement: RenderedStatement | None = None
     type_check: RenderedStatement | None = None
     type_columns: tuple[str, ...] = ()
-    written: dict[str, list[Any]] = {}
+    typed: Statement | None = None
     computed: RenderedStatement | None = None
     dry_run = False
     faults: LiteralFaults | None = None
@@ -84,7 +84,7 @@ def export(
         literals: LiteralFaults,
         not_read: dict[Check, NotMeasuredReason],
     ) -> None:
-        nonlocal statement, type_check, type_columns, written, computed, dry_run, faults
+        nonlocal statement, type_check, type_columns, typed, computed, dry_run, faults
         missed.update(not_read)
         dry_run = read.dry_run
         faults = literals
@@ -97,7 +97,7 @@ def export(
             if "comparison_types" in check.purposes:
                 type_check = render_statement(check.tree, package.warehouse)
                 type_columns = _names(check.tree)
-                written = written_values(caller_view, check)
+                typed = check
             if "computed_values" in check.purposes:
                 computed = render_statement(check.tree, package.warehouse)
 
@@ -157,17 +157,15 @@ def export(
                     raise ValueError("no warehouse connection")
                 if refusal := faults.before(conn):
                     return refused(refusal)
-                if type_check is not None:
+                if type_check is not None and typed is not None:
                     params = values_for(caller_view, type_check.parameters) if caller_view else ()
-                    problem = probe_problem(
-                        conn.run(
-                            type_check, params, purpose="comparison_types", columns=type_columns
-                        ).rows,
-                        type_columns,
-                        written,
-                    )
+                    types = conn.run(
+                        type_check, params, purpose="comparison_types", columns=type_columns
+                    ).rows
+                    problem = probe_problem(types, type_columns, written_values(caller_view, typed))
                     if problem:
                         return refused(problem)
+                    conn.numbers = beside_numbers(type_columns, types[0], typed.written)
                 if computed is not None:
                     params = values_for(caller_view, computed.parameters) if caller_view else ()
                     conn.run(computed, params, purpose="computed_values")

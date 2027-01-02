@@ -34,13 +34,15 @@ class ParameterSlot:
     The value must have exactly the declared type: ``string``, ``integer``,
     ``boolean`` or ``uuid`` (a string holding a UUID, bound as its canonical lower-case
     text). A slot with an ``index`` binds that item of a list attribute (strings, integers
-    or UUIDs), and only a list does. A compiled statement holds only slots, never their
+    or UUIDs), and only a list does. ``place`` tells apart the placeholders of one attribute
+    that stand beside different columns. A compiled statement holds only slots, never their
     values.
     """
 
     attribute: str
     type: Literal["string", "integer", "boolean", "uuid"]
     index: int | None = None
+    place: str = ""
 
     def __post_init__(self) -> None:
         if self.type not in _SLOT_TYPES:

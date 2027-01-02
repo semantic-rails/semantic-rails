@@ -327,6 +327,8 @@ class WarehouseConnection:
         self._managed: ConnectionWorker | None = None
         self._left_running = False  # the call stopped waiting for a statement that did not stop
         self.sent = False  # whether a statement of the call was handed to the warehouse
+        # The texts to bind as numbers, set once the types of their columns are read.
+        self.numbers: Mapping[ParameterSlot, ParameterSlot] = {}
 
     @property
     def binds_parameters(self) -> bool:
@@ -387,8 +389,11 @@ class WarehouseConnection:
         given, are those names in order: an executor's rows are read by them, and a row that
         lacks one fails. `limit_s`, when given, is the most time this statement may take, below
         what the call has left; rows that come back after it all the same are returned."""
+        from semantic_rails._comparison_types import as_bound
+
         if max_rows is not None and max_rows < 0:
             raise ValueError("max_rows is a number of rows, 0 or more")
+        statement, values = as_bound(statement, values, self.numbers, purpose)
         hidden = (*self._hidden, *_value_texts(values))
         if self._closed:
             raise StatementFailed(

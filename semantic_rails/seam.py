@@ -37,7 +37,7 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Literal, cast
 
 from semantic_rails import _hidden
-from semantic_rails._view_slots import slots_for
+from semantic_rails._view_slots import placed, slots_for
 from semantic_rails.call import ParsedCall
 from semantic_rails.caller_view import CallerView, RowCondition
 from semantic_rails.grammar import (
@@ -788,7 +788,8 @@ def bind_view(
         for entity in filtered:
             cell, detail = _reach(package, model, entity, view)
             if cell.way is not None:
-                proxy = types.MappingProxyType(dict(slots[entity]))
+                own = {name: placed(each, model) for name, each in slots[entity].items()}
+                proxy = types.MappingProxyType(own)
                 conditions.append(TableCondition(model, entity, cell.way, wheres[entity], proxy))
                 applied.add(entity)
                 held += 1
