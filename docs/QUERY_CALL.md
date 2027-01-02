@@ -824,8 +824,13 @@ and its days, the clock of each measure (and of a listing's rows when it reads a
 way each entity was reached (`routing`), the scope of each `for` entry, how many empty periods were
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
 added up (`may_be_added_up`). A sum or difference is not marked so when a measure in it reads blank
-where no row matched: its row is blank there, while the total counts the other side. Nor is `previous`
-across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label: `as percent` is a label
+where no row matched: its row is blank there, while the total counts the other side. The same holds
+when a row of it is blank because the stored amounts of one side are, and when the reply cannot show
+that none is: the page does not hold every row, or the call has a `having`. A count
+is never blank. Nor is `previous` across groups without `fill: zero`: a group with earlier rows only is
+not listed. Across periods it is marked when every group and period of a closed window is listed: with
+`fill: zero` up to the last period, or with no `by` and rows in each period. A dry run reads no rows,
+so it states what the definitions allow. A column's `unit` is the definition's label: `as percent` is a label
 for display; the value stays a fraction (0.5, not 50), and `render_text(result)` prints the unit in
 the column header (`delivery_rate (percent)`). A metric or a composed column with no label of its
 own has the unit its formula keeps: that of the measure under a `where`, a statistic, a time
