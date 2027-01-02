@@ -80,6 +80,7 @@ from semantic_rails.sql_ast import (
     build_negation,
     sql_nodes,
 )
+from semantic_rails.sql_identifiers import HOLDS_A_VARIABLE, holds_a_variable
 from semantic_rails.sql_preparation import marked
 
 if TYPE_CHECKING:
@@ -286,6 +287,10 @@ class _Session:
         with names_as_written():  # the catalog's spelling of a name, quoted where it must be
             rendered = render_select_for_profile(query, dialect=self.dialect)
         prepared = self.dialect.prepare_query(rendered)
+        if holds_a_variable(prepared.sql, self.dialect.name):
+            raise _Failed(
+                WarehouseError(kind="warehouse_error", message=HOLDS_A_VARIABLE, code=None)
+            )
         self.sql.append(prepared.sql)
         if not isinstance(self.adapter, ExecutorAdapter):
             prepared = replace(prepared, sql=marked(prepared.sql, "profile"))

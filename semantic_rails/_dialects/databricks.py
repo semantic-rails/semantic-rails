@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -162,7 +163,10 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
         )
 
     def quote_string_literal(self, value: str) -> str:
-        return backslash_quoted_string_literal(value)
+        # Spark reads `${name}` in a statement as a variable, in quotes too (spark.sql.variable.
+        # substitute), so a text is written with the two characters apart, and reads as it is.
+        parts = [backslash_quoted_string_literal(p) for p in re.split(r"(?<=\$)(?=\{)", value)]
+        return parts[0] if len(parts) == 1 else f"CONCAT({', '.join(parts)})"
 
     # MIN_BY/MAX_BY return the value at the edge even when it is NULL; FILTER keeps the rows
     # whose value and key are both known (docs.databricks.com/en/sql/language-manual/

@@ -68,7 +68,7 @@ from semantic_rails.shapes import (
     StrictShape,
     Warehouse,
 )
-from semantic_rails.sql_identifiers import names_a_file
+from semantic_rails.sql_identifiers import holds_a_variable, names_a_file
 
 Loc = tuple[str | int, ...]
 _COLUMN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -145,11 +145,21 @@ _NOT_IN_A_WAREHOUSE_NAME = re.compile(r'["\x00-\x1f\x7f-\x9f]')
 
 def _warehouse_name(value: str, info: ValidationInfo) -> str:
     """`table:` and `schema:` are names: empty, a line break or another
-    control character, a double quote, an empty dotted part, or more than 255 characters in one
-    dotted part is `bad_value`. Anything else is taken as written, and the renderer quotes it."""
+    control character, a double quote, an empty dotted part, more than 255 characters in one
+    dotted part, or a part the warehouse reads as a variable is `bad_value`. Anything else is
+    taken as written, and the renderer quotes it."""
     key = info.field_name or "table"
     key = "schema" if key == "schema_" else key
-    if not value or _NOT_IN_A_WAREHOUSE_NAME.search(value):
+    warehouse = info.data.get("warehouse") or _context(info).warehouse
+    fix = f"write {key}: as the warehouse names it, such as {key}: " + (
+        "analytics" if key == "schema" else "email_sends"
+    )
+    if holds_a_variable(value, warehouse):
+        problem = f"{key} holds ${{, and Databricks reads ${{...}} in a statement as a variable."
+        fix = f"give the {key} a name without ${{ in the warehouse" + (
+            "" if key == "schema" else ", or name a view that reads it"
+        )
+    elif not value or _NOT_IN_A_WAREHOUSE_NAME.search(value):
         problem = f"{key} is empty, or holds a control character or a double quote."
     elif any(len(part) > 255 for part in value.split(".")):
         problem = f"{key} has a dotted part longer than 255 characters."
@@ -157,15 +167,7 @@ def _warehouse_name(value: str, info: ValidationInfo) -> str:
         problem = f"{key} has an empty dotted part."
     else:
         return value
-    raise PydanticCustomError(
-        "bad_value",
-        "{problem}",
-        {
-            "problem": problem,
-            "fix": f"write {key}: as the warehouse names it, such as {key}: "
-            + ("analytics" if key == "schema" else "email_sends"),
-        },
-    )
+    raise PydanticCustomError("bad_value", "{problem}", {"problem": problem, "fix": fix})
 
 
 _A_VIEW = (

@@ -38,3 +38,18 @@ def relation_parts(relation: str) -> list[str] | None:
 
 def quote_identifier(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
+
+
+def holds_a_variable(text: str, warehouse: str | None) -> bool:
+    """Whether a warehouse reads a part of a statement as a variable, in quotes too, so that no
+    statement can hold a name written so: `${...}` on Databricks (docs.databricks.com/aws/en/sql/
+    language-manual/sql-ref-syntax-aux-conf-mgmt-set, spark.sql.variable.substitute)."""
+    return warehouse == "databricks" and "${" in text
+
+
+# What a statement that would hold one says instead of being sent (`_connection`, `_profiler`).
+HOLDS_A_VARIABLE = (
+    "The statement was not sent: a name in it holds ${, and Databricks reads ${...} anywhere in a "
+    "statement as a variable. Give the table or column another name, or read it through a view of "
+    "the warehouse that does."
+)

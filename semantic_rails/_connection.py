@@ -87,6 +87,7 @@ from semantic_rails._warehouse_errors import (
 from semantic_rails.findings import ArgumentInvalid, Finding
 from semantic_rails.package_model import Package
 from semantic_rails.result import WarehouseError
+from semantic_rails.sql_identifiers import HOLDS_A_VARIABLE, holds_a_variable
 
 if TYPE_CHECKING:
     from semantic_rails._connection_adapters import SharedFiles
@@ -515,6 +516,8 @@ class WarehouseConnection:
         text = self._comment + statement.sql
         if not isinstance(self.adapter, ExecutorAdapter):
             text = marked(text, purpose)
+        if holds_a_variable(text, self.warehouse):
+            raise StatementFailed(warehouse_error("warehouse_error", HOLDS_A_VARIABLE))
         prepared = PreparedQuery(text, statement.column_mapping, statement.parameters)
         if prepared.parameters and not self.binds_parameters:
             raise StatementFailed(
