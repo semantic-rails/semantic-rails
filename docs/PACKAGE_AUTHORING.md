@@ -403,8 +403,9 @@ For a statistic such as `avg(trial_credits per day)`, a day with source rows but
 matching the measure's condition contributes zero when `empty: zero` is set. The same
 applies under `fill: zero` to a measure that reads zero in a missing group. With fill
 enabled, covered days with no source rows also contribute zero, up to the same horizon
-as a daily series. A matched day containing only blank amounts still contributes a blank. The call's own filters
-select the rows before these days are counted.
+as a daily series. A matched day containing only blank amounts still contributes a blank, and a
+`sum` of days whose matched ones are all blank reads blank. The call's own filters select the rows
+before these days are counted.
 For a statistic of a formula with several measures, every input must set `empty: zero`
 to include a day none of them matched, unless the call fills with zero.
 

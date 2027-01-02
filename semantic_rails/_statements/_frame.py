@@ -75,6 +75,7 @@ from ._formula import (
     Atom,
     Calc,
     Converted,
+    Known,
     Leaf,
     Members,
     PerStat,
@@ -244,6 +245,24 @@ def no_row(rows: SqlExpr) -> SqlExpr:
     return SqlBinary(rows, "=", SqlLiteral(0))
 
 
+def _known(value: SqlExpr, rows: SqlExpr) -> SqlExpr:
+    """What a ``Known`` reads beside a sum's ``value`` over ``rows`` rows."""
+    some = SqlBinary(rows, ">", SqlLiteral(0))
+    return SqlCase(
+        [
+            SqlCaseWhen(SqlBinary(value, "IS NOT", SqlLiteral(None)), SqlLiteral(1)),
+            SqlCaseWhen(some, SqlLiteral(0)),
+        ]
+    )
+
+
+def blank_where_unknown(value: SqlExpr, known: SqlExpr) -> SqlExpr:
+    """A sum's ``value``, blank where ``known`` (the highest ``Known`` of what it adds up) says
+    that it read rows and that each of their values is blank."""
+    unknown = SqlBinary(known, "=", SqlLiteral(0))
+    return SqlCase([SqlCaseWhen(unknown, SqlLiteral(None))], value)
+
+
 def _empty(ctx: Ctx, leaf: Leaf) -> str | None:
     """What a measure's ``empty:`` says its own value reads where no row of its matched. A
     statistic of its rows and a sort attribute are not that value, and are never set by it."""
@@ -309,6 +328,9 @@ def _groups(ctx: Ctx, atoms: list[Atom]) -> list[list[Atom]]:
     ``gaps:`` and for set."""
     groups: dict[tuple[object, ...], list[Atom]] = {}
     for atom in atoms:
+        if isinstance(atom, Known):  # read with the sum it tells of
+            next(group for group in groups.values() if atom.of in group).append(atom)
+            continue
         if isinstance(atom, PerStat | Members):
             per = atom if isinstance(atom, PerStat) else atom.of
             groups.setdefault(("per", per), []).append(atom)
@@ -365,6 +387,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         reader.source.where.append(boolean_chain("OR", either))
     base = reader.source.select([])
     values: dict[Atom, SqlExpr] = {}
+    known: dict[Atom, SqlExpr] = {}
     summed: set[Atom] = set()
     summed_guards: dict[Atom, SqlExpr] = {}
     period = _period(shape, reader.keys)
@@ -381,8 +404,11 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             # The rows this measure counts: the statement's own, unless the measure keeps fewer
             # of them than its neighbours in this SELECT (its own condition, or a metric's).
             test = conditions[leaf] if keep_periods or len(leaves) > 1 else None
+            rows = SqlCall("COUNT", [_each_row(test)])
+            if Known(leaf) in atoms:
+                known[Known(leaf)] = _known(value, rows)
             if test is not None or not reader.keys:
-                none: SqlExpr = no_row(SqlCall("COUNT", [_each_row(test)]))
+                none: SqlExpr = no_row(rows)
                 if guard is not None:
                     none = SqlBinary(none, "AND", guard)
                 value = zero_where_no_row(ctx, value, none)
@@ -395,7 +421,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     return Grouped(
         base,
         reader.keys,
-        values,
+        values | known,
         {leaf: add for leaf, (_, add) in aggregates.items()},
         frozenset(summed),
         summed_guards,
@@ -1276,7 +1302,7 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         member = Key(stat.per, "per", grain=stat.per)
     else:
         member = Key(written(stat.per), "per", written(stat.per))
-    inner_atoms: list[Atom] = []
+    inner_atoms: list[Leaf] = []
     for item in parts(ctx, stat.input, stat.where, stat.for_):
         if not isinstance(item, Leaf):
             raise Unsupported(
@@ -1297,7 +1323,15 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         keys=(*shape.keys, member),
         keep_empty_periods=isinstance(stat.per, str) and (all_zero or ctx.fill_zero),
     )
-    inner = grouped(ctx, inner_shape, inner_atoms)
+    # A period kept or filled holds a 0 where no row matched: a sum must not add it to unknown
+    # amounts and read 0, so each measure's ``Known`` is read too.
+    told: list[Atom] = []
+    if stat.stat == "sum" and inner_shape.keep_empty_periods:
+        told = [Known(leaf) for leaf in inner_atoms]
+    inner = grouped(ctx, inner_shape, [*inner_atoms, *told])
+    if over_no_rows(ctx, stat.input, inner.additive, stat.where, stat.for_) != 0:
+        told = []
+    told = [known for known in told if known in inner.atoms]  # a count is never blank
     periods_filled = (
         ctx.fill_zero
         and shape.fill_members
@@ -1326,6 +1360,15 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     fields.append(SqlField(value, "v"))
     if held is not None:
         fields.append(SqlField(SqlCase([SqlCaseWhen(held, SqlLiteral(1))]), "m"))
+    if told:
+        counts = [relation.atoms[leaf] for leaf in inner_atoms if Known(leaf) not in told]
+        matched = [SqlBinary(relation.atoms[k], "IS NOT", SqlLiteral(None)) for k in told]
+        matched += [SqlBinary(count, ">", SqlLiteral(0)) for count in counts]
+        some = boolean_chain("OR", matched)
+        blank = SqlCaseWhen(boolean_chain("AND", [some, SqlIsNull(value)]), SqlLiteral(0))
+        told_of = SqlCase([blank, SqlCaseWhen(some, SqlLiteral(1))])
+        # A day before the covered ones adds nothing, so nothing about it is unknown.
+        fields.append(SqlField(covering.value(stat, told_of, own_period), "b"))
     listed: list[SqlExpr] = []
     joins: list[SqlJoin] = []
     shown: list[SqlExpr] = []
@@ -1382,6 +1425,8 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     found: dict[Atom, SqlExpr] = {}
     summed_guards: dict[Atom, SqlExpr] = {}
     for atom in atoms:
+        if isinstance(atom, Known):
+            continue
         if isinstance(atom, Members):
             found[atom] = SqlCall("COUNT", [counted])
         else:
@@ -1393,8 +1438,14 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
                 found[atom] = aggregate(
                     ctx, stat.stat, read, None, stat.p, whole=whole, any_type=any_type
                 )
+            members = SqlCall("COUNT", [counted])
+            known = _known(found[atom], members) if zero else None
+            if told:
+                known = SqlCall("MAX", [SqlIdentifier([values, "b"])])
+                found[atom] = blank_where_unknown(found[atom], known)
+            if known is not None and isinstance(atom, PerStat) and Known(atom) in atoms:
+                found[Known(atom)] = known
             if zero:
-                members = SqlCall("COUNT", [counted])
                 none: SqlExpr = no_row(members)
                 if per_guard is not None:
                     none = SqlBinary(none, "AND", per_guard)

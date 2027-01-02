@@ -94,6 +94,7 @@ from ._formula import (
     Atom,
     Calc,
     Earlier,
+    Known,
     Leaf,
     Members,
     PerStat,
@@ -106,6 +107,7 @@ from ._formula import (
     require_numeric,
     running_totals,
     split_calcs,
+    summed_over_periods,
 )
 from ._frame import (
     Grouped,
@@ -114,6 +116,7 @@ from ._frame import (
     Relation,
     Shape,
     after_last_day,
+    blank_where_unknown,
     grouped,
     materialize,
     side_by_side,
@@ -226,6 +229,9 @@ def build_answer(
         atoms = _atoms(ctx, columns, members, inside_parents=True)
     for calc in calcs:
         _check_calc(ctx, calc, grain, keys)
+    by_period = any(isinstance(atom, PerStat) and isinstance(atom.per, str) for atom in atoms)
+    if ctx.fill_zero or len(atoms) > 1 or by_period:  # else no period without rows is given a 0
+        atoms += [Known(atom) for atom in summed_over_periods(ctx, calcs) if atom in atoms]
     read_window = _widened(ctx, window, grain, calcs)
     cut = (
         read_window != window
@@ -957,13 +963,17 @@ def _calc_layer(
         has_row = layer.has_row if early else layer.atoms.get(WindowRows(), layer.has_row)
         reads = _rows_held(ctx, calc, has_row, done)
     rows_read: SqlExpr | None = None
+    # Whether the amounts that a sum over periods adds up are known. It adds up one measure: a
+    # formula is summed measure by measure.
+    summed = next(iter(summed_over_periods(ctx, [calc])), None)
+    known = None if summed is None else layer.atoms.get(read(Known(summed)))
 
-    def value_over(relation: Relation, known: Mapping[CalcKey, SqlExpr]) -> SqlExpr:
+    def value_over(relation: Relation, held: Mapping[CalcKey, SqlExpr]) -> SqlExpr:
         value = evaluate(
             ctx,
             node.input,
             lambda atom: relation.atoms[read(atom)],
-            lambda inner: known[read(inner)],
+            lambda inner: held[read(inner)],
             calc.where,
             calc.for_,
         )
@@ -1051,6 +1061,7 @@ def _calc_layer(
         assert period is not None
         value = covered_value(value_over(layer, done), period)
         reads = None if reads is None else covered_rows(reads, period)
+        known = None if known is None else covered_value(known, period)
         partition = [ctx.dialect.partition_key(key) for key in groups]
         if node.function in _TO_DATE:
             partition.append(ctx.dialect.period_start(_TO_DATE[node.function], period))
@@ -1060,6 +1071,8 @@ def _calc_layer(
             value = SqlCase([SqlCaseWhen(inside, value)])
             if reads is not None:
                 reads = SqlCase([SqlCaseWhen(inside, reads)], SqlLiteral(0))
+            if known is not None:
+                known = SqlCase([SqlCaseWhen(inside, known)])
         computed = SqlWindow(SqlCall("SUM", [value]), partition, [SqlOrderTerm(period)], _FIRST_ROW)
         if whole_valued(ctx, node.input):  # an integer on every warehouse
             computed = ctx.dialect.whole_sum(computed)
@@ -1067,15 +1080,23 @@ def _calc_layer(
             rows_read = SqlWindow(
                 SqlCall("SUM", [reads]), partition, [SqlOrderTerm(period)], _FIRST_ROW
             )
+        if known is not None:
+            known = SqlWindow(
+                SqlCall("MAX", [known]), partition, [SqlOrderTerm(period)], _FIRST_ROW
+            )
     else:
         assert period is not None and keys[0].grain is not None
-        source, known = base
+        source, calcs = base
         if source.has_row is not None:
-            reads = _rows_held(ctx, calc, source.has_row, known)
+            reads = _rows_held(ctx, calc, source.has_row, calcs)
             if node.function == "rolling":
                 reads = covered_rows(reads, source.keys[0])
-        input_value = covered_value(value_over(source, known), source.keys[0])
-        moved_cte, moved = _moved_rows(ctx, source, keys[0].grain, node, input_value, reads)
+        if summed is not None:
+            known = source.atoms.get(read(Known(summed)))
+        if known is not None:
+            known = covered_value(known, source.keys[0])
+        input_value = covered_value(value_over(source, calcs), source.keys[0])
+        moved_cte, moved = _moved_rows(ctx, source, keys[0].grain, node, input_value, reads, known)
         ctes.append(moved_cte)
         tests = [SqlBinary(SqlIdentifier([moved, "k0"]), "=", period)]
         tests += [
@@ -1088,6 +1109,10 @@ def _calc_layer(
             computed = ReplayTimestamp.result(computed, input_value)
         if reads is not None:
             rows_read = SqlCall("COALESCE", [SqlIdentifier([moved, "r"]), SqlLiteral(0)])
+        if known is not None:
+            known = SqlIdentifier([moved, "b"])
+    if known is not None:  # rows were read, and no value of theirs is known
+        computed = blank_where_unknown(computed, known)
     if rows_read is not None and isinstance(node, TimeFunction) and node.function != "previous":
         # A total that reads no row of a group listed for another column: 0 for a count or a sum
         # that may be added up, else blank, as a plain column reads there.
@@ -1170,14 +1195,16 @@ def _moved_rows(
     node: TimeFunction,
     value: SqlExpr,
     reads: SqlExpr | None,
+    known: SqlExpr | None,
 ) -> tuple[SqlCte, str]:
     """Each row's value carried forward to the period that reads it: one period ``n`` units on
     for ``previous``; the ``n`` units' periods summed for ``rolling``. ``reads``, the rows it
-    holds, go with it as ``r``."""
+    holds, go with it as ``r``, and ``known`` as ``b``."""
     unit = node.unit or grain
     count = node.count or 1
     groups = [SqlField(k, f"k{i}") for i, k in enumerate(layer.keys) if i > 0]
     carried = [SqlField(value, "v")] + ([] if reads is None else [SqlField(reads, "r")])
+    carried += [] if known is None else [SqlField(known, "b")]
     period = layer.keys[0]
     name = ctx.name(node.function)
     if node.function == "previous":
@@ -1215,8 +1242,9 @@ def _moved_rows(
     query = SqlSelect(
         select=[SqlField(k, f"k{i}") for i, k in enumerate(keys)]
         + [SqlField(rolled, "v")]
+        + ([] if reads is None else [SqlField(SqlCall("SUM", [SqlIdentifier([spread, "r"])]), "r")])
         + (
-            [] if reads is None else [SqlField(SqlCall("SUM", [SqlIdentifier([spread, "r"])]), "r")]
+            [] if known is None else [SqlField(SqlCall("MAX", [SqlIdentifier([spread, "b"])]), "b")]
         ),
         from_table=SqlTableRef(spread, spread),
         group_by=list(keys),
