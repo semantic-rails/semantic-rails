@@ -747,6 +747,122 @@ cases:
       reason: unsupported
       result_fields:
         rows: null
+- id: caller.not_in_keeps_a_blank_attribute_and_no_broken_way
+  group: caller
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many orders are there, all time, for a caller who may not see the customers of the channel web (a row condition with not in, which keeps blanks)?
+  assumes:
+  - a customer whose signups row has a blank channel is visible, as not in keeps blanks in a call's where
+  - An order is visible when its customer is visible; an order whose customer has no signups row is a broken way and is not visible, whatever the condition says of blanks
+  - an order is one row of orders
+  call:
+    metrics:
+    - order_count
+  caller_view:
+    row_conditions:
+      customer:
+        where: channel not in (:channels)
+        params:
+          channels:
+          - web
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders AS o
+      JOIN signups AS c ON c.customer_id = o.customer_id
+      WHERE c.channel IS NULL OR c.channel <> 'web'
+    columns:
+    - order_count
+    rows:
+    - - 4
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      caller_view:
+        row_conditions_applied:
+        - customer
+        sees_sql: true
+    near_misses:
+    - meaning: the customer with a blank channel hidden too
+      sql: |
+        SELECT COUNT(*) AS order_count
+        FROM orders AS o
+        JOIN signups AS c ON c.customer_id = o.customer_id
+        WHERE c.channel <> 'web'
+      columns:
+      - order_count
+      rows:
+      - - 3
+    - meaning: the order whose customer has no signups row counted as not one of the channel web
+      sql: |
+        SELECT COUNT(*) AS order_count FROM orders AS o
+        WHERE o.customer_id NOT IN (SELECT c.customer_id FROM signups AS c WHERE c.channel = 'web')
+      columns:
+      - order_count
+      rows:
+      - - 5
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
+- id: caller.not_equal_shows_no_row_with_a_blank_key
+  group: caller
+  kind: query
+  dataset: shop
+  package: shop
+  question: How many orders are there, all time, for a caller who may not see the stores of the region East (a row condition with !=, which keeps blanks)?
+  assumes:
+  - An order is visible when its store is visible; an order with no store is a broken way and is not visible, whatever the condition says of blanks
+  - an order is one row of orders
+  call:
+    metrics:
+    - order_count
+  caller_view:
+    row_conditions:
+      store:
+        where: region != :region
+        params:
+          region: East
+  expect:
+    verdict: defined
+    sql: |
+      SELECT COUNT(*) AS order_count
+      FROM orders AS o
+      JOIN stores AS s ON s.store_id = o.store_id
+      WHERE s.region IS NULL OR s.region <> 'East'
+    columns:
+    - order_count
+    rows:
+    - - 6
+    ordered: true
+    result_fields:
+      columns[name=order_count].type: integer
+      caller_view:
+        row_conditions_applied:
+        - store
+        sees_sql: true
+    near_misses:
+    - meaning: the order with no store counted as not one of the region East
+      sql: |
+        SELECT COUNT(*) AS order_count
+        FROM orders AS o
+        LEFT JOIN stores AS s ON s.store_id = o.store_id
+        WHERE s.region IS NULL OR s.region <> 'East'
+      columns:
+      - order_count
+      rows:
+      - - 7
+  expect_by_warehouse:
+    clickhouse:
+      verdict: not_available
+      reason: unsupported
+      result_fields:
+        rows: null
 - id: caller.p9b_text_word_contains_percent_underscore
   group: caller
   kind: query

@@ -647,10 +647,15 @@ print(result.verdict, result.rows_total)
   form passes a hidden name is named as the call wrote it, and `order` and `show` take that name;
   `same_as_metric` is a metric the caller may use, or null. Hiding is per table and column: a
   column of another table spelled like a hidden one is a different column, and a reply may show
-  it. Under a row condition, each version of a dated table (`valid:`) the condition applies to is tested on its
-  own: what a call reads from a looked-up version is shown only when that version passes the
-  condition, not when another version of the same member does. A version the condition hides
-  reads blank, as if it were not in the warehouse. A reply does not depend on the rows the
+  it. Under a row condition, a row is shown when its key leads to a member that passes the
+  condition. A row with a blank key is not shown, nor is one whose key has no row in the entity's
+  own table, also where the condition keeps blanks (`not in`, `!=`, `is null`): a view on
+  `customer` leaves out every order with no customer. A blank attribute of a member is tested as
+  in [`where`](#where): `tier not in (:tiers)` keeps a customer with no tier. Each version of a
+  dated table (`valid:`) the condition applies to is tested on its own: what a call reads from a
+  looked-up version is shown only when that version passes the condition, not when another version
+  of the same member does. A version the condition hides reads blank, as if it were not in the
+  warehouse. A reply does not depend on the rows the
   conditions hide, but for [what they do not hide](#what-row-conditions-do-not-hide). A condition tested through a dated table is
   tested at the row's own moment in the package's `timezone`; `values` reads as of now, and
   tests its rows' way to the entity as of now too.
