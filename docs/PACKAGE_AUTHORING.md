@@ -419,8 +419,11 @@ measures:
   credit_balance: {is: last(balance_usd) as usd, empty: zero}
 ```
 
-- `0` means no row matched, and nothing else. Where rows matched and every value of theirs is
-  blank, the measure reads blank under either setting: a blank value is unknown, not zero.
+- `0` means no row matched inside coverage, and nothing else. Where rows matched and every value
+  of theirs is blank, the measure reads blank under either setting: a blank value is unknown, not
+  zero. An ungrained window that starts strictly after the table's coverage (`as_of`, clipped by
+  today, or `data_through` when `as_of` is not declared) also reads blank rather than fabricating
+  `0`.
 - The rows a measure matches are the ones the call's `where`, `for` and window leave, less the
   ones the measure's own `where` (in its line, or after its name in a formula) drops. For a
   snapshot measure they are the rows of the day read ([snapshot](#snapshot)).

@@ -59,7 +59,15 @@ from ._context import (
     whole_valued,
     written,
 )
-from ._coverage import Covering, cohort_unknown, past_coverage, unknown, unread
+from ._coverage import (
+    Covering,
+    cohort_unknown,
+    has_data_from,
+    past_coverage,
+    past_ungrained_coverage,
+    unknown,
+    unread,
+)
 from ._formula import (
     Atom,
     Converted,
@@ -120,6 +128,8 @@ class Grouped:
     # The additive atoms that are sums: they read blank where their rows' values are all blank,
     # so a 0 of theirs needs a group they have no row in.
     summed: frozenset[Atom] = frozenset()
+    # Optional coverage guard per summed atom: a missing row reads 0 only when the guard holds.
+    summed_guards: dict[Atom, SqlExpr] = field(default_factory=dict)
 
     periods_filled: bool = False
     # What shows a row of the table read, under a row condition; and whether a group column is
@@ -289,7 +299,14 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     conditions = leaf_conditions(reader, leaves)
     aggregates = {leaf: reader.aggregate(leaf, conditions[leaf]) for leaf in leaves}
     for leaf, (value, additive) in aggregates.items():
-        if additive and _not_known(ctx, shape, leaf):  # no row says nothing: blank, never 0
+        if additive and (
+            _not_known(ctx, shape, leaf)
+            or (
+                _empty(ctx, leaf) == "zero"
+                and shape.filters
+                and past_ungrained_coverage(ctx, leaf.measure, shape.window, shape.grain)
+            )
+        ):  # no row says nothing: blank, never 0
             aggregates[leaf] = _blank_over_no_rows(value, _each_row(conditions[leaf])), False
     # A statistic over periods must see an observed period in which only the measure's
     # own condition failed when that period contributes zero.
@@ -300,14 +317,25 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     base = reader.source.select([])
     values: dict[Atom, SqlExpr] = {}
     summed: set[Atom] = set()
+    summed_guards: dict[Atom, SqlExpr] = {}
     for leaf, (value, additive) in aggregates.items():
         if additive and not _is_count(value):
             summed.add(leaf)
+            guard = (
+                has_data_from(ctx, leaf.measure, shape.window, shape.grain)
+                if _empty(ctx, leaf) == "zero" and shape.filters
+                else None
+            )
+            if guard is not None:
+                summed_guards[leaf] = guard
             # The rows this measure counts: the statement's own, unless the measure keeps fewer
             # of them than its neighbours in this SELECT (its own condition, or a metric's).
             test = conditions[leaf] if keep_periods or len(leaves) > 1 else None
             if test is not None or not reader.keys:
-                value = zero_where_no_row(ctx, value, no_row(SqlCall("COUNT", [_each_row(test)])))
+                none: SqlExpr = no_row(SqlCall("COUNT", [_each_row(test)]))
+                if guard is not None:
+                    none = SqlBinary(none, "AND", guard)
+                value = zero_where_no_row(ctx, value, none)
         values[leaf] = value
     return Grouped(
         base,
@@ -315,6 +343,7 @@ def _part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         values,
         {leaf: add for leaf, (_, add) in aggregates.items()},
         frozenset(summed),
+        summed_guards,
         shown=reader.source.shown(),
         guarded=reader.guarded,
     )
@@ -940,7 +969,18 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
     fields += [SqlField(value, f"v{j}") for j, (value, _) in enumerate(picks.values())]
     # A balance with empty: zero counts the rows its own condition keeps on the day read.
     not_known = {leaf for leaf in leaves if _not_known(ctx, shape, leaf)}
-    zero = {leaf for leaf in leaves if _empty(ctx, leaf) == "zero" and leaf not in not_known}
+    past = {
+        leaf
+        for leaf in leaves
+        if _empty(ctx, leaf) == "zero"
+        and shape.filters
+        and past_ungrained_coverage(ctx, leaf.measure, shape.window, shape.grain)
+    }
+    zero = {
+        leaf
+        for leaf in leaves
+        if _empty(ctx, leaf) == "zero" and leaf not in not_known and leaf not in past
+    }
     fields += [
         SqlField(_each_row(test), f"c{leaves.index(leaf)}")
         for leaf, test in conditions.items()
@@ -989,6 +1029,7 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
         source = carried
     atoms: dict[Atom, SqlExpr] = {}
     additive: dict[Atom, bool] = {}
+    summed_guards: dict[Atom, SqlExpr] = {}
     for j, (leaf, (_, function)) in enumerate(picks.items()):
         value = col(source, f"v{j}")
         counted = SqlLiteral(1) if conditions[leaf] is None else col(source, f"c{j}")
@@ -1003,14 +1044,23 @@ def _snapshot_part(ctx: Ctx, shape: Shape, lead: RoutedMeasure, leaves: list[Lea
             atoms[leaf] = SqlCall("SUM", [value])
             if leaf in zero:
                 rows_read = SqlCall("COUNT", [counted])
-                atoms[leaf] = zero_where_no_row(ctx, atoms[leaf], no_row(rows_read))
+                none: SqlExpr = no_row(rows_read)
+                guard = (
+                    has_data_from(ctx, leaf.measure, shape.window, shape.grain)
+                    if shape.filters
+                    else None
+                )
+                if guard is not None:
+                    none = SqlBinary(none, "AND", guard)
+                    summed_guards[leaf] = guard
+                atoms[leaf] = zero_where_no_row(ctx, atoms[leaf], none)
         # A balance reads blank where it has no rows, unless its empty: says 0; a distinct count
         # reads 0.
         additive[leaf] = function == "count_distinct" or leaf in zero
         if leaf in not_known:
             atoms[leaf], additive[leaf] = _blank_over_no_rows(atoms[leaf], counted), False
     keys = [ReplayTimestamp.result(col(source, f"k{i}"), k) for i, k in enumerate(reader.keys)]
-    return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero))
+    return Grouped(replace(base, ctes=ctes), keys, atoms, additive, frozenset(zero), summed_guards)
 
 
 def _snapshot_days(
@@ -1135,7 +1185,12 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
             )
         inner_atoms.append(item)
     all_zero = bool(inner_atoms) and all(
-        isinstance(a, Leaf) and _empty(ctx, a) == "zero" and not _not_known(ctx, shape, a)
+        isinstance(a, Leaf)
+        and _empty(ctx, a) == "zero"
+        and not _not_known(ctx, shape, a)
+        and not (
+            shape.filters and past_ungrained_coverage(ctx, a.measure, shape.window, shape.grain)
+        )
         for a in inner_atoms
     )
     inner_shape = replace(
@@ -1184,7 +1239,24 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
     read = ReplayTimestamp.result(SqlIdentifier([values, "v"]), value)
     # A sum over members of measures that all set empty: zero reads 0 where no member has a row.
     zero = stat.stat == "sum" and all_zero
+    per_guard: SqlExpr | None = None
+    if zero and shape.filters:
+        seen_sources: set[tuple[str, str | None]] = set()
+        guards: list[SqlExpr] = []
+        for item in inner_atoms:
+            if not isinstance(item, Leaf):
+                continue
+            routed_m = ctx.measure(item.measure)
+            source_key = (routed_m.model, routed_m.clock)
+            if source_key in seen_sources:
+                continue
+            seen_sources.add(source_key)
+            guard = has_data_from(ctx, item.measure, shape.window, shape.grain)
+            if guard is not None:
+                guards.append(guard)
+        per_guard = all_of(guards)
     found: dict[Atom, SqlExpr] = {}
+    summed_guards: dict[Atom, SqlExpr] = {}
     for atom in atoms:
         if isinstance(atom, Members):
             found[atom] = SqlCall("COUNT", [counted])
@@ -1196,7 +1268,11 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
                 found[atom] = aggregate(ctx, stat.stat, read, None, stat.p, whole=whole)
             if zero:
                 members = SqlCall("COUNT", [counted])
-                found[atom] = zero_where_no_row(ctx, found[atom], no_row(members))
+                none: SqlExpr = no_row(members)
+                if per_guard is not None:
+                    none = SqlBinary(none, "AND", per_guard)
+                    summed_guards[atom] = per_guard
+                found[atom] = zero_where_no_row(ctx, found[atom], none)
     base = SqlSelect(
         select=[],
         from_table=SqlTableRef(values, values),
@@ -1204,7 +1280,15 @@ def _per_part(ctx: Ctx, shape: Shape, atoms: list[Atom]) -> Grouped:
         ctes=ctes,
     )
     sums = frozenset(atom for atom in atoms if zero and isinstance(atom, PerStat))
-    return Grouped(base, group, found, {atom: atom in sums for atom in atoms}, sums, periods_filled)
+    return Grouped(
+        base,
+        group,
+        found,
+        {atom: atom in sums for atom in atoms},
+        sums,
+        summed_guards,
+        periods_filled,
+    )
 
 
 # ---------------------------------------------------------------- side by side
@@ -1227,6 +1311,7 @@ def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
     # others): where a group has no row of that part, its sums read 0; where it has, their own
     # value, blank among them.
     summed = frozenset(atom for part in built for atom in part.summed)
+    summed_guards = {atom: guard for part in built for atom, guard in part.summed_guards.items()}
     marked = [r for r, part in enumerate(built) if part.summed]
     branches = []
     if ctx.package.warehouse == "postgres" and len(relations) > 2:
@@ -1263,7 +1348,10 @@ def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         top = ctx.dialect.greatest(held) if of_a_dimension(ctx, atom) else SqlCall("MAX", [held])
         if atom in summed:
             rows = SqlCall("COUNT", [SqlIdentifier([stacked, f"n{owned[atom]}"])])
-            atoms[atom] = zero_where_no_row(ctx, top, no_row(rows))
+            none: SqlExpr = no_row(rows)
+            if atom in summed_guards:
+                none = SqlBinary(none, "AND", summed_guards[atom])
+            atoms[atom] = zero_where_no_row(ctx, top, none)
         elif additive[atom]:
             atoms[atom] = SqlCall("COALESCE", [top, SqlLiteral(0)])
         else:
@@ -1273,4 +1361,6 @@ def side_by_side(ctx: Ctx, shape: Shape, built: list[Grouped]) -> Grouped:
         for i, key in enumerate(built[0].keys)
     ]
     base = SqlSelect(select=[], from_table=SqlTableRef(stacked, stacked), ctes=ctes)
-    return Grouped(base, keys, atoms, additive, summed, all(p.periods_filled for p in built))
+    return Grouped(
+        base, keys, atoms, additive, summed, summed_guards, all(p.periods_filled for p in built)
+    )

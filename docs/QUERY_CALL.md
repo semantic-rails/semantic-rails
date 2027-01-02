@@ -800,8 +800,9 @@ way each entity was reached (`routing`), the scope of each `for` entry, how many
 left out or filled, the rows a lookup could not match (`unmatched`), and whether each column may be
 added up (`may_be_added_up`). A sum or difference is not marked so when a measure in it reads blank
 where no row matched: its row is blank there, while the total counts the other side. Nor is `previous`
-across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label: `as percent` is a label
-for display; the value stays a fraction (0.5, not 50). `render_text(result)` prints it as text,
+across groups without `fill: zero`: a group with earlier rows only is not listed. A column's `unit` is the definition's label (a metric without `as <unit>` inherits the unit of the measure or metric it filters or aggregates): `as percent` is a label
+for display; the value stays a fraction (0.5, not 50), and `render_text(result)` prints the unit in
+the column header (`delivery_rate (percent)`). `render_text(result)` prints it as text,
 compact by default; `include` adds the definitions used, the tables read and the SQL: the
 answer's, and that of each [statement beside it](#the-statements-a-call-runs).
 
@@ -980,8 +981,8 @@ In a query reply, the measure and metric records in `definitions_used` carry eac
 owner that is set. In a package check, model-specific findings and check items carry the
 model's `technical_owner` when it has one.
 
-`values` lists the values of one attribute from the warehouse, each with a count, a page at a
-time; use it to write a `where` with a value that exists.
+`values` lists the values of one entity, dimension or attribute from the warehouse, each with a
+count, a page at a time; use it to write a `where` with a value that exists.
 
 ```python
 from semantic_rails import load_package, values

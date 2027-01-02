@@ -245,6 +245,20 @@ def test_values_returns_a_page_of_an_attributes_values(typed):
     )
 
 
+def test_values_accepts_an_entity_name(typed):
+    client, _ = typed
+    result = client.call("values", {"name": "account"})
+    assert result.get("isError") is False
+    page = result["structuredContent"]
+    assert (page["name"], page["count_of"], page["refusal"], page["warehouse_error"]) == (
+        "account",
+        "account",
+        None,
+        None,
+    )
+    assert page["total"] > 0 and page["values"]
+
+
 # ---------------------------------------------------------------- What is a tool error
 FAULTS_OF_SECTION_1_10 = [
     ("a_limit_as_text", {"limit": "50"}, "limit"),

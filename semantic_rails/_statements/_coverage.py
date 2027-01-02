@@ -23,7 +23,9 @@ from semantic_rails.sql_ast import (
     SqlBinary,
     SqlCase,
     SqlCaseWhen,
+    SqlExists,
     SqlExpr,
+    SqlField,
     SqlLiteral,
 )
 
@@ -85,7 +87,49 @@ def past_coverage(ctx: Ctx, name: str, window: Window) -> bool:
     last = ctx.model(ctx.measure(name).model).as_of
     if last is None or window.start is None:
         return False
-    return _dated(ctx, name) and window.start > last
+    return _dated(ctx, name) and window.start > min(last, ctx.now_local().date())
+
+
+def past_ungrained_coverage(ctx: Ctx, name: str, window: Window, grain: str | None) -> bool:
+    """Whether an ungrained window is statically known to start after a dated measure's
+    coverage: after its declared `as_of` (clipped by today), or after today when undeclared."""
+    if grain is not None or window.start is None or not _dated(ctx, name):
+        return False
+    if past_coverage(ctx, name, window):
+        return True
+    model = ctx.model(ctx.measure(name).model)
+    return model.as_of is None and not model.from_loads and window.start > ctx.now_local().date()
+
+
+def has_data_from(ctx: Ctx, name: str, window: Window, grain: str | None) -> SqlExpr | None:
+    """For an ungrained window on a dated table with no declared coverage, an EXISTS test that
+    holds when the table has a caller-visible row on or after the window's first day (up to now).
+    None when declared coverage, a grain, or no window start governs the read instead."""
+    if grain is not None or window.start is None or not _dated(ctx, name):
+        return None
+    measure = ctx.measure(name)
+    model = ctx.model(measure.model)
+    if model.as_of is not None or model.from_loads or window.start > ctx.now_local().date():
+        return None
+    from ._frame import clock_of
+    from ._source import Source
+
+    source = Source(ctx, measure.model)
+    clock = clock_of(ctx, source, measure)
+    if clock is None:
+        return None
+    local = ctx.local(clock)
+    source.apply_view(local)
+    at_or_after = ctx.window_conditions(local, Window(window.start, None))
+    check_local = local
+    if isinstance(ctx.dialect, ClickHouseDialect):
+        held = ctx.dialect.held_wall_time(local)
+        if held is not None:
+            check_local = held[0]
+    at_or_before = SqlBinary(ctx.dialect.timestamp_cast(check_local), "<=", ctx.now_literal())
+    return SqlExists(
+        source.select([SqlField(SqlLiteral(1), "one")], where=[*at_or_after, at_or_before])
+    )
 
 
 def cohort_unknown(ctx: Ctx, entries: Iterable[ForEntry]) -> bool:
@@ -154,4 +198,13 @@ class Covering:
         return ReplayTimestamp.result(SqlCase([SqlCaseWhen(test, value)]), value)
 
 
-__all__ = ["Covering", "cohort_unknown", "covered_from", "past_coverage", "unknown", "unread"]
+__all__ = [
+    "Covering",
+    "cohort_unknown",
+    "covered_from",
+    "has_data_from",
+    "past_coverage",
+    "past_ungrained_coverage",
+    "unknown",
+    "unread",
+]
