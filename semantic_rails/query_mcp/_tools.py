@@ -140,8 +140,8 @@ CATALOG_DESCRIPTION = (
     "Search names, descriptions or source columns. Use an exact name for full details."
 )
 VALUES_DESCRIPTION = (
-    "List the values of one attribute (entity.attribute), with how many members hold each, "
-    "a page at a time."
+    "List the values of one entity, dimension or attribute (entity.attribute), with how many "
+    "members hold each, a page at a time."
 )
 
 
@@ -409,7 +409,7 @@ def tools(loaded: Loaded, operator: Operator) -> list[Tool]:
             {
                 "type": "object",
                 "properties": {
-                    "name": {**text, "description": "As a call writes it: account.plan"},
+                    "name": {**text, "description": "As a call writes it: account.plan or plan"},
                     "search": {**text, "description": "Keep values that hold this text"},
                     "limit": {"type": "integer", "description": "At least 1; default 50"},
                     "offset": {"type": "integer", "description": "Default 0"},
@@ -486,8 +486,8 @@ VALUES_ARGUMENTS = (
     Argument(
         "name",
         str,
-        "name is an attribute's or dimension's name, as text, and is required.",
-        'send name as catalog lists it: "account.plan".',
+        "name is an entity's, attribute's or dimension's name, as text, and is required.",
+        'send name as catalog lists it: "account.plan" or "account".',
         required=True,
     ),
     Argument("search", str, "search is text.", 'send search as a string: "pro".'),

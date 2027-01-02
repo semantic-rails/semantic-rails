@@ -727,6 +727,11 @@ def _value_tables(loaded: LoadedPackage, reference: Reference) -> list[str] | No
         if steps[0] in entities:
             found = own_table(loaded, steps[0])
             return None if found is None else [found]
+        if steps[0] in by_role:
+            holders = [
+                m for m, d in loaded.models.items() if any(k.role == steps[0] for k in d.keys)
+            ]
+            return holders or None
         listed = [m for m, d in loaded.models.items() if steps[0] in d.dimensions]
         return listed or None
     passed: list[str] = []

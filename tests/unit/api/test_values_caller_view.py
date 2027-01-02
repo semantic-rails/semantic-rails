@@ -280,3 +280,28 @@ def test_a_name_that_is_no_attribute_is_refused_with_not_permitted_null(pkg, vie
     assert (page.refusal.code, page.refusal.not_permitted) == ("not_an_attribute", None)
     assert page.model_dump(mode="json")["refusal"]["not_permitted"] is None
     assert page.values == [] and fake.calls == []
+
+
+def test_an_entity_name_respects_caller_view_row_conditions_and_hidden_names(pkg):
+    fake = Recording(supports_parameters=True)
+    # account cannot reach user under ON_USER -> not_permitted, nothing sent
+    not_permitted(
+        values(pkg, "account", connection=fake, caller_view=ON_USER),
+        "account",
+        "cannot_reach",
+        "user",
+    )
+    assert fake.calls == []
+    # hidden entity -> not_permitted, nothing sent
+    not_permitted(
+        values(pkg, "account", connection=fake, caller_view=hide("account")),
+        "account",
+        "hidden_name",
+        None,
+    )
+    assert fake.calls == []
+    # entity with row condition on itself -> binds parameter safely
+    page = values(pkg, "account", connection=fake, caller_view=ON_ACCOUNT)
+    assert page.refusal is None and fake.calls
+    sql, params = fake.calls[0]
+    assert SECRET in list(params) and SECRET not in sql

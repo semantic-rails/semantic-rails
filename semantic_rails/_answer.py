@@ -978,7 +978,7 @@ class _Shape:
             basis="composed" if metric.composed else "defined",
             definition=None if metric.composed else metric.name,
             type=kind,
-            unit=self._formula_unit(formula) if metric.composed else self._unit(metric.name),
+            unit=self._formula_unit(formula),
             clock=clock,
             computed_over=self._computed_over(formula),
             per=per_value,
@@ -1031,23 +1031,24 @@ class _Shape:
                     fed[table] = sorted(set(fed.get(table, [])) | set(read))
         return lineage
 
-    def _formula_unit(self, node: Any) -> str | None:
-        """A composed formula's unit: a unit carries through a statistic and a time function,
-        and through `+` and `-` of operands with the same unit, never through `*` or `/`."""
+    def _formula_unit(self, node: Any, _seen: frozenset[str] = frozenset()) -> str | None:
+        """A column formula's unit: an explicit `as <unit>` wins; otherwise a unit carries through
+        a filtered or referenced metric, a statistic and a time function, and through `+` and `-`
+        of operands with the same unit, never through `*` or `/`."""
         if isinstance(node, MetricLine):
-            return node.unit or self._formula_unit(node.formula)
+            return node.unit or self._formula_unit(node.formula, _seen)
         if isinstance(node, NameRef):
             unit = self._unit(node.name)
-            if unit is None and node.name in self.loaded.metrics:
-                return self._formula_unit(self.loaded.metrics[node.name].tree)
+            if unit is None and node.name in self.loaded.metrics and node.name not in _seen:
+                return self._formula_unit(self.loaded.metrics[node.name].tree, _seen | {node.name})
             return unit
         if isinstance(node, Statistic | TimeFunction | At):
-            return self._formula_unit(node.input)
+            return self._formula_unit(node.input, _seen)
         if isinstance(node, Negative):
-            return self._formula_unit(node.operand)
+            return self._formula_unit(node.operand, _seen)
         if isinstance(node, Arithmetic) and node.op in ("+", "-"):
-            left = self._formula_unit(node.left)
-            return left if left == self._formula_unit(node.right) else None
+            left = self._formula_unit(node.left, _seen)
+            return left if left == self._formula_unit(node.right, _seen) else None
         return None
 
     def _expanded(self, formula: Any) -> Any:

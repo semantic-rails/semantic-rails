@@ -188,14 +188,24 @@ def _listing(loaded: LoadedPackage, name: str, view: CallerView | None) -> _List
     steps = [step.name for step in reference.steps]
     anchor: str | None = None
     if len(steps) == 1:
-        holders = [
-            m for m, d in loaded.models.items() if steps[0] in d.dimensions or steps[0] in d.derived
-        ]
-        if len(holders) == 1 and steps[0] in loaded.models[holders[0]].dimensions:
-            anchor = holders[0]
+        if steps[0] in entities:
+            anchor = own_table(loaded, steps[0])
+        elif steps[0] in by_role:
+            holders = [
+                m for m, d in loaded.models.items() if any(k.role == steps[0] for k in d.keys)
+            ]
+            anchor = holders[0] if len(holders) == 1 else None
+        else:
+            holders = [
+                m
+                for m, d in loaded.models.items()
+                if steps[0] in d.dimensions or steps[0] in d.derived
+            ]
+            if len(holders) == 1 and steps[0] in loaded.models[holders[0]].dimensions:
+                anchor = holders[0]
     elif steps[0] in entities:
         if len(steps) == 2:
-            anchor = entities[steps[0]].attributes.get(steps[1])
+            anchor = entities[steps[0]].attributes.get(steps[1]) or own_table(loaded, steps[0])
         else:
             anchor = own_table(loaded, steps[0])
     elif steps[0] in by_role:
@@ -207,9 +217,9 @@ def _listing(loaded: LoadedPackage, name: str, view: CallerView | None) -> _List
         got = resolve_reference(loaded, anchor, reference, place="by")
     except Exception:  # noqa: BLE001 - a name the router cannot read lists nothing
         return _not_an_attribute(loaded, name, view)
-    if not isinstance(got, Reading) or got.reads not in ("attribute", "dimension"):
+    if not isinstance(got, Reading) or got.reads not in ("attribute", "dimension", "key"):
         return _not_an_attribute(loaded, name, view)
-    if got.reads == "dimension":
+    if got.reads in ("dimension", "key"):
         return _Listing(anchor, got, _own_entity(loaded, anchor))
     return _Listing(anchor, got, got.entity)
 
@@ -240,29 +250,38 @@ def _not_an_attribute(loaded: LoadedPackage, name: str, view: CallerView | None)
     import difflib
 
     from semantic_rails._catalog import catalog_entries
+    from semantic_rails.seam import own_table
 
     names = sorted(
         {
             e.name
             for e in catalog_entries(loaded.whole or loaded, view, names_only=True)
             if e.kind in ("attribute", "dimension", "role")
+            or (e.kind == "entity" and own_table(loaded, e.name) is not None)
         }
     )
     # never the name refused itself: a dimension several tables list is in the catalog
     closest = difflib.get_close_matches(name, [n for n in names if n != name], n=3, cutoff=0.5)
     listing = [m for m in loaded.models.values() if name in m.dimensions or name in m.derived]
     several = name in names and len(listing) > 1
+    no_members = (
+        name in loaded.graph.entities
+        and name not in loaded.unknown
+        and own_table(loaded, name) is None
+    )
     return ListRefusal(
         code="not_an_attribute",
         message=(
             f"{name} is a dimension that several tables list, so it names no one list of values."
             if several
-            else f"{name} is not an attribute or a dimension whose values can be listed."
+            else f"{name} has no table that lists its members, so its values cannot be listed."
+            if no_members
+            else f"{name} is not an entity, attribute or dimension whose values can be listed."
         ),
         fix=(
             "closest names: " + ", ".join(closest)
             if closest
-            else "call catalog() with kind attribute or dimension for the names values takes"
+            else "call catalog() with kind entity, attribute or dimension for the names values takes"
         ),
     )
 
@@ -394,7 +413,9 @@ def _member(ctx: Any, source: Any, found: _Listing, moment: SqlExpr) -> SqlExpr 
     if found.count_of is None:
         return None
     reading = found.reading
-    if reading.way is None:  # the table's own dimension: its own entity's key
+    if (
+        reading.way is None or reading.reads == "key"
+    ):  # own dimension or key: the table's own entity
         columns = ctx.entity_key(found.anchor, found.count_of)
         if columns is None or len(columns) != 1:
             return None

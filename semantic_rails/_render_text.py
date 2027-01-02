@@ -415,10 +415,16 @@ def _rows_line(r: QueryResult) -> list[str]:
 def _table(r: QueryResult) -> list[str]:
     if not r.rows:
         return []
-    heads = [c.name for c in r.columns]
+    heads = [_head(c) for c in r.columns]
     right = [_right_aligned(c) for c in r.columns]
     cells = ([_cell(c, v) for c, v in zip(r.columns, row, strict=False)] for row in r.rows)
     return table(heads, cells, right)
+
+
+def _head(column: ResultColumn) -> str:
+    if isinstance(column, ValueColumn) and column.unit is not None:
+        return f"{column.name} ({column.unit})"
+    return column.name
 
 
 def _right_aligned(column: ResultColumn) -> bool:

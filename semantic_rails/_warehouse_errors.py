@@ -64,8 +64,26 @@ def driver_kind(
     return default
 
 
+# DuckDB appends a fuzzy `Did you mean "<other>"?` line to missing-table CatalogExceptions.
+# Table names come from package declarations, so suggesting an unrelated warehouse table misleads.
+_DUCKDB_DID_YOU_MEAN = re.compile(r'\nDid you mean "[^"\n]*"\?')
+
+
+def _duckdb_catalog_text(fault: BaseException, text: str) -> str:
+    catalog_error = getattr(sys.modules.get("duckdb"), "CatalogException", None)
+    if (
+        catalog_error is not None
+        and isinstance(fault, catalog_error)
+        and "Table with name " in text
+        and " does not exist!" in text
+    ):
+        return _DUCKDB_DID_YOU_MEAN.sub("", text)
+    return text
+
+
 def warehouse_text(fault: BaseException) -> str:
-    """The warehouse's or the adapter's own text for `fault`, unchanged.
+    """The warehouse's or the adapter's own text for `fault`, unchanged except that DuckDB's
+    fuzzy `Did you mean "..."?` table suggestion is removed when a declared table is missing.
 
     A `SemanticLayerError` the adapter raised itself (a refused option, a missing variable, a
     driver that is not installed) carries no driver text; its own sentence, which the adapter writes
@@ -85,7 +103,8 @@ def warehouse_text(fault: BaseException) -> str:
             )
     if type(root).__module__ == "builtins" or isinstance(root, ValidationError):
         return _python_text(root)
-    return str(root).strip() or type(root).__name__
+    text = str(root).strip()
+    return _duckdb_catalog_text(root, text) if text else type(root).__name__
 
 
 def _python_text(fault: BaseException) -> str:

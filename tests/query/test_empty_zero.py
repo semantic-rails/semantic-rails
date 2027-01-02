@@ -140,12 +140,35 @@ def test_total_after_data_through(verifier_warehouse, saas_package):
     }
     reply = query(saas_package, call, connection=verifier_warehouse.connection)
     assert reply.verdict == "defined", (reply.message, reply.warehouse_error)
-    assert [[_number(v) for v in row] for row in reply.rows] == [[0, 0, None]]
+    # A count keeps 0; empty: zero reads blank past data_through rather than fabricating 0.
+    assert [[_number(v) for v in row] for row in reply.rows] == [[0, None, None]]
     assert str(reply.time.data_through) == "2026-03-03"
     assert [(str(p.period), p.why) for p in reply.time.partial_periods] == [
         ("2026-04-01", "data_not_through")
     ]
     assert "last day (2026-03-03) for events, credits_zero, credits_blank." in render_text(reply)
+
+    # A quiet month inside coverage, and a partially overlapping window with an empty filter,
+    # still read 0 for empty: zero.
+    quiet = query(
+        saas_package,
+        {
+            "metrics": ["credits_zero", "base_mrr", "mrr_per_account", "credits_per_account"],
+            "time": {"from": "2026-02", "to": "2026-02"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert [[_number(v) for v in row] for row in quiet.rows] == [[0, 0, 0, 0]]
+    partial_empty = query(
+        saas_package,
+        {
+            "metrics": ["credits_zero"],
+            "where": ["kind = 'none'"],
+            "time": {"from": "2026-03-03", "to": "2026-04-30"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert [[_number(v) for v in row] for row in partial_empty.rows] == [[0]]
 
     # A window ending on the last day is covered. Starting there and ending later is partial.
     for end, marked in (("2026-03-03", False), ("2026-03-04", True)):
@@ -153,6 +176,7 @@ def test_total_after_data_through(verifier_warehouse, saas_package):
         reply = query(
             saas_package, {**call, "time": window}, connection=verifier_warehouse.connection
         )
+        assert [[_number(v) for v in row] for row in reply.rows] == [[1, 1, 1]]
         assert [p.why for p in reply.time.partial_periods] == (
             ["data_not_through"] if marked else []
         )
@@ -163,15 +187,71 @@ def test_total_after_data_through(verifier_warehouse, saas_package):
     reply = query(saas_package, call, connection=verifier_warehouse.connection)
     assert [[_number(v) for v in row] for row in reply.rows] == [[0, 130]]
     assert "last day (2026-03-03) for events." in render_text(reply)
-    # After both tables' last days, each measure is named with its own.
-    reply = query(
+    # Multi-table grouped query on March 31: credits_zero is past usage's data_through -> blank.
+    mixed_grouped = query(
         saas_package,
-        {**call, "time": {"from": "2026-04", "to": "2026-04"}},
+        {
+            "metrics": ["credits_zero", "base_mrr"],
+            "by": ["account"],
+            "time": {"from": "2026-03-31", "to": "2026-03-31"},
+        },
         connection=verifier_warehouse.connection,
     )
+    assert [[_number(v) for v in row] for row in mixed_grouped.rows] == [
+        [1, None, 130],
+        [3, None, None],
+    ]
+    assert mixed_grouped.columns[1].total is None
+    # Single-table grouped query past data_through returns no rows; include_empty returns blank.
+    grouped_after = query(
+        saas_package,
+        {
+            "metrics": ["base_mrr"],
+            "by": ["account"],
+            "time": {"from": "2026-04", "to": "2026-04"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert grouped_after.rows == []
+    included_after = query(
+        saas_package,
+        {
+            "metrics": ["base_mrr"],
+            "by": ["account"],
+            "include_empty": True,
+            "time": {"from": "2026-04", "to": "2026-04"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert [[_number(v) for v in row] for row in included_after.rows] == [
+        [1, None],
+        [2, None],
+        [3, None],
+        [4, None],
+    ]
+    # After both tables' last days, each measure is named with its own and empty: zero reads blank.
+    reply = query(
+        saas_package,
+        {
+            "metrics": ["events", "base_mrr", "mrr_per_account", "credits_per_account"],
+            "time": {"from": "2026-04", "to": "2026-04"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert [[_number(v) for v in row] for row in reply.rows] == [[0, None, None, None]]
     text = render_text(reply)
-    assert "last day (2026-03-03) for events." in text
-    assert "last day (2026-03-31) for base_mrr." in text
+    assert "last day (2026-03-03) for events" in text
+    assert "last day (2026-03-31) for base_mrr" in text
+    # At month grain with fill: zero, unloaded April is omitted as before.
+    grained = query(
+        saas_package,
+        {
+            "metrics": ["base_mrr"],
+            "time": {"from": "2026-04", "to": "2026-04", "grain": "month", "fill": "zero"},
+        },
+        connection=verifier_warehouse.connection,
+    )
+    assert grained.rows == []
 
 
 def test_groups_with_no_row_beside_other_tables(saas):

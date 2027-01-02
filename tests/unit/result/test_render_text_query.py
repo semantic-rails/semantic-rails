@@ -562,3 +562,14 @@ def test_the_next_page_line_gives_the_offset_to_send(ex):
 def test_the_sql_is_printed_as_the_result_holds_it(ex):
     j = ex.reply_6_1()
     assert j["sql"] in text_of(j)
+
+
+def test_value_column_header_shows_unit_without_rounding_float(ex):
+    j = ex.reply_6_2()
+    j["columns"][-1]["unit"] = "percent"
+    j["rows"][0][-1] = 11 / 12
+    text = render_text(QueryResult.model_validate(j))
+    assert f"{j['columns'][-1]['name']} (percent)" in text
+    assert "0.9166666666666666" in text
+    # Columns without a unit keep their bare name in the header.
+    assert f"{j['columns'][1]['name']} (" not in text
