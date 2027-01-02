@@ -42,8 +42,12 @@ def _passes(way: EntityWay, names: frozenset[str]) -> bool:
     return any(hop.name in names or hop.entity in names for hop in way.hops)
 
 
+_MAX_SHADOWED_WAYS = 64
+
+
 def _shadowed_ways(package: LoadedPackage, model: str, entity: str) -> tuple[EntityWay, ...]:
-    """Indirect plain ways to an entity when `model` holds its own plain key for `entity`."""
+    """Indirect plain ways to an entity when `model` holds its own plain key for `entity`,
+    bounded to `_MAX_SHADOWED_WAYS` paths."""
     defn = package.models[model]
     package.graph.entities[entity]
     plain = _plain_keys(defn)
@@ -62,6 +66,8 @@ def _shadowed_ways(package: LoadedPackage, model: str, entity: str) -> tuple[Ent
             ways.setdefault(
                 tuple((h.model, h.columns) for h in hops), EntityWay(model, entity, hops)
             )
+            if len(ways) >= _MAX_SHADOWED_WAYS:
+                return tuple(ways.values())
     return tuple(ways.values())
 
 

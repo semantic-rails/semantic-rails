@@ -117,7 +117,8 @@ def _days(reply):
     ],
 )
 def test_a_call_of_balances_gives_the_last_day_of_their_tables(ask, verifier_warehouse, call, days):
-    reply = ask(*call.pop("metrics"), **call)
+    rest = dict(call)
+    reply = ask(*rest.pop("metrics"), **rest)
     assert _days(reply) == days
     assert str(reply.time.data_through) == min(days)
     assert {m.data_through_from for m in reply.time.measures} == {"last_row"}
@@ -141,7 +142,8 @@ def test_a_call_of_balances_gives_the_last_day_of_their_tables(ask, verifier_war
     ],
 )
 def test_any_other_call_with_no_window_and_no_grain_has_none(ask, call):
-    reply = ask(*call.pop("metrics"), **call)
+    rest = dict(call)
+    reply = ask(*rest.pop("metrics"), **rest)
     assert _days(reply) == [None] * len(reply.time.measures)
     assert reply.time.data_through is None
     assert {m.data_through_from for m in reply.time.measures} == {None}

@@ -389,3 +389,50 @@ def test_shadowed_ways_lists_indirect_paths_without_changing_plain_ways(held_mid
     ] == [["order", "store"]]
     # When the model does not hold an own key for the target entity, shadowed_ways is empty.
     assert shadowed_ways(held_midway, "deliveries", "region") == ()
+
+
+def test_shadowed_ways_stops_at_path_cap_on_dense_diamond_graph():
+    from semantic_rails._routing.ways import _MAX_SHADOWED_WAYS, shadowed_ways
+    from semantic_rails.loader import load_package_texts
+
+    # 8-layer diamond: start -> (a0, b0) -> (a1, b1) -> ... -> target yields 2^8 = 256 paths.
+    layers = 8
+    entities = ["fact", "target"] + [f"n{i}_{side}" for i in range(layers) for side in ("a", "b")]
+    links = ["  fact -> target: facts"]
+    models = {
+        "target": "table: target\nkeys: {id: primary target}\n",
+    }
+    # fact holds own keys for target and both layer-0 nodes
+    fact_keys = ["fact_id: primary fact", "target_id: foreign target"]
+    for side in ("a", "b"):
+        fact_keys.append(f"n0_{side}_id: foreign n0_{side}")
+        links.append(f"  fact -> n0_{side}: facts")
+    models["facts"] = f"table: facts\nkeys: {{{', '.join(fact_keys)}}}\n"
+    for i in range(layers):
+        for side in ("a", "b"):
+            node = f"n{i}_{side}"
+            if i + 1 < layers:
+                nxt_a, nxt_b = f"n{i + 1}_a", f"n{i + 1}_b"
+                models[node] = (
+                    f"table: {node}\n"
+                    f"keys: {{id: primary {node}, a_id: foreign {nxt_a}, b_id: foreign {nxt_b}}}\n"
+                )
+                links.append(f"  {node} -> {nxt_a}: {node}")
+                links.append(f"  {node} -> {nxt_b}: {node}")
+            else:
+                models[node] = (
+                    f"table: {node}\nkeys: {{id: primary {node}, target_id: foreign target}}\n"
+                )
+                links.append(f"  {node} -> target: {node}")
+
+    files = {
+        "package.yml": "package: diamond\nwarehouse: duckdb\nschema: main\n",
+        "graph.yml": f"entities: [{', '.join(entities)}]\nlinks:\n" + "\n".join(links) + "\n",
+        **{f"models/{name}.yml": text for name, text in models.items()},
+    }
+    loaded = load_package_texts(files, root="diamond")
+    assert loaded.package is not None, [f"{f.code}: {f.problem}" for f in loaded.findings]
+    package = loaded.package._loaded
+    assert len(plain_ways(package, "facts", "target")) == 1
+    found = shadowed_ways(package, "facts", "target")
+    assert len(found) == _MAX_SHADOWED_WAYS

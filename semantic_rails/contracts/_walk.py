@@ -468,7 +468,12 @@ class _Walker:
         reading = resolve_reference(self.package, model, argument, place="measure")
         ways: list[EntityWay] = []
         if isinstance(reading, Reading):
-            ways = [w for w in (reading.way, *reading.ways) if w is not None]
+            plain = (
+                plain_ways(self.package, model, reading.entity)
+                if reading.entity is not None
+                else ()
+            )
+            ways = [w for w in (reading.way, *plain) if w is not None]
         elif len(steps) == 1 and steps[0].name in self.package.graph.entities:
             ways = list(plain_ways(self.package, model, steps[0].name))
         return list(_unique_ways(ways)) or [None]
