@@ -231,6 +231,19 @@ def blank_on_blank(expr: Any) -> bool:
     return False
 
 
+def blank_without_a_row(expr: Any) -> bool:
+    """Whether ``expr`` is blank when every column it reads is, as they are of a row that a LEFT
+    join did not find. A CASE none of whose tests holds there gives its ELSE."""
+    if isinstance(expr, SqlLiteral):
+        return expr.value is None
+    if isinstance(expr, SqlCase):
+        tests = (when.condition for when in expr.whens)
+        return all(map(blank_without_a_row, tests)) and (
+            expr.else_expr is None or blank_without_a_row(expr.else_expr)
+        )
+    return blank_on_blank(expr) and bool(aliases_in(expr))
+
+
 def aliases_in(expr: Any) -> list[str]:
     """The aliases an expression reads in its own scope, each once, in order."""
     return list(
@@ -358,14 +371,15 @@ class Shown:
 
     def _is_guarded(self, case: Any) -> bool:
         """Whether ``case`` is one this class wrote: its condition is the tests on the counted row,
-        or a looked-up row's where there are none."""
+        or where there are none, every test on the looked-up rows its value reads. A CASE that
+        only asks whether a row was found (``Source.column``) is not."""
         if not isinstance(case, SqlCase):
             return False
         made = conjuncts(case.whens[0].condition)
         mine = [*self.tests, *(test for tests in self.lookups.values() for test in tests)]
         return (
             len(case.whens) == 1
-            and all(test in made for test in self.tests)
+            and all(test in made for test in self.tests or self._tests_of(case.whens[0].result))
             and all(test in mine for test in made)
         )
 

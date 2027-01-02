@@ -3,7 +3,8 @@
 A way's first hop is the counted row's own key; each later hop looks up the model that carries the
 next key, on that model's own key for the entity before it. An attribute is read from its supplier,
 looked up on the supplier's key; nothing is looked up when the row already is the entity's own row,
-so a key-only read joins nothing. Every lookup is a LEFT join on every warehouse. A dated table is
+so a key-only read joins nothing. Every lookup is a LEFT join on every warehouse, and what is read of
+a row looked up is blank where there is no row, a derived column too. A dated table is
 read at a moment: a version covers it when its start is blank or at or before it, and its end blank
 or after it. An ``any()`` step reads the different members' values once each, so one counted row
 stands once in each group it reaches. What a way reads past an ``any()`` step is read inside the
@@ -52,7 +53,7 @@ from ._context import (
     written,
 )
 from ._lower import Column, condition, row_value
-from ._shown import Shown, aliases_in, conjuncts, plain_tests, renamed
+from ._shown import Shown, aliases_in, blank_without_a_row, conjuncts, plain_tests, renamed
 
 if TYPE_CHECKING:
     from semantic_rails.seam import TableCondition
@@ -66,6 +67,10 @@ class _Lookup:
     visibility: list[SqlExpr]
     shown: tuple[SqlExpr, ...] = ()  # what shows the row found (`_shown`)
     dates_in_where: bool = False
+    # The rows read before the join, and what is read of them by column: set when no part of the
+    # key is blank without a row, so that nothing in the join would tell whether one was found.
+    rows: Source | None = None
+    read: dict[tuple[str, bool], SqlExpr] = field(default_factory=dict)  # by name, in quotes
 
     def join(self) -> SqlJoin:
         dates = [] if self.dates_in_where else self.dates
@@ -109,6 +114,8 @@ class Source:
         self.alias = ctx.alias(model)
         self._steps: list[_Lookup | _Any] = []
         self._looked: dict[tuple[object, ...], _Lookup] = {}
+        self._read_first: dict[str, _Lookup] = {}  # by alias, the lookups with ``rows``
+        self._found: dict[str, SqlExpr] = {}  # by alias, the test that a row was looked up
         self._members: dict[tuple[object, ...], _Any] = {}
         self.where: list[SqlExpr] = []
         self._view_tests: list[SqlExpr] = []  # the caller's view's, each also in ``where``
@@ -126,14 +133,33 @@ class Source:
         *,
         quoted: bool = False,
     ) -> SqlExpr:
-        """A column of a model read under ``alias``; a derived column is its expression."""
+        """A column of a model read under ``alias``; a derived column is its expression. Without a
+        row looked up it is blank, as a column of the table is: an expression that makes a value of
+        blanks is computed only where a row was found."""
         alias = alias or self.alias
         model = model or self.model
+        first = self._read_first.get(alias)
+        if first is not None:
+            assert first.rows is not None
+            # only where an unquoted name is read in upper case are the two spellings two columns
+            quoted = quoted and self.ctx.dialect.folds_unquoted_to_upper
+            value = first.rows.column(name, quoted=quoted)
+            first.read[name, quoted] = value
+            return self._like(SqlIdentifier([alias, name], quoted=quoted), value)
         made_from = self.written_as(name, model)
         if made_from is None:
             return SqlIdentifier([alias, name], quoted=quoted)
         stored = Column(lambda real, *, quoted=False: SqlIdentifier([alias, real], quoted=quoted))
-        return row_value(self.ctx, made_from, stored)
+        value = row_value(self.ctx, made_from, stored)
+        found = self._found.get(alias)
+        if found is None or blank_without_a_row(value):
+            return value
+        return self._like(SqlCase([SqlCaseWhen(found, value)]), value)
+
+    def _like(self, made: SqlExpr, value: SqlExpr) -> SqlExpr:
+        """``made`` of ``value``, still known as a UTC time where the value is one, so that what
+        stands beside it is read in UTC too; in a UTC package every clock is."""
+        return made if self.ctx.zone == "UTC" else ReplayTimestamp.result(made, value)
 
     def written_as(self, name: str, model: str | None = None) -> Any | None:
         """What a derived column of ``model`` is written as, the columns it compares noted for the
@@ -180,10 +206,22 @@ class Source:
         lookup = self._looked.get(key)
         if lookup is None:
             alias = self.ctx.alias(model)
+            # A row found holds every part of its key, so a part that is blank without a row tells
+            # whether there is one.
+            held = next((c for c in on if blank_without_a_row(self.column(c, alias, model))), None)
+            if held is None:
+                table, tests = SqlTableRef(self.ctx.name(f"lookup_{model}"), alias), []
+                rows = Source(self.ctx, model)
+                rows.apply_view(None)
+                self._read_first[alias] = lookup = _Lookup(table, [], [], [], rows=rows)
+            else:
+                table, tests = lookup_source(self.ctx, alias, model, on, self.ctes)
+                lookup = _Lookup(table, [], [], tests, _shown_by(self.ctx, table, model, tests))
             keys: list[SqlExpr] = [
                 SqlBinary(self.column(column, alias, model), "=", value)
                 for column, value in zip(on, carried, strict=True)
             ]
+            self._found[alias] = _known(self.column(held or on[0], alias, model))
             dates = []
             if dated is not None:
                 if moment is None:
@@ -191,15 +229,16 @@ class Source:
                         None,
                         self.no_moment or "a dated step is read at a moment; this read has none",
                     )
+                for column in dated if held is None else ():
+                    in_quotes = column in self.ctx.model(model).valid_in_quotes
+                    self.column(column, alias, model, quoted=in_quotes)
                 dates = self.covers(alias, model, moment)
-            table, tests = lookup_source(self.ctx, alias, model, on, self.ctes)
-            shown = _shown_by(self.ctx, table, model, tests)
             if not seen_alone(self.ctx, model):
                 # Shown are the rows a row shown leads to: at its key and its moment, from a row
                 # that is itself shown.
                 before = [t for a in aliases_in(keys) for t in self._shown_on_the_way(a)]
-                shown = (*before, *keys, *dates)
-            lookup = _Lookup(table, keys, dates, tests, shown)
+                lookup.shown = (*before, *keys, *dates)
+            lookup.keys, lookup.dates = keys, dates
             self._steps.append(lookup)
             self._looked[key] = lookup
         if (
@@ -380,18 +419,15 @@ class Source:
             hops = reading.way.hops
             if at.alias == self.alias or len(hops) < 2:
                 return None
-            on = self.ctx.entity_key(at.model, hops[-2].entity)
-            if on is None:
-                return None
-            return SqlBinary(self.column(on[0], at.alias, at.model), "IS NOT", SqlLiteral(None))
+            return self._found.get(at.alias)
         entity = reading.entity or reading.way.entity
         own = self.ctx.entity_key(reading.supplier, entity)
         keys = self.carried_key(at)
         if own is None or (reading.supplier == at.model and own == at.columns):
-            return all_of([SqlBinary(key, "IS NOT", SqlLiteral(None)) for key in keys])
-        alias = self.look_up(reading.supplier, own, self.key_on(at, own, entity), moment)
-        column = self.column(own[0], alias, reading.supplier)
-        return SqlBinary(column, "IS NOT", SqlLiteral(None))
+            return all_of([_known(key) for key in keys])
+        return self._found[
+            self.look_up(reading.supplier, own, self.key_on(at, own, entity), moment)
+        ]
 
     def attribute(
         self,
@@ -418,16 +454,13 @@ class Source:
         if supplier == at.model and own == at.columns:
             value = self.column(columns[0], at.alias, supplier, quoted=quoted)
             if at.alias != self.alias:
-                return value  # a row looked up on its key: the key is there
+                return value  # a row looked up on its key
             # The counted row is the entity's own row: with a blank key it is no member and its
             # chain breaks at this step, so it reads blank and lands in the blank group, as a
             # filter leaves it untested.
-            known = all_of([SqlBinary(k, "IS NOT", SqlLiteral(None)) for k in self.carried_key(at)])
+            known = all_of([_known(key) for key in self.carried_key(at)])
             assert known is not None
-            made = SqlCase([SqlCaseWhen(known, value)])
-            # still known as a UTC time where the value is one, so that what stands beside it is
-            # read in UTC too; in a UTC package every clock is
-            return made if self.ctx.zone == "UTC" else ReplayTimestamp.result(made, value)
+            return self._like(SqlCase([SqlCaseWhen(known, value)]), value)
         if own is None:
             raise Unsupported(subject, f"{subject} is read on no key of {entity}")
         if moment is None and self.ctx.model(supplier).valid is not None:
@@ -479,13 +512,13 @@ class Source:
         keys = self.carried_key(at)
         if len(keys) != 1:
             raise Unsupported(entity, "a condition is read over a key of one column")
-        found: list[SqlExpr] = [SqlBinary(keys[0], "IS NOT", SqlLiteral(None))]
+        found: list[SqlExpr] = [_known(keys[0])]
         own = _own_table(self.ctx, entity)
         if own is not None and not (own == at.model and at.member is None):
             columns = self.ctx.entity_key(own, entity)
             assert columns is not None
             alias = self.look_up(own, columns, keys, moment, required=found)
-            found.append(SqlBinary(self.column(columns[0], alias, own), "IS NOT", SqlLiteral(None)))
+            found.append(self._found[alias])
 
         own_key = () if own is None else (self.ctx.entity_key(own, entity) or ())
 
@@ -534,6 +567,19 @@ class Source:
             joins.append(SqlJoin("LEFT", SqlTableRef(step.alias, step.alias), all_of(on)))
         return joins + self.joins_after
 
+    def lookup_ctes(self) -> list[SqlCte]:
+        """One CTE per table read before its lookup: what is read of its rows, computed there."""
+        return [
+            SqlCte(
+                lookup.table.name,
+                lookup.rows.select(
+                    [SqlField(value, c, quoted=q) for (c, q), value in lookup.read.items()]
+                ),
+            )
+            for lookup in self._read_first.values()
+            if lookup.rows is not None
+        ]
+
     def member_ctes(self) -> list[SqlCte]:
         """One CTE per ``any()`` step: the different (entity key, member values) pairs, with the
         dates of each version when the member table is dated."""
@@ -572,7 +618,7 @@ class Source:
             where=[*self.where, *where],
             group_by=list(group_by),
             having=list(having),
-            ctes=self.ctes + self.member_ctes(),
+            ctes=self.ctes + self.lookup_ctes() + self.member_ctes(),
             distinct=distinct,
         )
         shown = self.shown()
@@ -585,6 +631,10 @@ class Source:
         ]
         tests = [t if t in self._view_tests else shown.value(t) for t in made.where]
         return shown.fields(replace(made, joins=joins, where=tests))
+
+
+def _known(value: SqlExpr) -> SqlExpr:
+    return SqlBinary(value, "IS NOT", SqlLiteral(None))
 
 
 def conditions_on(ctx: Ctx, model: str) -> list[TableCondition]:
