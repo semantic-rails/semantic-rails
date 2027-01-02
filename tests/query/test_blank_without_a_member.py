@@ -77,6 +77,7 @@ KEYS = {
     "stored": "code",
     "concat": "concat('R-', cast(reader_no, 'varchar'))",
     "coalesce": "coalesce(code, 'none')",
+    "if": "if(code is null, 'none', code)",
 }
 
 
