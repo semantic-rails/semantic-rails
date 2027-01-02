@@ -659,6 +659,31 @@ def _without_composed(text: str, composed: Collection[str], models: Collection[s
     return re.sub(rf"""\b(?:AS |(?P<step>\w+)\.)["`]?(?:{names})\b["`]?""", kept, text)
 
 
+def _holds_a_name(text: str, names: Collection[str]) -> bool:
+    """Whether a text holds one of the names, whole: `kind` is not in `client_kind`. A name of
+    several words or with a sign in it (`client-kind`) is looked for as it is written."""
+    if not set(re.findall(r"\w+", text)).isdisjoint(names):
+        return True
+    return any(
+        re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
+        for name in names
+        if name and re.fullmatch(r"\w+", name) is None
+    )
+
+
+def error_names_hidden(
+    package: LoadedPackage, message: str | None, hidden: Collection[str]
+) -> bool:
+    """Whether the warehouse's own error text holds a hidden name or a column one stands for. The
+    text may offer a column that no statement reads, and need not name its table: DuckDB and
+    PostgreSQL offer the one spelled most like a missing column, in the table's own letters."""
+    if not message or not hidden:
+        return False
+    names = {name.split(".")[-1] for name in hidden}
+    names = names.union(*_columns_behind(package, hidden).values())
+    return _holds_a_name(message.casefold(), {name.casefold() for name in names})
+
+
 def shows_hidden_column(
     package: LoadedPackage,
     result: QueryResult,
@@ -671,6 +696,10 @@ def shows_hidden_column(
     hidden derived column. The lineage is asked first;
     each statement's text is read too, so nothing rests on the lineage being whole. `composed`
     are the call's composed names, which its statements write as their own."""
+    if result.warehouse_error is not None:
+        told = _without_composed(result.warehouse_error.message or "", composed, package.models)
+        if error_names_hidden(package, told, hidden):
+            return True
     columns = _columns_behind(package, hidden)
     if not columns:
         return False
@@ -679,12 +708,9 @@ def shows_hidden_column(
     if any(_reads_hidden(read, columns) for read in (result.physical_lineage or {}).values()):
         return True
     others = [*(result.sql_also or []), *result.sql_remembered]
-    texts = [result.sql or "", *(other.sql or "" for other in others)]
-    if result.warehouse_error is not None:
-        texts.append(result.warehouse_error.message or "")
-    for text in texts:
+    for text in (result.sql or "", *(other.sql or "" for other in others)):
         text = _without_composed(text, composed, package.models)
-        words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
-        if any(table in words and not names.isdisjoint(words) for table, names in columns.items()):
-            return True
+        for table, names in columns.items():
+            if _holds_a_name(text, {table}) and _holds_a_name(text, names):
+                return True
     return False

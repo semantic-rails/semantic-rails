@@ -25,8 +25,9 @@ view (`ArgumentInvalid`), and refused what the view stops before anything is bui
 - **The connection** is `_connection.opened`, so a map of options, `package.yml`'s map or an
   executor all go through one door; a statement with placeholders on a connection that binds none
   is `unsupported`, nothing sent. A statement the warehouse refuses
-  is the page's `warehouse_error`, its message withheld under `sees_sql` false and when the
-  statement reads a table under a row condition; the values are then empty.
+  is the page's `warehouse_error`, its message withheld under `sees_sql` false, when the
+  statement reads a table under a row condition and when it holds a hidden name; the values are
+  then empty.
 """
 
 from __future__ import annotations
@@ -477,6 +478,7 @@ def _run(
     )
     from semantic_rails._comparison_types import beside_numbers, probe_problem
     from semantic_rails._connection import no_connection_error, opened
+    from semantic_rails._hidden import error_names_hidden, hidden_names
     from semantic_rails._view_slots import values_for, written_values
     from semantic_rails._warehouse_errors import ConnectionFailed, StatementFailed
     from semantic_rails.renderer import render_statement
@@ -509,9 +511,13 @@ def _run(
                         column_count=len(names),
                         columns=names,
                     )
-                except StatementFailed as fault:  # a row's value may be quoted
+                except StatementFailed as fault:  # a row's value may be quoted, or a hidden name
                     error = fault.error
-                    if withheld or reads_conditioned(loaded, tree, bound):
+                    if (
+                        withheld
+                        or reads_conditioned(loaded, tree, bound)
+                        or error_names_hidden(loaded, error.message, hidden_names(loaded, view))
+                    ):
                         error = error.model_copy(update={"message": None})
                     return error
 

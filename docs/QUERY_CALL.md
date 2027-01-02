@@ -640,7 +640,9 @@ print(result.verdict, result.rows_total)
   another clock (`by loaded_at`) is dated by that one and answers. A call that names
   nothing hidden is answered even where a statement reads a column a hidden name stands for (the
   key of a hidden entity on the way): `sql`, `sql_also`, `tables_read` and `physical_lineage` are
-  then null with `withheld_from_caller`, as they are with `sees_sql: false`. An answer names
+  then null with `withheld_from_caller`, as they are with `sees_sql: false`. The same holds for
+  them and for `warehouse_error.message` when the warehouse's own error text holds a hidden name or
+  column: DuckDB, for one, offers the column spelled most like a missing one. An answer names
   definitions the caller may use and those the call wrote: a column made by `any()` whose long
   form passes a hidden name is named as the call wrote it, and `order` and `show` take that name;
   `same_as_metric` is a metric the caller may use, or null. Hiding is per table and column: a
