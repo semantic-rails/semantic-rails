@@ -210,7 +210,7 @@ class Source:
             # whether there is one.
             held = next((c for c in on if blank_without_a_row(self.column(c, alias, model))), None)
             if held is None:
-                table, tests = SqlTableRef(self.ctx.name(f"lookup_{model}"), alias), []
+                table = SqlTableRef(self.ctx.name(f"lookup_{model}"), alias)
                 rows = Source(self.ctx, model)
                 rows.apply_view(None)
                 self._read_first[alias] = lookup = _Lookup(table, [], [], [], rows=rows)
