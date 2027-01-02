@@ -57,6 +57,10 @@ class DuckDbDialect(_NestedTimezone, SqlDialect):
             return replace(test, left=_text_in_a_case(test.left), right=_text_in_a_case(test.right))
         return test
 
+    def moves_as_wall_time(self, start: Any) -> Any:
+        kind = SqlCast(SqlCall("PG_TYPEOF", [start]), "VARCHAR")
+        return SqlBinary(kind, "=", SqlLiteral("date"))
+
 
 @dataclass(frozen=True)
 class MotherDuckDialect(DuckDbDialect):

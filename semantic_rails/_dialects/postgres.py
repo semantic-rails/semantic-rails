@@ -390,6 +390,13 @@ class PostgresDialect(_MovesToPlainTime, _OrderedSetPercentile, _NestedTimezone,
     def is_instant(self, clock: Any) -> Any:
         return SqlBinary(_pg_type_name(clock), "=", SqlLiteral("timestamp with time zone"))
 
+    def moves_as_wall_time(self, start: Any) -> Any:
+        # `date_add` casts an instant to a TIMESTAMP too: its wall time in the session's zone,
+        # which is the package's.
+        return SqlIn(
+            _pg_type_name(start), [SqlLiteral("date"), SqlLiteral("timestamp with time zone")]
+        )
+
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         """Null-safe equality that stays FULL JOIN-compatible on PG.
 

@@ -247,5 +247,8 @@ class DatabricksDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         return SqlCall("TIMESTAMPADD", [SqlDatePart(unit), value_expr, date_expr])
 
+    def moves_as_wall_time(self, start: Any) -> Any:
+        return SqlBinary(self._type_name(start), "=", SqlLiteral("date"))
+
     def null_safe_eq(self, left: Any, right: Any) -> Any:
         return SqlBinary(left, "<=>", right)

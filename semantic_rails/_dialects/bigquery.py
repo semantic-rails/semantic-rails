@@ -263,6 +263,9 @@ class BigQueryDialect(_MovesToPlainTime, SqlDialect):
         moment = self.timestamp_cast(date_expr)
         return SqlCall("DATETIME_ADD", [moment, SqlInterval(value_expr, unit)])
 
+    def moves_as_wall_time(self, start: Any) -> Any:
+        return SqlBinary(SqlCall("TYPEOF", [start]), "=", SqlLiteral("DATE"))
+
     def partition_key(self, key: Any) -> Any:
         # GoogleSQL groups by a FLOAT64 and refuses to partition a window by one.
         return SqlCast(key, "STRING")

@@ -114,6 +114,12 @@ class SnowflakeDialect(_OrderedSetPercentile, _ConvertTimezone, SqlDialect):
     def date_add(self, unit: str, value_expr: Any, date_expr: Any) -> Any:
         return SqlCall("DATEADD", [SqlDatePart(unit), value_expr, date_expr])
 
+    def moves_as_wall_time(self, start: Any) -> Any:
+        # a date and days give a date, a date and hours a TIMESTAMP_NTZ
+        # (docs.snowflake.com/en/sql-reference/functions/dateadd)
+        kind = SqlCall("TYPEOF", [SqlCall("TO_VARIANT", [start])])
+        return SqlBinary(kind, "=", SqlLiteral("DATE"))
+
     def shown_in(self, value: Any, zone: str) -> Any:
         return self.replay_peer(value, zone)
 

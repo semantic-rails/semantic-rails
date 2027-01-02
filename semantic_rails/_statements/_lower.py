@@ -11,11 +11,11 @@ comparison or blank), and the text words compare literally, ignoring letter case
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from semantic_rails.dialects import BigQueryDialect, PostgresDialect, SnowflakeDialect
+from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -271,46 +271,80 @@ def _time_passed(ctx: Ctx, ends: Sequence[Any], column: Column) -> list[SqlExpr]
     return [SqlCast(value, dialect.wall_type_name()) for value in (shown, until)]
 
 
-def _hides_its_type(value: Any) -> bool:
-    """Whether a value is a text in quotes or was moved by ``date_add``, or is so in one of its
-    branches: its type in the statement does not say whether it is a date or a moment."""
-    if isinstance(value, Lit):
-        return value.kind == "text"
-    if isinstance(value, If):
-        return _hides_its_type(value.then) or _hides_its_type(value.otherwise)
-    if _name_of(value) in {"coalesce", "nullif"}:
-        return any(map(_hides_its_type, value.args))
-    return _name_of(value) == "date_add"
+def _parts(value: Any, moved: bool = False) -> Iterator[tuple[Any, bool]]:
+    """Every value that an ``if``, a ``coalesce`` or a ``nullif`` picks from, before any
+    ``date_add``, and whether one moves it."""
+    name = _name_of(value)
+    if name == "date_add":
+        yield from _parts(value.args[2], True)
+    elif isinstance(value, If):
+        yield from _parts(value.then, moved)
+        yield from _parts(value.otherwise, moved)
+    elif name == "coalesce":
+        for arg in value.args:
+            yield from _parts(arg, moved)
+    elif name == "nullif":
+        kept, other = value.args
+        yield from _parts(kept, moved)
+        if _carries_now(other):  # beside it the first is read as a UTC time
+            yield other, moved
+    else:
+        yield value, moved
+
+
+def _hides_a_type(value: Any) -> bool:
+    """Whether the type of a value in the statement does not say what each part of it is, a date or
+    a moment: a part is a text in quotes, ``date_add`` moves one, or one stands beside ``now()``,
+    where every part is read as a UTC time."""
+    parts = list(_parts(value))
+    return any(
+        moved
+        or (isinstance(part, Lit) and part.kind == "text")
+        or (len(parts) > 1 and _carries_now(part))
+        for part, moved in parts
+    )
+
+
+def _moved(ctx: Ctx, moves: Moves, start: SqlExpr) -> SqlExpr:
+    """``start`` after each ``date_add`` of ``moves``, a UTC time still where it is one."""
+    for unit, amount in moves:
+        moved = ctx.dialect.later(unit, amount, start, ctx.zone, compared=False)
+        start = ReplayTimestamp.result(moved, start)
+    return start
 
 
 def _in_the_zone(ctx: Ctx, value: Any, column: Column, moves: Moves = ()) -> SqlExpr:
     """The wall time of which ``date_trunc`` takes the day, after ``moves``: a moment as the
     package's zone shows it, and a date or a text in quotes as it stands, which is its own day in
     every zone. ``date_add`` makes a time of a date, and on PostgreSQL a time with no zone of an
-    instant, so what is moved is read by what it was before, each branch of a value for itself."""
-    if _name_of(value) == "date_add":
+    instant, so what is moved is read by what it was before, each part of a value for itself."""
+    dialect, name = ctx.dialect, _name_of(value)
+    if name == "date_add":
         unit, amount, start = value.args
         first = (_word(unit), row_value(ctx, amount, column))
         return _in_the_zone(ctx, start, column, (first, *moves))
+    if name == "coalesce":  # a wall time is blank where what it was read from is
+        parts = [_in_the_zone(ctx, arg, column, moves) for arg in value.args]
+        return dialect.scalar_call("COALESCE", parts)
     branches = _branches(ctx, value, column)
     if branches:
         read = [(test, _in_the_zone(ctx, branch, column, moves)) for test, branch in branches]
         return _first_that_holds(read)
-    dialect = ctx.dialect
-    clock = moved = row_value(ctx, value, column)
-    for unit, amount in moves:
-        moved = dialect.later(unit, amount, moved, ctx.zone, compared=False)
+    clock = row_value(ctx, value, column)
+    if moves and isinstance(clock, SqlLiteral):  # by itself a text takes its type from no neighbour
+        clock = SqlCast(clock, dialect.wall_type_name())
+    moved = _moved(ctx, moves, clock)
+    if isinstance(clock, ReplayTimestamp):  # now(), a time in UTC
+        return ctx.local(moved)
     as_it_stands = SqlCast(moved, dialect.wall_type_name())
     if isinstance(clock, SqlCast | SqlLiteral):  # a date or a text
         return as_it_stands
     if not moves:
         return ctx.local(clock)
-    stands = SqlBinary(ctx.utc(clock), "IS", SqlLiteral(None))  # a date has no moment
-    there = ctx.local(moved)
-    if isinstance(dialect, PostgresDialect):  # an instant moved is its wall time in this zone
-        stands = SqlBinary(dialect.is_instant(clock), "OR", stands)
-        there = dialect.convert_timezone("UTC", ctx.zone, moved)
-    return SqlCase([SqlCaseWhen(stands, as_it_stands)], there)
+    stands = dialect.moves_as_wall_time(clock)
+    if stands is None:
+        stands = SqlBinary(ctx.utc(clock), "IS", SqlLiteral(None))  # a date has no moment
+    return SqlCase([SqlCaseWhen(stands, as_it_stands)], ctx.local(moved))
 
 
 def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
@@ -320,16 +354,15 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
         return ctx.utc_now()
     if name == "date_trunc":  # a date, since every grain is a day or coarser
         clock = node.args[1]
-        if ctx.zone == "UTC" or _carries_now(clock) or not _hides_its_type(clock):
-            there = ctx.local(row_value(ctx, clock, column))
-        else:
+        if ctx.zone != "UTC" and _hides_a_type(clock):
             there = _in_the_zone(ctx, clock, column)
+        else:
+            there = ctx.local(row_value(ctx, clock, column))
         return SqlCast(ctx.bucket(_word(node.args[0]), there), dialect.date_type_name)
     if name == "date_add":
         amount = row_value(ctx, node.args[1], column)
         start = row_value(ctx, node.args[2], column)
-        moved = dialect.later(_word(node.args[0]), amount, start, ctx.zone, compared=False)
-        return ReplayTimestamp.result(moved, start)
+        return _moved(ctx, ((_word(node.args[0]), amount),), start)
     if name == "date_diff":
         unit = _word(node.args[0])
         ends = [row_value(ctx, arg, column) for arg in node.args[1:]]
