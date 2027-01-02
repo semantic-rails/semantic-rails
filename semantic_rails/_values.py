@@ -188,21 +188,19 @@ def _listing(loaded: LoadedPackage, name: str, view: CallerView | None) -> _List
     steps = [step.name for step in reference.steps]
     anchor: str | None = None
     if len(steps) == 1:
+        dim_holders = [
+            m for m, d in loaded.models.items() if steps[0] in d.dimensions or steps[0] in d.derived
+        ]
         if steps[0] in entities:
             anchor = own_table(loaded, steps[0])
+        elif dim_holders:
+            if len(dim_holders) == 1 and steps[0] in loaded.models[dim_holders[0]].dimensions:
+                anchor = dim_holders[0]
         elif steps[0] in by_role:
             holders = [
                 m for m, d in loaded.models.items() if any(k.role == steps[0] for k in d.keys)
             ]
             anchor = holders[0] if len(holders) == 1 else None
-        else:
-            holders = [
-                m
-                for m, d in loaded.models.items()
-                if steps[0] in d.dimensions or steps[0] in d.derived
-            ]
-            if len(holders) == 1 and steps[0] in loaded.models[holders[0]].dimensions:
-                anchor = holders[0]
     elif steps[0] in entities:
         if len(steps) == 2:
             anchor = entities[steps[0]].attributes.get(steps[1]) or own_table(loaded, steps[0])

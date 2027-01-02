@@ -371,6 +371,99 @@ def test_values_accepts_entities_roles_and_entity_chains(verifier_warehouse, saa
     assert "plan" not in hidden_undef.refusal.fix
 
 
+@pytest.mark.parametrize("extra_role_table", [False, True])
+def test_values_bare_dimension_and_derived_take_precedence_over_role(
+    verifier_warehouse, extra_role_table
+):
+    """A bare name listed as a dimension (or derived column) on one table must not be shadowed by
+    a foreign-key role of the same name on one or more other tables, including under CallerView."""
+    tag = "two_roles" if extra_role_table else "one_role"
+    models = {
+        "dim_accounts": f"""\
+table: role_dim_accounts_{tag}
+keys:
+  id: primary person
+dimensions: [owner]
+derived: {{handler: owner}}
+measures: {{dim_accounts_n: count()}}
+""",
+        "role_deals": f"""\
+table: role_dim_deals_{tag}
+keys:
+  id: primary deal
+  owner_id: foreign person as owner
+  handler_id: foreign person as handler
+measures: {{role_deals_n: count()}}
+""",
+    }
+    tables = {
+        f"role_dim_accounts_{tag}": (
+            [("id", "int"), ("owner", "text")],
+            [(1, "ann"), (2, "bob")],
+        ),
+        f"role_dim_deals_{tag}": (
+            [("id", "int"), ("owner_id", "int"), ("handler_id", "int")],
+            [(10, 7, 9)],
+        ),
+    }
+    if extra_role_table:
+        models["role_tasks"] = f"""\
+table: role_dim_tasks_{tag}
+keys:
+  id: primary task
+  owner_id: foreign person as owner
+measures: {{role_tasks_n: count()}}
+"""
+        tables[f"role_dim_tasks_{tag}"] = (
+            [("id", "int"), ("owner_id", "int")],
+            [(20, 8)],
+        )
+    pkg = verifier_warehouse.build(
+        name=f"role_precedence_{tag}",
+        graph="entities: [person, deal, task]",
+        models=models,
+        tables=tables,
+    )
+    # Dimension takes precedence over role (whether 1 or 2 tables hold the role).
+    page = values(pkg, "owner", connection=verifier_warehouse.connection)
+    by = query(
+        pkg,
+        {"metrics": ["dim_accounts_n"], "by": ["owner"]},
+        connection=verifier_warehouse.connection,
+    )
+    assert page.refusal is None and page.warehouse_error is None
+    assert [(v.value, v.count) for v in page.values] == [("ann", 1), ("bob", 1)]
+    assert by.rows == [["ann", 1], ["bob", 1]]
+
+    # Derived-only column (not listed under dimensions:) is still refused rather than falling
+    # through to the role `handler` on role_deals.
+    derived_page = values(pkg, "handler", connection=verifier_warehouse.connection)
+    assert derived_page.refusal is not None and derived_page.refusal.code == "not_an_attribute"
+
+    # CallerView parity: _value_tables inspects dim_accounts (not role_deals).
+    # 1. Condition on person: dim_accounts reaches person by own key -> allowed & filtered
+    #    (even though role_deals only holds person via a role key and cannot reach person).
+    only_ann = CallerView(
+        row_conditions={"person": RowCondition(where="id = :pid", params={"pid": 1})}
+    )
+    scoped = values(pkg, "owner", caller_view=only_ann, connection=verifier_warehouse.connection)
+    assert scoped.refusal is None and scoped.warehouse_error is None
+    assert [(v.value, v.count) for v in scoped.values] == [("ann", 1)]
+
+    # 2. Condition on deal: dim_accounts cannot reach deal -> refused with cannot_reach
+    #    (even though role_deals holds deal as primary key).
+    on_deal = CallerView(
+        row_conditions={"deal": RowCondition(where="id = :did", params={"did": 10})}
+    )
+    blocked = values(pkg, "owner", caller_view=on_deal, connection=verifier_warehouse.connection)
+    assert blocked.refusal is not None and blocked.refusal.code == "not_permitted"
+    assert blocked.refusal.not_permitted is not None
+    assert (blocked.refusal.not_permitted.cause, blocked.refusal.not_permitted.entity) == (
+        "cannot_reach",
+        "deal",
+    )
+
+
 # ---------------------------------------------------------------- 4a. Missing table error text
 @pytest.mark.parametrize("verifier_warehouse", ["duckdb"], indirect=True)
 def test_missing_duckdb_table_omits_unrelated_did_you_mean_suggestion(verifier_warehouse):
