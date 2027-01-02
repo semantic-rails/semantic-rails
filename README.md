@@ -8,13 +8,14 @@ which way and over which days. A question the definitions cannot answer correctl
 with the call that would work.
 
 - No SQL in a package or a call: every definition is one line of a small, closed grammar.
-- Runs on DuckDB with nothing else to install. Tested on DuckDB, PostgreSQL and ClickHouse;
-  adapters for Snowflake, BigQuery, Databricks, Athena, MotherDuck and DuckLake are experimental
-  (see [Warehouses](#warehouses)).
+- Supports Snowflake, BigQuery, Databricks, PostgreSQL, ClickHouse, DuckDB, MotherDuck and Athena.
+  DuckLake is experimental (see [Warehouses](#warehouses)). DuckDB needs nothing else installed.
 - No telemetry and no update checks. The engine connects only to the warehouse a package names
   (for DuckLake, DuckDB may download its `ducklake` extension).
 
-This is version 0.4.3.
+On GitHub, this page and the linked docs follow `main`, which can be ahead of the
+[latest release](https://github.com/semantic-rails/semantic-rails/releases/latest).
+[`changelog.d/`](https://github.com/semantic-rails/semantic-rails/tree/main/changelog.d) lists what is not released yet.
 
 ## Install
 
@@ -31,9 +32,10 @@ pip install 'semantic-rails[postgres]'
 ```
 
 The extras are `postgres`, `clickhouse`, `snowflake`, `snowflake-adbc`, `bigquery`, `databricks`,
-`athena` and `all`. For Snowflake install `snowflake`. `snowflake-adbc` is a second connector that a
-package has to [ask for](docs/PACKAGE_AUTHORING.md#packageyml), and it also needs Snowflake's native
-ADBC driver, installed separately.
+`athena` and `all`. For Snowflake install `snowflake`. `snowflake-adbc` is a second, experimental
+connector that a package has to
+[ask for](https://github.com/semantic-rails/semantic-rails/blob/main/docs/PACKAGE_AUTHORING.md#packageyml),
+and it also needs Snowflake's native ADBC driver, installed separately.
 
 From a source checkout, with [uv](https://docs.astral.sh/uv/):
 
@@ -96,13 +98,13 @@ uv run python examples/pigeon_data.py
 ```
 
 ```bash
-semantic-rails check --path examples/pigeon
-semantic-rails catalog --path examples/pigeon --search email
-semantic-rails values --path examples/pigeon account.plan
-semantic-rails query --path examples/pigeon --query-json '{"metrics": ["emails_sent", "delivery_rate"], "time": {"from": "2026-01", "to": "2026-03", "grain": "month"}}'
-semantic-rails query --path examples/pigeon --dry-run --sql --query-json '{"metrics": ["delivery_rate"], "by": ["account.plan"]}'
-semantic-rails export-contract --path examples/pigeon --output contract.json
-semantic-rails mcp stdio --path examples/pigeon
+uv run semantic-rails check --path examples/pigeon
+uv run semantic-rails catalog --path examples/pigeon --search email
+uv run semantic-rails values --path examples/pigeon account.plan
+uv run semantic-rails query --path examples/pigeon --query-json '{"metrics": ["emails_sent", "delivery_rate"], "time": {"from": "2026-01", "to": "2026-03", "grain": "month"}}'
+uv run semantic-rails query --path examples/pigeon --dry-run --sql --query-json '{"metrics": ["delivery_rate"], "by": ["account.plan"]}'
+uv run semantic-rails export-contract --path examples/pigeon --output contract.json
+uv run semantic-rails mcp stdio --path examples/pigeon
 ```
 
 `check` reads the package and tests its claims on the rows, `catalog` and `values` list what a
@@ -117,10 +119,10 @@ warehouse at all.
 | `query --query-json '<call>'` or `@file` | answers one call; `--dry-run` builds the SQL and runs nothing; `--timeout-s`, `--query-tag`, `--sql`, `--verbose`, `--json` |
 | `catalog [NAME]` | lists the names a call may use; `--search`, `--kind`, `--json` |
 | `values NAME` | lists the values of one attribute from the warehouse; `--search`, `--limit`, `--offset`, `--json` |
-| `check` | every load finding, then the package's claims tested on the rows; `--static` skips the warehouse; `--only`, `--model`, `--full`, `--counts-only`, `--timeout`, `--max-rows`, `--json` |
+| `check` | every load finding, then the package's claims tested on the rows; `--static` skips the warehouse; `--only`, `--model`, `--full`, `--counts-only`, `--timeout`, `--max-rows`, `--json`; `--against` compares with a baseline package folder, also on each `--call`; `--suggest-links` proposes links; `--cache-dir`, `--snapshot-id` and `--recheck` reuse or refresh earlier checks |
 | `export <folder> --query-json @call.json --out features.parquet` | writes a governed dataset and prints its row count, size and checksum. Options include `--format`, `--max-rows`, `--timeout`, and `--json`. |
 | `export-contract` | prints the dbt and SQLMesh contract (v1 JSON); `--format validation` (the default) or `metrics` (the version 2 metric document), `--output`, `--json` |
-| `mcp stdio` | serves the Query MCP over stdio; `--typed`, `--timeout-s`, `--query-tag` |
+| `mcp stdio` | serves the Query MCP over stdio; `--typed`, `--timeout-s`, `--query-tag`, `--export-dir` |
 
 Every command takes `--path <package folder>`, or runs in the package folder. Exit codes: 0 for an
 answer or a check with no failure; 1 for any other verdict, a failed check or a package error; 2
@@ -158,7 +160,7 @@ connection:
   those of an embedder's executor, run one at a time.
 - **The Architect server** (`semantic-rails-architect-mcp --workspace-root <folder>`) builds and
   checks packages: `guide`, `create_project`, `project_status`, `write_files`, `list_tables`,
-  `profile_table`, `check` and `query`. See [the Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md).
+  `profile_table`, `solve_links`, `check` and `query`. See [the Architect MCP](https://github.com/semantic-rails/semantic-rails/blob/main/docs/ARCHITECT_MCP.md).
 
 An MCP client starts a server from its own configuration file. In the common `mcpServers` form:
 
@@ -199,8 +201,9 @@ For Parquet on other warehouses, install `pyarrow`. A refusal or a dry run leave
 
 | `warehouse:` | Status |
 |---|---|
-| `duckdb`, `postgres`, `clickhouse` | **Tested.** The engine's tests run on DuckDB, PostgreSQL 16 and ClickHouse 24.8. |
-| `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck`, `ducklake` | **Experimental.** The adapter and its SQL dialect ship, with offline contract coverage for Snowflake, BigQuery, and Databricks. Run `semantic-rails check` on your package and compare a few answers by hand before you rely on one. |
+| `duckdb`, `postgres`, `clickhouse` | **Supported.** Tested on every code change, on DuckDB, PostgreSQL 16 and ClickHouse 24.8. |
+| `snowflake`, `bigquery`, `databricks`, `athena`, `motherduck` | **Supported.** Verified live on real accounts before each release: every kind of statement the engine writes runs there, and its answers are checked. On Snowflake this covers the standard connector (the `snowflake` extra). |
+| `ducklake`, and `snowflake` through the `snowflake-adbc` extra | **Experimental.** Tested offline only. Run `semantic-rails check` on your package and compare a few answers by hand before you rely on one. |
 
 Every connection but Athena's binds caller row conditions as statement parameters. An injected executor can opt in with `supports_parameters = True`.
 The engine refuses a row condition before execution when the selected connection cannot bind it.
