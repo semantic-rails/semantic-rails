@@ -27,7 +27,7 @@ class _NestedTimezone:
         # `timezone(tz, naive_ts)` reads the naive value as wall-clock in
         # `tz` and yields an instant; `timezone(tz, instant)` renders an
         # instant back to naive wall-clock in `tz`. Nesting them therefore
-        # reinterprets source -> target. Verified on DuckDB 1.5.3:
+        # reinterprets source -> target. Verified on DuckDB 2.0.1:
         # 2024-01-15 12:00 UTC -> 2024-01-15 07:00 America/New_York.
         return SqlCall(
             "timezone",

@@ -410,13 +410,10 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     return dialect.scalar_call(name.upper(), args)
 
 
-def condition(
-    ctx: Ctx, node: Any, resolve: Resolve, param: Param | None, *, of_rows: bool = True
-) -> SqlExpr:
+def condition(ctx: Ctx, node: Any, resolve: Resolve, param: Param | None) -> SqlExpr:
     """A condition of the grammar. ``not`` is pushed inward, so each comparison keeps the
     blank rows its own negated word keeps. ``having`` reads a result and not rows."""
-    test = _condition(ctx, node, resolve, param, negated=False)
-    return ctx.dialect.row_test(test) if of_rows and param is None else test
+    return _condition(ctx, node, resolve, param, negated=False)
 
 
 def _condition(

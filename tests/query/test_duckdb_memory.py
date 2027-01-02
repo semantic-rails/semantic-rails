@@ -314,10 +314,10 @@ def test_duckdb_names_the_setting_when_its_temporary_files_fill_the_disk(wide, t
     config = {"memory_limit": "32MB", "temp_directory": str(tmp_path / "spill")}
     big = "SELECT count(*) FROM (SELECT DISTINCT md5(i::VARCHAR) FROM range(1000000) t(i))"
     for what, sql in [("memory", "SELECT list(i) FROM range(50000000) t(i)"), ("disk space", big)]:
-        with duckdb.connect(config=config) as con:
-            if what == "disk space":
-                # DuckDB 1.5 reports the limit passed to connect but only enforces it after SET.
-                con.execute("SET max_temp_directory_size = '1MB'")
-            with pytest.raises(duckdb.OutOfMemoryException) as ran_out:
-                con.execute(sql).fetchall()
+        more = {"max_temp_directory_size": "1MB"} if what == "disk space" else {}
+        with (
+            duckdb.connect(config={**config, **more}) as con,
+            pytest.raises(duckdb.OutOfMemoryException) as ran_out,
+        ):
+            con.execute(sql).fetchall()
         assert out_of_memory(warehouse_error_of(ran_out.value, "duckdb"))[0].startswith(what)

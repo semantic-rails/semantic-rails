@@ -1,7 +1,7 @@
 """A time with a zone that the package writes as text, compared in a condition as a text.
 
-DuckDB 1.5.6 compares it as a time: beside '2026-02', which is no time, no row passes. Each sale has
-an amount of its own, so a sum says which sales passed.
+A text such as '2026-02' is no time, and still has a place among the texts of times. Each sale has an
+amount of its own, so a sum says which sales passed.
 """
 
 from __future__ import annotations

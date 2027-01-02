@@ -19,7 +19,6 @@ pbf pickle pq psv rds sav shp sqlite sqlite3 sql tab tsv txt vortex wkt xls xlsx
 """
 # DuckDB asks for the extension that reads one of these only where it may load extensions.
 OF_AN_EXTENSION = {"avro", "fgb", "gpkg", "shp", "xlsx"}
-SINCE_DUCKDB_2 = {"geojson", "geojsonl"}  # refused on each version, so an upgrade changes nothing
 MODEL = "table: {table}\ndimensions: [state]\nmeasures:\n  rows: count()\n"
 
 
@@ -36,8 +35,7 @@ def test_every_ending_that_duckdb_takes_for_a_file_is_refused_and_no_other():
         taken = {ending for ending in ENDINGS.split() if taken_for_a_file(ending)}
         zipped = {ending for ending in taken if taken_for_a_file(f"{ending}.gz")}
     refused = {ending for ending in ENDINGS.split() if names_a_file(f"no_such.{ending}", "duckdb")}
-    assert refused == taken | OF_AN_EXTENSION | SINCE_DUCKDB_2
-    assert duckdb.__version__.startswith("1.") or taken >= SINCE_DUCKDB_2
+    assert refused == taken | OF_AN_EXTENSION
     assert "csv" in zipped and all(names_a_file(f"no_such.{e}.gz", "duckdb") for e in zipped)
 
 

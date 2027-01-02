@@ -62,8 +62,8 @@ def configure_duckdb_connection(connection: Any) -> Any:
             "SELECT system.main.current_setting('disabled_optimizers')"
         ).fetchone()[0]
         optimizers = [name.strip() for name in disabled.split(",") if name.strip()]
-        # DuckDB 1.5.6 can reuse the wrong aggregate over CASE-filtered views.
-        # Remove this exclusion once a fixed DuckDB version is the dependency floor.
+        # This optimizer took one aggregate over a CASE-filtered view for another before DuckDB
+        # 2.0.1. It stays off: MotherDuck may run a statement on an engine of its own version.
         if "common_subplan" not in optimizers:
             connection.execute(
                 "SET disabled_optimizers = ?", [",".join([*optimizers, "common_subplan"])]

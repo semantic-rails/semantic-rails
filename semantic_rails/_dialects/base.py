@@ -237,11 +237,6 @@ class SqlDialect:
         compares text by bytes already."""
         return test
 
-    def row_test(self, test: Any) -> Any:
-        """``test``, a condition of the call or the package on rows, as this warehouse tests it
-        right."""
-        return test
-
     def mean(self, average: Any) -> Any:
         """An ``AVG``, as the float DuckDB and ClickHouse give for every input."""
         return average

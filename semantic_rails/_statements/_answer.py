@@ -785,7 +785,7 @@ def _having(ctx: Ctx, node: Any, by_name: dict[str, SqlExpr]) -> SqlExpr:
             raise Unsupported(name, f"having reads a result column; {name} is not one")
         return by_name[name], False
 
-    test = condition(ctx, node, resolve, None, of_rows=False)
+    test = condition(ctx, node, resolve, None)
     if ctx.view is None or not ctx.view.conditions:
         return test
     # A group column read here is blank for a row the view hides.
