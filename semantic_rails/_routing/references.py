@@ -237,8 +237,8 @@ def _read(
 def _single(
     package: LoadedPackage, model: str, name: str, text: str, place: Place, in_package: bool
 ) -> Reading | _Fail:
-    """A bare name. A call may name a model's ``_own_columns``; the package's own text
-    (``in_package``) every derived column."""
+    """A bare name. A call may filter by a model's ``_own_columns`` and split by its
+    ``_split_columns``; the package's own text (``in_package``) may name every derived column."""
     defn = package.models[model]
     clock_names = [clock.name for clock in defn.clocks]
     if name in package.unknown and place != "clock":
@@ -259,7 +259,10 @@ def _single(
         return _entity_reading(package, model, name, text, place, "")
     if left_out(package, model, name):
         return _refuse("not_defined", text, f"{text} is not defined for these rows.")
-    named = defn.derived if in_package else _own_columns(defn)
+    if in_package:
+        named = set(defn.derived)
+    else:
+        named = _own_columns(defn) if place == "where" else _split_columns(defn)
     if name in defn.dimensions or (name in named and not _is_key_column(defn, name)):
         return Reading(
             text, text, place, "dimension", None, None, None, None, (), model, (name,), False
@@ -769,6 +772,13 @@ def _own_columns(model: ModelDef) -> set[str]:
     a clock or a key line names. Any other derived column is a raw column to a call."""
     lines = {clock.name for clock in model.clocks} | {c for key in model.keys for c in key.columns}
     return {*model.dimensions, *(name for name in model.derived if name in lines)}
+
+
+def _split_columns(model: ModelDef) -> set[str]:
+    """Those of ``_own_columns`` a call may split or sort by: not a derived column that is a clock
+    and that ``dimensions`` does not list, which is refused there as any clock is."""
+    clocks = {clock.name for clock in model.clocks}
+    return _own_columns(model) - (clocks - set(model.dimensions))
 
 
 def _row_names(node: Any) -> set[str]:

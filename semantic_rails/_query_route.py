@@ -52,7 +52,7 @@ from semantic_rails.routing import (
     VERDICT_RANK,
     RoutedCall,
     _disallowed,
-    _own_columns,
+    _split_columns,
     call_faults,
     column_readers,
     counted_entities,
@@ -98,7 +98,7 @@ def order_inputs(
             assert isinstance(ref, Reference)
             head = ref.steps[0].name
             if head in package.graph.entities or any(
-                head in _own_columns(model) or any(k.role == head for k in model.keys)
+                head in _split_columns(model) or any(k.role == head for k in model.keys)
                 for model in package.models.values()
             ):
                 attributes.append(ref)
