@@ -496,7 +496,9 @@ def withhold_from_caller(result: QueryResult) -> QueryResult:
     """Withhold table names, including the model that supplied an optional coverage date.
 
     `sql`, `sql_also`, `tables_read`, `physical_lineage`, every `routing[].to_set_one` and
-    `warehouse_error.message`. The caller's `caller_view` echo is the assembler's to set.
+    `warehouse_error.message`. The caller's `caller_view` echo is the assembler's to set. A caller
+    with `sees_sql` false reads no definition's line either, as in the catalog: a line writes the
+    columns of its table and values they hold.
     """
     data = result.model_dump(mode="json")
     data.pop("sql_remembered", None)  # with no word of it: it would say what another call asked
@@ -512,6 +514,9 @@ def withhold_from_caller(result: QueryResult) -> QueryResult:
     if data["warehouse_error"] is not None:
         data["warehouse_error"]["message"] = None
     reasons["warehouse_error.message"] = _WITHHELD
+    if result.caller_view is not None and not result.caller_view.sees_sql:
+        for definition in (*data["definitions_used"], *data["closest"]):
+            definition["expr"] = None
     if data["time"] is not None:
         for measure in data["time"]["measures"]:
             if measure.pop("coverage_model", None) is not None:
