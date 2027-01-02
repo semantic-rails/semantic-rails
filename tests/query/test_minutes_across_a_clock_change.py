@@ -2,7 +2,8 @@
 
 Between two timestamps the minutes that pass are counted, and the hours that begin on the clock that
 showed the first one. The right answers are worked out here from the moments, with no SQL. A day and
-a longer unit is the calendar's, and beside a date the clocks are compared.
+a longer unit is the calendar's, and beside a date the clocks are compared. The day that `date_trunc`
+takes of a moved clock is held here too.
 
 The first tests run on DuckDB and, where its host is set, on PostgreSQL and ClickHouse. The others
 run the SQL of PostgreSQL, Snowflake, BigQuery and Databricks on DuckDB, with a macro in place of
@@ -74,7 +75,7 @@ COLUMNS = [
 def written(kind: str, zone: str, offset: str = "+00:00") -> dict:
     """A model and its rows, in a table of its own: a module's tests share one schema."""
     table = f"{kind}_{ZONES.index(zone)}"
-    model = MODEL if kind == "shifts" else picked_model()
+    model = MODEL if kind == "shifts" else model_of(PICKED if kind == "picked" else CUT)
     rows = [
         (n, f"{start}:00{offset}", end and f"{end}:00{offset}", f"{start}:00", end and f"{end}:00")
         + (start[:10],)
@@ -198,10 +199,10 @@ def picked_right(zone: str) -> list[list[int | None]]:
     return rows
 
 
-def picked_model() -> str:
-    lines = [f'  {name}: "{formula}"' for name, formula in PICKED.items()]
+def model_of(formulas: dict[str, str]) -> str:
+    lines = [f'  {name}: "{formula}"' for name, formula in formulas.items()]
     head = ["keys: {shift: primary shift}", "derived:"]
-    return "\n".join([*head, *lines, f"dimensions: [{', '.join(PICKED)}]", ""])
+    return "\n".join([*head, *lines, f"dimensions: [{', '.join(formulas)}]", ""])
 
 
 PICKED_CALL = {"by": ["shift", *PICKED], "order": ["shift"]}
@@ -216,12 +217,58 @@ def test_each_value_is_read_by_its_own_type(verifier_warehouse, zone):
     assert result.rows == picked_right(zone), result.message
 
 
+# The day of a moved timestamp, with a zone and without, of a moved date, of what an `if` or a
+# `coalesce` picks of them, and of a date in quotes.
+CUT = {
+    "moved": "date_trunc('day', date_add('hour', 20, started_at))",
+    "plain_moved": "date_trunc('day', date_add('hour', 20, started_utc))",
+    "next_day": "date_trunc('day', date_add('day', 1, started_on))",
+    "picked": "date_trunc('day', coalesce(date_add('hour', 1, ended_at), date_add('day', 1, started_on)))",
+    "moved_pick": "date_trunc('day', date_add('day', 1, if(shift < 3, started_on, nullif(started_on, ended_at))))",
+    "in_quotes": "date_trunc('day', '2026-03-08')",
+    "next_month": "date_trunc('month', date_add('month', 1, date_trunc('month', started_on)))",
+}
+CUT_CALL = {"by": ["shift", *CUT], "order": ["shift"]}
+
+
+def cut_right(zone: str) -> list[list[int | str]]:
+    def day(at: str, hours: int) -> dt.date:
+        moment = dt.datetime.fromisoformat(at).replace(tzinfo=dt.UTC)
+        return (moment + dt.timedelta(hours=hours)).astimezone(ZoneInfo(zone)).date()
+
+    rows = []
+    for number, (started, ended) in enumerate(PASSED):
+        on = dt.date.fromisoformat(started[:10])
+        moved, next_day = day(started, 20), on + dt.timedelta(days=1)
+        next_month = (on.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
+        picked = day(ended, 1) if ended else next_day
+        days = [moved, moved, next_day, picked, next_day, dt.date(2026, 3, 8), next_month]
+        rows.append([number, *map(str, days)])
+    return rows
+
+
+def ran(db: duckdb.DuckDBPyConnection, sql: str) -> list[list[int | str | None]]:
+    """The rows of a statement, a day as a reply writes it."""
+    rows = db.execute(sql).fetchall()
+    return [[str(held) if isinstance(held, dt.date) else held for held in row] for row in rows]
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize("verifier_warehouse", ["duckdb", "postgres"], indirect=True)
+def test_the_day_of_a_moved_clock(verifier_warehouse, zone):
+    package = verifier_warehouse.build(**written("cut", zone))
+    result = query(package, CUT_CALL, connection=verifier_warehouse.connection)
+    assert result.warehouse_error is None, result.warehouse_error
+    assert result.rows == cut_right(zone), result.message
+
+
 @pytest.mark.parametrize("zone", ZONES)
 def test_the_sql_of_postgres_gives_the_same(zone, package_writer, table_sql, tmp_path):
     """PostgreSQL gives an instant that `date_add` moved as its wall time, which may come twice."""
     for kind, call, answers in (
         ("shifts", LISTED, right(zone)),
         ("picked", PICKED_CALL, picked_right(zone)),
+        ("cut", CUT_CALL, cut_right(zone)),
     ):
         files = written(kind, zone)
         tables = files.pop("tables")
@@ -233,7 +280,7 @@ def test_the_sql_of_postgres_gives_the_same(zone, package_writer, table_sql, tmp
             for statement in table_sql("duckdb", "main", tables):
                 db.execute(statement)
             db.execute(f"SET TimeZone = '{zone}'")
-            assert [list(row) for row in db.execute(sql.sql).fetchall()] == answers
+            assert ran(db, sql.sql) == answers
 
 
 @pytest.mark.parametrize("zone", ["America/New_York", "Asia/Kolkata"])
@@ -279,7 +326,8 @@ HOSTED = {
             "substring_index(x, mark, n) AS split_part(x, mark, n)",
             "unix_micros(x) AS epoch_us(x)",
             "make_dt_interval(d, h, m, s) AS to_microseconds(CAST(s * 1000000 AS BIGINT))",
-            "convert_timezone(source, zone, x) AS timezone(zone, timezone(source, x))",
+            "convert_timezone(source, zone, x) AS"
+            " timezone(zone, timezone(source, CAST(x AS TIMESTAMP)))",
             "unix_date(x) AS date_diff('day', DATE '1970-01-01', x)",
             f"timestampadd(part, n, x) AS x + to_seconds(CAST(n * {SECONDS} AS BIGINT))",
         ],
@@ -289,11 +337,16 @@ HOSTED = {
 
 @pytest.mark.parametrize("zone", ZONES[:4])
 @pytest.mark.parametrize("warehouse", HOSTED)
-@pytest.mark.parametrize("kind", ["shifts", "picked"])
+@pytest.mark.parametrize("kind", ["shifts", "picked", "cut"])
 def test_the_sql_of_a_hosted_warehouse_gives_the_same(
     package_writer, table_sql, tmp_path, warehouse, zone, kind
 ):
-    names, answers = (NAMES, right(zone)) if kind == "shifts" else ([*PICKED], picked_right(zone))
+    names, answers = {
+        "shifts": (NAMES, right(zone)),
+        "picked": ([*PICKED], picked_right(zone)),
+        # the stand-in for DATEADD adds no month
+        "cut": ([*CUT][:-1], [row[:-1] for row in cut_right(zone)]),
+    }[kind]
     if kind == "picked" and warehouse != "bigquery":  # there a day that is added has 24 hours
         at = names.index("in_steps")
         names = names[:at] + names[at + 1 :]
@@ -317,4 +370,4 @@ def test_the_sql_of_a_hosted_warehouse_gives_the_same(
         for statement in table_sql("duckdb", "main", tables):
             db.execute(statement)
         db.execute(f"SET TimeZone = '{session}'")
-        assert [list(row) for row in db.execute(sql).fetchall()] == answers
+        assert ran(db, sql) == answers

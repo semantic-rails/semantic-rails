@@ -341,6 +341,7 @@ def run_null_reasons(
     why: Literal["dry_run", "failed"],
     *,
     ungrouped_total: bool,
+    balance_days: bool = False,
     coverage: Sequence[str] = (),
 ) -> dict[str, NullReason]:
     """The paths of every field that needs the warehouse, for a reply the warehouse did not fill.
@@ -348,7 +349,8 @@ def run_null_reasons(
     A path with `[]` covers every entry whose field is null; it is listed when one such entry can
     exist: a column whose type the definitions do not fix (null on the column the assembler
     passes), a value column's total, a `per` column's members, a measure with a clock. Fields that
-    do not apply are left out: `data_through` with no window or grain, and empty-period counts
+    do not apply are left out: `data_through` with no window or grain (but for balances alone,
+    `balance_days`), and empty-period counts
     with no grain. An unwindowed total can report an empty source under `partial_periods`. A listing (no value column) checks no lookup, so its
     `unmatched` is `[]` with or without a run, and its own `time.measures` entry (`measure: ""`)
     has no `data_through`. `coverage` names the fields the loads table fills, for a call that
@@ -367,6 +369,8 @@ def run_null_reasons(
             paths += ["time.data_through", "time.partial_periods"]
         elif ungrouped_total:
             paths.append("time.partial_periods")
+        if balance_days:
+            paths.append("time.data_through")
         if any(m.clock is not None and m.measure for m in time.measures):
             paths += ["time.measures[].data_through", "time.measures[].data_through_from"]
         if time.grain is not None:
@@ -382,15 +386,18 @@ def run_null_reasons(
 # The fields each check fills, by the path `null_reasons` names. `time.data_through` and the
 # summaries also decide what the reply says of its periods.
 _PERIODS = ("time.partial_periods", "time.empty_periods.omitted", "time.empty_periods.filled")
+_LAST_DAY = (
+    "time.data_through",
+    "time.measures[].data_through",
+    "time.measures[].data_through_from",
+)
 COVERAGE_THROUGH = ("time.measures[].declared_through", "time.coverage_through")
 COVERAGE_FROM = ("time.measures[].declared_from", "time.coverage_from")
 _FILLED_BY: dict[Check, tuple[str, ...]] = {
     "unmatched": ("unmatched", "columns[].read_on"),
     "rows_total": ("rows_total", "next_offset"),
     "data_through": (
-        "time.data_through",
-        "time.measures[].data_through",
-        "time.measures[].data_through_from",
+        *_LAST_DAY,
         *_PERIODS,
         "for[].passing",
     ),
@@ -402,7 +409,11 @@ _FILLED_BY: dict[Check, tuple[str, ...]] = {
 
 
 def unmeasured_null_reasons(
-    result: QueryResult, *, ungrouped_total: bool, coverage: Sequence[str] = ()
+    result: QueryResult,
+    *,
+    ungrouped_total: bool,
+    balance_days: bool = False,
+    coverage: Sequence[str] = (),
 ) -> QueryResult:
     """An answer with each field an unmeasured check left null listed in `null_reasons` as
     `failed`, the word for a field the warehouse did not fill."""
@@ -412,12 +423,15 @@ def unmeasured_null_reasons(
         result.for_,
         "failed",
         ungrouped_total=ungrouped_total,
+        balance_days=balance_days,
         coverage=coverage,
     )
     values = [c for c in result.columns if isinstance(c, ValueColumn)]
     if any("snapshot" in c.marks and c.read_on is None for c in values):
         applicable["columns[].read_on"] = "failed"
     filled = {path for entry in result.not_measured for path in _FILLED_BY[entry.check]}
+    if balance_days and "unmatched" in filled:  # it reads their last day too
+        filled |= set(_LAST_DAY)
     data = result.model_dump(mode="json")
     reasons = {
         path: why

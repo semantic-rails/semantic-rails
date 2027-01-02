@@ -354,14 +354,14 @@ class _RouteChecks(_LoadState):
                     "add one line under routes: in graph.yml: "
                     + "; or ".join(_route_text(measure.model, entity, w) for w in ways),
                 )
+        faults = {(f.file, f.line) for f in self.findings if f.severity == "error"}
         for metric in self.metrics.values():
-            if metric.name in self.reads_cycle or any(
-                f.file == metric.file and f.line == metric.line and f.severity == "error"
-                for f in self.findings
-            ):
+            if metric.name in self.reads_cycle or (metric.file, metric.line) in faults:
                 continue
+            found = len(self.findings)
             for model, entity in self.metric_needs(metric, package):
                 self.metric_way(metric, package, model, entity)
+            faults.update((f.file, f.line) for f in self.findings[found:])
 
     # ------------------------------------------------------------ dimensions no entity offers
     def stranded_siblings(self, package: LoadedPackage) -> None:
@@ -454,6 +454,8 @@ class _RouteChecks(_LoadState):
                 continue
             for name in whole:
                 needs.setdefault((self.measures[name].model, entry.entity))
+            if entry.measure in self.reads_cycle:
+                continue  # metric_cycle says why
             for name in (
                 [entry.measure]
                 if entry.measure in self.measures

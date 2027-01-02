@@ -236,16 +236,26 @@ def test_an_executors_rows_are_read_by_the_names_in_the_statement(package_on, wa
     assert ([c.name for c in out.columns], out.rows) == (["account.plan", "emails_sent"], [[1, 1]])
 
 
-def test_bigquery_lists_the_groups_of_a_rolling_total_by_a_column_of_any_type(package_on):
+@pytest.mark.parametrize(
+    "value",
+    [
+        "rolling(emails_sent, 2 months)",
+        "running(emails_sent)",
+        "ytd(emails_sent)",
+        "previous(qtd(emails_sent), 1 month)",
+        "share(emails_sent across account.region)",
+    ],
+)
+def test_bigquery_takes_a_total_or_a_share_by_a_column_of_any_type(package_on, value):
     """GoogleSQL partitions a window by no FLOAT64: each group column is one as text."""
     call = {
-        "metrics": [{"total": "rolling(emails_sent, 2 months)"}],
-        "by": ["account.plan"],
+        "metrics": [{"value": value}],
+        "by": ["account.plan", "account.region"],
         "time": {"from": "2026-01", "to": "2026-03", "grain": "month"},
     }
     sql = query(package_on("bigquery"), call, dry_run=True).sql
-    parts = re.findall(r"PARTITION BY\s+(.*?)\s+ORDER BY", sql, re.S)
-    assert parts and all(re.fullmatch(r"CAST\(\S+ AS STRING\)", part) for part in parts)
+    assert re.search(r"PARTITION BY (\S+, )?CAST\(\w+\.k1 AS STRING\)", sql)
+    assert not re.search(r"PARTITION BY ([^()]*, )?\w+\.k[12]\b", sql)
 
 
 @pytest.fixture

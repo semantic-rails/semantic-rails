@@ -327,3 +327,99 @@ def test_a_test_that_decides_which_rows_there_are_computes_nothing(name):
     expr, relied_on = DECIDING[name]
     _, names = _names()
     assert decides(DUCKDB, expr, names) == relied_on
+
+
+CUT = {"TEXT": "-0."}  # what PostgreSQL's texts are compared without, at their ends
+
+
+def _as_text(
+    value: Any, text: str, blank: str = "__sr_null__", cut: str | None = None, **cast: bool
+) -> SqlCall:
+    written: Any = SqlCast(value, text, **cast)
+    if cut := CUT.get(text, "") if cut is None else cut:
+        written = call("TRIM", written, lit(cut))
+    return call("COALESCE", written, lit(blank))
+
+
+def _null_safe(text: str, a: Any = KEY, b: Any = OTHER, **other: str) -> SqlBinary:
+    """What PostgreSQL and BigQuery write to join two values, blank meeting blank."""
+    texts = op(_as_text(a, text, **other), "=", _as_text(b, text, **other))
+    return op(texts, "AND", op(a, "IS NOT DISTINCT FROM", b))
+
+
+@pytest.fixture(params=[("postgres", "TEXT"), ("bigquery", "STRING")], ids=lambda each: each[0])
+def as_texts(request):
+    warehouse, text = request.param
+    return dialect_for_warehouse(warehouse), text
+
+
+def test_two_keys_compared_as_texts_first_rely_on_what_the_test_behind_relies_on(as_texts):
+    dialect, text = as_texts
+    _, names = _names()
+    written = _null_safe(text)
+    assert dialect.null_safe_eq(KEY, OTHER) == written
+    one_type = {("one type", ("things", "code"), ("things", "size"))}
+    assert decides(dialect, written, names) == decides(dialect, written.right, names) == one_type
+    more = op(op(SIZE, "=", column("size", "b")), "AND", written)
+    assert decides(dialect, more, names) == one_type
+
+
+def _changed(text: str) -> dict[str, Any]:
+    """The pair with one thing in it that no dialect writes."""
+    written, moment = _null_safe(text), column("raised_at", "b")
+    texts, test = written.left, written.right
+    one, a, b = (case(column("flag", of), lit(v)) for of, v in (("a", 1), ("a", True), ("b", True)))
+    return {
+        "another_value_as_a_text": op(_null_safe(text, KEY, moment).left, "AND", test),
+        "another_value_in_the_test": op(texts, "AND", op(KEY, "IS NOT DISTINCT FROM", KEY)),
+        "another_literal_for_blank": _null_safe(text, blank="none"),
+        "two_literals_for_blank": op(
+            op(texts.left, "=", _null_safe(text, blank="none").left.right), "AND", test
+        ),
+        "another_type": _null_safe("VARCHAR", cut=CUT.get(text, "")),
+        "another_type_on_one_side": op(
+            op(texts.left, "=", _null_safe("VARCHAR", cut=CUT.get(text, "")).left.right),
+            "AND",
+            test,
+        ),
+        "a_cast_that_gives_blank": op(
+            op(_as_text(KEY, text, try_cast=True), "=", texts.right), "AND", test
+        ),
+        "texts_cut_as_on_another_warehouse": _null_safe(text, cut="" if text in CUT else "-0."),
+        "other_characters_cut": _null_safe(text, cut="0."),
+        "the_texts_the_other_way_round": op(op(texts.right, "=", texts.left), "AND", test),
+        "the_test_first": op(test, "AND", texts),
+        "either_of_the_two": op(texts, "OR", test),
+        "texts_that_differ": op(op(texts.left, "!=", texts.right), "AND", test),
+        "a_test_that_drops_blank": op(texts, "AND", op(KEY, "=", OTHER)),
+        "the_texts_alone": texts,
+        "the_texts_beside_another_test": op(texts, "AND", op(SIZE, "IS NOT", lit(None))),
+        "1_beside_true": op(_null_safe(text, one, b).left, "AND", _null_safe(text, a, b).right),
+    }
+
+
+@pytest.mark.parametrize("name", _changed("TEXT"))
+def test_two_texts_are_compared_in_no_other_way(as_texts, name):
+    dialect, text = as_texts
+    _, names = _names()
+    assert decides(dialect, _changed(text)[name], names) is None
+
+
+def test_the_texts_of_another_dialect_are_not_passed():
+    _, names = _names()
+    assert decides(DUCKDB, _null_safe("TEXT"), names) is None
+    assert decides(dialect_for_warehouse("postgres"), _null_safe("STRING"), names) is None
+    assert decides(dialect_for_warehouse("bigquery"), _null_safe("TEXT"), names) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [op(SIZE, "+", lit(0)), SqlCast(CODE, "INTEGER"), call("ROUND", SIZE), case(SIZE, lit(-1))],
+    ids=["added", "converted", "rounded", "a number below 0"],
+)
+def test_the_values_compared_as_texts_are_judged_like_every_other(as_texts, value):
+    dialect, text = as_texts
+    _, names = _names()
+    written = dialect.null_safe_eq(value, column("size", "b"))
+    assert written == _null_safe(text, value, column("size", "b"))
+    assert decides(dialect, written, names) is None

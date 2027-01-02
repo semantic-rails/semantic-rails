@@ -36,6 +36,7 @@ CALL = {
     "limit": 2,
 }
 SECRET = "row value 4242"
+OPENED = []  # the connections of this test
 
 
 def purposes(package, call, view=None) -> dict[str, str]:
@@ -58,6 +59,7 @@ class Executor:
         import duckdb
 
         self.db = duckdb.connect(shop.connection["path"], read_only=True)
+        OPENED.append(self.db)
         self.checks = purposes(shop.package, call, view)
         self.faults = faults or {}
         self.sent: list[str] = []
@@ -72,6 +74,15 @@ class Executor:
         names = [column[0] for column in cursor.description]
         rows = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
         return fault(rows) if callable(fault) else rows
+
+
+@pytest.fixture(autouse=True)
+def closed():
+    """Closes what a test opened: a later file may open the shop's database to write, and DuckDB refuses
+    that while a read-only connection of this process is open."""
+    yield
+    while OPENED:
+        OPENED.pop().close()
 
 
 def typed(result) -> dict:

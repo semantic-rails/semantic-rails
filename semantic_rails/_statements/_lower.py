@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from semantic_rails.dialects import BigQueryDialect, SnowflakeDialect
+from semantic_rails.dialects import BigQueryDialect, PostgresDialect, SnowflakeDialect
 from semantic_rails.grammar import (
     And,
     Arithmetic,
@@ -271,14 +271,60 @@ def _time_passed(ctx: Ctx, ends: Sequence[Any], column: Column) -> list[SqlExpr]
     return [SqlCast(value, dialect.wall_type_name()) for value in (shown, until)]
 
 
+def _hides_its_type(value: Any) -> bool:
+    """Whether a value is a text in quotes or was moved by ``date_add``, or is so in one of its
+    branches: its type in the statement does not say whether it is a date or a moment."""
+    if isinstance(value, Lit):
+        return value.kind == "text"
+    if isinstance(value, If):
+        return _hides_its_type(value.then) or _hides_its_type(value.otherwise)
+    if _name_of(value) in {"coalesce", "nullif"}:
+        return any(map(_hides_its_type, value.args))
+    return _name_of(value) == "date_add"
+
+
+def _in_the_zone(ctx: Ctx, value: Any, column: Column, moves: Moves = ()) -> SqlExpr:
+    """The wall time of which ``date_trunc`` takes the day, after ``moves``: a moment as the
+    package's zone shows it, and a date or a text in quotes as it stands, which is its own day in
+    every zone. ``date_add`` makes a time of a date, and on PostgreSQL a time with no zone of an
+    instant, so what is moved is read by what it was before, each branch of a value for itself."""
+    if _name_of(value) == "date_add":
+        unit, amount, start = value.args
+        first = (_word(unit), row_value(ctx, amount, column))
+        return _in_the_zone(ctx, start, column, (first, *moves))
+    branches = _branches(ctx, value, column)
+    if branches:
+        read = [(test, _in_the_zone(ctx, branch, column, moves)) for test, branch in branches]
+        return _first_that_holds(read)
+    dialect = ctx.dialect
+    clock = moved = row_value(ctx, value, column)
+    for unit, amount in moves:
+        moved = dialect.later(unit, amount, moved, ctx.zone, compared=False)
+    as_it_stands = SqlCast(moved, dialect.wall_type_name())
+    if isinstance(clock, SqlCast | SqlLiteral):  # a date or a text
+        return as_it_stands
+    if not moves:
+        return ctx.local(clock)
+    stands = SqlBinary(ctx.utc(clock), "IS", SqlLiteral(None))  # a date has no moment
+    there = ctx.local(moved)
+    if isinstance(dialect, PostgresDialect):  # an instant moved is its wall time in this zone
+        stands = SqlBinary(dialect.is_instant(clock), "OR", stands)
+        there = dialect.convert_timezone("UTC", ctx.zone, moved)
+    return SqlCase([SqlCaseWhen(stands, as_it_stands)], there)
+
+
 def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     dialect = ctx.dialect
     name = node.name
     if name == "now":
         return ctx.utc_now()
     if name == "date_trunc":  # a date, since every grain is a day or coarser
-        moment = ctx.local(row_value(ctx, node.args[1], column))
-        return SqlCast(ctx.bucket(_word(node.args[0]), moment), dialect.date_type_name)
+        clock = node.args[1]
+        if ctx.zone == "UTC" or _carries_now(clock) or not _hides_its_type(clock):
+            there = ctx.local(row_value(ctx, clock, column))
+        else:
+            there = _in_the_zone(ctx, clock, column)
+        return SqlCast(ctx.bucket(_word(node.args[0]), there), dialect.date_type_name)
     if name == "date_add":
         amount = row_value(ctx, node.args[1], column)
         start = row_value(ctx, node.args[2], column)
@@ -307,10 +353,13 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     return dialect.scalar_call(name.upper(), args)
 
 
-def condition(ctx: Ctx, node: Any, resolve: Resolve, param: Param | None) -> SqlExpr:
+def condition(
+    ctx: Ctx, node: Any, resolve: Resolve, param: Param | None, *, of_rows: bool = True
+) -> SqlExpr:
     """A condition of the grammar. ``not`` is pushed inward, so each comparison keeps the
-    blank rows its own negated word keeps."""
-    return _condition(ctx, node, resolve, param, negated=False)
+    blank rows its own negated word keeps. ``having`` reads a result and not rows."""
+    test = _condition(ctx, node, resolve, param, negated=False)
+    return ctx.dialect.row_test(test) if of_rows and param is None else test
 
 
 def _condition(

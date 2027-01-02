@@ -98,6 +98,30 @@ measures:
     return run
 
 
+def test_a_call_with_no_window_has_the_earliest_of_the_declared_days(recorded):
+    def days(*metrics, **call):
+        time = recorded(metrics=list(metrics), **call).time
+        return [None if day is None else str(day) for day in (time.as_of, time.coverage_through)]
+
+    assert days("statuses") == ["2026-01-05", "2026-01-05"]
+    assert days("statuses", "entries") == [None, "2026-01-05"]
+    assert days("entries", {"ratio": "confirmed / statuses"}) == [None, "2026-01-03"]
+    # a cohort's rows are another question than the metric's, as with a window
+    assert days("entries", **{"for": ["account with renewals > 0 over 2025"]}) == [
+        None,
+        "2026-01-06",
+    ]
+    # never after the call's own day in the package's timezone: January 1 in New York
+    early = {"now": "2026-01-02T03:00:00Z"}
+    assert days("statuses", "entries", time=early) == [None, "2026-01-01"]
+    # a table that declares no day, and whose last row is not read, leaves it unknown
+    assert days("entries", "events") == [None, None]
+    assert days("entries", "plain_balance") == [None, None]
+    assert "coverage_through" not in recorded(metrics=["events"]).time.model_dump()
+    balance = recorded(metrics=["plain_balance"]).time
+    assert str(balance.data_through) == "2026-01-04" and balance.coverage_through is None
+
+
 def test_declared_as_of_and_fill_coverage(recorded):
     reply = recorded(metrics=["statuses"])
     assert reply.rows == [[4]]
@@ -283,6 +307,12 @@ def test_cohort_and_conversion_coverage(recorded):
         ("data_not_through", ["confirmed"])
     ]
     assert "coverage date (2026-01-03) for confirmed" in render_text(total)
+    by_day = {"from": "2026-01-03", "to": "2026-01-06", "grain": "day"}
+    daily = recorded(metrics=["confirmed"], time=by_day)
+    assert daily.rows == [["2026-01-03", 1], ["2026-01-04", 1]]
+    assert [(str(p.period), p.why) for p in daily.time.partial_periods] == [
+        ("2026-01-04", "data_not_through")
+    ]
 
     # Replay during January 2 in New York. Both measures are selected, but only the
     # later declaration is clipped by the replay day. Each warning names its own date.

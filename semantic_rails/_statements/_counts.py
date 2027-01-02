@@ -182,8 +182,13 @@ def data_through(ctx: Ctx) -> list[Statement]:
     ]
 
 
-def through_period(ctx: Ctx, grain: str) -> tuple[list[SqlCte], str]:
-    """The common coverage for filling periods, declared per model or read from its clock."""
+def through_period(ctx: Ctx, grain: str, own: dt.date | None = None) -> tuple[list[SqlCte], str]:
+    """The common coverage for filling periods, declared per model or read from its clock; or the
+    period of ``own``, the last day a statistic's own periods are filled to."""
+    if own is not None:
+        name = ctx.name("data_through")
+        period = SqlField(ctx.bucket(grain, ctx.day_literal(own)), "p")
+        return [SqlCte(name, SqlSelect(select=[period]))], name
     reads: list[SqlSelect] = []
     models = [ctx.model(m.model) for m in ctx.routed.measures]
     if any(model.from_loads and model.as_of is None for model in models):
@@ -1293,7 +1298,8 @@ def _case(
 
 
 def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
-    """By period: the members seen with no row on the closing day, and the members seen."""
+    """By period: the members seen with no row on the closing day, and the members seen. With no
+    window, no grain and no condition on the clock, the moment of the last row too."""
     measure = ctx.measure(check.measure)
     model = ctx.model(measure.model)
     assert model.snapshot is not None
@@ -1306,10 +1312,12 @@ def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
     # A where on the snapshot's own clock is a filter on rows: it cuts the days a period can
     # close on, as it cuts the answer's read; a where on anything else does not move the closing
     # day.
+    days_cut = ctx.call_window() != Window(None, None)
     for item in ctx.call.where:
         for part in item.args if isinstance(item, And) else (item,):
             names = {written(r) for r in references_in(part)}
             if names and names <= {measure.clock}:
+                days_cut = True
                 source.where.append(condition(ctx, part, lambda _: (local, True), None))
     source.apply_view(local)
     member = source.snapshot_member(model.snapshot.of, measure.name)
@@ -1353,6 +1361,10 @@ def _snapshot_missing(ctx: Ctx, index: int, check: UnmatchedCheck) -> Statement:
     ]
     if grain is not None:
         select.insert(0, SqlField(col(rows, "p"), f"u{index}_period"))
+    elif not days_cut:
+        # These are all the rows the caller sees, and no data_through statement reads the last one.
+        fields.append(SqlField(local, "t"))
+        select.append(SqlField(SqlCall("MAX", [col(rows, "t")]), f"u{index}_last"))
     join_type = "CROSS" if grain is None else "INNER"
     query = SqlSelect(
         select=select,

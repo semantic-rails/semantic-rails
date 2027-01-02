@@ -248,6 +248,23 @@ def test_future_total_note_uses_a_strict_start_boundary(query_reply, through, fu
     assert ("window lies after" in render_text(QueryResult.model_validate(data))) is future
 
 
+@pytest.mark.parametrize(
+    ("named", "said"),
+    [
+        (["emails_sent"], "ends after the data's last day (2026-06-10) for emails_sent."),
+        ([], "ends after the data's last day."),  # of each measure, and their days differ
+    ],
+)
+def test_a_period_the_data_ends_in_is_named_with_its_day(query_reply, named, said):
+    data = query_reply("6.2 composed")
+    mark = {"period": "2026-06-01", "why": "data_not_through", "measures": named}
+    data["time"]["partial_periods"] = [mark]
+    for measure, day in zip(data["time"]["measures"], ("2026-06-10", "2026-06-20"), strict=True):
+        measure["data_through"] = day
+    text = render_text(QueryResult.model_validate(data))
+    assert f"Window: 2026-01-01 to 2026-06-30. The month of 2026-06-01 {said}" in text
+
+
 # ---------------------------------------------------------------- row 5: rows and numbers
 @pytest.mark.parametrize("name", ["6.1 defined", "6.2 composed", "6.8 paging", "6.8 snapshot"])
 def test_every_row_of_the_page_is_on_a_line_of_its_own(query_reply, name):

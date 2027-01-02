@@ -4,11 +4,13 @@ each. PostgreSQL, which has no MIN of a boolean, takes the first value in the ty
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
 
 from semantic_rails import CallerView, RowCondition, query
+from semantic_rails._answer import bounds_of_any_type
 from semantic_rails.loader import load_package_texts
 
 from .conftest import WAREHOUSES, variant_texts
@@ -101,7 +103,32 @@ def test_postgresql_takes_no_max_of_a_value_that_may_be_a_boolean(ask, shape, sc
         row_conditions={"account": RowCondition(where="region = :r", params={"r": "eu"})}
     )
     call = {"by": ["account.plan"], **SHAPES[shape], "dry_run": True}
-    reply = ask("postgres", call, caller_view=view if scoped else None)
+    _takes_no_max_of_a_picked_value(ask("postgres", call, caller_view=view if scoped else None))
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("scoped", [False, True])
+def test_postgresql_takes_none_of_a_measure_either_once_it_has_refused_one(
+    pigeon_texts, shape, scoped
+):
+    """The same calls with `top_plan`, a measure of its own, as they are written again."""
+    texts = variant_texts(pigeon_texts, "pigeon", "postgres")
+    accounts = texts["models/accounts.yml"]
+    texts["models/accounts.yml"] = accounts.replace(
+        "measures:\n", "measures:\n  top_plan: max(plan)\n"
+    )
+    package = bounds_of_any_type(load_package_texts(texts, root="pigeon").package)
+    view = CallerView(
+        row_conditions={"account": RowCondition(where="region = :r", params={"r": "eu"})}
+    )
+    named = json.loads(json.dumps(SHAPES[shape]).replace(PLAN, "top_plan"))
+    call = {"by": ["account.plan"], **named, "dry_run": True}
+    reply = query(package, call, caller_view=view if scoped else None)
+    assert reply.verdict in ("defined", "composed"), reply.message
+    _takes_no_max_of_a_picked_value(reply)
+
+
+def _takes_no_max_of_a_picked_value(reply):
     bounds = 0
     for sql in [reply.sql, *(other.sql for other in reply.sql_also)]:
         for bound, table, column in re.findall(r"\b(MIN|MAX)\((\w+)\.\"?([\w#]+)\"?\)", sql):

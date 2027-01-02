@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -155,6 +156,11 @@ _UNBOUND = (
     "nothing ran."
 )
 
+# PostgreSQL's words for a MIN or MAX of a type it has none for, a boolean among them: SQLSTATE
+# 42883, or an executor's text, which has no code. Only the message's own line names the function;
+# the next ones quote the statement.
+_NO_BOUND = re.compile(r"\A[^\n]*\b(?:min|max)\(")
+
 # What an export is handed instead of a run: the call, its statements, the literal checks, and
 # the checks its own reads left out.
 PrepareExport = Callable[[Call, Any, LiteralFaults, dict[Check, NotMeasuredReason]], None]
@@ -198,6 +204,29 @@ class _Failed(Exception):
         super().__init__(error.message)
         self.error = error
         self.conditioned = conditioned
+
+
+class _NoBound(_Failed):
+    """PostgreSQL has no MIN or MAX of a type the call reads (``no_bound``)."""
+
+
+def no_bound(loaded: LoadedPackage, error: WarehouseError) -> bool:
+    """Whether the warehouse refused a statement since it has no MIN or MAX of a column's type,
+    and the call is not written for such a type yet. It is known from the types alone, before a
+    row is read, and a column's type is not known when the call is first written."""
+    if loaded.warehouse != "postgres" or loaded.bounds_of_any_type:
+        return False
+    if error.kind != "warehouse_error" or error.code not in {"42883", None}:
+        return False
+    return _NO_BOUND.match(error.message or "") is not None
+
+
+def bounds_of_any_type(package: Package) -> Package:
+    """A copy of the package for one call, whose measures take the least and the greatest value of
+    any type; the package given is not changed."""
+    copied = package.model_copy()
+    copied._loaded = replace(package._loaded, bounds_of_any_type=True)
+    return copied
 
 
 # ---------------------------------------------------------------- the entry point
@@ -474,7 +503,18 @@ def _run(
                         timeout_s = None if timeout_s is None else conn.time_left
                         continue
                 ran.connection = conn
-                _run_statements(ran, conn, shape, view, bound)
+                try:
+                    _run_statements(ran, conn, shape, view, bound)
+                except _NoBound as first:
+                    if not conn.usable:
+                        raise
+                    shape = ran.shape = _of_any_type(ran, shape, bound)
+                    try:
+                        _run_statements(ran, conn, shape, view, bound)
+                    except _Failed:
+                        if conn.is_executor:  # its transaction may have ended with the first
+                            raise first from None
+                        raise
                 ran.ended = True
         except (ConnectionFailed, StatementFailed) as fault:
             if not ran.ended:  # else the close outlasted the call's deadline: the rows are read
@@ -532,6 +572,23 @@ def _with_days(ran: _Ran, shape: _Shape, bound: BoundView | None) -> _Shape:
     if isinstance(dated, Refusal):
         raise _Refused(dated)
     return dated
+
+
+def _of_any_type(ran: _Ran, shape: _Shape, bound: BoundView | None) -> _Shape:
+    """The call written again with ``bounds_of_any_type``, and nothing of its first run kept."""
+    ran.rows.clear()
+    ran.sent.clear()
+    again = _compiled(
+        bounds_of_any_type(shape.package),
+        shape.raw,
+        shape.routed,
+        shape.now,
+        bound,
+        shape.view_echo,
+    )
+    if isinstance(again, Refusal):
+        raise _Refused(again)
+    return again
 
 
 def _dated_for_export(
@@ -639,9 +696,11 @@ def _run_statements(
                 limited = isinstance(fault, StatementLimited)
                 ran.missed.setdefault(check, "out_of_time" if limited else fault.error.kind)
                 continue
+            conditioned = reads_conditioned(loaded, statement.tree, bound)
+            if no_bound(loaded, fault.error):
+                raise _NoBound(fault.error, conditioned=conditioned) from None
             if refusal := faults.of_error(conn, fault.error):
                 raise _Refused(refusal) from None
-            conditioned = reads_conditioned(loaded, statement.tree, bound)
             raise _Failed(fault.error, conditioned=conditioned) from None
         if "comparison_types" in statement.purposes:
             from semantic_rails._comparison_types import probe_problem
@@ -756,11 +815,30 @@ class _Shape:
         """The reply's fields the loads table would have filled."""
         if not self._undated:
             return ()
-        time = self.call.time
-        asked = time is not None and (time.start is not None or time.grain is not None)
         loads = self.loaded.loads
         paths = COVERAGE_THROUGH + (COVERAGE_FROM if loads and loads.from_ else ())
-        return tuple(p for p in paths if asked or p.startswith("time.measures"))
+        if self._asked_by_time:
+            return paths
+        models = [self.loaded.models[m.model] for m in answer_measures(self.loaded, self.routed)]
+        every = bool(models) and all(model.as_of or model.from_loads for model in models)
+        unread = (
+            {"time.coverage_from"} if every else {"time.coverage_from", "time.coverage_through"}
+        )
+        return tuple(p for p in paths if p not in unread)
+
+    @cached_property
+    def _reads_balance_days(self) -> bool:
+        """Whether a run tells the last day of every measure of the call by its closing day
+        (``last_balance_day``)."""
+        read = {
+            each.alias
+            for statement in self.built.statements
+            if "unmatched" in statement.purposes
+            for each in getattr(statement.tree, "select", ())
+        }
+        checks = enumerate(unmatched_checks(self.loaded, self.routed))
+        found = {check.measure for index, check in checks if f"u{index}_last" in read}
+        return bool(found) and found == {m.name for m in self.routed.measures}
 
     def _declares_coverage(self) -> bool:
         """Whether a model of the call states its covered days, known or not: they then say how
@@ -769,16 +847,61 @@ class _Shape:
         models = [self.loaded.models[measure.model] for measure in routed]
         return any(model.as_of is not None or model.from_loads for model in models)
 
-    def may_read_no_coverage(self, formula: Any) -> bool:
-        """Whether a column can read blank because days it reads are not covered, or, for a table
-        the call reads anywhere, not known."""
-        return bool(self._undated) or any(
-            self.loaded.models[m.model].covered_from is not None for m in self._measures_of(formula)
-        )
+    def may_read_no_coverage(self, formula: Any, period: dt.date | None = None) -> bool:
+        """Whether a count can be blank because the days it reads are not covered: those of one
+        ``period`` of the answer, or else of the whole window. They are not when they end before
+        its table's first covered day, or start after the last one that the loads table gives; when
+        the window starts after a last day of any kind and ``include_empty`` lists a group with no
+        row; or, for a table the call reads anywhere, when its covered days are not known. A count
+        that is blank anywhere else cannot be read."""
+        time = self.call.time
+        if self._undated or time is None:
+            return bool(self._undated)
+        opens = time.start.first_day if time.start else dt.date.min
+        closes = time.end.last_day if time.end else dt.date.max
+
+        def first_day(day: dt.date) -> dt.date:
+            """That of the answer's period that holds ``day``."""
+            return _period_start(time.grain or "day", day, self.loaded.week_start)
+
+        for measure in self._measures_of(formula):
+            if measure.clock is None or measure.window_applied is False:
+                continue
+            model = self.loaded.models[measure.model]
+            begins, ends = model.covered_from, model.as_of
+            before = begins is not None and (
+                closes < begins or (period is not None and period < first_day(begins))
+            )
+            after = ends is not None and opens > ends and self.routed.members is not None
+            late = (ends is not None and model.from_loads) and (
+                opens > ends or (period is not None and period > first_day(ends))
+            )
+            if before or after or late:
+                return True
+        return False
 
     @property
     def call(self) -> ParsedCall:
         return self.routed.call
+
+    @cached_property
+    def _asked_by_time(self) -> bool:
+        time = self.call.time
+        return time is not None and (time.start is not None or time.grain is not None)
+
+    def _past(self, moment: Any) -> bool:
+        """Whether a clock's value, a day or a wall time in the package's `timezone`, is at or
+        before now."""
+        now = self.now.astimezone(ZoneInfo(self.loaded.timezone))
+        if isinstance(moment, str):
+            try:
+                moment = dt.datetime.fromisoformat(moment)
+            except ValueError:
+                return False
+        if not isinstance(moment, dt.datetime):
+            return isinstance(moment, dt.date) and moment <= now.date()
+        wall = moment if moment.tzinfo is None else moment.astimezone(now.tzinfo)
+        return wall.replace(tzinfo=None) <= now.replace(tzinfo=None)
 
     @cached_property
     def _routed_by_name(self) -> dict[str, RoutedMeasure]:
@@ -836,6 +959,7 @@ class _Shape:
                     for_entries,
                     "dry_run",
                     ungrouped_total=bool(call.metrics and not call.by),
+                    balance_days=self._reads_balance_days,
                     coverage=self._coverage_paths,
                 )
             )
@@ -886,7 +1010,10 @@ class _Shape:
         if result.not_measured:
             total = bool(call.metrics and not call.by)
             result = unmeasured_null_reasons(
-                result, ungrouped_total=total, coverage=self._coverage_paths
+                result,
+                ungrouped_total=total,
+                balance_days=self._reads_balance_days,
+                coverage=self._coverage_paths,
             )
         if self.view_echo is not None and not self.view_echo["sees_sql"]:
             return withhold_from_caller(result)
@@ -1032,9 +1159,10 @@ class _Shape:
         return lineage
 
     def _formula_unit(self, node: Any, _seen: frozenset[str] = frozenset()) -> str | None:
-        """A column formula's unit: an explicit `as <unit>` wins; otherwise a unit carries through
-        a filtered or referenced metric, a statistic and a time function, and through `+` and `-`
-        of operands with the same unit, never through `*` or `/`."""
+        """A formula's unit: the definition's own label, and with none what its formula gives. A
+        unit carries through a `where`, a statistic, a time function and `at`, and through `+`
+        and `-` of operands with the same unit, never through `*`, `/`, a share, a rank or a
+        conversion."""
         if isinstance(node, MetricLine):
             return node.unit or self._formula_unit(node.formula, _seen)
         if isinstance(node, NameRef):
@@ -1268,7 +1396,13 @@ class _Shape:
             if time is not None and time.fill is not None
             else self.loaded.empty_periods_set_by
         )
-        measures = [self._measure_time(m, got) for m in self.routed.measures]
+        asked = self._asked_by_time
+        balances = (
+            {} if asked else {m.name: got.last_balance_day(m.name) for m in self.routed.measures}
+        )
+        if None in balances.values():  # a day for some of them would read as the call's
+            balances = {}
+        measures = [self._measure_time(m, got, balances.get(m.name)) for m in self.routed.measures]
         listed = self.routed.listing
         if listed is not None and (
             listed.moments
@@ -1277,10 +1411,8 @@ class _Shape:
         ):
             measures.append(self._measure_time(listed, got))
         dated = [m.data_through for m in measures if m.data_through is not None]
-        asked = first is not None or grain is not None
         # with one source's day not measured, the earliest of the others could be too late
-        whole_set = asked and not got.missed("data_through")
-        data_through = min(dated) if dated and whole_set else None
+        data_through = min(dated) if dated and not got.missed("data_through") else None
         declarations = {m.declared_through for m in measures}
         as_of = None
         if not asked:
@@ -1307,12 +1439,22 @@ class _Shape:
             also = {m.name for m in answer_measures(self.loaded, self.routed, converted=True)}
             for entry in for_entries(self.loaded, call):
                 if entry.scope in (None, "window"):
-                    also.update(self._names_in(NameRef(entry.measure)))
+                    # its own name too: an any() entry's count is no measure of the package
+                    also.update((entry.measure, *self._names_in(NameRef(entry.measure))))
             marked = through_of(names | also)
         if asked and self._declares_coverage():
             if bounds and None not in bounds.values() and not self._undated:
                 coverage = min(day for day in bounds.values() if day is not None)
             through = coverage
+        elif self._declares_coverage() and not self._undated:
+            # every row counts, whatever its clock, so each table's own day does
+            counted = {m.name for m in answer_measures(self.loaded, self.routed)}
+            days = [
+                m.effective_through(today)
+                for route, m in zip(self.routed.measures, measures, strict=False)
+                if route.name in counted
+            ]
+            coverage = None if None in days else min(filter(None, days), default=None)
         read = {m.name for m in answer_measures(self.loaded, self.routed, converted=True)}
         starts = {
             m.measure: m.declared_from
@@ -1324,7 +1466,11 @@ class _Shape:
         }
         if asked:
             covered_from = max(starts.values(), default=None)
-        partial = got.partial_periods(first, last, grain, through, marked, starts)
+        late = {m.measure: _row_not_covered(m, last) for m in measures if m.measure in bounds}
+        if grain is not None and through is not None and through not in marked.values():
+            # a table that only a cohort reads ends first
+            marked = marked | {m.measure: through for m in measures if m.data_through == through}
+        partial = got.partial_periods(first, last, grain, through, marked, starts, late)
         omitted, filled = got.empty_periods(fill, first, last, grain, through)
         return ResultTime.model_validate(
             {
@@ -1349,13 +1495,15 @@ class _Shape:
             }
         )
 
-    def _measure_time(self, measure: RoutedMeasure, got: _Read) -> MeasureTime:
+    def _measure_time(
+        self, measure: RoutedMeasure, got: _Read, balance_day: dt.date | None = None
+    ) -> MeasureTime:
         window_applied = measure.window_applied
         if window_applied is not None and measure.name in self._converted_only:
             window_applied = False  # the converted side is read past it
         # a listing (no measure name) counts nothing, so no statement reads its last row
         dated = measure.clock is not None and bool(measure.name)
-        through = got.data_through(measure.name) if dated else None
+        through = got.data_through(measure.name) or balance_day if dated else None
         model = self.loaded.models[measure.model]
         declared = model.as_of
         # A listing can carry its model's declaration without using a clock to read its rows.
@@ -1831,11 +1979,15 @@ class _Read:
         width = len(columns)
         counts = {i for i, c in enumerate(columns) if self._counted_column(c.name, composed=True)}
         formulas = self._formulas_by_name
-        blank = {i for i in counts if self.shape.may_read_no_coverage(formulas[columns[i].name])}
+
+        def may_be_blank(index: int, row: tuple[Any, ...]) -> bool:
+            period = _day(row[periods.index(True)]) if True in periods else None
+            return self.shape.may_read_no_coverage(formulas[columns[index].name], period)
+
         return [
             [
                 whole(v)
-                if i in counts and not (v is None and i in blank)
+                if i in counts and not (v is None and may_be_blank(i, row))
                 else _cell(v, period=periods[i])
                 for i, v in enumerate(row[:width])
             ]
@@ -2020,6 +2172,20 @@ class _Read:
                 return _day(dict(zip(names, rows[0], strict=False)).get("data_through"))
         return None
 
+    @_reads("unmatched")
+    def last_balance_day(self, measure: str) -> dt.date | None:
+        """The day of the last row of a snapshot's table, in a call with no window and no grain:
+        the count of its closing day reads every row the caller sees. None when a condition on
+        the clock left rows out, or when a row is dated after now: the last one before now was
+        then not read."""
+        for index, check in enumerate(self._checks()):
+            if check.case == "snapshot_missing" and check.measure == measure:
+                for _, names, rows in self._of("unmatched"):
+                    if f"u{index}_last" in names and rows:
+                        last = dict(zip(names, rows[0], strict=False))[f"u{index}_last"]
+                        return _day(last) if self.shape._past(last) else None
+        return None
+
     # ------------------------------------------------------------ unmatched
     def _checks(self) -> tuple[UnmatchedCheck, ...]:
         return unmatched_checks(self.shape.loaded, self.shape.routed)
@@ -2188,10 +2354,12 @@ class _Read:
         data_through: dt.date | None,
         bounds: Mapping[str, dt.date | None],
         starts: Mapping[str, dt.date],
+        late: Mapping[str, dt.date | None],
     ) -> list[PartialPeriod] | None:
-        """The periods not wholly covered: cut by the window, past data_through, or begun before
-        the first covered day of a measure (``starts``). Null when a check they rest on is not
-        measured: a list would read as every such period."""
+        """The periods not wholly covered: cut by the window, past the last covered day of a measure
+        (``bounds``), holding a last row that is not covered (``late``), or begun before the first
+        covered day of a measure (``starts``). Null when a check they rest on is not measured: a
+        list would read as every such period."""
         if self.ran is None:
             return None
         if (first is not None or grain is not None) and self.missed("data_through", "coverage"):
@@ -2226,30 +2394,36 @@ class _Read:
                         PartialPeriod(period=first, why="data_not_through", measures=affected)
                     )
             return out
+        # The period that holds the first covered day of a measure is partial, and so is that of its
+        # last. With no window they may come after data_through, which another table ends: the
+        # answer then has them if they have rows.
+        days = [day for day in (*starts.values(), *bounds.values(), *late.values()) if day]
+        edges = {day: _period_start(grain, day, week_start) for day in days}
+        with_rows = self._pairs() if edges and first is None else {}
+        candidates = {period for period in edges.values() if period in with_rows}
         span = self._answer_span(first, last, grain, data_through)
-        if span is None:
-            return out
-        start, end_day = span
-        # Only the first period, the last and the one holding data_through can be partial.
-        candidates = {start, _period_start(grain, end_day, week_start)}
-        if data_through is not None and start <= data_through <= end_day:
-            candidates.add(_period_start(grain, data_through, week_start))
-        # Beside them, the period that holds the first covered day of a measure.
-        candidates |= {
-            _period_start(grain, day, week_start)
-            for day in starts.values()
-            if start <= day <= end_day
-        }
+        if span is not None:
+            start, end_day = span
+            # Beside them, only the first period and the last can be.
+            candidates |= {start, _period_start(grain, end_day, week_start)}
+            candidates |= {period for day, period in edges.items() if start <= day <= end_day}
         for period in sorted(candidates):
             end = _period_end(grain, period)
             # a Sunday week read from 0001-01-01 began the day before (see _period_start)
             early = grain == "week" and week_start == "sunday" and period == dt.date.min
+            short = [
+                name
+                for name, day in bounds.items()
+                if (day and period <= day < end)
+                or ((row := late.get(name)) and period <= row <= end)
+            ]
             if (first is not None and (period < first or early)) or (
                 last is not None and end > last
             ):
                 out.append(PartialPeriod(period=period, why="window_cuts_it"))
-            elif data_through is not None and period <= data_through < end:
-                out.append(PartialPeriod(period=period, why="data_not_through"))
+            elif short:
+                affected = short if len(short) < len(bounds) else []  # none named: every measure
+                out.append(PartialPeriod(period=period, why="data_not_through", measures=affected))
             opens = period if first is None else max(period, first)
             closes = end if last is None else min(end, last)
             begun = [name for name, day in starts.items() if opens < day <= closes]
@@ -2411,6 +2585,15 @@ class _Read:
 
 
 # ---------------------------------------------------------------- the calendar
+def _row_not_covered(m: MeasureTime, last: dt.date | None) -> dt.date | None:
+    """The day of a measure's last row up to ``last``, if it comes after the last day declared: one
+    that is still loading, or whose load is not recorded yet."""
+    if m.declared_through is None or m.data_through is None:
+        return None
+    day = m.data_through if last is None else min(m.data_through, last)
+    return day if day > m.declared_through else None
+
+
 def _period_start(grain: str, day: dt.date, week_start: str) -> dt.date:
     """The first day of the period of ``grain`` that holds ``day``. A week that begins before
     the first day a date can hold (a Sunday week holding 0001-01-01) is read from that day."""

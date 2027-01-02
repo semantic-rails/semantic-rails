@@ -23,6 +23,7 @@ from itertools import product
 from pathlib import Path
 from unittest.mock import Mock
 
+import duckdb
 import pytest
 
 from semantic_rails import (
@@ -37,7 +38,7 @@ from semantic_rails import (
 )
 from semantic_rails._answer import Unreadable
 from semantic_rails._connection import ConnectionPlan, WarehouseConnection, opened
-from semantic_rails._kept_checks import SWITCH, file_state
+from semantic_rails._kept_checks import SWITCH, file_state, is_open
 from semantic_rails._warehouse_errors import StatementFailed, StatementLimited, warehouse_error
 from semantic_rails.query_mcp._tools import Operator
 from semantic_rails.sql_ast import (
@@ -509,6 +510,56 @@ def test_a_link_that_is_pointed_elsewhere(ask, path, other, tmp_path):
     link.unlink()
     link.symlink_to(other)
     assert unmatched(ask(at=link)[0]) == 4
+
+
+@pytest.mark.parametrize("moved", ["links", "folders"])
+def test_another_file_is_opened_than_the_one_whose_state_was_read(
+    ask, shop, path, other, tmp_path, monkeypatch, moved
+):
+    """Two links, or two folders, change places while a call opens its file, and change back."""
+    at, here, there = path, path.parent, other.parent
+    if moved == "links":
+        at = here = tmp_path / "link.duckdb"
+        there = tmp_path / "second.duckdb"
+        here.symlink_to(path)
+        there.symlink_to(other)
+    assert path.name == other.name
+    attach = _connection_adapters._attach_file
+
+    def change_places():
+        here.rename(tmp_path / "between")
+        there.rename(here)
+        (tmp_path / "between").rename(there)
+
+    def attached(*args):
+        change_places()
+        catalog = attach(*args)
+        change_places()
+        return catalog
+
+    def meanwhile():
+        with monkeypatch.context() as patched:
+            patched.setenv(SWITCH, "checks")
+            patched.setattr(_connection_adapters, "_attach_file", attached)
+            return query(shop.package, CALL, connection={"path": str(at)})
+
+    assert unmatched(meanwhile()) == 4  # of the file that it opened
+    for times in (1, 0):  # nothing was kept of it for the file whose state it had read
+        reply, sends = ask(at=at)
+        assert (unmatched(reply), sends) == (3, times)
+    assert unmatched(meanwhile()) == 4  # nor is it told what is held of that file
+
+
+def test_a_file_that_duckdb_does_not_name_is_not_the_one_that_is_open(path, other, monkeypatch):
+    state = file_state(str(path))
+    with closing(duckdb.connect()) as db, path.open("rb"):  # so this process has it open anyway
+        db.execute(f"ATTACH '{other}' AS another (READ_ONLY)")
+        db.execute("ATTACH ':memory:' AS nowhere")  # DuckDB names no path for it
+        assert not any(is_open(db, name, state) for name in ("another", "nowhere", "missing"))
+        db.execute(f"ATTACH '{path}' AS shop (READ_ONLY)")
+        assert is_open(db, "shop", state)
+        monkeypatch.setattr(_kept_checks.os, "listdir", Mock(side_effect=FileNotFoundError))
+        assert not is_open(db, "shop", state)
 
 
 def test_a_file_with_no_state_is_never_kept(ask, path, tmp_path, monkeypatch):

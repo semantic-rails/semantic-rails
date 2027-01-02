@@ -660,10 +660,14 @@ def decides(dialect: SqlDialect, expr: Any, names: Names) -> Needs | None:
     operation is on the list, compares stored columns or chooses between them, whose types are then
     read, or reads clocks and the dates of ``valid:`` tables only. None refuses the call."""
     found: Needs = NOTHING
-    for node in sql_nodes(expr, descend_into_queries=False):
+    nodes = list(sql_nodes(expr, descend_into_queries=False))
+    as_texts = {id(half) for node in nodes if (half := _as_texts(dialect, node)) is not None}
+    for node in nodes:
         if field_names(node) is None or isinstance(
             node, SqlIdentifier | SqlLiteral | SqlParameter | SqlSelect
         ):
+            continue
+        if id(node) in as_texts:  # the values it compares are judged, and so is the test behind it
             continue
         each = needs(dialect, node, names)
         if each is None:
@@ -672,6 +676,21 @@ def decides(dialect: SqlDialect, expr: Any, names: Names) -> Needs | None:
             return None
         found |= each or NOTHING
     return found
+
+
+def _as_texts(dialect: SqlDialect, expr: Any) -> SqlExpr | None:
+    """The comparison of two texts that some dialects write before the null-safe test of two
+    values, for the planner's sake (``hash_joinable_null_safe_eq``). A text is compared with a
+    text, which no value stops. None unless ``expr`` is what ``null_safe_eq`` writes of the two
+    values, to the letter: with another value, literal, type or order in it, it is a comparison
+    like every other."""
+    if not (isinstance(expr, SqlBinary) and expr.op == "AND"):
+        return None
+    test = expr.right
+    if not (isinstance(test, SqlBinary) and test.op == "IS NOT DISTINCT FROM"):
+        return None
+    written = dialect.null_safe_eq(test.left, test.right)
+    return expr.left if repr(expr) == repr(written) else None  # to Python, 1 == True
 
 
 def _one_type(expr: Any, names: Names) -> Needs | None:

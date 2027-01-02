@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 
-from semantic_rails._answer import _cell, _names, _type_word
+from semantic_rails._answer import _cell, _names, _type_word, bounds_of_any_type, no_bound
 from semantic_rails._comparison_types import probe_problem
 from semantic_rails._connection import ConnectionFailed, StatementFailed, opened
 from semantic_rails._literal_faults import LiteralFaults
@@ -200,6 +200,22 @@ def export(
             sink.temp.replace(path)
             return completed
         except (ConnectionFailed, StatementFailed, ValueError, TimeoutError) as fault:
+            if isinstance(fault, StatementFailed) and no_bound(package._loaded, fault.error):
+                # Nothing was written yet: the call is exported as a run would write it again.
+                left = None if timeout_s is None else timeout_s - (time.monotonic() - started)
+                if left is None or left > 0:
+                    again = export(
+                        bounds_of_any_type(package),
+                        call,
+                        to,
+                        format=format,
+                        caller_view=caller_view,
+                        connection=connection,
+                        timeout_s=left,
+                        max_rows=max_rows,
+                        row_chunk_size=row_chunk_size,
+                    )
+                    return again.model_copy(update={"seconds": time.monotonic() - started})
             message = "The dataset could not be exported."
             if isinstance(fault, TimeoutError) or (
                 isinstance(fault, (StatementFailed, ConnectionFailed))

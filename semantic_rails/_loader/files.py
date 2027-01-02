@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
 from semantic_rails.findings import LineMap, YamlText, error, read_yaml_text
+
+# A link to nothing, or to itself: no file, as an editor's lock file is none.
+_LEADS_NOWHERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
 
 
 def read_package_folder(path: str | Path) -> dict[str, str]:
@@ -38,12 +43,14 @@ def read_package_folder(path: str | Path) -> dict[str, str]:
         for name in names:
             item = Path(folder, name)
             relative = item.relative_to(text).as_posix()
-            if name.startswith(".") or not item.is_file():
+            if name.startswith("."):
                 continue
             try:
-                files[relative] = item.read_text(encoding="utf-8", errors="surrogateescape")
-            except OSError:
-                files[relative] = UnreadableText()
+                if stat.S_ISREG(os.stat(item).st_mode):
+                    files[relative] = item.read_text(encoding="utf-8", errors="surrogateescape")
+            except OSError as fault:
+                if fault.errno not in _LEADS_NOWHERE:
+                    files[relative] = UnreadableText()
     return dict(sorted(files.items()))
 
 
@@ -80,7 +87,10 @@ def package_root(path: str | Path) -> str:
     try:
         return str(Path(text).resolve()) if text and "\x00" not in text else text
     except (OSError, ValueError, RuntimeError):
-        return os.path.abspath(text)
+        try:
+            return os.path.abspath(text)
+        except OSError:  # a relative path, with the working folder gone
+            return text
 
 
 def read_package_file(path: str | Path, file: str) -> str | None:

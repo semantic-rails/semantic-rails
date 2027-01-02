@@ -61,7 +61,8 @@ class _MetricChecks(_LoadState):
         formulas = {name: m.line_tree.formula for name, m in self.metrics.items()}
         facts = self.facts()
         cycles: dict[frozenset[str], tuple[str, ...]] = {}
-        clean: list[str] = []  # the metrics that reach no loop, each after those it reads
+        clean: dict[str, None] = {}  # the metrics that reach no loop, each after those it reads
+        looped: dict[str, tuple[str, ...]] = {}  # every other metric read so far, with its loop
         for name, metric in self.metrics.items():
             long = metric.entry if isinstance(metric.entry, MetricLong) else None
             self.metric_defs[name] = MetricDef(
@@ -79,8 +80,9 @@ class _MetricChecks(_LoadState):
                 file=metric.file,
                 line=metric.line,
             )
-            found = _first_loop(formulas[name], formulas, clean)
+            found = _first_loop(formulas[name], formulas, clean, looped)
             if found is not None:
+                looped[name] = found
                 cycles.setdefault(frozenset(found), found)
                 self.reads_cycle.add(name)
         for members, loop in cycles.items():
@@ -92,7 +94,7 @@ class _MetricChecks(_LoadState):
                 f"The metrics {', '.join(sorted(members))} name each other in a loop.",
                 f"break the loop {' -> '.join(loop)}: define one of them by measures only",
             )
-        self.reads = _MetricReads(formulas, set(self.measures), clean)
+        self.reads = _MetricReads(formulas, set(self.measures), list(clean))
         checks = _FormulaChecks(facts, formulas)
         for name in clean:  # inner metrics first: each is checked once
             checks.check_metric(name)
@@ -172,7 +174,7 @@ class _MetricChecks(_LoadState):
             )
             return
         for entry in metric.for_:  # the measure inside a for: entry
-            refusal = checks.check(NameRef(entry.measure))
+            refusal = checks.check_name(entry.measure)
             if refusal is not None:
                 self.add(
                     _REFUSAL_CODE.get(refusal.reason or "", "unsupported"),
@@ -255,8 +257,8 @@ class _MetricChecks(_LoadState):
                     found += 1
                     self.unknown(metric, ".".join(names[: index + 1]), [*entities, *roles])
                     break
-            if entity is None:
-                continue
+            if entity not in entities:
+                continue  # unknown, as said above, or a role of an entity graph.yml does not give
             held = [
                 m
                 for m in self.defs()

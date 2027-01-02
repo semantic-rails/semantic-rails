@@ -343,6 +343,35 @@ def test_a_member_dated_by_a_clock_is_read_in_the_window_unless_the_entry_says_o
     assert result.for_[0].scope == "period"
 
 
+@pytest.mark.parametrize(("member", "count"), [("review", "reviews"), ("clerk", "clerks")])
+def test_members_counted_over_the_window_mark_the_end_of_their_days(built, member, count):
+    # reviews are loaded through 2026-03-10; the last clerk was hired on 2026-02-10, and the last
+    # sale was on 2026-02-05
+    def marked(entry, last="2026-03", **time):
+        result = _ask(built, entry, time={"from": "2026-01", "to": last, **time})
+        return [(p.why, p.measures) for p in result.time.partial_periods]
+
+    for scope in ("", " over window"):
+        for word, zero in (("", "> 0"), ("not ", "= 0")):
+            tested = marked(f"shop with {word}any({member}){scope}")
+            assert tested == [("data_not_through", ["units", f"any({member})"])]
+            # as the same cohort does when a count of those rows picks it
+            counted = marked(f"shop with {count} {zero}{scope}")
+            assert counted == [("data_not_through", ["units", count])]
+    # days of the entry's own, or every day, say nothing of the window
+    for scope in (" over 2026-01", " over all time"):
+        assert marked(f"shop with any({member}){scope}") == [("data_not_through", ["units"])]
+    assert marked(f"shop with any({member})", last="2026-02-05") == []
+    by_month = marked(f"shop with {count} > 0", grain="month")
+    assert marked(f"shop with any({member})", grain="month") == by_month
+
+
+def test_a_window_after_the_days_of_the_members_says_so(built):
+    window = {"from": "2026-03-20", "to": "2026-03-31"}
+    text = render_text(_ask(built, "shop with any(review)", time=window))
+    assert "The window lies after the coverage date (2026-03-10) for any(review)." in text
+
+
 def test_a_clock_of_the_members_own_table_is_tested_by_its_name(built):
     assert _kept(built, "shop with any(clerk).hired_on >= 2026-02-01") == [2]
     assert _kept(built, "shop with any(clerk where hired_on = 2026-01)") == [1, 3]

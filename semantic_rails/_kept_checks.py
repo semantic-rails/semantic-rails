@@ -12,6 +12,8 @@ rows are not kept:
 - A file's state is its path and, for the file and the logs beside it, device, inode, size and
   times. The time of change can't be set back by hand, as the time of modification can. A state
   younger than two seconds is not kept: a second write could still leave the same times.
+- The state is read before DuckDB opens the file. If that is another file by then, because a link
+  or a folder was moved, the call keeps nothing and uses nothing that is held.
 - Only a statement whose every table is a plain table of this file, every column one that the table
   stores, and every other part on the lists below, gives the same rows again. A view may read other
   files or the clock, and a name that is no column may be one: DuckDB reads "localtimestamp" so.
@@ -31,6 +33,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
@@ -131,6 +134,27 @@ def file_state(path: str) -> FileState | None:
         return (path, real, _stamp(path), *logs)
     except (OSError, AttributeError):
         return None
+
+
+def is_open(connection: Any, catalog: str, state: FileState) -> bool:
+    """Whether DuckDB has the file open whose state was read. A link or a folder on the way to it
+    may be moved between the two, and back before the state is read again. A moved link shows in
+    the path that DuckDB names, a moved folder only in the files that this process has open."""
+    found = connection.execute(
+        "SELECT path FROM duckdb_databases() WHERE database_name = ?", [catalog]
+    ).fetchone()
+    return found is not None and found[0] == state[1] and (state[2] or ())[:2] in _open_files()
+
+
+def _open_files() -> set[tuple[int, int]]:
+    """Device and inode of each file that this process has open, none where no list says so."""
+    files = set()
+    with suppress(OSError):
+        for number in os.listdir("/dev/fd"):
+            with suppress(OSError):  # closed since the list was read
+                found = os.fstat(int(number))
+                files.add((found.st_dev, found.st_ino))
+    return files
 
 
 def _stamp(path: str) -> tuple[int, ...] | None:

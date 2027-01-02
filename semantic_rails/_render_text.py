@@ -291,12 +291,12 @@ def _what(r: QueryResult) -> list[str]:
         return lines
     t = r.time
     listing = next((m for m in t.measures if not m.measure), None)
+    today = t.now.astimezone(ZoneInfo(t.timezone)).date()
     if t.first_day is not None and t.last_day is not None:
         parts = [f"Window: {t.first_day.isoformat()} to {t.last_day.isoformat()}."]
         declared = any(m.declared_through for m in t.measures)
         late: dict[dt.date, list[str]] = {}
         incomplete = next((p for p in t.partial_periods or () if p.why == "data_not_through"), None)
-        today = t.now.astimezone(ZoneInfo(t.timezone)).date()
         for m in t.measures if t.grain is None else ():
             if incomplete and (not incomplete.measures or m.measure in incomplete.measures):
                 day = m.effective_through(today)
@@ -322,6 +322,13 @@ def _what(r: QueryResult) -> list[str]:
         elif partial.why == "before_coverage":
             span = "The window" if t.grain is None else f"The {t.grain} of {partial.period}"
             parts.append(f"{span} has days before the first covered day of {affected}.")
+        elif partial.why == "data_not_through" and t.grain is not None:
+            read = [m for m in t.measures if not partial.measures or m.measure in partial.measures]
+            days = {m.effective_through(today) for m in read} - {None}
+            on = f" ({days.pop()})" if len(days) == 1 else ""
+            scope = f" for {affected}" if affected else ""
+            what = "coverage date" if any(m.declared_through for m in read) else "data's last day"
+            parts.append(f"The {t.grain} of {partial.period} ends after the {what}{on}{scope}.")
     for m in t.measures:
         if m.declared_through is not None and (t.as_of is None or (listing and m.measure)):
             source = f" (model {m.coverage_model})" if m.coverage_model else ""

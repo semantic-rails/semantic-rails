@@ -10,6 +10,7 @@ read through its own formula, its ``where`` and ``for:`` carried to every measur
 
 from __future__ import annotations
 
+import datetime as dt
 import operator
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
@@ -18,6 +19,7 @@ from fractions import Fraction
 from typing import Any
 
 from semantic_rails._grammar.checks import window_form
+from semantic_rails._grammar.names import names_in
 from semantic_rails._grammar.words import _SUMMING
 from semantic_rails.grammar import (
     Arithmetic,
@@ -83,6 +85,9 @@ class Calc:
     node: TimeFunction | Share | At | Rank
     where: tuple[Any, ...] = ()
     for_: tuple[ForEntry, ...] = ()
+    # The formula whose total this is a part of, when its tables are covered from a later day than
+    # this part's own: the total adds up no period before that day, of this part either.
+    within: Any = None
 
 
 @dataclass(frozen=True)
@@ -158,7 +163,10 @@ def _carried(ctx: Ctx, formula: Any) -> Any:
 def of_a_dimension(ctx: Ctx, formula: Any) -> bool:
     """Whether the value is one of a dimension's own (a composed min or max, or a sort by an
     attribute), so it may be a boolean, which not every warehouse takes a MIN or a MAX of, or a
-    text. A measure's value is reduced by its own aggregate and is not one."""
+    text. A measure's value is reduced by its own aggregate and is not one, but for a
+    ``bound_of_any_type``."""
+    if bound_of_any_type(ctx, formula):
+        return True
     if isinstance(formula, Earlier):
         return of_a_dimension(ctx, formula.part)
     if isinstance(formula, Leaf):
@@ -166,6 +174,26 @@ def of_a_dimension(ctx: Ctx, formula: Any) -> bool:
     if isinstance(formula, PerStat):
         return formula.stat in {"min", "max"} and of_a_dimension(ctx, formula.input)
     return isinstance(_carried(ctx, formula), Extremum)
+
+
+def bound_of_any_type(ctx: Ctx, formula: Any) -> bool:
+    """Whether the value is one of a measure's own min or max that is written for a column of any
+    type: once the warehouse has said that it has none for a type the call reads, and the package
+    does not say that the column holds numbers."""
+    if not ctx.package.bounds_of_any_type:
+        return False
+    if isinstance(formula, Earlier):
+        return bound_of_any_type(ctx, formula.part)
+    if isinstance(formula, PerStat):
+        return formula.stat in {"min", "max"} and bound_of_any_type(ctx, formula.input)
+    carried = formula if isinstance(formula, Leaf) else _carried(ctx, formula)
+    if not isinstance(carried, Leaf | NameRef):
+        return False
+    name = carried.measure if isinstance(carried, Leaf) else carried.name
+    measure = ctx.package.measures.get(name)
+    if measure is None or measure.tree.function not in {"min", "max"}:
+        return False
+    return measure.governance.numeric is not True
 
 
 def extremum_operand(ctx: Ctx, formula: Extremum) -> tuple[str, str, bool]:
@@ -195,7 +223,8 @@ def evaluate(
         or isinstance(formula, NameRef)
         and formula.name not in ctx.package.metrics
     ):
-        return calc(Calc(replace(window, input=formula), where, for_))
+        whole = window.input if _covered_later(ctx, window.input, formula) else None
+        return calc(Calc(replace(window, input=formula), where, for_, whole))
     if isinstance(formula, Leaf):  # internal sort value over the same governed rows
         return atom(formula)
     if isinstance(formula, Lit):
@@ -243,6 +272,22 @@ def evaluate(
                 raise Unsupported(name, "a conversion's operands are measures")
         return atom(Converted(formula, where, for_))
     raise Unsupported(None, "a part of this formula cannot be read here")
+
+
+def _covered_later(ctx: Ctx, whole: Any, part: Any) -> bool:
+    """Whether a formula is covered from a later day than one part of it, by the first days the
+    loads table gives."""
+    if whole is part or ctx.package.loads is None:
+        return False
+    metrics = {name: metric.tree for name, metric in ctx.package.metrics.items()}
+    measures = ctx.package.measures
+
+    def first(formula: Any) -> dt.date:
+        names = [name for name in names_in(formula, metrics) if name in measures]
+        days = [ctx.model(measures[name].model).covered_from for name in names]
+        return max((day for day in days if day is not None), default=dt.date.min)
+
+    return first(whole) > first(part)
 
 
 def over_no_rows(

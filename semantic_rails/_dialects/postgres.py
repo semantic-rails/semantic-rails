@@ -398,4 +398,4 @@ class PostgresDialect(_MovesToPlainTime, _OrderedSetPercentile, _NestedTimezone,
         conditions" — see :func:`hash_joinable_null_safe_eq` for the
         shared workaround (PG's text type is ``TEXT``).
         """
-        return hash_joinable_null_safe_eq(left, right, text_cast_type="TEXT")
+        return hash_joinable_null_safe_eq(left, right, text_cast_type="TEXT", trimmed="-0.")

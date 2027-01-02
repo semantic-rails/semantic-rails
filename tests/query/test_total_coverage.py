@@ -204,6 +204,15 @@ def test_default_limit_warns_about_remaining_periods(verifier_warehouse, history
     assert "Row limit" not in render_text(last)
 
 
+def test_the_text_names_the_month_that_the_data_ends_in(verifier_warehouse, history):
+    for last, named in (("2025-02", True), ("2025-01", False)):
+        time = {"from": "2025-01", "to": last, "grain": "month"}
+        call = {"metrics": ["observed"], "time": time}
+        text = render_text(query(history, call, connection=verifier_warehouse.connection))
+        sentence = "The month of 2025-02-01 ends after the data's last day (2025-02-20)."
+        assert (sentence in text) is named and ("ends after" in text) is named
+
+
 def test_total_coverage_follows_answer_measures(verifier_warehouse):
     package = verifier_warehouse.build(
         graph="entities: [account, invoice]",
@@ -290,4 +299,13 @@ measures: {reviews: count()}
     assert reply.rows == [[1.0, 0]]
     assert [(p.why, p.measures) for p in reply.time.partial_periods] == [
         ("before_first_row", ["invoices"])
+    ]
+
+    # By month, each table is partial in the month it ends in, and so is one only a cohort reads.
+    # The accounts end on the last day of theirs.
+    months = {"from": "2024-01", "to": "2026-03", "grain": "month", "now": "2026-04-01"}
+    reply = total(["accounts", "invoices"], time=months, **{"for": ["account with reviews > 0"]})
+    assert [(str(p.period), p.why, p.measures) for p in reply.time.partial_periods] == [
+        ("2024-03-01", "data_not_through", ["reviews"]),
+        ("2026-02-01", "data_not_through", ["invoices"]),
     ]

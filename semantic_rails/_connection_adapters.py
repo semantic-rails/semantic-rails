@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from semantic_rails._kept_checks import file_state, wanted
+from semantic_rails._kept_checks import file_state, is_open, wanted
 from semantic_rails.errors import SemanticLayerError
 
 if TYPE_CHECKING:
@@ -233,6 +233,8 @@ def _attached_duckdb(
                 connection = connect_duckdb(":memory:", config=config)
                 try:
                     catalog = _attach_file(connection, db_path, named)
+                    if self.file_state and not is_open(connection, catalog, self.file_state):
+                        self.file_state = None
                     # The settings again, now that the file is attached: a macro of the file
                     # named like a built-in function is refused, as `DuckDBAdapter` refuses it.
                     configure_duckdb_connection(connection)
