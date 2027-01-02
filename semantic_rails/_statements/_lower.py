@@ -294,15 +294,31 @@ def _parts(value: Any, moved: bool = False) -> Iterator[tuple[Any, bool]]:
 
 def _hides_a_type(value: Any) -> bool:
     """Whether the type of a value in the statement does not say what each part of it is, a date or
-    a moment: a part is a text in quotes, ``date_add`` moves one, or one stands beside ``now()``,
-    where every part is read as a UTC time."""
+    a moment: a part is a text in quotes, ``date_add`` moves one, one stands beside ``now()``,
+    where every part is read as a UTC time, or beside another column, where a date beside a
+    timestamp is a timestamp."""
     parts = list(_parts(value))
-    return any(
+    several = len({part for part, _ in parts if not _is_null(part)}) > 1
+    return several or any(
         moved
         or (isinstance(part, Lit) and part.kind == "text")
         or (len(parts) > 1 and _carries_now(part))
         for part, moved in parts
     )
+
+
+def _types_its_texts(value: Any) -> bool:
+    """Whether a moment in quotes takes its type, and so its zone, from the values beside it: one of
+    them is no text, and none is moved or is ``now()``."""
+    parts = list(_parts(value))
+    if any(moved or _carries_now(part) for part, moved in parts):
+        return False
+    return not all(isinstance(part, Lit) for part, _ in parts)
+
+
+def _is_moment(value: Any) -> bool:
+    """Whether a value is a text in quotes that names no day, month or other period."""
+    return isinstance(value, Lit) and value.kind == "text" and period_of(str(value.value)) is None
 
 
 def _moved(ctx: Ctx, moves: Moves, start: SqlExpr) -> SqlExpr:
@@ -313,24 +329,31 @@ def _moved(ctx: Ctx, moves: Moves, start: SqlExpr) -> SqlExpr:
     return start
 
 
-def _in_the_zone(ctx: Ctx, value: Any, column: Column, moves: Moves = ()) -> SqlExpr:
+def _in_the_zone(
+    ctx: Ctx, value: Any, column: Column, moves: Moves = (), whole: SqlExpr | None = None
+) -> SqlExpr:
     """The wall time of which ``date_trunc`` takes the day, after ``moves``: a moment as the
     package's zone shows it, and a date or a text in quotes as it stands, which is its own day in
     every zone. ``date_add`` makes a time of a date, and on PostgreSQL a time with no zone of an
-    instant, so what is moved is read by what it was before, each part of a value for itself."""
+    instant, so what is moved is read by what it was before, each part of a value for itself. A
+    moment in quotes takes its type from ``whole``, the value it is a part of, where that is given."""
     dialect, name = ctx.dialect, _name_of(value)
     if name == "date_add":
         unit, amount, start = value.args
         first = (_word(unit), row_value(ctx, amount, column))
-        return _in_the_zone(ctx, start, column, (first, *moves))
+        return _in_the_zone(ctx, start, column, (first, *moves), whole)
     if name == "coalesce":  # a wall time is blank where what it was read from is
-        parts = [_in_the_zone(ctx, arg, column, moves) for arg in value.args]
+        parts = [_in_the_zone(ctx, arg, column, moves, whole) for arg in value.args]
         return dialect.scalar_call("COALESCE", parts)
     branches = _branches(ctx, value, column)
     if branches:
-        read = [(test, _in_the_zone(ctx, branch, column, moves)) for test, branch in branches]
+        read = [
+            (test, _in_the_zone(ctx, branch, column, moves, whole)) for test, branch in branches
+        ]
         return _first_that_holds(read)
     clock = row_value(ctx, value, column)
+    if whole is not None and _is_moment(value):
+        clock = dialect.scalar_call("COALESCE", [clock, whole])
     if moves and isinstance(clock, SqlLiteral):  # by itself a text takes its type from no neighbour
         clock = SqlCast(clock, dialect.wall_type_name())
     moved = _moved(ctx, moves, clock)
@@ -355,7 +378,8 @@ def _call(ctx: Ctx, node: CallNode, column: Column) -> SqlExpr:
     if name == "date_trunc":  # a date, since every grain is a day or coarser
         clock = node.args[1]
         if ctx.zone != "UTC" and _hides_a_type(clock):
-            there = _in_the_zone(ctx, clock, column)
+            whole = row_value(ctx, clock, column) if _types_its_texts(clock) else None
+            there = _in_the_zone(ctx, clock, column, whole=whole)
         else:
             there = ctx.local(row_value(ctx, clock, column))
         return SqlCast(ctx.bucket(_word(node.args[0]), there), dialect.date_type_name)
