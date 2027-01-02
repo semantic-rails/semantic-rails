@@ -175,7 +175,7 @@ def _dimension_named(package: LoadedPackage, name: str) -> Reference | None:
         for definitions in (package.measures, package.metrics):
             if name in definitions and not definitions[name].internal:
                 return None
-        if not any(name in m.dimensions or name in m.derived for m in package.models.values()):
+        if not any(name in _own_columns(m) for m in package.models.values()):
             return None
     reference = Reference(tuple(ChainStep(step) for step in name.split(".")))
     # a column written with its table (`orders.amount`) is a raw column still

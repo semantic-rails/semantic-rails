@@ -52,6 +52,7 @@ from semantic_rails.routing import (
     VERDICT_RANK,
     RoutedCall,
     _disallowed,
+    _own_columns,
     call_faults,
     column_readers,
     counted_entities,
@@ -97,9 +98,7 @@ def order_inputs(
             assert isinstance(ref, Reference)
             head = ref.steps[0].name
             if head in package.graph.entities or any(
-                head in model.dimensions
-                or head in model.derived
-                or any(k.role == head for k in model.keys)
+                head in _own_columns(model) or any(k.role == head for k in model.keys)
                 for model in package.models.values()
             ):
                 attributes.append(ref)
@@ -769,14 +768,14 @@ def _facts(package: LoadedPackage) -> dict[str, MeasureFacts]:
 
 
 def _columns(package: LoadedPackage, hidden: frozenset[str] = frozenset()) -> list[str]:
-    """Every column a model file names: dimensions, derived columns, own clocks, key columns, and
-    the columns its measure lines read. Under a view, the ones that view shows, in an edition of
-    the package too."""
+    """Every column a model file names to a call: dimensions, own clocks, key columns, and the
+    columns its measure lines read. Under a view, the ones that view shows, in an edition of the
+    package too."""
     found: list[str] = []
     hidden |= package.unknown
     withheld = _hidden.hidden_columns(package.whole or package, hidden) if hidden else {}
     for defn in package.models.values():
-        named = [*defn.dimensions, *defn.derived]
+        named = [*defn.dimensions]
         named += [c.name for c in defn.clocks if c.borrowed is None]
         named += [column for key in defn.keys for column in key.columns]
         for name in defn.measures:

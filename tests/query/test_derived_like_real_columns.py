@@ -113,3 +113,29 @@ def _verdict(built, place, name, view):
 def test_a_listed_column(built, name, view, place):
     real = _verdict(built[True], place, "town", VIEWS[view]("town"))
     assert _verdict(built[True], place, name, VIEWS[view](name)) == real
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("view", ["no view", "no sql"])
+@pytest.mark.parametrize("name", ["place", "spot"])
+def test_a_column_that_is_not_listed(built, name, view, place):
+    real = _verdict(built[False], place, "town", VIEWS[view]("town"))
+    assert _verdict(built[False], place, name, VIEWS[view](name)) == real
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("view", ["name hidden", "source hidden"])
+@pytest.mark.parametrize("name", ["place", "spot"])
+def test_a_hidden_column_that_is_not_listed_shows_nothing(built, name, view, place):
+    """A view cannot name an unlisted real column, so there is no verdict to compare with."""
+    assert _verdict(built[False], place, "town", _hides("town")) == "the view is invalid"
+    found = _verdict(built[False], place, name, VIEWS[view](name))
+    if place == "catalog":
+        assert found is False
+    elif place == "values":
+        assert found == ("not_an_attribute", [])
+    elif place == "order":
+        # as for an unlisted real column: the word is no column of the result
+        assert found == ("invalid_request", None, None, ["order[0]"])
+    else:
+        assert found[0] == "not_available" and found[2] is None

@@ -715,6 +715,7 @@ def _value_tables(loaded: LoadedPackage, reference: Reference) -> list[str] | No
     chain that starts with a role is listed from the table that holds the role, which is read
     too (the same on every warehouse)."""
     from semantic_rails._hidden import roles
+    from semantic_rails.routing import _own_columns
     from semantic_rails.seam import own_table
 
     entities = loaded.graph.entities
@@ -727,13 +728,11 @@ def _value_tables(loaded: LoadedPackage, reference: Reference) -> list[str] | No
         if steps[0] in entities:
             found = own_table(loaded, steps[0])
             return None if found is None else [found]
-        dim_holders = [
-            m for m, d in loaded.models.items() if steps[0] in d.dimensions or steps[0] in d.derived
-        ]
+        dim_holders = [m for m, d in loaded.models.items() if steps[0] in _own_columns(d)]
         if dim_holders:
             listed = [m for m in dim_holders if steps[0] in loaded.models[m].dimensions]
             return listed or None
-        if steps[0] in by_role:
+        if steps[0] in by_role and not any(steps[0] in d.derived for d in loaded.models.values()):
             holders = [
                 m for m, d in loaded.models.items() if any(k.role == steps[0] for k in d.keys)
             ]

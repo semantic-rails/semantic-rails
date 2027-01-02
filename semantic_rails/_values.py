@@ -44,7 +44,13 @@ from semantic_rails.package_model import LoadedPackage, Package
 from semantic_rails.refusal import Refusal
 from semantic_rails.reports import ListRefusal, ValueCount, Values
 from semantic_rails.result import WarehouseError
-from semantic_rails.routing import Reading, RoutedCall, RoutedMeasure, resolve_reference
+from semantic_rails.routing import (
+    Reading,
+    RoutedCall,
+    RoutedMeasure,
+    _own_columns,
+    resolve_reference,
+)
 from semantic_rails.seam import BoundView, bind_view, not_permitted_message, verify_statement
 from semantic_rails.sql_ast import (
     SqlBinary,
@@ -188,15 +194,13 @@ def _listing(loaded: LoadedPackage, name: str, view: CallerView | None) -> _List
     steps = [step.name for step in reference.steps]
     anchor: str | None = None
     if len(steps) == 1:
-        dim_holders = [
-            m for m, d in loaded.models.items() if steps[0] in d.dimensions or steps[0] in d.derived
-        ]
+        dim_holders = [m for m, d in loaded.models.items() if steps[0] in _own_columns(d)]
         if steps[0] in entities:
             anchor = own_table(loaded, steps[0])
         elif dim_holders:
             if len(dim_holders) == 1 and steps[0] in loaded.models[dim_holders[0]].dimensions:
                 anchor = dim_holders[0]
-        elif steps[0] in by_role:
+        elif steps[0] in by_role and not any(steps[0] in d.derived for d in loaded.models.values()):
             holders = [
                 m for m, d in loaded.models.items() if any(k.role == steps[0] for k in d.keys)
             ]
@@ -260,7 +264,7 @@ def _not_an_attribute(loaded: LoadedPackage, name: str, view: CallerView | None)
     )
     # never the name refused itself: a dimension several tables list is in the catalog
     closest = difflib.get_close_matches(name, [n for n in names if n != name], n=3, cutoff=0.5)
-    listing = [m for m in loaded.models.values() if name in m.dimensions or name in m.derived]
+    listing = [m for m in loaded.models.values() if name in _own_columns(m)]
     several = name in names and len(listing) > 1
     no_members = (
         name in loaded.graph.entities

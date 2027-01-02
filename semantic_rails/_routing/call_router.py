@@ -64,8 +64,11 @@ class _Use:
 
     name: str
     model: str
-    asks: list[tuple[Reference, Place, str, tuple[str, int], Any]] = field(default_factory=list)
-    # (reference, place, asked_by, (call key, index), the condition it sits in or None)
+    asks: list[tuple[Reference, Place, str, tuple[str, int], Any, bool]] = field(
+        default_factory=list
+    )
+    # (reference, place, asked_by, (call key, index), the condition it sits in or None, whether
+    # the package's own text writes it rather than the call)
     member: str | None = None  # the entity whose members an any() entry tests
 
 
@@ -156,6 +159,7 @@ class _CallRouter:
                                 print_tree(reference),
                                 ("metrics", index),
                                 node.where,
+                                bool(opened),
                             )
                         )
             return found
@@ -165,7 +169,14 @@ class _CallRouter:
                 for name in found:
                     self.note_definition(name, node.per, opened)
                     self.uses[name].asks.append(
-                        (node.per, "per", print_tree(node.per), ("metrics", index), None)
+                        (
+                            node.per,
+                            "per",
+                            print_tree(node.per),
+                            ("metrics", index),
+                            None,
+                            bool(opened),
+                        )
                     )
             return found
         if isinstance(node, TimeFunction | Share | At | Rank):
@@ -178,7 +189,7 @@ class _CallRouter:
                 for name in found:
                     self.note_definition(name, per, opened)
                     self.uses[name].asks.append(
-                        (per, "per", print_tree(per), ("metrics", index), None)
+                        (per, "per", print_tree(per), ("metrics", index), None, bool(opened))
                     )
             return found
         if isinstance(node, DistinctCount):
@@ -202,8 +213,9 @@ class _CallRouter:
         where, read by its own measure. `defined_in` names the package metric that writes the
         entry, None for the call's own."""
         entity = Reference((ChainStep(entry.entity),))
+        opened = () if defined_in is None else (defined_in,)
         for name in counted:
-            self.uses[name].asks.append((entity, "for", asked_by, key, None))
+            self.uses[name].asks.append((entity, "for", asked_by, key, None, bool(opened)))
         before = set(self.uses)
         if isinstance(entry, AnyEntry):
             own = self.gather_members(entry, key, asked_by)
@@ -212,14 +224,20 @@ class _CallRouter:
         self.for_only |= set(self.uses) - before
         if entry.scope is None:
             self.for_by_period |= set(own)
-        opened = () if defined_in is None else (defined_in,)
         for name in own:
-            self.uses[name].asks.append((entity, "for", asked_by, key, None))
+            self.uses[name].asks.append((entity, "for", asked_by, key, None, bool(opened)))
             if entry.where is not None:
                 for reference in references_in(entry.where):
                     self.note_definition(name, reference, opened)
                     self.uses[name].asks.append(
-                        (reference, "where", print_tree(reference), key, entry.where)
+                        (
+                            reference,
+                            "where",
+                            print_tree(reference),
+                            key,
+                            entry.where,
+                            bool(opened),
+                        )
                     )
 
     def gather_members(self, entry: AnyEntry, key: tuple[str, int], asked_by: str) -> list[str]:
@@ -441,9 +459,7 @@ class _CallRouter:
                 text,
             )
             return None
-        holders = [
-            d.name for d in package.models.values() if name in d.dimensions or name in d.derived
-        ]
+        holders = [d.name for d in package.models.values() if name in _own_columns(d)]
         tables = list(dict.fromkeys(self.uses[o].model for o in others))
         if not holders and not self.is_column(name) and len(tables) == 1:
             # no dimension and no raw column (a clock, an entity's attribute, a name no table
@@ -659,11 +675,11 @@ class _CallRouter:
         for index, reference in enumerate(self.call.by):
             if by is not None and reference not in by:
                 continue
-            use.asks.append((reference, "by", print_tree(reference), ("by", index), None))
+            use.asks.append((reference, "by", print_tree(reference), ("by", index), None, False))
         for index, condition in enumerate(self.call.where):
             for reference in references_in(condition):
                 use.asks.append(
-                    (reference, "where", print_tree(reference), ("where", index), condition)
+                    (reference, "where", print_tree(reference), ("where", index), condition, False)
                 )
 
         if by is not None and self.call.detail_model is not None:
@@ -672,7 +688,7 @@ class _CallRouter:
         for index, sort in enumerate(self.call.order):
             if sort.column in attributes:
                 use.asks.append(
-                    (attributes[sort.column], "by", sort.column, ("order", index), None)
+                    (attributes[sort.column], "by", sort.column, ("order", index), None, False)
                 )
 
     def listing(self, model: str) -> RoutedCall | None:
@@ -727,7 +743,7 @@ class _CallRouter:
             if reading.way is None or not _in_listed_row(package, use.model, reading):
                 continue
             key = next(
-                (k for r, _, _, k, _ in use.asks if print_tree(r) == reading.reference),
+                (k for r, _, _, k, *_ in use.asks if print_tree(r) == reading.reference),
                 ("metrics", 0),
             )
             self.fail(self.read_back(use, reading), key, use.name, reading.reference)
@@ -760,7 +776,7 @@ class _CallRouter:
             if other.model != use.model
             and use.name not in self.for_only
             and other.name not in self.for_only
-            and any(print_tree(r) == reading.reference for r, _, _, _, _ in other.asks)
+            and any(print_tree(r) == reading.reference for r, *_ in other.asks)
         ]
         instead: tuple[Instead, ...]
         if definition is not None and self.internal(definition):
@@ -894,7 +910,8 @@ class _CallRouter:
             and isinstance(measure.tree.argument, Reference)
         ):
             # its own line is read as the whole package reads it, whatever a call may name
-            got = _read(package.whole or package, use.model, measure.tree.argument, "measure")
+            whole = package.whole or package
+            got = _read(whole, use.model, measure.tree.argument, "measure", in_package=True)
             # the measure's own definition asks its argument
             self.note_definition(use.name, measure.tree.argument, (use.name,))
             asked = f"inside {use.name}"
@@ -938,8 +955,8 @@ class _CallRouter:
         ``named``."""
         package = self.package
         readings: list[Reading] = []
-        for reference, place, asked_by, key, condition in use.asks:
-            got = _read(package, use.model, reference, place)
+        for reference, place, asked_by, key, condition, in_package in use.asks:
+            got = _read(package, use.model, reference, place, in_package)
             if isinstance(got, _Fail):
                 if place == "per":
                     # a per has no asked_by: the refusal has no entry,

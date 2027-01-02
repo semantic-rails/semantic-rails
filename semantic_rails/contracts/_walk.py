@@ -294,7 +294,7 @@ class _Walker:
         return resolve
 
     def _reading(self, model: str, reference: Reference, place: Place) -> Reading:
-        reading = resolve_reference(self.package, model, reference, place=place)
+        reading = resolve_reference(self.package, model, reference, place=place, in_package=True)
         if isinstance(reading, Refusal):
             raise _Skip
         return reading
@@ -465,7 +465,7 @@ class _Walker:
         defn = self.package.models[model]
         if len(steps) == 1 and _is_column(self.package, defn, steps[0].name):
             return [None]
-        reading = resolve_reference(self.package, model, argument, place="measure")
+        reading = resolve_reference(self.package, model, argument, place="measure", in_package=True)
         ways: list[EntityWay] = []
         if isinstance(reading, Reading):
             plain = (

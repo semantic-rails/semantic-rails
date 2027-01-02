@@ -522,7 +522,8 @@ measures: {tier_versions: count() by valid_from}
 Each line names a cleaned column for a key line, a dimension or a measure. A key column whose
 values carry a prefix the member table lacks is cleaned, then keyed by its derived name:
 `account_key: if(account_ref starts_with 'ACC-', substr(account_ref, 5), account_ref)`, then
-`account_key: foreign account` under `keys:`. A key written in another way, such as padded or made
+`account_key: foreign account` under `keys:`. `derived:` makes a column and never exposes one: a
+call names it only when `dimensions` lists it. A key written in another way, such as padded or made
 of several columns, is built the same way with `concat`, `substr`, `trim` or `if`. To find the
 member table, probe the raw column with the Architect's `check` (`source_column` and
 `suggest_links: true`; a derived name can't be probed). `key_orphans` then counts what the derived
