@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import duckdb
 import pytest
 
-from semantic_rails import query
+from semantic_rails import CallerView, RowCondition, query
 
 GRAPH = "entities: [invoice]\n"
 MOVED = {  # what is written in the package, and the day it names for an invoice of ``day``
@@ -200,3 +200,99 @@ def test_a_hosted_warehouse_is_asked_for_the_type_of_the_column(
     assert test in query(package, call, dry_run=True).sql
     utc = package_writer(tmp_path / "utc", warehouse, "main", graph=GRAPH, models=models)
     assert "TYPEOF" not in query(utc, call, dry_run=True).sql
+
+
+# Customers looked up on a key that is never blank, beside dates that were moved. A sale of no
+# customer, or of one that is not there, has none of the customer's days, though each of them but
+# the first is made of blanks too.
+CUSTOMERS = [  # code, area, signed_on
+    ("a1", "north", dt.date(2026, 6, 1)),
+    ("b2", "south", dt.date(2026, 6, 30)),
+    ("c3", None, None),
+]
+SALES = [  # number, customer, sold_on
+    (1, "a1", dt.date(2026, 7, 1)),
+    (2, "b2", dt.date(2026, 7, 31)),
+    (3, "c3", dt.date(2026, 7, 1)),
+    (4, "z9", dt.date(2026, 7, 31)),
+    (5, None, dt.date(2026, 7, 1)),
+]
+KEYS = {"stored": "code", "never_blank": "coalesce(code, 'none')"}
+VIEWS = {  # a row condition on the customers, and whom it shows
+    "none": (None, None),
+    "equal": (RowCondition(where="area = :a", params={"a": "north"}), {"a1"}),
+    "not_equal": (RowCondition(where="area != :a", params={"a": "south"}), {"a1", "c3"}),
+}
+DAYS_SHOWN = ["customer.review", "customer.renewal", "customer.last_seen", "due"]
+
+
+def sales_models(key: str) -> dict[str, str]:
+    return {
+        "customers": f"""table: customers
+keys: {{customer_key: primary customer}}
+derived:
+  customer_key: "{KEYS[key]}"
+  review: "date_trunc('day', date_add('day', 30, signed_on))"
+  renewal: "date_trunc('day', date_add('day', 30, coalesce(signed_on, '2026-01-01')))"
+  last_seen: "date_trunc('day', coalesce(signed_on, now()))"
+dimensions: [area, review, renewal, last_seen]
+""",
+        "sales": f"""table: sales
+keys: {{number: primary sale, customer_key: foreign customer}}
+derived:
+  customer_key: "{KEYS[key]}"
+  due: "date_trunc('day', date_add('day', 30, sold_on))"
+dimensions: [due]
+measures:
+  sales: count()
+  last_due: max(date_trunc('day', date_add('day', 30, sold_on)))
+""",
+    }
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("seen", VIEWS)
+def test_a_moved_date_of_a_customer_who_may_not_be_there(duckdb_built, tmp_path, zone, key, seen):
+    built = duckdb_built(
+        tmp_path,
+        graph="entities: [customer, sale]\nlinks:\n  sale ->? customer: sales\n",
+        models=sales_models(key),
+        tables={
+            "customers": (
+                [("code", "text"), ("area", "text?"), ("signed_on", "date?")],
+                [(code, area, day and f"{day}") for code, area, day in CUSTOMERS],
+            ),
+            "sales": (
+                [("number", "int"), ("code", "text?"), ("sold_on", "date")],
+                [(number, code, f"{day}") for number, code, day in SALES],
+            ),
+        },
+        timezone=zone,
+    )
+    condition, shown = VIEWS[seen]
+    month = dt.timedelta(days=30)
+    signed = {code: day for code, _, day in CUSTOMERS}
+    right = []
+    for number, code, sold_on in SALES:
+        if shown is not None and code not in shown:
+            continue
+        days = [None, None, None]
+        if code in signed:
+            day = signed[code]
+            first = dt.date(2026, 1, 1)
+            days = [day and day + month, (day or first) + month, day or dt.date(2026, 8, 15)]
+        right.append([number, *days, sold_on + month, 1, sold_on + month])
+    call = {
+        "metrics": ["sales", "last_due"],
+        "by": ["sale", *DAYS_SHOWN],
+        "order": ["sale"],
+        "time": {"now": "2026-08-15T12:00:00+00:00"},
+    }
+    view = None if condition is None else CallerView(row_conditions={"customer": condition})
+    result = query(built.package, call, caller_view=view, connection=built.connection)
+    if key == "never_blank" and view is not None:  # no row condition is tested by a computed key
+        assert (result.verdict, result.reason) == ("not_available", "unsupported")
+        return
+    assert result.rows is not None, result.message
+    assert [[v and as_days([[v]])[0][0] for v in row] for row in result.rows] == right
