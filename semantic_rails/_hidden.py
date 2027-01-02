@@ -616,6 +616,23 @@ def hidden_columns(package: LoadedPackage, hidden: Collection[str]) -> dict[str,
     return found
 
 
+def _columns_behind(package: LoadedPackage, hidden: Collection[str]) -> dict[str, set[str]]:
+    """`hidden_columns`, and the real columns every hidden `derived:` column is computed from: a
+    statement writes those, not the derived column's name."""
+    found = hidden_columns(package, hidden)
+    real = {table: set(columns) for table, columns in found.items()}
+    for defn in package.models.values():
+        table = defn.table.split(".")[-1]
+        for name, column in defn.derived.items():
+            read = set(columns_read(column.value))
+            # one hidden with a real column it reads shows that column wherever it is written
+            if read.isdisjoint(real.get(table, ())) and column_hidden(
+                package, defn.name, name, hidden
+            ):
+                found.setdefault(table, set()).update(read)
+    return found
+
+
 def _reads_hidden(tables: Any, columns: dict[str, set[str]]) -> bool:
     """Whether a `{table: [columns]}` map names a hidden column of its table."""
     if not isinstance(tables, dict):
@@ -650,10 +667,11 @@ def shows_hidden_column(
 ) -> bool:
     """Whether what a reply says of the warehouse names a column a hidden name stands for. The
     call wrote no hidden name, but a statement may read one all the same: a snapshot reads its
-    clock with no window, a route passes the key of a hidden entity. The lineage is asked first;
+    clock with no window, a route passes the key of a hidden entity, a measure's own line reads a
+    hidden derived column. The lineage is asked first;
     each statement's text is read too, so nothing rests on the lineage being whole. `composed`
     are the call's composed names, which its statements write as their own."""
-    columns = hidden_columns(package, hidden)
+    columns = _columns_behind(package, hidden)
     if not columns:
         return False
     if _reads_hidden(result.tables_read, columns):
