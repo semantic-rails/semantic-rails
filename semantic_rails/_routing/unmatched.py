@@ -70,14 +70,17 @@ def unmatched_checks(package: LoadedPackage, routed: RoutedCall) -> tuple[Unmatc
                 if looked_up:
                     add(UnmatchedCheck(measure.name, step, "no_member", None))
                 # The versions are counted on the step whose key is looked up in the dated
-                # table, beside its no_member
+                # table, beside its no_member. A dated table of any()'s members is not looked up:
+                # a key none of its versions holds now has no member (no_any_member), and several
+                # versions that hold are the members.
                 dated = (
                     (index == 0 and hop.dated)
-                    or (after is not None and after.dated)
+                    or (after is not None and after.dated and after.kind != "any")
                     or (
                         after is None
                         and reading.reads == "attribute"
                         and package.models[reading.supplier].valid is not None
+                        and not (hop.kind == "any" and reading.supplier == hop.model)
                     )
                 )
                 if dated:

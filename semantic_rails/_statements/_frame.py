@@ -590,7 +590,10 @@ class Reader:
                 continue
             places = {"by": ("by",), "per": ("per",), "for": ("for",)}.get(key.kind, ())
             reading = reading_for(measure, key.reference, places)
-            if reading is not None and self.dated_at(reading) is not None:
+            if reading is None or (dated := self.dated_at(reading)) is None:
+                continue
+            # What any() reads is read inside its members' table: the row is joined to no version.
+            if reading.way is None or all(h.kind != "any" for h in reading.way.hops[: dated + 1]):
                 return True
         return False
 

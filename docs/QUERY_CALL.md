@@ -195,8 +195,12 @@ An earlier new name is read in a formula only, never inside a condition or insid
 An entity (`account`, its key); a dimension of the counted table by its own name (`status`, a
 derived one too); an attribute by the default way (`account.plan`), by a prefix that chooses the way
 (`campaign.account.plan`) or through a role (`owner.country`); or `any(user).country`, an attribute
-of any one of many members: an account counts once in each country one of its users holds. The
-time grain is `time.grain`, never in `by`.
+of any one of many members: an account counts once in each country one of its users holds. When the
+table that says who is a member is dated (`valid:`), the members are those of now (`time.now` when
+the call sends it), whenever the counted rows happened, and the reply says `as of now`. Several
+versions that hold now with one country are one country, and an account that no version names now
+has no member. Such a table with a clock of its own is `not_available`, `unsupported`. The time
+grain is `time.grain`, never in `by`.
 
 A measure of a dated table (one with `valid:`, not a snapshot table) counts every version of its
 rows. An entry that reads the table's entity back from those rows (`customer.level`, counted from

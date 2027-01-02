@@ -7,7 +7,8 @@ so a key-only read joins nothing. Every lookup is a LEFT join on every warehouse
 a row looked up is blank where there is no row, a derived column too. A dated table is
 read at a moment: a version covers it when its start is blank or at or before it, and its end blank
 or after it. An ``any()`` step reads the different members' values once each, so one counted row
-stands once in each group it reaches. What a way reads past an ``any()`` step is read inside the
+stands once in each group it reaches; from a dated member table, those of the versions that hold
+now. What a way reads past an ``any()`` step is read inside the
 members' own table, with the lookups that need, and a dated table looked up there is read at the
 member's own clock (``member_time``).
 """
@@ -88,7 +89,7 @@ class _Any:
     model: str
     link: tuple[str, ...]  # the member model's columns that carry the entity before the step
     carried: tuple[SqlExpr, ...]  # that entity's key, as the counted row carries it
-    moment: SqlExpr | None  # the moment a dated member table is read at
+    moment: SqlExpr | None  # now, for a dated member table: the moment its versions are read at
     inner: Source
     clock: SqlExpr | None  # the member's own clock, the moment of a dated lookup past the step
     values: list[SqlExpr] = field(default_factory=list)
@@ -103,6 +104,11 @@ class Carried:
     columns: tuple[str, ...]
     member: _Any | None = None  # set when the way passed an any() step
     inner: Carried | None = None  # with member: where the way got to inside the members' table
+
+
+def members_as_of_now(hop: Hop) -> str:
+    """Why a dated table of an ``any()`` step's members is not read at another moment than now."""
+    return f"{hop.name} reads a dated table, whose members are read as of now only"
 
 
 class Source:
@@ -351,6 +357,10 @@ class Source:
         dated = self.ctx.model(hop.model).valid is not None
         if dated and moment is None:
             raise Unsupported(hop.name, f"{hop.name} is dated and read at a moment; none is set")
+        if dated and moment != self.ctx.now_literal():
+            # The versions that hold now are chosen before each value is read once. At each row's
+            # own moment, two versions with one value would each find the row.
+            raise Unsupported(hop.name, members_as_of_now(hop))
         key = (hop.model, link, tuple(repr(c) for c in carried), repr(moment) if dated else None)
         member = self._members.get(key)
         if member is None:
@@ -558,12 +568,6 @@ class Source:
                 SqlBinary(SqlIdentifier([step.alias, f"k{i}"]), "=", value)
                 for i, value in enumerate(step.carried)
             ]
-            if step.moment is not None:  # a dated member table: the versions that hold the moment
-                start, end = SqlIdentifier([step.alias, "s"]), SqlIdentifier([step.alias, "e"])
-                on += [
-                    SqlBinary(SqlIsNull(start), "OR", SqlBinary(start, "<=", step.moment)),
-                    SqlBinary(SqlIsNull(end), "OR", SqlBinary(end, ">", step.moment)),
-                ]
             joins.append(SqlJoin("LEFT", SqlTableRef(step.alias, step.alias), all_of(on)))
         return joins + self.joins_after
 
@@ -581,8 +585,9 @@ class Source:
         ]
 
     def member_ctes(self) -> list[SqlCte]:
-        """One CTE per ``any()`` step: the different (entity key, member values) pairs, with the
-        dates of each version when the member table is dated."""
+        """One CTE per ``any()`` step: the different (entity key, member values) pairs, of a dated
+        member table those of the versions that hold now. The dates stay out of the pairs: a value
+        that two versions hold is one value."""
         ctes = []
         for member in self._members.values():
             inner = member.inner
@@ -591,13 +596,12 @@ class Source:
                 SqlField(value if shown is None else shown.only(value), f"v{i}")
                 for i, value in enumerate(member.values)
             ]
-            if member.moment is not None and self.ctx.model(member.model).valid is not None:
-                dates = inner.version_dates(inner.alias, member.model)
-                fields += [
-                    SqlField(self.ctx.local(date), name)
-                    for date, name in zip(dates, ("s", "e"), strict=True)
-                ]
-            ctes.append(SqlCte(member.alias, inner.select(fields, distinct=True)))
+            holds = (
+                []
+                if member.moment is None
+                else inner.covers(inner.alias, member.model, member.moment)
+            )
+            ctes.append(SqlCte(member.alias, inner.select(fields, where=holds, distinct=True)))
         return ctes
 
     def select(

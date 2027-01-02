@@ -73,7 +73,7 @@ from ._context import Ctx, Unsupported, Window, all_of, paired, reading_for, wri
 from ._formula import Converted, Leaf, PerStat, parts
 from ._frame import Reader, Shape, clock_of, for_scope
 from ._lower import condition
-from ._source import Source, lookup_source
+from ._source import Source, lookup_source, members_as_of_now
 
 
 def coverage_sources(measures: Sequence[RoutedMeasure]) -> list[list[RoutedMeasure]]:
@@ -983,8 +983,10 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
         alias = table.alias
         tests: list[SqlExpr] = equal(alias, link, before_columns(step, i), carried, before.entity)
         if hop.dated:
-            moment = _moment(ctx, measure, step, row_time, member_clock(step, i - 1))
-            tests += Source(ctx, hop.model).covers(alias, hop.model, moment)
+            read_at = [m.moment for m in measure.moments if m.reads == step.reading.reference]
+            if any(moment != "now" for moment in read_at):
+                raise Unsupported(chain, members_as_of_now(hop))
+            tests += Source(ctx, hop.model).covers(alias, hop.model, ctx.now_literal())
         joins.append(SqlJoin("LEFT", table, boolean_chain("AND", [*tests, *visibility])))
         key = tuple(SqlIdentifier([alias, c]) for c in hop.columns)
         # Two moments can show one wall time, so a member's moment tells its rows apart too.
@@ -1021,14 +1023,21 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
 
     # a step's key column -> the key each joined row reads, and the one the grouped row holds
     values: dict[str, tuple[SqlExpr, SqlExpr]] = {}
-    # (key column, table, its key columns, a column that must not be blank) -> the mark's column
-    tested: dict[tuple[str, str, tuple[str, ...], str | None], str] = {}
+    # (key column, table, its key columns, a column that must not be blank, whether only the
+    # versions that hold now are read) -> the mark's column
+    tested: dict[tuple[str, str, tuple[str, ...], str | None, bool], str] = {}
 
     def known_key(
-        step: _Step, model: str, columns: tuple[str, ...], known: str | None = None
+        step: _Step,
+        model: str,
+        columns: tuple[str, ...],
+        known: str | None = None,
+        *,
+        held: bool = False,
     ) -> str:
-        """The mark that says whether the step's key is among ``model``'s keys."""
-        return tested.setdefault((step.keys[0], model, columns, known), f"i{len(tested)}")
+        """The mark that says whether the step's key is among ``model``'s keys; with ``held``,
+        among those of its versions that hold now."""
+        return tested.setdefault((step.keys[0], model, columns, known, held), f"i{len(tested)}")
 
     def test_keys(
         values: dict[str, tuple[SqlExpr, SqlExpr]],
@@ -1039,9 +1048,9 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
         """Add the mark of each tested key, from one join to the different keys of its table. A
         grouped row that reads several keys holds the lowest: it is known when it is also the
         lowest of those found."""
-        for (column, model, columns, known), mark in tested.items():
+        for (column, model, columns, known, now), mark in tested.items():
             keys = ctx.name(f"known_{model}")
-            ctes.append(SqlCte(keys, _keys_of(ctx, model, columns, known)))
+            ctes.append(SqlCte(keys, _keys_of(ctx, model, columns, known, now)))
             read, held = values[column]
             listed = SqlIdentifier([keys, "k"])
             joins.append(SqlJoin("LEFT", SqlTableRef(keys, keys), SqlBinary(listed, "=", read)))
@@ -1073,8 +1082,8 @@ def _per_row(ctx: Ctx, item: _Measure, rows: str) -> tuple[list[SqlCte], str]:
                 raise Unsupported(step.chain, "any() is read over a key of one column")
             link = ctx.foreign_key(hop.model, before.way.hops[before.index].entity)
             assert link is not None and len(link) == 1  # any_step joined the members on it
-            step.has_members = known_key(before, hop.model, link)
-            step.named_member = known_key(before, hop.model, link, hop.columns[0])
+            step.has_members = known_key(before, hop.model, link, held=hop.dated)
+            step.named_member = known_key(before, hop.model, link, hop.columns[0], held=hop.dated)
         lookup = step.lookup
         if lookup is None:
             continue
@@ -1129,14 +1138,21 @@ def _safe(chain: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in chain)
 
 
-def _keys_of(ctx: Ctx, model: str, columns: tuple[str, ...], known: str | None) -> SqlSelect:
-    """The different keys of ``model`` (with ``known`` not blank, when named), as ``k``: a carried
-    key is tested against them, never by a looked-up side reading blank."""
+def _keys_of(
+    ctx: Ctx, model: str, columns: tuple[str, ...], known: str | None, held: bool
+) -> SqlSelect:
+    """The different keys of ``model`` (with ``known`` not blank, when named; with ``held``, of
+    the versions that hold now), as ``k``: a carried key is tested against them, never by a
+    looked-up side reading blank."""
     source = Source(ctx, model)
     source.apply_view(ctx.now_literal())
     # A blank in the looked-up column is no key.
     names = [columns[0]] if known is None else [columns[0], known]
-    where = [SqlBinary(source.column(name), "IS NOT", SqlLiteral(None)) for name in names]
+    where: list[SqlExpr] = [
+        SqlBinary(source.column(name), "IS NOT", SqlLiteral(None)) for name in names
+    ]
+    if held:
+        where += source.covers(source.alias, model, ctx.now_literal())
     key = SqlField(source.column(columns[0]), "k")
     return source.select([key], where=where, distinct=True)
 

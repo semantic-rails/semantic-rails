@@ -487,6 +487,7 @@ Both operands of the condition read columns of the same table.
 
 `valid: [valid_from, valid_to]` marks versioned rows: `unique` then means at most one row per
 member at any one moment, and a call reads an attribute at the moment each counted row happened.
+The members that `any()` reads are those of now.
 A measure on a dated table that is not a snapshot table counts every version: group it by the
 table's own columns (`level`); its entity's attributes read back from the same rows
 (`customer.level`) are refused.
